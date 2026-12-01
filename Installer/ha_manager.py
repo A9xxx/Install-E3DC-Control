@@ -167,7 +167,7 @@ WALLBOX_MODE5_USER_START_REQUEST_FILE = os.path.join(
     "wallbox_mode5_user_start_request.json",
 )
 LOG_DIR = "/var/www/html/logs"
-NOTIFY_SCRIPT = "/usr/local/bin/boot_notify.sh"
+SYSTEMD_STOPPED_STATES = {"inactive", "failed"}
 # Der HA-Owner ist Hardwareautorität und darf deshalb nicht unter einem vom
 # Webdienst umbenennbaren Verzeichnis leben. Der HA-Dienst läuft als root;
 # Storage/Wallbox lesen den festen Beleg über ihre www-data-Gruppe.
@@ -989,47 +989,38 @@ def peer_points_to_self(peer_ip):
     normalized = validate_peer_ip(peer_ip)
     return bool(normalized) and normalized in get_local_ips()
 
-def send_telegram(msg):
-    """Sendet Telegram-Nachrichten via boot_notify.sh (Watchdog)."""
-    if _trusted_root_executable(NOTIFY_SCRIPT):
-        try:
-            subprocess.run([NOTIFY_SCRIPT, msg], timeout=10)
-        except Exception:
-            pass
-    elif os.path.lexists(NOTIFY_SCRIPT):
-        logger.warning("Unsicherer Root-Benachrichtigungshelfer wurde nicht ausgeführt.")
-    logger.info(f"Benachrichtigung: {msg}")
-
-
-def _trusted_root_executable(path):
-    """Akzeptiert nur Root-Code unter vollständig geschützten Elternpfaden."""
-
-    candidate = Path(path)
+def notify_master_contact_loss(retry_channel=None):
+    """Liefert die Auswahl für einen Folgeversuch nach belegter Nichtzustellung."""
+    msg = "Der Hauptrechner ist vom Ersatzrechner aus nicht erreichbar."
+    if retry_channel is None:
+        logger.warning("%s", msg)
+    if not INSTALL_USER:
+        return None
+    # Den Sender und seine Laufzeit aus dem Produktbaum nur als Installationsbenutzer laden.
+    command = [
+        "/usr/bin/sudo", "-n", "-u", INSTALL_USER, "--", "/usr/bin/php",
+        os.path.join(INSTALL_PATH, "html", "send_status_telegram.php"), "--ha-contact-loss", msg,
+    ]
+    if retry_channel is not None:
+        command.append(retry_channel)
     try:
-        metadata = candidate.lstat()
-        if (
-            not stat.S_ISREG(metadata.st_mode)
-            or stat.S_ISLNK(metadata.st_mode)
-            or metadata.st_nlink != 1
-            or metadata.st_uid != 0
-            or stat.S_IMODE(metadata.st_mode) & 0o022
-            or not stat.S_IMODE(metadata.st_mode) & 0o111
-        ):
-            return False
-        for parent in (candidate.parent, *candidate.parents):
-            parent_metadata = parent.lstat()
-            if (
-                not stat.S_ISDIR(parent_metadata.st_mode)
-                or stat.S_ISLNK(parent_metadata.st_mode)
-                or parent_metadata.st_uid != 0
-                or stat.S_IMODE(parent_metadata.st_mode) & 0o022
-            ):
-                return False
-            if parent == Path("/"):
-                break
-        return True
+        result = subprocess.run(
+            command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45,
+        )
     except OSError:
-        return False
+        # Der Prozess wurde nicht gestartet.
+        next_channel = "all"
+    except subprocess.TimeoutExpired:
+        # Einzelne Empfänger könnten die Meldung bereits erhalten haben.
+        next_channel = None
+    else:
+        if result.returncode == 0:
+            return None
+        # Die reservierten Rückgabewerte kommen aus dem PHP-Sender.
+        next_channel = {80: "push", 81: "telegram", 82: "all"}.get(result.returncode)
+    logger.warning("Der Versand der HA-Systemwarnung wurde nicht bestätigt.")
+    return next_channel
+
 
 def is_host_online(ip):
     """Prüft per Ping, ob der Partner erreichbar ist."""
@@ -1040,8 +1031,8 @@ def is_host_online(ip):
     return res.returncode == 0
 
 
-def query_peer_writer_state(peer_ip, runner=subprocess.run):
-    """Read-only-Peerprüfung: aktiv, stillgelegt oder unbekannt, was immer sperrt."""
+def query_peer_writer_state(peer_ip, runner=subprocess.run, *, distinguish_unreachable=False):
+    """Liest den Schreiberzustand und erkennt auf Anfrage eindeutige SSH-Verbindungsfehler."""
     peer_ip = validate_peer_ip(peer_ip)
     if not peer_ip or peer_points_to_self(peer_ip):
         return "unknown"
@@ -1058,12 +1049,19 @@ def query_peer_writer_state(peer_ip, runner=subprocess.run):
         result = runner(
             command,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE if distinguish_unreachable else subprocess.DEVNULL,
             text=True,
             timeout=15,
+            **({"env": dict(os.environ, LC_ALL="C")} if distinguish_unreachable else {}),
         )
     except Exception:
         return "unknown"
+    if distinguish_unreachable and result.returncode == 255 and not result.stdout:
+        prefix = f"ssh: connect to host {peer_ip} port "
+        errors = (": Connection timed out", ": No route to host", ": Network is unreachable")
+        if any(line.startswith(prefix) and line.endswith(errors)
+               for line in (result.stderr or "").splitlines()):
+            return "unreachable"
     if result.returncode not in {0, 3, 4}:
         return "unknown"
     states = [line.strip().lower() for line in (result.stdout or "").splitlines() if line.strip()]
@@ -1077,7 +1075,10 @@ def query_peer_writer_state(peer_ip, runner=subprocess.run):
 
 
 def local_writers_quiesced():
-    return all(not service_is_active(service) for service in get_managed_services("stop") if service_exists(service))
+    return all(
+        service_active_state(service) in SYSTEMD_STOPPED_STATES
+        for service in get_managed_services("stop") if service_exists(service)
+    )
 
 
 def side_effect_context_is_clear(peer_ip, owner_lease=None, peer_state_getter=query_peer_writer_state):
@@ -1471,6 +1472,21 @@ def service_is_active(service):
     )
     return result.returncode == 0
 
+def service_active_state(service):
+    """Liest den systemd-Zustand. Eine gescheiterte Abfrage bleibt unbekannt."""
+    try:
+        result = subprocess.run(
+            ["/usr/bin/systemctl", "show", "--property=ActiveState", "--value", service],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    return (result.stdout or "").strip() if result.returncode == 0 else "unknown"
+
+
 def service_is_enabled(service):
     """True, wenn die Unit beim HA-Aktivstart mitgestartet werden darf."""
     result = subprocess.run(
@@ -1498,39 +1514,6 @@ def get_managed_services(action="start"):
         services = [s for s in services if s != LEGACY_E3DC_SERVICE]
     return services
 
-def _legacy_manage_services_unverified(action="start"):
-    """Startet oder stoppt alle Dienste, die im HA-Verbund exklusiv sein muessen."""
-    if action not in ("start", "stop"):
-        logger.error(f"Ungültige Service-Aktion: {action}")
-        return
-
-    for srv in get_managed_services(action):
-        if not service_exists(srv):
-            continue
-
-        try:
-            active = service_is_active(srv)
-            if action == "stop" and not active:
-                continue
-            if action == "start" and active:
-                continue
-            if action == "start" and not service_is_enabled(srv):
-                logger.info(f"HA start übersprungen (deaktiviert): {srv}")
-                continue
-
-            result = subprocess.run(
-                ["/usr/bin/sudo", "/usr/bin/systemctl", action, srv],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=20,
-            )
-            if result.returncode == 0:
-                logger.info(f"HA {action}: {srv}")
-            else:
-                logger.warning(f"HA {action} fehlgeschlagen: {srv} (rc={result.returncode})")
-        except Exception as e:
-            logger.error(f"HA {action} Fehler bei {srv}: {e}")
-
 
 def _systemctl_service_action(action, service):
     try:
@@ -1546,10 +1529,12 @@ def _systemctl_service_action(action, service):
     if result.returncode != 0:
         logger.warning("HA %s failed: %s (rc=%s)", action, service, result.returncode)
         return False
-    expected_active = action == "start"
-    actual_active = service_is_active(service)
-    if actual_active != expected_active:
-        logger.warning("HA %s unconfirmed: %s (active=%s)", action, service, actual_active)
+    confirmed = (
+        service_is_active(service) if action == "start"
+        else service_active_state(service) in SYSTEMD_STOPPED_STATES
+    )
+    if not confirmed:
+        logger.warning("HA %s unconfirmed: %s", action, service)
         return False
     logger.info("HA %s: %s", action, service)
     return True
@@ -1558,7 +1543,7 @@ def _systemctl_service_action(action, service):
 def _rollback_started_services(services):
     rollback_ok = True
     for service in reversed(list(services)):
-        if service_exists(service) and service_is_active(service):
+        if service_exists(service) and service_active_state(service) not in SYSTEMD_STOPPED_STATES:
             rollback_ok = _systemctl_service_action("stop", service) and rollback_ok
     return rollback_ok and local_writers_quiesced()
 
@@ -1576,6 +1561,7 @@ def manage_services(action="start", owner_lease=None, mode=None, peer_ip=None, r
         return False
 
     services = get_managed_services(action)
+    stop_ok = True
     for srv in services:
         if not service_exists(srv):
             continue
@@ -1588,26 +1574,30 @@ def manage_services(action="start", owner_lease=None, mode=None, peer_ip=None, r
                 owner_lease.invalidate("start_rollback_failed")
             return False
 
-        active = service_is_active(srv)
-        if action == "stop" and not active:
+        if action == "stop":
+            state = service_active_state(srv)
+            if state in SYSTEMD_STOPPED_STATES:
+                continue
+            if state in {"active", "activating", "reloading", "deactivating", "refreshing"}:
+                stop_ok = _systemctl_service_action("stop", srv) and stop_ok
+            else:
+                stop_ok = False
             continue
-        if action == "start" and active:
+        if service_is_active(srv):
             continue
-        if action == "start" and not service_is_enabled(srv):
+        if not service_is_enabled(srv):
             logger.info("HA start skipped (disabled): %s", srv)
             continue
         if not _systemctl_service_action(action, srv):
-            if action == "start":
-                rollback_ok = _rollback_started_services(services)
-                if rollback_ok:
-                    owner_lease.release("partial_start_rolled_back")
-                else:
-                    owner_lease.invalidate("partial_start_rollback_failed")
+            rollback_ok = _rollback_started_services(services)
+            if rollback_ok:
+                owner_lease.release("partial_start_rolled_back")
+            else:
+                owner_lease.invalidate("partial_start_rollback_failed")
             return False
 
     if action == "stop":
-        stopped = local_writers_quiesced()
-        if not stopped:
+        if not (local_writers_quiesced() and stop_ok):
             if owner_lease is not None:
                 owner_lease.invalidate("writer_stop_unconfirmed")
             return False
@@ -1616,187 +1606,14 @@ def manage_services(action="start", owner_lease=None, mode=None, peer_ip=None, r
     return True
 
 
-def _legacy_main_loop_unsafe():
-    logger.info("E3DC-Control High Availability Manager gestartet.")
-
-    fail_counter = 0
-    last_sync = 0
-    was_active_as_slave = False
-    master_auto_recovered = False
-    last_config_mtime = 0
-    last_master_cfg_mtime = 0
-
-    while True:
-        config = load_config()
-        mode = config.get("ha_mode", "off").lower()
-        raw_peer_ip = config.get("ha_peer_ip", "")
-        peer_ip = validate_peer_ip(raw_peer_ip)
-
-        try: fail_timeout = int(config.get("ha_fail_timeout", "15"))
-        except ValueError: fail_timeout = 15
-
-        try: sync_interval = int(config.get("ha_sync_interval", "60")) * 60
-        except ValueError: sync_interval = 3600
-
-        auto_recover = config.get("ha_auto_recover", "1") in ["1", "true"]
-        auto_failover = config.get("ha_auto_failover", "1") in ["1", "true"]
-
-        if mode == "off" or not raw_peer_ip:
-            write_status("off", "inactive", False)
-            time.sleep(60)
-            continue
-
-        if not peer_ip:
-            logger.critical(f"HA-Konfiguration ungültig: ha_peer_ip={raw_peer_ip!r} ist keine IP-Adresse.")
-            if mode == "slave":
-                manage_services("stop")
-            write_status(mode, "config_error_invalid_peer", False, last_sync)
-            time.sleep(60)
-            continue
-
-        if peer_points_to_self(peer_ip):
-            logger.critical(
-                f"HA-Konfiguration ungültig: peer_ip={peer_ip} zeigt auf diesen Pi. "
-                "HA-Aktionen werden blockiert."
-            )
-            if mode == "slave":
-                manage_services("stop")
-            write_status(mode, "config_error_self_peer", False, last_sync)
-            time.sleep(60)
-            continue
-
-        # ==========================================
-        # MASTER LOGIK (Der Haupt-Raspberry Pi)
-        # ==========================================
-        if mode == "master":
-            peer_online = is_host_online(peer_ip)
-            # 1. Auto-Recover beim Boot (Einmalig)
-            if auto_recover and not master_auto_recovered:
-                logger.info("Auto-Recover aktiv: Prüfe ob Slave erreichbar ist für Daten-Rücksicherung...")
-                if peer_online:
-                    manage_services("stop") # Sicherstellen, dass hier nichts schreibt
-                    logger.info("Ziehe letzte Historie & Ramdisk-Daten vom Slave (Pull)...")
-                    rsync_data(peer_ip, push=False)
-                    logger.info("Auto-Recover abgeschlossen. Fahre System hoch.")
-                master_auto_recovered = True
-
-            # 2. Stelle sicher, dass die Dienste laufen
-            manage_services("start")
-
-            # 3. Config-Sync-Artefakt vor dem Datensync frisch und ohne Secrets schreiben
-            if os.path.exists(CONFIG_PATH):
-                current_config_mtime = os.path.getmtime(CONFIG_PATH)
-                if current_config_mtime != last_config_mtime:
-                    try:
-                        master_data = _read_web_json(CONFIG_PATH)
-                        sync_payload = ha_sync_config_payload(master_data)
-                        _atomic_write_web_json(
-                            "/var/www/html/ramdisk/master_e3dc_v4.json",
-                            sync_payload,
-                            mode=0o664,
-                        )
-                        last_config_mtime = current_config_mtime
-                        logger.info("Konfiguration ohne lokale Secrets für automatischen Sync zum Slave bereitgestellt.")
-                    except Exception as e:
-                        logger.error(f"Fehler beim Bereitstellen der Config für Sync: {e}")
-
-            # 4. Synchronisiere Daten regelmäßig zum Backup-Pi
-            if time.time() - last_sync > sync_interval:
-                if peer_online:
-                    rsync_data(peer_ip, push=True)
-                    last_sync = time.time()
-                    logger.debug(f"Sync zu Slave ({peer_ip}) erfolgreich.")
-                else:
-                    logger.warning(f"Slave ({peer_ip}) ist nicht erreichbar. Backup-Sync übersprungen.")
-
-            write_status("master", "active", peer_online, last_sync)
-
-        # ==========================================
-        # SLAVE LOGIK (Der Backup-Raspberry Pi)
-        # ==========================================
-        elif mode == "slave":
-            master_online = is_host_online(peer_ip)
-
-            if master_online:
-                # Master ist DA -> Alles entspannt
-                if fail_counter > 0:
-                    logger.info(f"Master ({peer_ip}) ist wieder erreichbar.")
-                fail_counter = 0
-
-                # Waren wir aktiv? -> FAILBACK einleiten!
-                if was_active_as_slave:
-                    logger.info("Starte Failback: Synchronisiere gesammelte Daten zurück zum Master...")
-                    manage_services("stop") # Unsere Dienste stoppen!
-                    rsync_data(peer_ip, push=True) # Daten zum Master pushen
-                    logger.info("Starte Dienste auf dem Master neu...")
-                    subprocess.run(
-                        [
-                            "/usr/bin/sudo", "-u", INSTALL_USER,
-                            "/usr/bin/ssh",
-                            "-o", "StrictHostKeyChecking=accept-new",
-                            "-o", "BatchMode=yes",
-                            f"{INSTALL_USER}@{peer_ip}",
-                            "sudo", "systemctl", "restart", "e3dc-live",
-                        ],
-                        timeout=30,
-                    )
-                    send_telegram(f"✅ E3DC FAILBACK: Master ({peer_ip}) ist wieder da! Daten wurden synchronisiert. Backup-Pi geht zurück in Standby.")
-                    was_active_as_slave = False
-
-                manage_services("stop") # Im Normalbetrieb bleiben wir gestoppt
-
-                # Verhindere Endlos-Spinner im Web-UI, falls jemand auf dem Slave auf Update drückt
-                force_flag = "/var/www/html/ramdisk/force_bluelink.flag"
-                if os.path.exists(force_flag):
-                    try: os.remove(force_flag)
-                    except: pass
-
-            else:
-                # Master antwortet NICHT
-                fail_counter += 1
-                logger.warning(f"Master offline! Fehler-Zähler: {fail_counter}/{fail_timeout} Minuten")
-
-                if fail_counter == fail_timeout:
-                    if auto_failover:
-                        logger.critical(f"FAILOVER: Master seit {fail_timeout} Minuten offline. ÜBERNEHME KONTROLLE!")
-                        send_telegram(f"🚨 E3DC FAILOVER: Master ({peer_ip}) ist offline! Backup-Pi übernimmt ab sofort die Steuerung.")
-                        manage_services("start")
-                        was_active_as_slave = True
-                    else:
-                        logger.warning(f"Master offline, aber Auto-Failover ist DEAKTIVIERT. Slave bleibt im Standby.")
-                        send_telegram(f"⚠️ E3DC Master ({peer_ip}) ist offline! (Manuelles Eingreifen erforderlich, Auto-Failover ist aus)")
-
-                elif fail_counter > fail_timeout:
-                    if fail_counter % 60 == 0:
-                        if auto_failover:
-                            logger.info("System läuft weiterhin im Failover-Modus.")
-                            send_telegram(f"⚠️ E3DC FAILOVER: Backup-Pi läuft aktiv. Master weiterhin offline (seit {fail_counter} Min).")
-
-            # Config-Sync vom Master empfangen und sicher mergen
-            master_cfg_path = "/var/www/html/ramdisk/master_e3dc_v4.json"
-            if os.path.exists(master_cfg_path):
-                current_master_cfg_mtime = os.path.getmtime(master_cfg_path)
-                if current_master_cfg_mtime != last_master_cfg_mtime:
-                    try:
-                        merge_config(master_cfg_path, CONFIG_PATH)
-                        last_master_cfg_mtime = current_master_cfg_mtime
-                        logger.info("Konfiguration vom Master synchronisiert (HA-Parameter geschützt).")
-                    except Exception as e:
-                        logger.error(f"Fehler beim Mergen der Master-Config: {e}")
-
-            current_state = "failover" if was_active_as_slave else "standby"
-            write_status("slave", current_state, master_online)
-
-        time.sleep(60) # Loop läuft einmal pro Minute
-
 def main_loop():
     """Betreibt HA mit genau einer geprüften Writer-Lease und fehlersicherer Peerfreigabe."""
     logger.info("E3DC-Control HA manager started with owner lease.")
 
     owner_lease = OwnerLease()
-    fail_counter = 0
+    reported_outage_peer = None
+    warning_retry_channel = None
     last_sync = 0
-    was_active_as_slave = False
     master_auto_recovered = False
     last_config_mtime = 0
     last_master_cfg_mtime = 0
@@ -1807,15 +1624,10 @@ def main_loop():
         raw_peer_ip = config.get("ha_peer_ip", "")
         peer_ip = validate_peer_ip(raw_peer_ip)
         try:
-            fail_timeout = int(config.get("ha_fail_timeout", "15"))
-        except ValueError:
-            fail_timeout = 15
-        try:
             sync_interval = int(config.get("ha_sync_interval", "60")) * 60
         except ValueError:
             sync_interval = 3600
         auto_recover = config.get("ha_auto_recover", "1") in ["1", "true"]
-        auto_failover = config.get("ha_auto_failover", "1") in ["1", "true"]
 
         try:
             _write_role_anchor(mode, peer_ip or raw_peer_ip)
@@ -1831,6 +1643,10 @@ def main_loop():
             )
             time.sleep(60)
             continue
+
+        if config and (mode != "slave" or (peer_ip and peer_ip != reported_outage_peer)):
+            reported_outage_peer = None
+            warning_retry_channel = None
 
         if mode not in ("off", "master", "slave", "shadow"):
             manage_services("stop", owner_lease=owner_lease)
@@ -1966,78 +1782,39 @@ def main_loop():
             write_status("master", "active", peer_online, last_sync, owner_lease=owner_lease)
 
         elif mode == "slave":
-            master_online = is_host_online(peer_ip)
-            peer_writer_state = query_peer_writer_state(peer_ip)
-            safety_reason = ""
-            resumed_slave_continuity = False
+            # Der Ersatzrechner meldet einen erkannten Kontaktverlust zum Hauptrechner
+            # einmal je Unterbrechung und hält seine Steuerdienste auch nach einem Neustart gestoppt.
+            standby_stopped = manage_services("stop")
+            if standby_stopped and owner_lease.held:
+                standby_stopped = owner_lease.release("slave_standby")
+            if not standby_stopped and owner_lease.held:
+                owner_lease.invalidate("slave_standby_stop_unconfirmed")
+
+            master_ping = is_host_online(peer_ip)
+            peer_writer_state = query_peer_writer_state(peer_ip, distinguish_unreachable=True)
+            ssh_confirmed = peer_writer_state in ("active", "quiesced")
+            master_online = master_ping or ssh_confirmed
             if master_online:
-                fail_counter = 0
-                if was_active_as_slave:
-                    if manage_services("stop", owner_lease=owner_lease):
-                        was_active_as_slave = False
-                        if peer_writer_state == "quiesced" and rsync_data(peer_ip, push=True):
-                            send_telegram("E3DC failback completed; backup node returned to standby.")
-                        else:
-                            safety_reason = "failback_sync_blocked_peer_%s" % peer_writer_state
-                    else:
-                        safety_reason = "failback_local_stop_unconfirmed"
-                standby_stopped = manage_services("stop")
-                if standby_stopped and owner_lease.held:
-                    owner_lease.release("slave_standby")
-                elif owner_lease.held:
-                    owner_lease.invalidate("slave_standby_stop_unconfirmed")
+                reported_outage_peer = None
+                warning_retry_channel = None
+            elif peer_writer_state == "unreachable":
+                if reported_outage_peer is None:
+                    reported_outage_peer = peer_ip
+                    warning_retry_channel = notify_master_contact_loss()
+                elif warning_retry_channel is not None:
+                    notify_master_contact_loss(warning_retry_channel)
+                    warning_retry_channel = None
+
+            if master_ping:
                 force_flag = "/var/www/html/ramdisk/force_bluelink.flag"
                 if os.path.exists(force_flag):
                     try:
                         os.remove(force_flag)
                     except OSError:
                         pass
-            else:
-                fail_counter += 1
-                logger.warning("HA master offline: %s/%s minutes", fail_counter, fail_timeout)
-                if (
-                    peer_writer_state != "active"
-                    and not owner_lease.valid(mode="slave", peer_ip=peer_ip)
-                ):
-                    resumed_slave_continuity = owner_lease.resume_same_context_only(
-                        "slave",
-                        peer_ip,
-                        context_valid=True,
-                    )
-                    if resumed_slave_continuity:
-                        was_active_as_slave = True
-                        logger.info("HA slave failover lease resumed after local restart.")
-                if resumed_slave_continuity:
-                    if not manage_services(
-                        "start",
-                        owner_lease=owner_lease,
-                        mode="slave",
-                        peer_ip=peer_ip,
-                    ):
-                        safety_reason = "failover_resume_writer_start_failed"
-                        was_active_as_slave = False
-                elif fail_counter == fail_timeout:
-                    if auto_failover:
-                        if not owner_admission_allowed("slave", False, peer_writer_state):
-                            safety_reason = "failover_blocked_peer_writer_%s" % peer_writer_state
-                        elif owner_lease.acquire("slave", peer_ip, context_valid=True) and manage_services(
-                            "start", owner_lease=owner_lease, mode="slave", peer_ip=peer_ip
-                        ):
-                            send_telegram("E3DC failover: peer confirmed quiesced; backup node owns control.")
-                            was_active_as_slave = True
-                        else:
-                            safety_reason = "failover_owner_lease_failed"
-                    else:
-                        send_telegram("E3DC master offline; automatic failover is disabled.")
-                elif fail_counter > fail_timeout and fail_counter % 60 == 0 and auto_failover and was_active_as_slave:
-                    logger.info("HA remains in verified failover mode.")
-                if was_active_as_slave and not owner_lease.renew("slave", peer_ip, context_valid=True):
-                    safety_reason = "failover_owner_lease_expired"
-                    manage_services("stop", owner_lease=owner_lease)
-                    was_active_as_slave = False
 
             master_cfg_path = "/var/www/html/ramdisk/master_e3dc_v4.json"
-            if master_online and peer_writer_state != "unknown" and not was_active_as_slave and os.path.exists(master_cfg_path):
+            if standby_stopped and master_ping and ssh_confirmed and os.path.exists(master_cfg_path):
                 current_master_cfg_mtime = os.path.getmtime(master_cfg_path)
                 config_artifact_fresh = (time.time() - current_master_cfg_mtime) <= max(180.0, float(sync_interval) * 2.0)
                 if current_master_cfg_mtime != last_master_cfg_mtime and config_artifact_fresh:
@@ -2046,12 +1823,10 @@ def main_loop():
                         last_master_cfg_mtime = current_master_cfg_mtime
                     except Exception as exc:
                         logger.error("HA config merge failed: %s", exc)
-            current_state = "failover" if was_active_as_slave else "standby"
-            if safety_reason:
-                current_state = "blocked"
             write_status(
-                "slave", current_state, master_online,
-                owner_lease=owner_lease, safety_reason=safety_reason,
+                "slave", "standby" if standby_stopped else "blocked", master_online,
+                owner_lease=owner_lease,
+                safety_reason="" if standby_stopped else "slave_standby_stop_unconfirmed",
             )
 
         time.sleep(60)

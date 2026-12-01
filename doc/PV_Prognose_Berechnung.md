@@ -44,6 +44,21 @@ zwischengespeicherten Anbieterwerte. Bei Solcast benötigt das je eingetragener
 Site einen Abruf aus dem Tageskontingent. Die Prognosediagnose bewertet die
 neue Zeitlage getrennt von der bisherigen.
 
+Die PV-Prognose reicht bis zum Ende des Speicherplans des nächsten Tages.
+E3DC-Control setzt die Plangrenze auf Ortsmitternacht. Open-Meteo liefert im
+regulären Abruf sechs Kalendertage. E3DC-Control ordnet die Stunden anhand des
+von Open-Meteo gelieferten UTC-Versatzes zu. Der Tag der Umstellung auf
+Sommerzeit hat damit 23 Stunden, der Tag der Umstellung auf Winterzeit 25.
+Die Prognoseanzeige zeigt weiterhin 72 Stunden.
+
+E3DC-Control übernimmt eine Open-Meteo-Stunde nur mit Strahlungswerten für
+alle konfigurierten Dachflächen im selben UTC-Intervall. Je Dach verteilt
+E3DC-Control das Gewicht auf die verfügbaren Modelle. Ein belegter Wert
+von 0 behält sein Gewicht. ICON-D2 fließt nur zusammen mit ECMWF ein. Die
+Einzeldiagnose nennt die verwendeten Modelle für beide Stützstunden.
+Fehlt ein Quellintervall im Speicherplan, veröffentlicht E3DC-Control den
+PV-Punkt als `null` mit dem Gültigkeitsgrund `source_interval_missing`.
+
 ## PV-Flächen und Wechselrichtergruppen
 
 Im Config-Editor „Erweiterte Ansicht“ → „Standort & PV-Prognose“ →
@@ -82,8 +97,16 @@ Bei einem externen Wechselrichter mit 4 000 W AC-Nennleistung einmal „4000“
 in „Externe AC-WR-Leistung (W)“ eintragen, gemeinsam für Ost und West.
 Die vierte Fläche mit „Fläche hinzufügen“ in der Gruppe „Nebendach“ ergänzen.
 Bei Solcast-Nutzung die Resource IDs unter „Solcast-Zuordnungen“ den passenden
-Gruppen zuordnen; eine Resource darf nur einmal vorkommen. Abschließend
-Statuszeile und „Technische Vertragsvorschau“ prüfen und „Speichern“ wählen.
+Gruppen oder Flächen zuordnen. Eine Resource darf nur einmal vorkommen. Für
+mehrere Ziele die Allokationen als JSON angeben. Die Anteile müssen zusammen
+1,0 ergeben. Abschließend Statuszeile und „Technische Vertragsvorschau“
+prüfen und „Speichern“ wählen.
+
+E3DC-Control speichert zu jedem Flächenziel auch dessen Wechselrichtergruppe.
+Bei Allokationen fasst es die Anteile für frühere Dienstversionen je Gruppe
+zusammen. Verschiebt der Nutzer eine Solcast-Zuordnung innerhalb derselben
+Gruppe, verwendet E3DC-Control die vorhandene Gruppenprognose weiter und
+ordnet die zwischengespeicherten Solcast-Rohwerte den Flächen neu zu.
 
 ## Sichtbares Verhalten
 
@@ -96,6 +119,107 @@ Die Direktvermarktung hält Endkundentarif und Day-Ahead-Marktpreis getrennt.
 Ein fehlender Marktpreis wird nicht durch einen Tarifwert ersetzt. Ohne
 geeignete Markt- und Prognosedaten entsteht kein aktiver
 Direktvermarktungsbefehl.
+
+## Schneeschalter
+
+Die Wettermodelle wissen nicht, ob Schnee auf den Modulen liegt. Bei Schnee
+meldet der Nutzer das mit „Schnee melden“, auf dem Dashboard in der
+Diagrammansicht „Nur Prognose“ oder in der mobilen Ansicht auf der Seite
+„Prognose“, also dort, wo die Wirkung auf die Prognose sichtbar wird. Ab dem Einschalten rechnet die PV-Prognose für die betroffenen
+Dachflächen mit 0 statt mit dem Wert der Wettermodelle; vergangene
+Viertelstunden und die Linie „Prognose vs. Realität“ bleiben unverändert.
+Speicherplan, Netzladen, Ladekurve, Pre-Dump, Wallbox-Planung, Notstrom-Vorhaltung
+und Anzeige sehen denselben Wert. Ist Netzladen eingerichtet (Markt- oder
+Preis-Netzladen), lädt der Speicher deshalb nachts so viel aus dem Netz nach,
+wie ohne PV nötig ist; ohne eingerichtetes Netzladen lädt er nicht aus dem
+Netz. Die Notstrom-Vorhaltung hält morgens länger, weil die Prognose keine
+Übernahme durch PV erwartet. Eine automatische Schnee- oder Nebelerkennung gibt
+es nicht.
+
+Die Stringauswahl steht im Config-Editor unter „Standort & PV-Prognose“ bei
+der jeweiligen Dachfläche. Beim Zusatzwechselrichter entspricht die
+Stringnummer dem Eingang (MPPT) laut Typenschild.
+E3DC-Control zeigt für jede Fläche mit zugeordneten Strings einen eigenen
+Schalter, zum Beispiel „Hausdach · Südost 4 kWp“. Es zeigt die nächstliegende
+von acht Himmelsrichtungen an, etwa Südost bei −50°. Liegt der Winkel genau
+zwischen zwei Richtungen, verwendet E3DC-Control die Richtung zum größeren
+Winkel. Bei einer Gruppe ohne Bezeichnung verwendet E3DC-Control den Namen
+ihrer Quelle.
+
+Ohne Wechselrichtergruppen steht die Auswahl in der jeweiligen FC-Zeile.
+
+E3DC-Control verwendet für den Schneeschalter den Solcast-Beitrag einer
+direkt zugeordneten Fläche. Einen Solcast-Beitrag für eine Gruppe verteilt
+es je Viertelstunde auf die Flächen ohne eigenes Solcast-Ziel. Haben alle
+Flächen ein eigenes Ziel, verteilt es den zusätzlichen Gruppenbeitrag
+auf alle. Es verwendet das Verhältnis der gewichteten Flächenprognosen
+von Forecast.Solar und Open-Meteo. Liegt dafür kein positiver Beitrag
+vor, verwendet es das Verhältnis der installierten Leistung in kWp.
+Ohne Schneemeldung rechnet die Planung mit derselben Gruppenprognose.
+
+E3DC-Control fasst Flächen ohne Zuordnung je Quelle zusammen. Dafür zeigt es
+„Schnee auf dem E3DC“ oder „Schnee auf dem Zusatzwechselrichter“ an. Der Nutzer
+ordnet die Strings zu. E3DC-Control verwendet die Auswahl ohne
+Plausibilitätsprüfung. Bei einer Änderung der Stringzuordnung berechnet
+E3DC-Control die Prognose aus den vorhandenen Modelldaten neu.
+
+E3DC-Control prüft das automatische Ende für jede abgeschlossene
+Prognose-Viertelstunde einzeln. Die Meldung endet, sobald die mittlere
+gemessene Leistung mindestens die Hälfte der veröffentlichten Prognose
+ohne Schneeschalter für dieselbe Viertelstunde erreicht. Die Prognose muss
+mindestens 15 % der installierten Leistung der Bezugsflächen und mindestens
+300 W erwarten. E3DC-Control gewichtet die Leistung nach Messdauer. Ein
+Messwert deckt höchstens eine Minute ab. Bei weniger als 7½ Minuten
+gültiger Messwerte oder fehlender Prognose entscheidet die Viertelstunde
+nichts. Die nächste Viertelstunde zählt für sich. Das Alter einer
+veröffentlichten Prognose und eine Abregelung ändern die Regel nicht.
+
+- Ein eigener Dachschalter vergleicht die Summe der zugeordneten Strings
+  mit der Prognose seiner Dachfläche.
+- Der gemeinsame E3DC-Schalter vergleicht die eigene PV-Leistung des E3DC
+  mit der Prognose aller E3DC-Dächer. Der gemeinsame Schalter für den
+  Zusatzwechselrichter vergleicht dessen Leistung mit der Prognose seiner
+  Dächer. Bei offener Kopplung mit Zusatzwechselrichter vergleicht der
+  gemeinsame E3DC-Schalter die gemessene Gesamtleistung mit der
+  Anlagenprognose. E3DC-Control berücksichtigt auch Zusatz-PV, die allein
+  der E3DC-Leistungsmesser erfasst. Sobald dieser Messweg Zusatz-Erzeugung
+  belegt, bleibt die Gesamtleistung für die laufende Messung die Bezugsgröße.
+  Eine Summe zählt nur, wenn beide Messzeiten in dieselbe Viertelstunde fallen.
+  Ohne Zusatzwechselrichter ist die eigene PV-Leistung des E3DC die Gesamtleistung.
+- Fehlt eine benötigte Messgröße, wartet E3DC-Control auf den nächsten
+  Messwert. Nach einem Neustart des Prognosedienstes oder einem erneuten
+  Einschalten beginnt die Messung neu.
+- Spätestens 72 Stunden nach dem Einschalten endet die Meldung. Für
+  Viertelstunden nach der Frist rechnet die Prognose bereits mit den
+  Wettermodellen. „Schneemeldung beenden“ beendet die Meldung jederzeit
+  von Hand, auch wenn die Flächenansicht gerade fehlt. Enthält die laufende Prognose
+  noch geschaltete Viertelstunden, rechnet der Prognosedienst nach dem
+  Handende auch bei fehlenden Metadaten aus den Modell-Caches neu.
+
+Den Zustand jedes Schalters (aktiv, spätestes Ende, Ende mit Grund) rechnet
+allein der Prognosedienst; die Anzeige zeigt seinen veröffentlichten Stand.
+Nach jedem Ein- oder Ausschalten und jedem Ende rechnet der Prognosedienst die
+Prognose innerhalb von etwa einer Minute aus den vorhandenen Modelldaten neu,
+ohne neuen Abruf und deshalb auch ohne Internetverbindung. Dabei bewertet er
+die Modelle wie bei einem regulären Lauf: Modelldaten jenseits der Frischegrenze
+gelten wie nach einem gescheiterten Abruf als nicht frisch, Solcast-Daten aus dem
+geprüften Zwischenspeicher zählen wie im regulären Lauf. Bis dahin zeigt die Anzeige
+„wird übernommen“. Jedes Ende steht mit Grund im Prognose-Log und in
+der Anzeige. Die Prognose ohne Schalter bleibt in `pv_forecast.json` je
+Viertelstunde erhalten (`pv_snow_unswitched_kwh`,
+`pv_snow_unswitched_roof_w`); `pv_snow_switch_active` kennzeichnet die
+Viertelstunden mit Schalter. Lässt sich der Anteil einer verschneiten
+Dachfläche in einer Viertelstunde nicht belegen, erfindet E3DC-Control keinen
+Anteil: Die ganze Viertelstunde rechnet mit 0, gekennzeichnet mit
+`pv_snow_roof_share_unknown`. Liefern alle genutzten Prognosemodelle Werte je
+Dachfläche, kommt das nicht vor. Der Tagesabgleich mit dem Ist-Ertrag und die
+Prognoseauswertung lassen Tage bzw. Viertelstunden mit Schalter aus, damit Schnee
+keine Korrektur der Wettermodelle auslöst.
+
+Einschalten und Ausschalten sind nur per POST mit Anmeldung und CSRF-Schutz
+möglich. Der Nutzerwunsch liegt in `/var/www/html/data/pv_snow_switches.json`,
+das Ende mit Grund in `/var/www/html/data/pv_snow_switch_end.json`; beide
+überdauern einen Neustart.
 
 ## Plausibilitätsgrenzen
 
@@ -346,7 +470,10 @@ Viertelstunden. Lücken über 45 Sekunden werden nicht extrapoliert. Nur
 vollständig erfasste Viertelstunden mit unveränderter Messzuordnung und
 bekanntem, unbegrenztem Zustand gehen in den gesonderten Kalibriervergleich
 ein. Abregelung, Clipping-Verdacht, Abschaltung und unbekannte Zustände
-werden ausgeschlossen. Ein Wechsel innerhalb der Viertelstunde wird
+werden ausgeschlossen. E3DC-Control markiert Prognosefenster mit aktivem
+Schneeschalter im Stufenarchiv und lässt den zugehörigen Ortstag bei der
+Faktorberechnung aus. Die archivierten Werte bleiben für die Diagnose
+erhalten. Ein Wechsel innerhalb der Viertelstunde wird
 vorsorglich dem schlechteren Zustand zugeordnet. Gesamtkennzahlen behalten
 ihre bisherige Bedeutung und enthalten diese Zeiten weiterhin.
 

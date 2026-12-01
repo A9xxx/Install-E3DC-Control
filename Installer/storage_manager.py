@@ -8283,7 +8283,11 @@ def storage_regulation_now(payload: Dict[str, Any]) -> Dict[str, Any]:
     safety = (payload.get("safety_veto") is True or payload.get("priority") == "safety"
               or state in {"emergency_power", "ep_reserve_discharge_hold", "ep_reserve_floor_hold",
                            "parallel_emergency_auto", "hard_mode_guard_auto", "storm_guard_grid", "storm_guard_grid_wait"})
-    if safety:
+    wallbox_pv_charge = mode == MODE_CHRG and power and safe_float(payload.get("val"), 0.0) > 0.0
+    if (state == "unmanaged_wallbox_wbminsoc_hold" and payload.get("safety_veto") is not True
+            and (limited or wallbox_pv_charge)):
+        kind, label = "limited", "WB-Entladungsschutz"
+    elif safety:
         kind, label = "protection", "Notstrom-/Schutzfall"
     elif state.startswith("pre_discharge"):
         kind, label = "limited", "Vorab-Entladung"
@@ -16460,14 +16464,37 @@ def market_diagnostic_number(forecast, key):
         return None
 
 
+def reserve_hold_planned_charge_text(payload):
+    """Anzeige im Notstrom-Halt: Startzeit des wartenden Netzladeauftrags, sonst leer.
+
+    Genannt wird der späteste Start des gebundenen Ablaufs, dieselbe Zeit wie im Wartegrund nach dem Halt. Bei knappem
+    Netzladerahmen oder kleinerer Gerätegrenze liegt sie vor der gewählten Lage. Nur ein vollständiger, zum Fensterende des
+    Zustands passender Warteablauf mit künftigem Start ergibt einen Zusatz.
+    """
+    control = payload.get("market_grid_charge_control")
+    if not isinstance(control, dict) or control.get("phase") != "wait":
+        return ""
+    start, end, now = control.get("latest_start_ts"), control.get("window_end_ts"), payload.get("ts")
+    if (any(type(value) not in (int, float) or not math.isfinite(value) for value in (start, end, now))
+            or end != payload.get("market_late_fill_window_end_ts") or not now * 1000 < start < end):
+        return ""
+    try:
+        return "Netzladen geplant um %s." % datetime.datetime.fromtimestamp(start / 1000).strftime("%H:%M")
+    except (ValueError, OverflowError, OSError):
+        return ""
+
+
 def market_control_display_text(payload):
     if payload.get("market_discharge_lock_applied") is True:
         return "Akku bleibt für ein späteres teureres Preisfenster reserviert. Die Akkuentladung ist gesperrt; PV-Ladung bleibt möglich."
     state = str(payload.get("state") or "")
     if state == "ep_reserve_discharge_hold":
+        planned = reserve_hold_planned_charge_text(payload)
         if payload.get("ep_reserve_mode") == "device_self_held":
-            return "Notstromreserve: E3DC hält die Reserve selbst; eigene Entladebefehle gesperrt"
-        return "Entladung gesperrt: Notstromreserve. Freigabe nach ausreichender Ladung und stabilen Messwerten."
+            return ("Notstromreserve: E3DC hält die Reserve selbst; eigene Entladebefehle gesperrt"
+                    + (". " + planned if planned else ""))
+        return ("Entladung gesperrt: Notstromreserve. Freigabe nach ausreichender Ladung und stabilen Messwerten."
+                + (" " + planned if planned else ""))
     if (payload.get("market_plan_grace") or {}).get("active"):
         return "Folgeplan wird gelesen."
     if state == "market_discharge_hold":
@@ -16838,9 +16865,10 @@ def market_economics_contract_decision(
             start = schedule["latest_start_ts"]
             if schedule["phase"] == "wait":
                 start_text = datetime.datetime.fromtimestamp(start/1000).strftime("%H:%M")
-                reason = ("Netzladen startet spätestens um %s mit voller Leistung (%s kW); "
+                reason = ("Netzladen startet %s um %s mit voller Leistung (%s kW); "
                     "bis dahin Speicher halten, PV lädt frei" %
-                    (start_text, ("%.1f" % (charge_w/1000)).replace(".", ",")))
+                    ("zum günstigsten Preis im Fenster" if schedule.get("preferred_start_ts") == start else "spätestens",
+                     start_text, ("%.1f" % (charge_w/1000)).replace(".", ",")))
                 return dict(common, state="market_grid_wait", mode=MODE_AUTO, val=max_charge_w,
                     reason=reason, storage_req_w=0, budget_w=0,
                     auto_limit=discharge_block_auto_limit(cfg, max_charge_w, reason),
@@ -22005,6 +22033,7 @@ def build_flexible_consumer_budget_contract(
     heatpump_source_contract: Optional[Dict[str, Any]] = None,
     wallbox_frame_only: bool = False,
     start_source_budget_w: Optional[int] = None,
+    pv_only_ceiling_w: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Projiziert Anlagenzustand auf genau einen flexiblen Wattvertrag."""
 
@@ -24206,6 +24235,12 @@ def build_flexible_consumer_budget_contract(
         for consumer in ("heatpump", "heater"):
             requests_w[consumer] = min(request_caps_w[consumer], total_w)
 
+    if pv_only_ceiling_w is not None:
+        # Der absolute PV-Rahmen gilt auch nach der Rückrechnung laufender Lasten.
+        total_w = min(total_w, pv_only_ceiling_w)
+        shared_source_total_w = min(shared_source_total_w, pv_only_ceiling_w)
+        prospective_source_w = min(prospective_source_w, pv_only_ceiling_w)
+
     # Frisch gemessene, nicht wattgenau modulierbare Lasten sind bereits
     # physisch vorhanden. Wenn der berechnete flexible Rahmen kleiner ist,
     # wird nur der Accounting-Rahmen bis zu dieser Istlast angehoben; daraus
@@ -25969,13 +26004,20 @@ def physical_controllable_power_ceiling_contract(
         ext_ac_pv_w = 0
     raw_pv_w = max(0, safe_int(live.get("PV_Power", 0), 0))
     dc_pv_w = max(0, raw_pv_w - ext_ac_pv_w)
-    max_bat_dis_w = max(
-        0,
-        safe_int(
-            live.get("ems_max_discharge_power_w", max_inv_ac_w),
-            max_inv_ac_w,
-        ),
-    )
+    # Im typisierten Live-Rahmen gilt bei inaktiven Einstellungen der wirksame RSCP-Readback.
+    discharge_key = "ems_max_discharge_power_w"
+    discharge_valid = live.get("ems_max_discharge_power_w_valid")
+    if (
+        discharge_valid is not None
+        and live.get("power_limits_active", live.get("ems_power_limits_active")) is False
+    ):
+        discharge_key = "used_discharge_limit_w"
+        discharge_valid = live.get("used_discharge_limit_w_valid") is True
+    if discharge_valid is None:
+        # Das Altformat ohne Gültigkeitsfeld verwendet weiterhin den Wechselrichterrahmen.
+        max_bat_dis_w = max(0, safe_int(live.get(discharge_key), max_inv_ac_w))
+    else:
+        max_bat_dis_w = max(0, safe_int(live.get(discharge_key), 0)) if discharge_valid is True else 0
     max_system_ac_generation_w = (
         min(max_inv_ac_w, dc_pv_w + max_bat_dis_w) + ext_ac_pv_w
     )
@@ -26022,6 +26064,8 @@ def physical_controllable_power_ceiling_contract(
     )
     return {
         "max_controllable_ceiling_w": int(max_controllable_ceiling_w),
+        "ceiling_available": discharge_valid is not None or max_controllable_ceiling_w > 0,
+        "pv_only_ceiling": discharge_valid is not None and max_bat_dis_w == 0,
         "max_system_ac_generation_w": int(max_system_ac_generation_w),
         "non_controllable_house_w": int(non_controllable_house_w),
         "raw_pv_w": int(raw_pv_w),
@@ -27972,6 +28016,12 @@ def protected_decision(
             market_owner["reserve_floor_charge_reason"] = reserve_hold.get("reason")
             market_owner["ep_reserve_recovery"] = copy.deepcopy(reserve_hold.get("ep_reserve_recovery"))
             return market_owner
+        # Der Notstrom-Halt entscheidet. Der gebundene Netzladeablauf des Auftrags bleibt wie beim kurzen Rahmenwegfall im
+        # Zustand, damit Lage und laufender Auftrag im Halt nicht je Planlauf neu entstehen.
+        control = (market_owner or {}).get("market_grid_charge_control")
+        if isinstance(control, dict) and control:
+            reserve_hold["market_grid_charge_control"] = control
+            reserve_hold["market_late_fill_window_end_ts"] = market_owner.get("market_late_fill_window_end_ts")
         return reserve_hold
 
     if manual_decision is not None:
@@ -29841,11 +29891,13 @@ def decide_next_cycle(
             # bis zur bestehenden SoC-Erholung gesperrt.
             reserve_recovery["reason_code"] = "reserve_reached"
     decision = None
+    # Ein belegter Abruffehler erklärt die leere Messzeit und behält seinen AUTO-Pfad.
+    snapshot_failed = live_sample_invalid and live.get("_ts_source") == "rscp_power_snapshot_failed"
     stale_guard = storage_live_stale_decision(
         cfg=cfg,
         plan=plan,
         live_age_s_value=live_age_s,
-        live_stale=live_stale,
+        live_stale=live_stale and not snapshot_failed,
         max_charge_w=max_charge_w,
         now_s=now_s,
     )
@@ -32730,7 +32782,18 @@ def decide_next_cycle(
         safe_int(physical_ceiling.get("max_controllable_ceiling_w"), 0),
     )
 
-    if max_controllable_ceiling_w > 0 and live_home_w > 0 and not cfg.get("_test_mock_bypass"):
+    use_physical_ceiling = (
+        physical_ceiling["ceiling_available"]
+        and live_model.pv_valid and live_model.home_valid
+        and not cfg.get("_test_mock_bypass")
+    )
+    pv_only_ceiling_w = (
+        max_controllable_ceiling_w if use_physical_ceiling and physical_ceiling["pv_only_ceiling"] else None
+    )
+    apply_physical_ceiling = use_physical_ceiling and (
+        physical_ceiling["pv_only_ceiling"] or live_home_w > 0
+    )
+    if apply_physical_ceiling:
         wallbox_exclusive_start_support_w = min(wallbox_exclusive_start_support_w, max_controllable_ceiling_w)
         budget_w = min(budget_w, max_controllable_ceiling_w)
 
@@ -33013,7 +33076,7 @@ def decide_next_cycle(
         # Verbraucher; die laufende Wallbox zählt der Verbrauchervertrag dazu.
         # Die physische Wechselrichter-Obergrenze gilt weiter.
         budget_w = max(0, safe_int(wbminsoc_hold_zone.get("residual_w"), 0))
-        if max_controllable_ceiling_w > 0 and live_home_w > 0 and not cfg.get("_test_mock_bypass"):
+        if apply_physical_ceiling:
             budget_w = min(budget_w, max_controllable_ceiling_w)
         wallbox_exclusive_start_support_w = min(
             wallbox_exclusive_start_support_w,
@@ -33211,6 +33274,8 @@ def decide_next_cycle(
     # Der reine Kontovertrag belastet nur möglicherweise aktive Wärmequellen
     # konservativ. Im nächsten regulären Payload fehlt dieser Startup-Marker.
     heatpump_sources["restart"] = bool(previous_state.get("heatpump_pv_checkpoint_restore"))
+    if pv_only_ceiling_w is not None:
+        wallbox_running_hold_support_w = min(wallbox_running_hold_support_w, pv_only_ceiling_w)
     heatpump_sources["wallbox_battery_authorized_w"] = max(
         0, max(wallbox_exclusive_start_support_w, wallbox_running_hold_support_w)
         - safe_int((heatpump_sources.get("source_assignments_w") or {}).get("wallbox", {}).get("pv"), 0),
@@ -33225,7 +33290,7 @@ def decide_next_cycle(
         # Vertrag zurückgegeben; dort belegen sie ihren Anteil genau einmal.
         budget_w = max(0, safe_int(central_split["frame_w"], 0))
         budget_w += max(0, wp_w) + max(0, safe_int(live.get("Heizstab_Power"), 0))
-        if max_controllable_ceiling_w > 0 and not cfg.get("_test_mock_bypass"):
+        if use_physical_ceiling:
             budget_w = min(budget_w, max_controllable_ceiling_w)
         wallbox_running_hold_support_w = 0
         wallbox_exclusive_start_support_w = 0
@@ -33297,12 +33362,13 @@ def decide_next_cycle(
             min(max(0, safe_int(central_split["candidate_w"], 0))
                 + max(0, wp_w) + max(0, safe_int(live.get("Heizstab_Power"), 0)),
                 max_controllable_ceiling_w)
-            if central_split is not None and max_controllable_ceiling_w > 0
+            if central_split is not None and use_physical_ceiling
             else max(0, safe_int(central_split["candidate_w"], 0))
                 + max(0, wp_w) + max(0, safe_int(live.get("Heizstab_Power"), 0))
             if central_split is not None else None
         ),
         wallbox_frame_only=central_split is not None,
+        pv_only_ceiling_w=pv_only_ceiling_w,
     )
     # Das Parallelgedächtnis gehört zur Entscheidung vor der WP-Übersetzung.
     # Flüchtige WP-Ausgänge dürfen die 60-s-Haltung des Reglers nicht speisen.

@@ -2420,8 +2420,11 @@ function applyMarketFlowSeries(datasets, flows, battery, grid, mapFlip, dashFor)
 }
 
 function marketSocRequestData(data, requestEpoch) {
-    if (requestEpoch === (window._storageMarketEpoch || 0)) return data;
     const live = window._storageLiveData || {};
+    // Auch ein neuer Abruf kann eine ältere, in sich gültige Revision liefern.
+    const olderPlan = Date.parse(data?.storage_plan_meta?.generated_at)
+        < Date.parse(live.storage_plan_meta?.generated_at);
+    if (requestEpoch === (window._storageMarketEpoch || 0) && !olderPlan) return data;
     const liveView = marketSocDisplay(live);
     // Eine überholte Antwort übernimmt Grund und Kennzeichnung der Entwertung aus dem Zwischenspeicher.
     return {...data, market_soc_trajectory: {complete: false,
@@ -2460,8 +2463,14 @@ function marketSocTooltip(ctx) {
     const point = ctx.raw || {};
     const action = point.displayLabel || '';
     if (ctx.dataset.marketWindow) return action;
-    // Zwei kurze Zeilen bleiben auch in schmalen Diagrammen lesbar.
-    return [`SoC-Prognose mit Marktplan: ${Number(point.y).toFixed(1)} %`, 'Geplant, wird jede Viertelstunde neu bestätigt', ...(action ? [action] : [])];
+    // Kurze Zeilen bleiben auch in schmalen Diagrammen lesbar.
+    const lines = [`SoC-Prognose mit Marktplan: ${Number(point.y).toFixed(1)} %`, 'Geplant, wird jede Viertelstunde neu bestätigt', ...(action ? [action] : [])];
+    if (point.action === 'grid_charge') {
+        lines.push('Nachts startet der Akku aus der Ruhe.',
+            'Volle Ladeleistung nach einigen Minuten.',
+            'Mit PV sofort volle Ladeleistung.');
+    }
+    return lines;
 }
 
 function marketSocTooltipTitle(items, fallback) {
@@ -7707,7 +7716,7 @@ function getTheoreticalPower() {
  */
 
 function restartService(skipConfirm = false) {
-    if (!skipConfirm && !confirm('🚨 NOTFALL-NEUSTART & RESET 🚨\n\nMöchtest du alle Dienste neustarten?\nDabei werden auch aktive Boost-Vorgänge (Fahrzeug, Wärmepumpe, Batteriepuffer) zurückgesetzt und genullt.\n\nE3DC-Control beendet sich vorher sicher (Daten speichern).')) return;
+    if (!skipConfirm && !confirm('🚨 NOTFALL-NEUSTART & RESET 🚨\n\nAlle Dienste neu starten?\nDabei werden auch aktive Boost-Vorgänge (Fahrzeug, Wärmepumpe, Batteriepuffer) zurückgesetzt und genullt.\n\nE3DC-Control beendet sich vorher sicher (Daten speichern).')) return;
 
     fetch('index.php?action=restart_service', {
         method: 'POST',
@@ -7789,7 +7798,7 @@ function handleConnectionClick() {
     const isOffline = badge.classList.contains('bg-danger') || badge.classList.contains('bg-warning') || badge.innerText === 'Offline' || badge.innerText.includes('Veraltet');
 
     if (isOffline) {
-        if (confirm("Verbindungsprobleme erkannt.\nMöchtest du den E3DC-Service neu starten?")) {
+        if (confirm("Verbindungsprobleme erkannt.\nE3DC-Dienst neu starten?")) {
             restartService();
         } else {
             badge.innerText = "Lade...";
@@ -8340,10 +8349,10 @@ async function startInstallerUpdate(btnId = 'btn-update-installer', purpose = 'u
         const dockerWatchtower = Boolean(e3dcDockerUpdateContext && e3dcDockerUpdateContext.docker && e3dcDockerUpdateContext.watchtower);
         const dockerWithoutWatchtower = Boolean(e3dcDockerUpdateContext && e3dcDockerUpdateContext.docker && !e3dcDockerUpdateContext.watchtower);
         const question = normalizedPurpose === 'permissions_repair'
-            ? "Möchtest Du die vollständige Systemreparatur starten?\n\nDies ist kein reiner Rechtecheck: Der Systemjob erstellt ein verifiziertes Backup, gleicht alle Produktdateien mit dem veröffentlichten Stable-Stand ab, setzt die Rechte neu und startet die Dienste nach dem kurzen Dateiaustausch wieder. Dabei kann dieselbe Version erneut installiert werden."
+            ? "Vollständige Systemreparatur starten?\n\nE3DC-Control erstellt ein geprüftes Backup, gleicht alle Produktdateien mit der veröffentlichten Stable-Version ab, setzt die Rechte neu und startet die Dienste nach dem kurzen Dateiaustausch wieder. Dabei kann dieselbe Version erneut installiert werden."
             : dockerWatchtower
-                ? "Möchtest Du E3DC-Control auf den veröffentlichten Stable-Stand aktualisieren?\n\nWatchtower lädt das neue Container-Image und erstellt den Container neu. Regelung und Weboberfläche sind dabei einige Minuten nicht erreichbar; Konfiguration und Daten bleiben in den Docker-Volumes erhalten. Gibt es kein neues Image, passiert nichts."
-                : "Möchtest Du E3DC-Control auf den veröffentlichten Stable-Stand aktualisieren oder die installierte Version reparieren?\n\nDer Updater erstellt zuerst ein Backup und startet die Dienste nach dem kurzen Dateiaustausch neu.";
+                ? "E3DC-Control auf den veröffentlichten Stable-Stand aktualisieren?\n\nWatchtower lädt das neue Container-Image und erstellt den Container neu. Regelung und Weboberfläche sind dabei einige Minuten nicht erreichbar; Konfiguration und Daten bleiben in den Docker-Volumes erhalten. Gibt es kein neues Image, passiert nichts."
+                : "E3DC-Control auf den veröffentlichten Stable-Stand aktualisieren oder die installierte Version reparieren?\n\nDer Updater erstellt zuerst ein Backup und startet die Dienste nach dem kurzen Dateiaustausch neu.";
         // Ohne Watchtower zeigt der Start nur die Host-Befehle; dafür ist keine Sicherheitsfrage nötig.
         if (!dockerWithoutWatchtower && !confirm(question)) {
             if (btn) { btn.innerHTML = origText; btn.disabled = false; }
@@ -8702,16 +8711,16 @@ function e3dcInstallerUpdateStartFailureMessage(updateStatus) {
         worker_start_failed: "Der Update-Worker hat einen Startfehler gemeldet.",
     }[reason] || "Der Update-Worker hat seinen Start nicht bestätigt.";
     return "Systemjob nicht gestartet, Anlage unverändert. " + reasonText
-        + " Lade die Seite neu und starte das Update einmal erneut. "
-        + "Wenn der Start wieder scheitert, öffne die Installationszentrale, führe „Rechte prüfen“ aus "
-        + "und nutze den dort angezeigten Reparaturweg.";
+        + " Die Seite neu laden und das Update einmal erneut starten. "
+        + "Falls der Start erneut scheitert, in der Installationszentrale „Rechte prüfen“ ausführen "
+        + "und dem dort angezeigten Reparaturweg folgen.";
 }
 
 function e3dcInstallerUpdateExecutionEndedMessage() {
     return "Update-Ausführung unerwartet beendet. "
-        + "Prüfe den erreichten Anlagen- und Updatezustand anhand des Update-Protokolls, "
+        + "Den Anlagen- und Updatezustand anhand des Update-Protokolls prüfen, "
         + "des Backups beziehungsweise Rollbacks und der Abschlussprüfung. "
-        + "Starte das Update nicht blind erneut.";
+        + "Das Update erst nach der Prüfung erneut starten.";
 }
 
 function e3dcAdvanceInstallerUpdateExecutionGrace(updateStatus, previousPolls, maxGracePolls) {
@@ -8803,7 +8812,7 @@ function pollInstallerUpdate(log, spinner, closeBtn, finishBtn, btn, origText, u
         if (btn) { btn.innerHTML = origText; btn.disabled = false; }
     };
     const timeoutMessage = 'Die Statusbeobachtung endet nach ' + Math.round(maxPollDurationMs / 60000)
-        + ' Minuten. Der aktuelle Auftragszustand ist nicht bestätigt. Der Auftrag wird dadurch nicht beendet. Prüfe das Update-Protokoll.';
+        + ' Minuten. Der aktuelle Auftragszustand ist nicht bestätigt. Der Auftrag kann weiterlaufen. Das Update-Protokoll prüfen.';
     const interval = setInterval(() => {
         if (stopped) return;
         if (observation.expired()) { stopObservation(timeoutMessage); return; }
@@ -8816,7 +8825,7 @@ function pollInstallerUpdate(log, spinner, closeBtn, finishBtn, btn, origText, u
                 e3dcValidateUpdatePoll(data);
                 const runState = e3dcBindInstallerUpdatePoll(data, binding);
                 if (runState.replaced) {
-                    stopObservation('Der Status gehört inzwischen zu einem anderen Auftrag. Sein Ergebnis wird nicht für Deinen Auftrag übernommen. Prüfe das Update-Protokoll.');
+                    stopObservation('Der Status gehört inzwischen zu einem anderen Auftrag. Der ursprüngliche Auftrag bleibt unbestätigt. Das Update-Protokoll prüfen.');
                     return;
                 }
                 if (!runState.bound) {
@@ -9027,7 +9036,7 @@ function updateReleaseRollbackPreview() {
         copyBtn.style.display = 'inline-block';
     } else {
         warning.className = 'alert alert-warning py-2 small mb-3';
-        warning.innerText = 'Bare-Metal-Rückfälle werden im Web nicht gestartet. Verwende die verifizierte Backup-Wiederherstellung über die administrative Konsole.';
+        warning.innerText = 'Für einen Bare-Metal-Rückfall das geprüfte Backup über die administrative Konsole wiederherstellen.';
         preview.innerText = release.bare_metal_summary || '';
         copyBtn.style.display = 'none';
     }
@@ -9394,6 +9403,13 @@ function switchChartMode(mode, view = 'normal') {
     const extInverterCard = document.getElementById('ext-inverter-diagnostic-card');
     if (extInverterCard && (mode !== 'live' || view !== 'pv')) {
         extInverterCard.hidden = true;
+    }
+    // Schneeschalter je Dachfläche nur in der Ansicht „Nur Prognose“, dort wird seine Wirkung sichtbar (mobil: Prognoseansicht).
+    const pvSnowCard = document.getElementById('pv-snow-switch-card');
+    if (pvSnowCard && mode !== 'forecast') {
+        pvSnowCard.hidden = true;
+    } else if (pvSnowCard) {
+        loadPvSnowSwitches(true);
     }
 
     if (mode === 'flow') {
@@ -10048,6 +10064,129 @@ function extInverterFormat(value, unit, digits = 0) {
     return `${n.toLocaleString('de-DE', {minimumFractionDigits: digits, maximumFractionDigits: digits})}${unit}`;
 }
 
+// Schneeschalter je Dachfläche (Ansicht „Nur Prognose“): Zustand per GET, Schalten nur per POST mit CSRF-Token.
+let PV_SNOW_LAST_FETCH_MS = 0;
+
+// Desktop zeigt die Schneekarte nur in der Diagrammansicht „Nur Prognose“ (body data-chart-mode, gesetzt von switchChartMode).
+function pvSnowInForecastView() {
+    return typeof document !== 'undefined' && !!document.body && typeof document.body.getAttribute === 'function'
+        && document.body.getAttribute('data-chart-mode') === 'forecast';
+}
+
+function pvSnowTimeText(ts) {
+    const n = e3dcFiniteNumberOrNull(ts);
+    if (n === null) return '–';
+    return new Date(n * 1000).toLocaleString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+function pvSnowDetailText(row) {
+    const labels = Array.isArray(row.roof_labels) && row.roof_labels.length
+        ? row.roof_labels
+        : (Array.isArray(row.roofs) ? row.roofs.filter(roof => /^FC[1-4]$/.test(roof)) : []);
+    const roofs = labels.filter(label => label !== row.label).join(', ');
+    const strings = Array.isArray(row.strings) && row.strings.length
+        ? (row.strings.length === 1 ? ' · String ' : ' · Strings ') + row.strings.join(', ')
+        : '';
+    const scope = (roofs ? 'Dachflächen ' + roofs : '') + strings;
+    const onlyDeadline = row.power_end === false ? ' · Ende nur nach 72 Stunden oder von Hand' : '';
+    // Anzeige des veröffentlichten Dienststands; ein neuer Wunsch steht bis zur Übernahme als Hinweis da.
+    if (row.pending && row.wish === 'on' && !row.active) return `${scope} · Schnee gemeldet, wird übernommen${onlyDeadline}`;
+    if (row.pending && row.wish !== 'on' && row.active) return `${scope} · Ausschalten wird übernommen`;
+    if (row.active) return `${scope} · seit ${pvSnowTimeText(row.start_ts)} · endet spätestens ${pvSnowTimeText(row.latest_end_ts)}${onlyDeadline}`;
+    if (row.end_ts) return `${scope} · beendet ${pvSnowTimeText(row.end_ts)}${row.end_text ? ' (' + row.end_text + ')' : ''}`;
+    return `${scope} · aus${onlyDeadline}`;
+}
+
+function pvSnowFillList(list, rows) {
+    list.replaceChildren(...rows.map(row => {
+        const line = document.createElement('div');
+        line.className = 'd-flex flex-wrap align-items-center justify-content-between gap-2';
+        const text = document.createElement('span');
+        const label = document.createElement('strong');
+        label.textContent = String(row.label || 'Schneeschalter');
+        const detail = document.createElement('span');
+        detail.className = 'ms-2 text-muted';
+        detail.textContent = pvSnowDetailText(row);
+        text.append(label, detail);
+        const button = document.createElement('button');
+        button.type = 'button';
+        // Der Knopf folgt dem Wunsch (bis zur Übernahme) bzw. dem veröffentlichten Zustand.
+        const isOn = row.pending ? row.wish === 'on' : row.active === true;
+        button.className = isOn ? 'btn btn-sm btn-info' : 'btn btn-sm btn-outline-secondary';
+        button.textContent = isOn ? 'Schneemeldung beenden' : 'Schnee melden';
+        button.addEventListener('click', () => {
+            button.disabled = true;
+            setPvSnowSwitch(String(row.id), isOn ? 'off' : 'on').finally(() => { button.disabled = false; });
+        });
+        line.append(text, button);
+        return line;
+    }));
+}
+
+// Anzeige in der Ansicht „Nur Prognose“ (Desktop) und in der mobilen Prognoseansicht; Zustand nur vom Endpunkt.
+function renderPvSnowSwitches(status) {
+    const rows = status && Array.isArray(status.switches) ? status.switches : [];
+    const card = document.getElementById('pv-snow-switch-card');
+    if (card) {
+        card.hidden = !(pvSnowInForecastView() && rows.length);
+        const list = document.getElementById('pv-snow-switch-list');
+        if (list && !card.hidden) pvSnowFillList(list, rows);
+    }
+    const strip = document.getElementById('m-pv-snow-strip');
+    if (strip) {
+        strip.style.display = rows.length ? 'block' : 'none';
+        const list = document.getElementById('m-pv-snow-list');
+        if (list && rows.length) pvSnowFillList(list, rows);
+        const pill = document.getElementById('m-pv-snow-state');
+        const active = rows.filter(row => row.active).length;
+        if (pill) pill.textContent = active ? `${active} aktiv` : 'aus';
+    }
+}
+
+function loadPvSnowSwitches(force) {
+    if (typeof fetch !== 'function') return;
+    if (!document.getElementById('pv-snow-switch-card') && !document.getElementById('m-pv-snow-strip')) return;
+    if (!force && Date.now() - PV_SNOW_LAST_FETCH_MS < 60000) return;
+    PV_SNOW_LAST_FETCH_MS = Date.now();
+    fetch('pv_snow_switch.php', { credentials: 'same-origin', cache: 'no-store' })
+        .then(response => response.json())
+        .then(renderPvSnowSwitches)
+        .catch(() => {});
+}
+
+function setPvSnowSwitch(id, action) {
+    const body = new URLSearchParams();
+    body.set('switch', id);
+    body.set('action', action);
+    body.set('csrf_token', String(window.E3DC_CSRF_TOKEN || ''));
+    const messages = ['pv-snow-switch-msg', 'm-pv-snow-msg'].map(key => document.getElementById(key)).filter(Boolean);
+    const show = text => messages.forEach(element => { element.textContent = text; });
+    return fetch('pv_snow_switch.php', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-CSRF-Token': String(window.E3DC_CSRF_TOKEN || '') },
+        body
+    })
+        .then(response => response.json())
+        .then(status => {
+            if (status && Array.isArray(status.switches)) renderPvSnowSwitches(status);
+            show(String((status && (status.msg || status.message)) || ''));
+        })
+        .catch(() => { show('Schneeschalter konnte nicht geschaltet werden.'); });
+}
+
+// Zustand höchstens einmal je Minute lesen: mobil in der Prognoseansicht immer, am Desktop nur in „Nur Prognose“.
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('DOMContentLoaded', () => {
+        const strip = document.getElementById('m-pv-snow-strip');
+        if (!strip && !document.getElementById('pv-snow-switch-card')) return;
+        if (strip) loadPvSnowSwitches(true);
+        if (typeof setInterval === 'function') {
+            setInterval(() => { if (strip || pvSnowInForecastView()) loadPvSnowSwitches(false); }, 60000);
+        }
+    });
+}
+
 function updateExtInverterCards(data) {
     const block = data && data.ext_inverter && typeof data.ext_inverter === 'object' ? data.ext_inverter : null;
     const relevant = !!(block && (block.enabled || block.valid));
@@ -10408,7 +10547,7 @@ function electricityPriceTooltipLabel(ctx, ecoScore = null) {
         const idx = Math.min(ecoScore.length - 1, chartRawIndex(ctx));
         const score = idx >= 0 ? ecoScore[idx] : null;
         if (score !== null && score !== undefined) {
-            text += ` | Eco-Score: ${score}`;
+            text += ` | Börsenpreis-Index: ${score}`;
         }
     }
     return text;
@@ -12237,7 +12376,7 @@ function loadJsPriceChart(hours, file = null) {
         let labels = [...data.labels];
         const priceTimestamps = labels.map((_, index) => chartTimestampMs(data.timestamps && data.timestamps[index]));
         let price = data.price ? [...data.price] : new Array(labels.length).fill(null);
-        let ecoScore = data.eco_score ? [...data.eco_score] : new Array(labels.length).fill(null);
+        let ecoScore = data.boersenpreis_index ? [...data.boersenpreis_index] : new Array(labels.length).fill(null);
 
         const historyLength = labels.length;
         let startIndex = 0;
@@ -12267,7 +12406,7 @@ function loadJsPriceChart(hours, file = null) {
             labels.push(forecastData.labels[i]);
             priceTimestamps.push(chartTimestampMs(forecastData.timestamps && forecastData.timestamps[i]));
             price.push(forecastData.price ? (forecastData.price[i] ?? null) : null);
-            ecoScore.push(forecastData.eco_score ? (forecastData.eco_score[i] ?? null) : null);
+            ecoScore.push(forecastData.boersenpreis_index ? (forecastData.boersenpreis_index[i] ?? null) : null);
         }
 
         let datasets = [];
@@ -12277,7 +12416,7 @@ function loadJsPriceChart(hours, file = null) {
         }
 
         if (ecoScore.some(s => s !== null && s !== undefined)) {
-            datasets.push({ label: 'Eco-Score', data: ecoScore, borderColor: '#10b981', backgroundColor: 'rgba(16, 185, 129, 0.1)', fill: false, stepped: true, tension: 0, pointRadius: 0, borderWidth: 2, yAxisID: 'y1', spanGaps: true, borderDash: [5, 5] });
+            datasets.push({ label: 'Börsenpreis-Index', data: ecoScore, borderColor: '#10b981', backgroundColor: 'rgba(16, 185, 129, 0.1)', fill: false, stepped: true, tension: 0, pointRadius: 0, borderWidth: 2, yAxisID: 'y1', spanGaps: false, borderDash: [5, 5] });
             yAxes['y1'] = { type: 'linear', display: true, position: 'right', grid: { drawOnChartArea: false, color: gridColor }, min: 0, max: 100, ticks: { color: '#10b981' } };
         }
 
@@ -12808,6 +12947,39 @@ function getShadowBadgeVisual(data) {
     };
 }
 
+function getHaStandbyBadgeVisual(ha) {
+    let color = 'bg-warning text-dark';
+    let icon = 'exclamation-triangle';
+    let text = 'Status unbestätigt';
+    let title = 'Status des Ersatzrechners';
+
+    switch (ha.state) {
+        case 'offline':
+            text = 'Status veraltet';
+            break;
+        case 'blocked':
+        case 'role_anchor_blocked':
+        case 'owner_context_lost':
+            color = 'bg-danger text-white';
+            text = 'Blockiert';
+            break;
+        case 'failover':
+            text = 'Failover (Altstatus)';
+            break;
+        case 'standby':
+            color = ha.peer_online ? 'bg-secondary text-white' : 'bg-warning text-dark';
+            icon = 'server';
+            text = ha.peer_online ? 'Standby' : 'Standby · Kein Kontakt';
+            if (!ha.peer_online) title = 'Hauptrechner nicht erreichbar';
+            break;
+    }
+    return {
+        className: 'badge rounded-pill me-1 ' + color,
+        html: '<i class="fas fa-' + icon + ' me-1"></i>' + text,
+        title
+    };
+}
+
 function publishE3dcLiveData(data) {
     if (!data || typeof data !== 'object') return;
     for (const prefix of ['wb', 'wb2']) {
@@ -12854,24 +13026,41 @@ function updateWallboxControlStatus(data) {
 
 function updateWallboxCoreStatus(data) {
     const details = Array.isArray(data?.wb_details) ? data.wb_details : [];
-    const labels = {idle: 'Bereit', start_wait: 'Start abwarten', charging: 'Laden', hold: 'Halten', stop_wait: 'Stopp abwarten', stopped: 'Ladung beendet', protection: 'Schutzstopp'};
+    const errors = new Map([
+        ['electrical_limit', 'Grenze am Hausanschluss oder Ladepunkt erreicht.'],
+        ['data_timeout', 'Messdaten oder Ladebudget fehlen.'],
+        ['budget_timeout', 'Gültiges Ladebudget fehlt.'],
+        ['soc_unknown', 'Ladestand des Hausspeichers nicht verfügbar.'],
+        ['limits_unknown', 'Gerätegrenzen oder Phasen nicht verfügbar.'],
+        ['native_disabled_charging', 'Ladepunkt lädt trotz Sperre.'],
+        ['native_start_ineffective', 'Ladepunkt reagiert nicht auf die Freigabe.'],
+        ['native_stop_ineffective', 'Stoppwirkung am Ladepunkt prüfen.']
+    ]);
     document.querySelectorAll('[data-wallbox-core-status]').forEach(el => {
-        const detail = details.find(row => Number(row.id) === Number(el.dataset.wallboxCoreStatus));
-        const active = detail?.simple_core_active === true;
-        const sentence = active && typeof detail.simple_core_sentence === 'string' ? detail.simple_core_sentence.trim() : '';
-        el.hidden = !sentence;
-        el.querySelector('[data-wallbox-core-sentence]').textContent = sentence;
+        const detail = details.find(row => Number(row?.id) === Number(el.dataset.wallboxCoreStatus));
+        const reason = detail?.simple_core_active === true ? detail.simple_core_reason : null;
         const diagnosis = detail?.simple_core_data_diagnostics;
-        const pvPartsUnknown = active && detail.simple_core_state === 'protection'
-            && detail.simple_core_reason === 'data_timeout'
+        const pvPartsUnknown = reason === 'data_timeout' && detail.simple_core_state === 'protection'
             && diagnosis?.budget_pv_source === 'source_parts_unknown'
             && diagnosis.source === 'pv' && diagnosis.share_w === null
             && diagnosis.live_valid === true && diagnosis.status_valid === true
             && diagnosis.budget_valid === true && diagnosis.budget_stale === false
             && diagnosis.budget_timeout === false
             && (diagnosis.mode !== 4 || diagnosis.soc_valid === true);
-        el.querySelector('[data-wallbox-core-state]').textContent = sentence ? (pvPartsUnknown ? 'Wartet auf PV-Aufteilung' : (labels[detail.simple_core_state] || '')) : '';
+        const vehicleWaiting = reason === 'vehicle_wait';
+        const sentence = pvPartsUnknown ? ''
+            : vehicleWaiting ? 'Fahrzeug lädt nicht. Das Ladeangebot bleibt bestehen.'
+            : (errors.get(reason) || '');
+        const label = pvPartsUnknown ? 'Wartet auf PV-Aufteilung'
+            : vehicleWaiting ? 'Wartet'
+            : reason === 'electrical_limit' ? 'Begrenzung' : sentence ? 'Störung' : '';
+        const sentenceNode = el.querySelector('[data-wallbox-core-sentence]');
+        const stateNode = el.querySelector('[data-wallbox-core-state]');
+        // Gleiche Meldungen lösen bei weiteren Live-Abrufen keine neue Ansage aus.
+        if (sentenceNode.textContent !== sentence) sentenceNode.textContent = sentence;
+        if (stateNode.textContent !== label) stateNode.textContent = label;
         el.title = pvPartsUnknown ? 'Nachts oder in der Dämmerung fehlt die Aufteilung der PV-Leistung; es wird nicht geladen.' : '';
+        el.hidden = !label;
         const mapping = el.parentElement.querySelector('[data-wallbox-phase-mapping="' + el.dataset.wallboxCoreStatus + '"]');
         if (mapping) {
             mapping.textContent = detail?.phase_mapping_hint || '';
@@ -13151,9 +13340,8 @@ function processLiveData(data) {
             if (data.ha.peer_online) haBadge.addClass('bg-success text-white').attr('title', 'HA Master: Sync OK').html('<i class="fas fa-server me-1"></i>Master');
             else haBadge.addClass('bg-danger text-white').html('<i class="fas fa-server me-1"></i>Slave offline!');
         } else if (data.ha.mode === 'slave') {
-            if (data.ha.state === 'failover') haBadge.addClass('bg-danger text-white pulsating').html('<i class="fas fa-exclamation-triangle me-1"></i>FAILOVER');
-            else if (data.ha.peer_online) haBadge.addClass('bg-secondary text-light').html('<i class="fas fa-server me-1"></i>Standby');
-            else haBadge.addClass('bg-warning text-dark').html('<i class="fas fa-server me-1"></i>Master offline?');
+            const standbyBadge = getHaStandbyBadgeVisual(data.ha);
+            haBadge.attr('class', standbyBadge.className).attr('title', standbyBadge.title).html(standbyBadge.html);
         }
     } else { haBadge.hide(); }
 
@@ -13229,7 +13417,7 @@ function processLiveData(data) {
         if (wbVal > 0) hWbIcon.removeClass('text-secondary text-success').addClass('text-info pulsating'); else if (wbVal < 0) hWbIcon.removeClass('text-secondary text-info').addClass('text-success pulsating'); else hWbIcon.removeClass('text-info text-success pulsating').addClass('text-secondary');
     }
 
-    // Preis- & Eco-Score UI Updates (Global für Dashboard & Unterseiten)
+    // Preis und Börsenpreis-Index (Dashboard und Unterseiten)
     const modernFrontendActive = !!(document.body && document.body.classList.contains('frontend-modern'));
     const compactDetailActive = !!(document.body && document.body.classList.contains('detail-compact'));
     const normalDetailActive = !!(modernFrontendActive && document.body.classList.contains('detail-normal'));
@@ -13248,10 +13436,10 @@ function processLiveData(data) {
         else hPriceIcon.addClass('text-warning');
     }
 
-    // V4 Eco-Score Integration
-    if (data.optimization_score !== undefined && data.optimization_score !== null) {
-        $('#head-eco-score').text(Math.round(data.optimization_score));
-        $('#val-eco-score').text(Math.round(data.optimization_score));
+    // Den Börsenpreis-Index liefert der Server nur bei Festpreis und Zeittarif.
+    if (data.boersenpreis_index !== undefined && data.boersenpreis_index !== null) {
+        $('#head-eco-score').text(Math.round(data.boersenpreis_index));
+        $('#val-eco-score').text(Math.round(data.boersenpreis_index));
         $('#head-eco-container').attr('style', 'display: inline-block;');
         $('#val-eco-container').attr('style', showDashboardEcoScore ? 'display: inline-flex !important; cursor: pointer;' : 'display: none !important;');
     } else {
@@ -14129,9 +14317,10 @@ function processMobileData(data) {
                 if (data.ha.peer_online) { haBadge.classList.add('bg-success', 'text-white'); haBadge.title = 'HA Master: Sync OK'; haBadge.innerHTML = '<i class="fas fa-server me-1"></i>Master'; }
                 else { haBadge.classList.add('bg-danger', 'text-white'); haBadge.innerHTML = '<i class="fas fa-server me-1"></i>Slave offline!'; }
             } else if (data.ha.mode === 'slave') {
-                if (data.ha.state === 'failover') { haBadge.classList.add('bg-danger', 'text-white', 'pulse-active'); haBadge.innerHTML = '<i class="fas fa-exclamation-triangle me-1"></i>FAILOVER'; }
-                else if (data.ha.peer_online) { haBadge.classList.add('bg-secondary', 'text-light'); haBadge.innerHTML = '<i class="fas fa-server me-1"></i>Standby'; }
-                else { haBadge.classList.add('bg-warning', 'text-dark'); haBadge.innerHTML = '<i class="fas fa-server me-1"></i>Master offline?'; }
+                const standbyBadge = getHaStandbyBadgeVisual(data.ha);
+                haBadge.className = standbyBadge.className;
+                haBadge.title = standbyBadge.title;
+                haBadge.innerHTML = standbyBadge.html;
             }
         } else if (haBadge) { haBadge.style.display = 'none'; }
 
@@ -14329,13 +14518,12 @@ function processMobileData(data) {
                 }
             }
 
-            // Eco-Score Fallback for Static/HT Prices
+            // Bei gleichbleibendem Preis steht hier der Börsenpreis-Index
             let displayEcoScore = false;
             let ecoValueToDisplay = '--';
-            if ((isFlat || data.price_source === 'static_v4') && (data.pure_eco_score !== undefined || data.optimization_score !== undefined)) {
+            if ((isFlat || data.price_source === 'static_v4') && data.boersenpreis_index !== undefined && data.boersenpreis_index !== null) {
                 displayEcoScore = true;
-                let ecoNum = data.pure_eco_score !== undefined ? data.pure_eco_score : data.optimization_score;
-                ecoValueToDisplay = Number(ecoNum).toFixed(0);
+                ecoValueToDisplay = Number(data.boersenpreis_index).toFixed(0);
             }
 
             const fPrice = document.getElementById('f-val-price');
@@ -14344,7 +14532,7 @@ function processMobileData(data) {
                 if (displayEcoScore) {
                     fPrice.innerHTML = '<i class="fas fa-leaf text-success me-1"></i>' + ecoValueToDisplay;
                     fPrice.style.color = '#10b981';
-                    fPrice.title = 'Aktueller Eco-Score';
+                    fPrice.title = 'Börsenpreis-Index: 100 = niedrigster, 0 = höchster Börsenpreis der nächsten 48 Stunden';
                 } else {
                     fPrice.innerText = (Number.isFinite(priceNum) ? priceNum.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : '--') + ' ct';
                     fPrice.style.color = 'var(--text-body)';
@@ -14358,7 +14546,7 @@ function processMobileData(data) {
 
             if (priceVal) {
                 if (displayEcoScore) {
-                     priceVal.innerHTML = '<i class="fas fa-leaf text-success me-1 text-opacity-75"></i>' + ecoValueToDisplay + '<span class="unit ps-1"> Score</span>';
+                     priceVal.innerHTML = '<i class="fas fa-leaf text-success me-1 text-opacity-75"></i>' + ecoValueToDisplay + '<span class="unit ps-1"> Börsenpreis-Index</span>';
                 } else {
                      priceVal.innerHTML = (Number.isFinite(priceNum) ? priceNum.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '--') + '<span class="unit"> ct/kWh</span>' + priceTendencyHtml;
                 }

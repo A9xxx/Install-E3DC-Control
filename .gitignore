@@ -55,6 +55,7 @@
 !/Installer/Forecast/pv_forecast_method.py
 !/Installer/Forecast/pv_forecast_diagnostic_details.py
 !/Installer/Forecast/pv_forecast_service.py
+!/Installer/Forecast/pv_snow_switch.py
 !/Installer/Heat/__init__.py
 !/Installer/Heat/forecast.py
 !/Installer/Heat/intent.py
@@ -390,6 +391,7 @@
 !/html/get_cost_history.php
 !/html/get_forecast_data.php
 !/html/pv_entity_projection.php
+!/html/pv_snow_switch.php
 !/html/get_live_json.php
 !/html/get_shadow_snapshot.php
 !/html/help.php

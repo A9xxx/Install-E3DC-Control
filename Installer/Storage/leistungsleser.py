@@ -5,6 +5,11 @@
 import math
 from typing import Any, Dict, List, Optional
 
+try:
+    from Installer.data_models import LIVE_SAMPLE_MAX_AGE_S
+except ImportError:
+    from data_models import LIVE_SAMPLE_MAX_AGE_S
+
 
 def safe_float(value: Any, default: float = 0.0) -> float:
     try:
@@ -37,6 +42,26 @@ def _rscp_power_limit_w(live: Dict[str, Any], *keys: str) -> int:
             return value
     return 0
 
+def rscp_charge_limit_frame_fresh(live, *, now_s):
+    """Gemeinsame Messfrist für die RSCP-Leistungsprobe im Ladeplan."""
+    if (
+        live.get("RSCP_Sample_Valid") is not True
+        or live.get("Power_Decision_Usable") is not True
+    ):
+        return False
+    raw_ts = live.get("_ts")
+    if (
+        not isinstance(raw_ts, (int, float))
+        or isinstance(raw_ts, bool)
+        or not math.isfinite(float(raw_ts))
+        or float(raw_ts) <= 0.0
+    ):
+        return False
+    now_value = float(now_s)
+    age_s = now_value - float(raw_ts)
+    return math.isfinite(age_s) and -5.0 <= age_s <= LIVE_SAMPLE_MAX_AGE_S
+
+
 def _fresh_rscp_charge_limits_w(
     cfg: Dict[str, Any],
     live: Dict[str, Any],
@@ -55,26 +80,7 @@ def _fresh_rscp_charge_limits_w(
     USER-Grenze sowie die typisierte Batteriegrenze bleiben wirksam.
     """
 
-    if (
-        live.get("RSCP_Sample_Valid") is not True
-        or live.get("Power_Decision_Usable") is not True
-    ):
-        return []
-    raw_ts = live.get("_ts")
-    if (
-        not isinstance(raw_ts, (int, float))
-        or isinstance(raw_ts, bool)
-        or not math.isfinite(float(raw_ts))
-        or float(raw_ts) <= 0.0
-    ):
-        return []
-    now_value = float(now_s)
-    max_age_s = max(
-        1.0,
-        min(30.0, safe_float(cfg.get("storage_live_stale_guard_s"), 10.0)),
-    )
-    age_s = now_value - float(raw_ts)
-    if not math.isfinite(age_s) or age_s < -5.0 or age_s > max_age_s:
+    if not rscp_charge_limit_frame_fresh(live, now_s=now_s):
         return []
 
     configured_charge_limit_w = _configured_power_limit_w(

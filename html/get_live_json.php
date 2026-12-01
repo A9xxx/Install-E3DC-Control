@@ -5688,6 +5688,7 @@ if (file_exists($ecoScoreFile) && (time() - filemtime($ecoScoreFile) < 3600)) {
                 $data['price_source_resolution_min'] = $score['source_resolution_min'] ?? null;
                 $data['optimization_score'] = $score['optimization_score'];
                 $data['pure_eco_score'] = $score['pure_eco_score'];
+                $data['boersenpreis_index'] = e3dcBoersenpreisIndex($confData['config'] ?? [], $score['pure_eco_score'] ?? null);
             }
         }
 
@@ -8765,6 +8766,13 @@ if ($validData && $historyFrameValid && (time() - $lastWrite) >= 60 && !$isStand
         $historyLine['e_climate_valid'] = $data['climate_energy_valid'];
         $historyLine['e_climate'] = $data['climate_daily_kwh'];
     }
+    if ($wpConfigured && !$isShadowMode) {
+        $storagePath = '/var/www/html/ramdisk/storage_manager_state.json';
+        $storageEvidence = @json_decode((string)@file_get_contents($storagePath), true);
+        $heatEvidence = @json_decode((string)@file_get_contents($luxFile), true);
+        $historyLine['wp_winter'] = e3dcWpWinterSample($historyFrame, $historySample, $historyTs,
+            time(), $wpTypeCfg, $storageEvidence, $heatEvidence);
+    }
     $line = json_encode($historyLine) . "\n";
     // Immer versuchen zu schreiben (is_writable kann auf manchen Servern falsch sein)
     $appendOk = @file_put_contents($liveHistoryFile, $line, LOCK_EX | FILE_APPEND);
@@ -8832,6 +8840,10 @@ if ($validData && $historyFrameValid && (time() - $lastWrite) >= 60 && !$isStand
                 }
             }
             e3dcApplyEegRevenueToDailyStats($dailyStats, $confData['config'] ?? []);
+            if ($wpConfigured && !$isShadowMode) {
+                $dailyStats['wp_winter_night'] = e3dcWpWinterNight($kept, date('Y-m-d', $historyTs),
+                    $confData['config'] ?? [], time());
+            }
             file_put_contents('/var/www/html/ramdisk/daily_stats.json', json_encode($dailyStats));
             @chmod('/var/www/html/ramdisk/daily_stats.json', 0664);
 
@@ -10699,7 +10711,7 @@ if ($storagePlanFresh) {
                 'soc_end' => $boundSimPoint['soc_end'] ?? null,
                 'simulation_start_ts' => $boundSimPoint['simulation_start_ts'] ?? null,
                 'projection_source' => $boundSimPoint['source'] ?? null,
-                'pv_w' => (int)round((float)($projection['pv_w'] ?? 0)),
+                'pv_w' => isset($projection['pv_w']) ? (int)round((float)$projection['pv_w']) : null,
                 'direct_marketing_slot_projection_w' => isset($projection['battery_w'])
                     && is_numeric($projection['battery_w'])
                     ? (int)round((float)$projection['battery_w'])

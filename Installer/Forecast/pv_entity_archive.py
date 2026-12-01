@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 SCHEMA = 'pv_entity_archive_v1'
 MAX_ENTITIES = 16
-MAX_SLOTS = 480
+MAX_SLOTS = (5 * 24 + 1) * 4  # Fünf Ortstage einschließlich der längeren Herbstnacht
 MAX_ISSUE_BYTES = 2 * 1024 * 1024
 RETENTION_DAYS = 45
 RESERVED_BYTES = 96 * 1024 * 1024
@@ -91,14 +91,12 @@ def capture_series(entity, series):
         entity['series'] = dict(series)
 
 
-def capture_radiation(entity, target, value, rad_best, index, v_icon, v_ecmwf, v_best):
+def capture_radiation(entity, target, value, models):
     if entity is None:
         return
-    used = ([v_icon, v_ecmwf, v_best] if v_icon is not None and v_ecmwf is not None
-            else [v_ecmwf, v_best] if v_ecmwf is not None else [v_best])
-    valid = index < len(rad_best) and number(rad_best[index]) is not None and all(number(v) is not None for v in used)
     entity['source_at_utc_s'] = int(time.time())
-    entity['series'][target] = value if valid else None
+    entity['series'][target] = value
+    entity.setdefault('radiation_models', {})[target] = models
 
 
 def diagnostic_path(forecast_path):
@@ -325,6 +323,13 @@ def slot_payload(service, current, adjacent, a, start):
         if entry['descriptor']['model'] == 'm2' and freshness != 'source_missing':
             data = getattr(service, '_model_cache', {}).get('m2', {}).get('diagnostic_entities', {})
             entity = next((e for e in data.get('entities', []) if e['descriptor'] == entry['descriptor']), {})
+            models = entity.get('radiation_models', {})
+            if models:
+                # Die Listen belegen die beiden UTC-Stützwerte der Interpolation.
+                entry['diagnostic_provenance']['radiation_models'] = [
+                    models.get(str(target), models.get(target))
+                    for target in (current['ts'], adjacent['ts'])
+                ]
             ghi = entity.get('ghi', {})
             g0 = number(ghi.get(str(current['ts']), ghi.get(current['ts'])))
             g1 = number(ghi.get(str(adjacent['ts']), ghi.get(adjacent['ts'])))
@@ -768,19 +773,25 @@ def compact_provenance(raw):
     for index in (1,3,6):
         allowed=PROVENANCE_TOKENS[PROVENANCE_FIELDS[index]]
         values[index]=allowed.index(values[index]) if values[index] in allowed else allowed.index('unknown')
+    if 'radiation_models' in raw:
+        values.append(raw['radiation_models'])
     return values
 
 
 def expanded_provenance(raw):
     # Auch die lesbare Form bleibt lesbar; Altzeilen ohne Beleg bleiben leer.
     if isinstance(raw,dict): return raw
-    if not isinstance(raw,list) or len(raw)!=len(PROVENANCE_FIELDS): return {}
+    if not isinstance(raw, list) or len(raw) not in (len(PROVENANCE_FIELDS), len(PROVENANCE_FIELDS) + 1):
+        return {}
     values=list(raw)
     for index in (1,3,6):
         allowed=PROVENANCE_TOKENS[PROVENANCE_FIELDS[index]]; value=values[index]
         values[index]=(allowed[value] if isinstance(value,int) and not isinstance(value,bool) and 0<=value<len(allowed)
                        else value if isinstance(value,str) and value in allowed else 'unknown')
-    return dict(zip(PROVENANCE_FIELDS,values))
+    result = dict(zip(PROVENANCE_FIELDS, values))
+    if len(values) > len(PROVENANCE_FIELDS):
+        result['radiation_models'] = values[-1]
+    return result
 
 
 ENTITY_NUMBERS=('issued_at',*PROVENANCE_NUMBERS,'target','source_at','raw_wh','contribution_wh','w0','w1','clarity')

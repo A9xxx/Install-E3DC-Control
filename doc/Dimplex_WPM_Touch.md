@@ -38,8 +38,8 @@ Die Standardwerte nutzen die offiziellen Dimplex-WPM-Touch-Dokumentationsadresse
 | Elektrische Leistung | `5170` | `5169` | W/10, ab WPM-Software M 3.5 |
 | Heartbeat Out | `5064` | `5063` | Heartbeat-Ausgabe, ab WPM-Software M 3.14 |
 | Softwarestand | `65`/`66`/`67` | `64`/`65`/`66` | Version, Nummer und Index, z.B. `M3.21` |
-| Verdichter 1 (Ausgang) | `41` bei WPM J/L/M, `80` bei WPM H | `40` bzw. `79` | Coil, nur lesend; Ein/Aus |
-| Betriebsstunden Verdichter 1 | `72` bei WPM J/L/M, `64` bei WPM H | `71` bzw. `63` | Stunden, nur Anzeige |
+| Verdichter 1 (Ausgang) | `41` bei WPM J/L/M, `80` bei WPM H | `40` bzw. `79`, bei 0-basierter Adresse `41` bzw. `80` | Coil, nur lesend; Ein/Aus |
+| Betriebsstunden Verdichter 1 | `72` bei WPM J/L/M, `64` bei WPM H | `71` bzw. `63`, bei 0-basierter Adresse `72` bzw. `64` | Stunden, nur Anzeige |
 
 Wenn deine Modbus-Doku oder dein Testtool bereits 0-basierte Adressen erwartet, setze `dimplex_modbus_zero_based=1`.
 
@@ -53,7 +53,7 @@ Rückfall: Ist der Softwarestand unbekannt oder beantwortet der Wärmepumpenmana
 
 Die Betriebsstunden des Verdichters liest E3DC-Control aus Register `72` (WPM H: `64`) und zeigt sie auf der Wärmepumpen-Seite an. Der Wert hat keine Regelwirkung; liefert der Wärmepumpenmanager ihn nicht, bleibt die Anzeige leer.
 
-Die Adressen für Verdichter und Betriebsstunden sind fest hinterlegt. `dimplex_modbus_zero_based` gilt nur für die überschreibbaren Register; die beiden festen Adressen verschiebt der Schalter nicht.
+E3DC-Control rechnet die Adressen für Verdichter und Betriebsstunden wie die übrigen Register gemäß `dimplex_modbus_zero_based` um. Für den Softwarestand verwendet E3DC-Control fest die PDU-Adressen `64` bis `66`.
 
 ## SG-Ready-Zustände
 

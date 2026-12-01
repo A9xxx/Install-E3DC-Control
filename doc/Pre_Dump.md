@@ -20,6 +20,14 @@ auslösen. Ab dann führt nur noch die Ladekurve den Speicher: sie hält
 Speicherplatz, begrenzt Ladung oder erlaubt Abregelschutz, startet aber keinen
 nachträglichen Pre-Dump.
 
+Während einer aktiven Vorab-Entladung ist das Laden des Speichers gesperrt;
+PV-Leistung versorgt Haus und Verbraucher, der Rest wird eingespeist. Das
+Vorab-Fenster endet spätestens mit der ersten Viertelstunde, für die die
+Prognose mehr als 50 W PV erwartet, und mit Morgenpuffer spätestens zur
+Morgenstunde. Rückt dieser Zeitpunkt nach der ersten Planung des Tages nach
+vorn, endet das Fenster ebenfalls früher; ein späterer Zeitpunkt verlängert
+das Fenster eines normalen Pre-Dump nicht.
+
 Erreicht der Speicher das Pre-Dump-Minimum, wird nicht die normale
 Batterieentladung für das Haus gesperrt. Die Untergrenze beendet nur die aktive
 Vorab-Entladung. Freigegebene Verbraucher folgen danach ihren normalen

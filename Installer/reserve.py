@@ -23,10 +23,15 @@ def safe_float(value: Any, default: float = 0.0) -> float:
         return float(default)
 
 
-def _first_number(data: Dict[str, Any], *keys: str) -> tuple[Optional[float], Optional[str]]:
+def _first_number(data: Dict[str, Any], *keys: str, valid_zero_key: str = "",
+                  nonnegative: bool = False) -> tuple[Optional[float], Optional[str]]:
     for key in keys:
         value = safe_float(data.get(key), float("nan"))
-        if math.isfinite(value) and abs(value) > 0.0001:
+        if nonnegative and value < 0:
+            continue
+        # Im Altformat kann 0 ein Ersatzwert sein. Nur der belegte Prozentwert zählt als Null.
+        valid_zero = key == valid_zero_key and data.get(key + "_valid") is True and value == 0
+        if math.isfinite(value) and (abs(value) > 0.0001 or valid_zero):
             return value, key
     return None, None
 
@@ -107,12 +112,14 @@ def live_ep_reserve_details(cfg: Dict[str, Any] | None, live: Dict[str, Any] | N
         "notstrom_reserve",
         "emergency_reserve_pct",
         "reserve_percent",
+        valid_zero_key="ep_reserve_raw_pct",
     )
     energy_wh, energy_key = _first_number(
         live,
         "ep_reserve_energy_wh",
         "reserve_energy_wh",
         "reserve_energy",
+        nonnegative=True,
     )
     max_energy_wh, max_energy_key = _first_number(
         live,
@@ -120,6 +127,7 @@ def live_ep_reserve_details(cfg: Dict[str, Any] | None, live: Dict[str, Any] | N
         "reserve_max_energy_wh",
         "reserve_max_energy",
         "reserve_max",
+        nonnegative=True,
     )
 
     effective_pct: Optional[float] = None
@@ -183,6 +191,8 @@ def normalise_live_ep_reserve(live: Dict[str, Any], cfg: Dict[str, Any] | None =
         live["ep_reserve_max_energy_wh"] = round(float(details["max_energy_wh"]), 1)
     if details.get("capacity_kwh"):
         live["ep_reserve_capacity_kwh"] = round(float(details["capacity_kwh"]), 3)
-    live["ep_reserve_source"] = details.get("source") or "unavailable"
+    if "ep_reserve_raw_pct_valid" in live:
+        live["ep_reserve_valid"] = effective_pct is not None
+    live["ep_reserve_source"] = details.get("source") or live.get("ep_reserve_raw_pct_source", "unavailable")
     live["ep_reserve_normalized"] = bool(details.get("normalised"))
     return live

@@ -607,13 +607,15 @@ def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None):
             if gesamt > 0 and _zahl(v.anfrage_w) else v.anfrage_w if i == 0 else 0))
             for i, v in enumerate(result)]
     wp_contract = live.get("Heatpump_PV_Contract") or {}
+    automatik_aus = str(cfg.get("auto_mode", 1)).strip().lower() in ("0", "false", "no", "off", "nein", "aus")
     for art, prefix, feld, bekannt, vorhanden in (
         ("waermepumpe", "Heatpump", "Heatpump_Power", "Heatpump_Power_Known",
             str(cfg.get("luxtronik", "")).strip().lower() in ("1", "true", "yes", "on")
             or str(cfg.get("wp_type", "")).strip() in ("0", "1", "3", "4", "5", "6", "7")),
         ("heizstab", "Heater", "Heizstab_Power", "Heater_Power_Known",
             "Heizstab_Power" in live or cfg.get("heizstab"))):
-        if not vorhanden:
+        # Nach Nutzer-Aus bleibt die physische Restlast im Hausmesspunkt.
+        if not vorhanden or automatik_aus or art == "heizstab" and not cfg_bool(cfg, "hs_auto_mode", True):
             continue
         messung = _messwert(live.get(feld, live.get("WP_Power") if art == "waermepumpe" else None),
             "live:" + feld, live.get("_ts") if art == "waermepumpe"

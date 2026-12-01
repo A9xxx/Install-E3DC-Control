@@ -114,7 +114,7 @@ def vorhalte_aufnahme_sicher(cfg, plan, start, previous_state=None, owner_bindin
 VERBRAUCHER_CONFIG_FELDER = (
     "consumer_priority_order", "consumer_priority_wp_runon_s",
     "wb_soc_hysterese_pct", "wb_hysterese_pct", "wb_target_restart_above_wbminsoc_pct",
-    "wp_type", "luxtronik", "heizstab", "wbminsoc",
+    "wp_type", "luxtronik", "heizstab", "wbminsoc", "auto_mode", "hs_auto_mode",
 )
 
 

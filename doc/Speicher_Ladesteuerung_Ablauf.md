@@ -22,7 +22,8 @@ Negativpreis-Boost und die früheren aWATTar-Optionen ersetzen diese Freigaben
 nicht. Ein günstiges Zeitfenster allein startet noch keine Ladung: Prognose,
 nutzbarer Speicherinhalt, Preisvorteil, Verluste und Mindestlademenge bestimmen
 den Bedarf. Für einen freigegebenen Auftrag im geeigneten Fenster lädt der Speicher zuerst
-einen Drittel-Puffer, hält danach und lädt den Rest als Hauptblock.
+einen Drittel-Puffer, hält danach und lädt den Rest als Hauptblock. Unterscheiden sich die
+Preise im Fenster, lädt er den Auftrag stattdessen als einen Block in der billigsten Lage.
 
 Die Deckungsprüfung beachtet die zeitliche Reihenfolge und die
 Speicherkapazität. Erwartete PV am nächsten Nachmittag kann eine vorherige
@@ -60,8 +61,9 @@ Ladeleistung; den tatsächlichen Start begrenzt der Regler weiterhin mit
 frischen Phasenwerten.
 Die Zielzeit liegt 30 Minuten vor Fensterende, bei Fenstern unter einer
 Stunde gilt stattdessen die halbe Fensterdauer als Zeitpuffer.
+Liegen die Abrechnungspreise der Viertelstunden, in denen der Auftrag laden kann (von jetzt bis zum Ende eines Blocks, der zum spätesten Start beginnt), um mehr als 0,5 ct/kWh auseinander (typisch bei Börsentarifen), entfällt der Drittel-Puffer: E3DC-Control lädt den ganzen Auftrag als einen Block in der billigsten Lage des Fensters, spätestens zum spätesten Start. Die Lage legt es bei Auftragsbeginn einmal fest (bis dahin zeigt die Vorschau die jeweils billigste Lage nach aktueller Prognose); es zählen nur bekannte Preise im Fenster, und ein Block reicht nicht über eine Preislücke. Kann der Block zur gewählten Lage nicht beginnen, etwa wegen des Hausanschlusses, beginnt er, sobald es geht. Liegen diese Preise höchstens 0,5 ct/kWh auseinander (gleicher Preis, etwa bei Octopus Heat oder Spezialtarif), bleibt es bei Drittel-Puffer, Halten und Hauptblock. Steht der Speicher bis zur gewählten Lage an der Notstromreserve, bleibt die Entladung gesperrt und die Lage gebunden; die Statuszeile nennt dann neben dem Hinweis auf die Notstromreserve die geplante Ladezeit („Netzladen geplant um HH:MM“).
 Der Speicher nutzt PV vorrangig und nimmt sie oberhalb der Netzladerate ungedrosselt auf.
-Die Prognose stellt Drittel-Puffer, Warten und Hauptblock dar.
+Die Prognose stellt Drittel-Puffer, Warten und Hauptblock beziehungsweise Warten und Block dar.
 E3DC-Control hält Gerätegrenze, „Max. Laden“, Markt-Ladelimit und Hausanschluss ein.
 E3DC-Control bestimmt den Anschlussrahmen aus der höchsten Phase nach Herausrechnen der eigenen
 Akkuleistung; bereits enthaltene Verbraucher zieht es nicht erneut ab.
@@ -274,7 +276,7 @@ Sperre besteht. Rückweg: Ursache beheben und die Sperre als Root zurücksetzen
 neu starten. Ein Neustart des E3DC setzt die Akkugrenzen auf die
 Grundeinstellung.
 
-> **Stand:** v5.5.9
+> **Stand:** v5.6.0
 >
 > **Dateien:** `Installer/storage_simulator.py`,
 > `Installer/storage_manager.py`, `Installer/storage_parallel_regulator.py`
@@ -524,8 +526,11 @@ bei jeder kleinen Schwankung des Messrahmens neu:
   tatsächlich lädt: ein ab 500 W sofort, ebenso bei ungültiger, veralteter
   oder unvollständiger Messung; aus erst, wenn jeder gesteckte Ladepunkt 45 s
   ohne Unterbrechung gültig und frisch unter 300 W misst (Zustand
-  `wallbox_pv_only_discharge_cap_latch`). Sie folgt dem Hausbedarf; neu
-  geschrieben wird sie erst ab einer Änderung von 200 W (Totband, Zustand
+  `wallbox_pv_only_discharge_cap_latch`). In Stufe 1 setzt E3DC-Control
+  die Entladegrenze auf den höheren Wert aus gemeldetem Hausbedarf plus 200 W
+  und der konfigurierten Mindestgrundlast (Standard 1.500 W, mindestens 300 W).
+  Die wirksame Speichergrenze begrenzt den Wert nach oben. E3DC-Control führt
+  ihn erst ab einer Änderung von 200 W nach (Totband, Zustand
   `wallbox_pv_only_discharge_deadband`). Eine Senkung durch eine harte Grenze
   wirkt sofort; für nur beobachtete oder extern geführte Wallboxen gilt das
   Totband nicht.
@@ -928,7 +933,9 @@ Storage Manager.
   Entladung. Laden, Netzladen, Notstrom- und Reserveschutz, die
   Speicheruntergrenze der Wallbox, das Warten auf Unwetter-Netzladen sowie
   Handaufträge gehen vor, eine strengere bestehende Entladegrenze bleibt
-  erhalten.
+  erhalten. E3DC-Control wendet im Vergleichsbetrieb denselben Vorrang auch
+  bei Pre-Dump, Direktvermarktung und bestätigter geplanter Last an. Eine
+  strengere Preisstütze oder ein Markt-Halt mit 0 W bleibt bindend.
 - Der Lastspitzenpuffer liegt oberhalb der physischen Notstromreserve.
 - Oberhalb der Speicherschwelle entlädt E3/DC in AUTO frei. Für lange Spitzen
   mit mehr Akkureserve die Speicherschwelle höher setzen.
@@ -989,23 +996,26 @@ Klima-Historie. Liegen für weniger als 80 % der gültigen Intervalle Messungen 
 fehlt ein gelernter Wochentag in diesen Messungen oder ist die Temperatur ohne
 Variation, lernt das gesamte Modell ohne Temperaturmerkmal. Fehlende Werte
 werden nicht durch eine konstante Temperatur ersetzt. Künftige Wetterwerte
-werden ausschließlich für die Vorhersage verwendet. Das wöchentliche Training
-ist sonntags um 03:00 Uhr Ortszeit fällig. E3DC-Control prüft die Fälligkeit zu
-jeder vollen Stunde am Trainingszeitpunkt des geprüften Modells und holt ein
-verpasstes Training an jedem Wochentag nach; ein Dienstneustart wiederholt ein
+werden ausschließlich für die Vorhersage verwendet. Das Training ist jede Nacht
+ab 03:00 Uhr Ortszeit fällig. E3DC-Control prüft die Fälligkeit zu jeder vollen
+Stunde am Trainingszeitpunkt des geprüften Modells und holt ein verpasstes
+Training zur nächsten vollen Stunde nach; ein Dienstneustart wiederholt ein
 erledigtes Training nicht. Fehlt ein prüfbares Modell, ist sein
 Trainingszeitpunkt unlesbar oder liegt er mehr als einen Tag in der Zukunft, ist
-das Training sofort fällig. Im HA-Standby startet das wöchentliche Training
-nicht. Ein vorhandenes älteres Modell ohne diese
-Trainingsdiagnose wird bei der nächsten Prognose neu trainiert; bei noch
-unvollständigen Wochentagen wird nach erfolgreichem Training frühestens am
-nächsten Kalendertag erneut trainiert. Ein fehlgeschlagenes Neutraining wird als
+das Training sofort fällig. Im HA-Standby startet das nächtliche Training
+nicht. Nach jedem erfolgreichen Training, nächtlich oder ausdrücklich gestartet,
+rechnet E3DC-Control die Verbrauchsprognose sofort mit dem neuen Modell neu.
+Scheitert diese Neuberechnung, bleibt das Training gültig; die Ausgabe des
+Trainings nennt das, und der nächste Prognoselauf rechnet neu. Ein vorhandenes
+älteres Modell ohne diese Trainingsdiagnose wird bei der nächsten Prognose neu
+trainiert. Ein Modell mit noch unvollständigen Wochentagen erneuert das
+nächtliche Training. Ein fehlgeschlagenes Neutraining wird als
 ausstehend diagnostiziert. Nach einem fehlgeschlagenen oder abgebrochenen Versuch
-aus der Prognose oder dem wöchentlichen Training ist ein neuer Versuch frühestens
+aus der Prognose oder dem nächtlichen Training ist ein neuer Versuch frühestens
 nach sechs Stunden möglich; beide teilen diese Sperre. Scheitert ein Training,
 bleibt die Verbrauchsprognose erhalten, solange das bisherige Modell nutzbar ist.
 Ohne nutzbares Modell entfernt E3DC-Control sie; nach einem Versuch des
-wöchentlichen Trainings veröffentlicht es das Historienprofil sofort wieder,
+nächtlichen Trainings veröffentlicht es das Historienprofil sofort wieder,
 wenn genügend Verlauf vorliegt.
 Gleichzeitige Prognoseprozesse prüfen die Identität des veröffentlichten Modells
 und reservieren den Versuch unter derselben Dateisperre. Der Versuchszustand liegt
@@ -1047,7 +1057,13 @@ und Reihenfolge der Haus-Korrekturen auf das bisherige Verhalten zurück. Ein
 Wechsel trainiert das Modell bei der nächsten Prognose neu.
 `ml_prediction.json` und `ml_consumption_eval.json` enthalten unter
 `training_diagnostics` das Fenster, die Wochentage (0 = Montag bis 6 = Sonntag)
-sowie Quelle und Abdeckung der Temperatur. Unter `corrections` sind Bias,
+sowie Quelle und Abdeckung der Temperatur. `ml_prediction.json` nennt außerdem
+Trainingszeitpunkt (`model_trained_at`, Ortszeit) und Kennung (`model_identity`,
+SHA-256 des geprüften Manifests) des geladenen Modells; ohne geprüftes Modell sind
+beide `null`. `retraining` zeigt einen offenen oder fehlgeschlagenen
+Trainingsversuch (`running`, `failed`, frühester nächster Versuch) sowie eine
+Nachschulung während derselben Prognose (`success`); leere Felder bedeuten, dass
+kein Versuch offen oder fehlgeschlagen ist. Unter `corrections` sind Bias,
 Hausdeckel und Reihenfolge getrennt sichtbar. Der Diagnose-Export „Prognose“
 enthält beide Dateien. Notstromreserve, Hausanschluss und Gerätefreigaben
 werden durch diese Prognoseeinstellungen nicht verändert.

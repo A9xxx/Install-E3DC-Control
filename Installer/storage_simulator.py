@@ -74,8 +74,10 @@ except Exception:
 
 try:
     from .Storage.power_limits import effective_power_limit_cfg, _fresh_rscp_charge_limits_w
+    from .Storage.leistungsleser import rscp_charge_limit_frame_fresh
 except ImportError:
     from Storage.power_limits import effective_power_limit_cfg, _fresh_rscp_charge_limits_w
+    from Storage.leistungsleser import rscp_charge_limit_frame_fresh
 
 try:
     from .market_economics import (
@@ -1240,20 +1242,25 @@ def read_market_running_grid_window_end_ts(path=None, now_s=None):
     Managers (state market_grid_charge, GRID oder gebundener AUTO-Ausgang mit gespeichertem AUTO/GRID-Modus, Zustandsfile frisch), sonst None. Der Planer lässt den
     Job in diesem Fenster ohne Mindestjob bis zum Ziel weiterlaufen. Ein gebundener Warteauftrag gilt
     bis zum Fensterende auch über einen Dienstneustart: Er ist eine Absicht, kein Leistungs- oder Messbeleg.
-    Laufende GRID-/PV-Ausgänge verlangen weiterhin ein frisches Zustandsfile.
+    Laufende GRID-/PV-Ausgänge verlangen weiterhin ein frisches Zustandsfile. Im Notstrom-Halt behält der Storage
+    Manager den gebundenen Ablauf des Auftrags; er zählt dann wie im Marktzustand seiner Phase.
     """
     state = _read_storage_manager_state(path)
     if state is None:
         return None
     try:
         reference_s = float(time.time() if now_s is None else now_s)
-        if str(state.get("state") or "") not in ("market_grid_charge", "market_grid_wait"):
+        name = str(state.get("state") or "")
+        control = state.get("market_grid_charge_control")
+        reserve_hold = name == "ep_reserve_discharge_hold" and isinstance(control, dict)
+        if reserve_hold:
+            name = "market_grid_wait" if control.get("phase") == "wait" else "market_grid_charge"
+        if name not in ("market_grid_charge", "market_grid_wait"):
             return None
         mode = state.get("mode")
         if isinstance(mode, bool):
             return None
-        if state.get("state") == "market_grid_wait":
-            control = state.get("market_grid_charge_control")
+        if name == "market_grid_wait":
             if (not isinstance(control, dict) or control.get("phase") != "wait"
                     or control.get("window_end_ts") != state.get("market_late_fill_window_end_ts")
                     or int(float(mode)) != int(STORAGE_MANAGER_MODE_AUTO)):
@@ -1261,8 +1268,7 @@ def read_market_running_grid_window_end_ts(path=None, now_s=None):
             bound_s = float(control.get("bound_ts") or 0) / 1000.0
             if not math.isfinite(bound_s) or not 0 <= reference_s-bound_s <= MARKET_HORIZON_MS/1000.0:
                 return None
-        elif int(float(mode)) != int(STORAGE_MANAGER_MODE_GRID):
-            control = state.get("market_grid_charge_control")
+        elif reserve_hold or int(float(mode)) != int(STORAGE_MANAGER_MODE_GRID):
             if (int(float(mode)) != int(STORAGE_MANAGER_MODE_AUTO) or not isinstance(control, dict)
                     or control.get("output_mode") not in (STORAGE_MANAGER_MODE_AUTO, STORAGE_MANAGER_MODE_GRID)
                     or control.get("window_end_ts") != state.get("market_late_fill_window_end_ts")
@@ -1275,7 +1281,7 @@ def read_market_running_grid_window_end_ts(path=None, now_s=None):
         state_ts = float(state.get("ts") or 0.0)
         if (not math.isfinite(state_ts) or state_ts <= 0.0
                 or state_ts > reference_s + WINDOW_REFERENCE_CLOCK_TOLERANCE_MS/1000.0
-                or (state.get("state") != "market_grid_wait"
+                or (name != "market_grid_wait"
                     and reference_s - state_ts > MARKET_RUNNING_GRID_STATE_MAX_AGE_S)):
             return None
         window_end_ms = int(float(state.get("market_late_fill_window_end_ts") or 0))
@@ -1445,8 +1451,6 @@ def bind_configured_billing_prices(timeline, config, slot_ms=900000):
             price_source="configured_tariff",
             price_available=True, price_fresh=True, price_stale=False,
             price_status="configured_tariff_interval",
-            optimization_score=None, pure_eco_score=None,
-            eco_score_available=False,
         )
         # Vorhandene Börsenauflösung niemals zur Tarifauflösung umdeuten.
         slot.setdefault("price_resolution_min", price["price_resolution_min"])
@@ -3709,13 +3713,19 @@ class StorageSimulator:
         self.curve_target_mode = self._curve_target_mode_from_config(self.v4_config)
         self.target_soc = (100.0 if self.curve_target_mode == "forecast_100" else
                            self._safe_float(self.v4_config.get("storage_target_soc", 90.0), 90.0))
+        configured_charge_w = self._safe_float(self.v4_config.get("maximumladeleistung"), 0.0)
+        # Ohne belegte Ladegrenze plant der Simulator keine Akkuladung ein.
+        self.max_charge_w = configured_charge_w if math.isfinite(configured_charge_w) and configured_charge_w > 0 else 0.0
         if not os.path.exists(LIVE_DATA_FILE): return
         try:
-            # Config jedes Mal neu laden damit Aenderungen sofort wirken
-            self.v4_config = self._load_v4_config()
             self.pv_topology_contract = build_pv_forecast_topology(self.v4_config)
             with open(LIVE_DATA_FILE, 'r') as f:
                 d = json.load(f)
+            if self.max_charge_w == 0.0 and rscp_charge_limit_frame_fresh(d, now_s=time.time()):
+                bms_charge_w = d.get("bat_charge_limit_w")
+                if (d.get("bat_charge_limit_w_valid") is not False
+                        and type(bms_charge_w) in (int, float) and math.isfinite(bms_charge_w)):
+                    self.max_charge_w = max(0.0, bms_charge_w)
 
             # 1. Nutzbare Kapazitaet: Config hat IMMER Vorrang (User weiss besser als RSCP).
             #    RSCP-Fallback NUR wenn Config komplett fehlt (0 oder leer).
@@ -3732,19 +3742,11 @@ class StorageSimulator:
                 self.capacity_kwh = float(d.get("bat_total_usable_kwh", d.get("bat_usable_kwh")))
                 self.capacity_wh  = self.capacity_kwh * 1000.0
 
-            # 2. Max Ladeleistung: Config hat Vorrang
-            cfg_charge = self._safe_float(self.v4_config.get('maximumladeleistung', 0), 0.0)
-            if cfg_charge > 0:
-                # Config konfiguriert -> unveraendert lassen
-                pass
-            elif "bat_charge_limit_w" in d:
-                # Kein Config-Wert -> BMS-Fallback
-                self.max_charge_w = float(d["bat_charge_limit_w"])
-
-            # 3. Einspeiselimit (Abregelung) - kein eigener Config-Key, RSCP-Wert OK
+            # Einspeiselimit (Abregelung)
             _live_derate_limit_w = None
-            if "derate_at_power_w" in d and float(d["derate_at_power_w"]) > 0:
-                _live_derate_limit_w = float(d["derate_at_power_w"])
+            derate_limit_w = self._safe_float(d.get("derate_at_power_w"), 0.0)
+            if derate_limit_w > 0:
+                _live_derate_limit_w = derate_limit_w
                 self.export_limit_w = _live_derate_limit_w
                 self.export_limit_source = "live:derate_at_power_w"
             else:
@@ -4055,6 +4057,10 @@ class StorageSimulator:
             event["night_guard_active"] = False
             event["night_guard_reason"] = "Nachtreserve braucht explizit erlaubtes Netzladen"
             return event, grid_charge
+        if self.max_charge_w < 300:
+            event["night_guard_active"] = False
+            event["night_guard_reason"] = "Nachtreserve ohne ausreichende belegte Ladeleistung"
+            return event, grid_charge
 
         start_ts = float(event.get("start_ts") or now_ms)
         end_ts = float(event.get("end_ts") or (start_ts + 90 * 60000))
@@ -4121,7 +4127,7 @@ class StorageSimulator:
                 % (event.get("level"), target_soc, morning_buffer_soc)
             ),
             "target_soc": target_soc,
-            "charge_w": int(max(300, self.max_charge_w)),
+            "charge_w": int(self.max_charge_w),
             "hysteresis_pct": 0.5,
             "window_start": int(precharge_ts),
             "window_end": int(window_end),
@@ -4252,7 +4258,7 @@ class StorageSimulator:
         event["action_label"] = "Warnung hebt Ladekurve an"
         event["control_summary"] = event["reason"]
 
-        if event.get("grid_allowed"):
+        if event.get("grid_allowed") and self.max_charge_w >= 300:
             window_end = start_ts if now_ms < start_ts else min(end_ts, float(curve_end_ts))
             active_grid = bool(precharge_ts <= now_ms < window_end and current_soc < target_soc - 0.5)
             grid_charge = {
@@ -4262,7 +4268,7 @@ class StorageSimulator:
                     % (event.get("level"), target_soc, event.get("precharge_t"))
                 ),
                 "target_soc": target_soc,
-                "charge_w": int(max(300, self.max_charge_w)),
+                "charge_w": int(self.max_charge_w),
                 "hysteresis_pct": 0.5,
                 "window_start": int(precharge_ts),
                 "window_end": int(window_end),
@@ -5483,6 +5489,8 @@ class StorageSimulator:
             user_max_w = self._safe_float(limits.get("battery_max_w", 0.0), 0.0)
             charge_w_max = min(self.max_charge_w, user_max_w) if user_max_w > 0 else self.max_charge_w
 
+            if charge_w_max < 300:
+                return _empty("Keine ausreichende belegte Ladeleistung für Preis-Boost")
             if max_soc <= current_soc + hyst:
                 return _empty("Max-SoC bereits erreicht")
 
@@ -5534,7 +5542,7 @@ class StorageSimulator:
                 "active": True,
                 "reason": reason,
                 "target_soc": target_soc,
-                "charge_w": int(max(300, charge_w_max)),
+                "charge_w": int(charge_w_max),
                 "hysteresis_pct": hyst,
                 "window_end": win_end,
                 "future_pv_wh": round(future_pv_wh, 0),
@@ -5996,12 +6004,10 @@ class StorageSimulator:
                 "climate_source": "unresolved", "climate_quality": "missing",
                 "surplus_w": 0, "charge_w": 0, "soc": 0,
                 "marketprice": 0.0, "billing_price_ct": None,
-                "optimization_score": None, "pure_eco_score": None,
                 "price_available": False, "price_fresh": False,
                 "price_stale": True, "price_status": "source_interval_missing",
                 "pv_forecast_fresh": False, "forecast_fresh": False,
                 "pv_forecast_freshness_source": "source_interval_missing",
-                "eco_score_available": False,
                 "grid_dump_w": 0,
                 "predump_candidate_w": 0,
                 "predump_candidate": False,
@@ -6172,7 +6178,6 @@ class StorageSimulator:
             # Endkundenpreis fuer Octopus Heat: LT/HT/UHT steuert die Speicher-Arbitrage.
             for score in eco_tl:
                 if ts >= score["start_timestamp"] and ts < score["end_timestamp"]:
-                    slot["eco_score_available"] = True
                     _score_stale = score.get("price_stale") is True
                     _score_available = score.get("price_available", True) is True
                     _score_fresh = score.get("price_fresh", not _score_stale) is True
@@ -6187,12 +6192,6 @@ class StorageSimulator:
                     billing_price = score.get("billing_price")
                     if billing_price is not None:
                         slot["billing_price_ct"] = float(billing_price)
-                    optimization_score = score.get("optimization_score")
-                    if optimization_score is not None:
-                        slot["optimization_score"] = float(optimization_score)
-                    pure_eco_score = score.get("pure_eco_score")
-                    if pure_eco_score is not None:
-                        slot["pure_eco_score"] = float(pure_eco_score)
                     break
 
             # Netto PV Überschuss
@@ -6733,6 +6732,16 @@ class StorageSimulator:
 
             # DUMP-LOCK: Kein neuer Dump wenn heute bereits einer geplant wurde
             if _dump_lock_today and day_ms <= midnight_today:
+                # Ein festgehaltenes Ende rückt mit dem Kurvenstart nach vorn, nie nach hinten.
+                _dump_end_ts_by_day[midnight_today] = int(min(
+                    _dump_end_ts_by_day.get(midnight_today, 0),
+                    _predump_deadline_ts(
+                        day_ms,
+                        pv_start_ts,
+                        morning_soc=self.morning_soc,
+                        morning_hour=self.morning_hour,
+                    ),
+                ))
                 continue
 
             # Start-SoC fuer diesen Tag
@@ -9526,11 +9535,8 @@ class StorageSimulator:
         _market_economics_config["maximumladeleistung"] = (
             _market_limits.get("maximumladeleistung") if _market_power_known else 0
         )
-        _market_economics_config["_market_live_frame_usable"] = bool(
-            _market_live.get("RSCP_Sample_Valid") is True
-            and _market_live.get("Power_Decision_Usable") is True
-            and _live_ts > 0 and -5 <= _live_read_at_s - _live_ts <= min(30.0, max(1.0,
-                self._safe_float(self.v4_config.get("storage_live_stale_guard_s"), 10.0)))
+        _market_economics_config["_market_live_frame_usable"] = rscp_charge_limit_frame_fresh(
+            _market_live, now_s=_live_read_at_s,
         )
         try:
             _configured_market_reserve = self._safe_float(

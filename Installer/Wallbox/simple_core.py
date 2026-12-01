@@ -33,6 +33,48 @@ def _since(state, key, now, active):
     return max(0.0, now - state[key])
 
 
+# Getragene Überschreitung am Hausanschluss je Phase, solange Wallboxen auf
+# dem Mindeststrom stehen (Schranke 3).
+TOLERATED_OVERLOAD_S = 30.0
+TOLERATED_OVERLOAD_FACTOR = 1.3
+# Totband am Hausanschlussdeckel: Eine Erhöhung braucht diesen Abstand zum
+# Deckel, damit kleine Schwankungen des Hauswerts den Sollstrom nicht pendeln lassen.
+RAISE_MARGIN_AMP = 0.5
+CURRENT_ACK_SETTLE_S = 30.0
+# „Lädt wirklich“ endet erst nach 45 s unter 300 W (vorhandene Regel für Planer
+# und Speicher); ein Wechsel um 0,5 kW macht aus einem ladenden Auto kein ruhendes.
+REAL_CHARGE_END_W = 300.0
+REAL_CHARGE_END_S = 45.0
+
+
+def offer_idle(snapshot, state, now, active=None, budget=False):
+    """Stehendes Angebot ohne Abnahme: gilt wie eine Box ohne Auto (R-WB-01).
+
+    Nur mit frischem Status, nach quittiertem Start bzw. quittierter Erhöhung,
+    außerhalb einer Phasenfolge und bei der nativen Box nur mit frisch
+    gemeldeter Freigabe (nicht abgebrochen). Der Kern lässt das Angebot sofort
+    stehen, sobald das Auto nicht lädt. Für Budget und gemeinsame Zuteilung
+    (``budget=True``) gilt das Auto erst als ruhend, wenn „lädt wirklich“
+    geendet hat; ein Wechsel um 0,5 kW verschiebt so keinen Anteil.
+    """
+    s = snapshot if isinstance(snapshot, dict) else {}
+    state = state if isinstance(state, dict) else {}
+    if active is None:
+        active = bool(s.get("charging") is True or state.get("session_active")
+                      or s.get("phase_in_progress") is True)
+    power = number(s.get("power_w"))
+    if s.get("status_valid") is True and (s.get("charging") is True
+                                         or (power is not None and power >= REAL_CHARGE_END_W)):
+        state["draw_seen_ts"] = float(now)
+    seen = number(state.get("draw_seen_ts"))
+    return bool(active and s.get("connected") is True and s.get("charging") is not True
+                and s.get("status_valid") is True and s.get("phase_in_progress") is not True
+                and not state.get("phase_resume_pending") and not state.get("stop_acknowledged")
+                and (state.get("current_ack") or {}).get("acknowledged") is not False
+                and (not budget or seen is None or float(now) - seen >= REAL_CHARGE_END_S)
+                and not (s.get("native") is True and s.get("abort_active") is not False))
+
+
 def support_authorized(snapshot):
     """Speicher-Veto vor Kurvenklasse; keine Freigabe aus fehlendem SoC."""
     if snapshot.get("battery_support_authorized") is False:
@@ -284,6 +326,16 @@ def decide(snapshot, state, now, previous_snapshot=None):
             base = round(power / (230 * phases))
         if base is not None:
             state["output_amp"] = base
+    # Ein Auto, das nicht lädt, wird wie eine Box ohne Auto behandelt: Das
+    # Angebot bleibt stehen, ohne Absenkung, Unterdeckungsuhr oder Stopp. Das
+    # gilt nur mit gemessenen Phasenwerten, gültiger Gruppenzuteilung und einem
+    # Anschlussrahmen (ohne die eigenen Wallboxen), der den Mindeststrom der
+    # Box trägt; sonst gilt der bisherige Schutz.
+    frame = number(s.get("connection_frame_amp"))
+    frame_ok = bool(s.get("phase_overload") is not None and share is not None
+                    and frame is not None and minimum is not None and frame >= minimum - 1e-6)
+    resting = offer_idle(s, state, now, active)
+    idle = bool(resting and frame_ok)
 
     def result(action="none", target=None, reason="budget", sentence=None, status="idle", target_phases=None):
         if (s.get('native') is True and s.get('abort_start_retry_allowed') is True
@@ -301,7 +353,7 @@ def decide(snapshot, state, now, previous_snapshot=None):
                 and not s.get("phase_in_progress") and not state.get("phase_resume_pending")
                 and started is not None and now-started >= 30
                 and action in ("none", "set_current") and reason in ("budget", "cycle_wait")):
-            reason, sentence, status = "vehicle_wait", "Fahrzeug folgt dem Ladeangebot nicht; kein Ladebeginn gemeldet", "hold"
+            reason, sentence, status = "vehicle_wait", "Fahrzeug lädt nicht: Angebot bleibt stehen", "hold"
         if reason == "cycle_wait":
             sentence = state.get("last_real_sentence") or sentence
         else:
@@ -345,7 +397,7 @@ def decide(snapshot, state, now, previous_snapshot=None):
         return stop("departure_window")
     if s.get("window_ended") is True or s.get("target_reached") is True:
         return stop("window_end" if s.get("window_ended") else "target_reached")
-    if s.get("budget_timeout") is True and s.get("source") != "grid":
+    if s.get("budget_timeout") is True and s.get("source") != "grid" and not idle:
         return stop("budget_timeout")
     limits_unknown = (minimum is None or maximum is None or step is None or step <= 0
         or minimum <= 0 or maximum < 0 or phases is None or cap is None or house is None)
@@ -377,13 +429,35 @@ def decide(snapshot, state, now, previous_snapshot=None):
     # Bekannte elektrische Grenzen haben Vorrang vor der Datenfrist.
     # Slot 0 ist Unterdeckung, kein elektrischer Schutzstopp.
     if not limits_unknown:
-        hard_ceiling = _floor(min(maximum, house), step)
+        # Vom Hausanschluss belegt jede andere Box ihre Messung, bis zur Quittung
+        # eines Starts oder einer Erhöhung ihr Angebot (``house``). Erhöht wird
+        # nur in diesem gemessenen Rahmen. Sinkt in diesem Takt eine andere Box,
+        # bleibt ein stehender Sollstrom bis zur gemeinsamen Zuteilung; so sinkt
+        # bei einer Überschreitung nur die nachrangige Box, ohne Überschwingen.
+        room = min(maximum, house)
+        if (active and base is not None and not idle and s.get("others_sinking") is True
+                and _floor(room, step) >= minimum):
+            room = max(room, min(maximum, cap, base))
+        hard_ceiling = _floor(room, step)
         ceiling = min(hard_ceiling, _floor(max(minimum, cap) if active else cap, step))
-        if hard_ceiling < minimum:
-            return stop("electrical_limit")
+        # Eine Box, die nichts zieht (ruhendes Auto oder keine Ladung), stoppt
+        # hier nur, wenn schon der Anschlussrahmen ihren Mindeststrom nicht trägt;
+        # dass die anderen Boxen den Rest belegen, nimmt ihr Angebot nicht weg.
+        if hard_ceiling < minimum and not ((resting or not active) and frame_ok):
+            if (active and not resting and not data_invalid and _floor(maximum, step) >= minimum
+                    and s.get("phase_overload") is False):
+                # Reicht der gemessene Rahmen nicht für den Mindeststrom, sinkt
+                # eine laufende Box auf den Mindeststrom statt zu stoppen. Eine
+                # dabei verbleibende Überschreitung am Anschluss bis 30 s und bis
+                # zum 1,3-fachen ist getragen; länger oder höher stoppt der
+                # Phasenschutz wie bisher, ebenso bei ungültigen Eingängen oder
+                # ohne gültige Gruppenzuteilung (R-WB-26).
+                hard_ceiling = ceiling = minimum
+            else:
+                return stop("electrical_limit")
     # Gültige Eingänge erholen sich im vorhandenen Datenhalt. Bei einem
     # erneuten Fehler gilt sofort wieder die unveränderte alte Frist.
-    if (data_invalid and invalid_age >= 300
+    if (data_invalid and invalid_age >= 300 and not idle
             and number(state.get("data_valid_since")) is None):
         return stop("data_timeout")
     if limits_unknown:
@@ -392,9 +466,9 @@ def decide(snapshot, state, now, previous_snapshot=None):
         state.pop("phase_target", None)
         state.pop("reserve_phases", None)
         return result(reason="limits_unknown", sentence="Gerätegrenzen oder Phasen unbekannt", status="protection")
-    if active and base is not None and base > hard_ceiling + 1e-6:
+    if active and base is not None and base > hard_ceiling + 1e-6 and not idle:
         return result("set_current", ceiling, "electrical_limit", "Hausanschluss oder Gerätegrenze: Strom absenken", "protection")
-    if soc_invalid_age >= 10 and s.get("mode") == 4 and s.get("soc_valid") is not True:
+    if soc_invalid_age >= 10 and s.get("mode") == 4 and s.get("soc_valid") is not True and not idle:
         return stop("soc_unknown")
     if s.get("connected") is not True:
         state.pop("start_since", None)
@@ -402,7 +476,7 @@ def decide(snapshot, state, now, previous_snapshot=None):
         for key in ("reserve_phases", "phase_target", "phase_since"):
             state.pop(key, None)
         return result(reason="no_vehicle", sentence="Kein Fahrzeug verbunden")
-    if data_invalid:
+    if data_invalid and not idle:
         phase_missing = s.get("house_phase_source") == "phases_missing"
         phase_sentence = ("Keine Phasenwerte vom E3DC-Leistungsmesser – Quelle: " + str(s.get("grid_pm_source") or "unbekannt")
                           + ". Im Config-Editor die Zuordnung unter „Wurzelzähler / PM-Index“ prüfen. Eine Änderung wirkt nach einem Neustart des Live-Dienstes.")
@@ -472,7 +546,17 @@ def decide(snapshot, state, now, previous_snapshot=None):
     if (s.get("charging") is True and not state.get("stop_acknowledged")
             and not state.get("stop_reason")):
         state.setdefault("charge_seen_ts", now)
-    # Eine Fahrzeugpause unterbricht eine laufende Unterdeckung nicht; ohne aktive
+    if idle:
+        # Wie eine Box ohne Auto: Das Angebot bleibt stehen; die Unterdeckung
+        # zählt erst wieder, wenn das Auto zieht (keine hängende Uhr). Eine kurze
+        # Pause, bevor „lädt wirklich“ geendet hat (45 s), unterbricht sie nicht.
+        seen = number(state.get("draw_seen_ts"))
+        for key in ("start_since", "reserve_phases", "phase_target", "phase_since"):
+            state.pop(key, None)
+        if seen is None or now - seen >= REAL_CHARGE_END_S:
+            state.pop("under_since", None)
+        return result(reason="vehicle_wait", sentence="Fahrzeug lädt nicht: Angebot bleibt stehen", status="hold")
+    # Eine kurze Fahrzeugpause unterbricht eine laufende Unterdeckung nicht; ohne aktive
     # Ladung bleibt die Uhr unberührt (der Stopp setzt eine aktive Ladung voraus).
     under_age = _since(state, "under_since", now, share < need or (
         s.get("charging") is not True and number(state.get("under_since")) is not None)) if active else 0.0
@@ -567,11 +651,17 @@ def decide(snapshot, state, now, previous_snapshot=None):
     unrounded = min(unrounded_ceiling, max(minimum, share/watts_per_amp))
     if import_cap is not None or share < need:
         unrounded = target
+    resume = bool(state.get("phase_resume_pending") and s.get("charging") is not True
+                  and phases == state.get("phase_resume_target"))
+    if not resume and base >= minimum - 1e-6 and max(target, unrounded) > base + 1e-6:
+        # Totband am Hausanschlussdeckel: Eine Erhöhung braucht einen halben
+        # Ampere Abstand zum gemessenen Deckel; Absenkungen wirken sofort.
+        raise_limit = max(base, house - RAISE_MARGIN_AMP)
+        target = min(target, max(base, _floor(raise_limit, step)))
+        unrounded = min(unrounded, raise_limit)
     # Die Netzkorrektur erfüllt ihre eigene 300-W-Schwelle auch dann,
     # wenn das feinere Geräteraster weniger als 1 A absenkt.
     correction = import_cap is not None and target < base
-    resume = bool(state.get("phase_resume_pending") and s.get("charging") is not True
-                  and phases == state.get("phase_resume_target"))
     if resume:
         reason, sentence = "phase_resume", "Phasenwechsel bestätigt: Ladung fortsetzen"
     action = "set_current" if resume or (target != base and (correction or abs(unrounded-base) >= 1-1e-6)) else "none"
@@ -655,7 +745,7 @@ def acknowledge_measurement(state, measured_local_a, sample_ts, now):
     previous = mark.get("previous_local_a")
     if sent is None or sample is None or not sent < sample <= now:
         return False
-    if now-sent >= 30:
+    if now-sent >= CURRENT_ACK_SETTLE_S:
         mark["acknowledged"] = True
         mark["sample_ts"] = sample
         return True

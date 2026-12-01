@@ -426,6 +426,12 @@ Start auf genügend freie Leistung; auch während des Betriebs kann weniger
 Restleistung für die Wallbox verfügbar sein. Der Regler ändert dafür keine
 permanenten E3DC-Leistungseinstellungen.
 
+E3DC-Control behandelt die SHI-Vorgaben für Heizung (`10000/10001`),
+Warmwasser (`10005/10006`) und Zirkulation (`10070`) als flüchtige
+Betriebsvorgaben. Der Wärmepumpen-Manager schreibt sie über eine gemeinsame
+Verbindung nacheinander. Für die Rücknahme der Heizungsanforderung sendet er
+Modus 0.
+
 #### Messwertgeführt mit Wh-Kontingenten
 
 Vor dem Start muss ausreichend Überschuss für den Startwert qualifiziert

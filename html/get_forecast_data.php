@@ -288,7 +288,7 @@ $data = [
     'labels' => [], 'timestamps' => [], 'pv' => [], 'home' => [], 'bat' => [], 'grid' => [], 'soc' => [],
     'storage_target_curve' => [],
     'market_charge' => [], 'market_hold' => [], 'market_action' => [],
-    'wp' => [], 'climate' => [], 'wb' => [], 'wb2' => [], 'price' => [], 'market_price' => [], 'eco_score' => [], 'dv_grid' => [],
+    'wp' => [], 'climate' => [], 'wb' => [], 'wb2' => [], 'price' => [], 'market_price' => [], 'eco_score' => [], 'boersenpreis_index' => [], 'dv_grid' => [],
     'home_source' => [], 'home_quality' => [],
     'wp_source' => [], 'wp_quality' => [],
     'climate_source' => [], 'climate_quality' => [],
@@ -3288,7 +3288,7 @@ function forecastDiagnosticDetailsProjection($raw) {
     }
     $result['exclusion_counts'] = [];
     foreach (['topology_unbound', 'forecast_not_fresh', 'forecast_value_missing',
-        'observation_missing_or_invalid', 'below_25_wh'] as $key) {
+        'observation_missing_or_invalid', 'below_25_wh', 'snow_affected'] as $key) {
         $result['exclusion_counts'][$key] = (int)($number($raw['exclusion_counts'][$key] ?? null) ?? 0);
     }
     $result['stage_metrics'] = [];
@@ -3957,6 +3957,7 @@ foreach ($merged as $key => &$row) {
     $finalPrice = isset($row['price']) ? round($row['price'], 2) : 0;
     $finalMarketPrice = forecastMarketPriceCt($row, null, $forecastRequiresDirectMarketingPrice);
     $finalScore = null;
+    $finalIndex = null;
     $hasV4Price = false;
     $maxEcoTs = 0;
 
@@ -3967,6 +3968,7 @@ foreach ($merged as $key => &$row) {
                 $finalPrice = round($score['billing_price'], 2);
                 $finalMarketPrice = forecastMarketPriceCt($score, null, $forecastRequiresDirectMarketingPrice);
                 $finalScore = round($score['optimization_score']);
+                $finalIndex = e3dcBoersenpreisIndex($conf, $score['pure_eco_score'] ?? null);
                 $hasV4Price = true;
                 break;
             }
@@ -3996,6 +3998,7 @@ foreach ($merged as $key => &$row) {
     $data['price'][] = $finalPrice;
     $data['market_price'][] = $finalMarketPrice;
     $data['eco_score'][] = $finalScore;
+    $data['boersenpreis_index'][] = $finalIndex === null ? null : round($finalIndex);
 
     // NEU: Wettermodelle einlesen
     $pv_m1 = null; $pv_m2 = null; $pv_m3 = null; $pv_ensemble = null; $pv_history = null;

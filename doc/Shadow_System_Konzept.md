@@ -9,10 +9,10 @@ Die vollständige Konfigurationsdatei der aktiven Anlage wird nicht übertragen.
 | Rolle | Zweck | Aktive Hardwaresteuerung |
 |---|---|---|
 | `master` | Aktive Regelinstanz | Ja |
-| `slave` | HA-Fallback | Nur nach bestätigter Übernahme |
+| `slave` | HA-Ersatzrechner im Warm Standby | Steuerdienste gestoppt |
 | `shadow` | Schreibgeschützte Vergleichsinstanz neben der aktiven Instanz | Nein, niemals |
 
-Ein HA-Slave kann nach den HA-Regeln übernehmen. Eine Shadow-Instanz darf dagegen auch bei Master-Ausfall nicht aktiv werden. Keine Steuerbefehle an Wallbox, Wärmepumpe, Heizstab, MQTT-Ausgänge, Matter oder den Speicher dürfen aus dem Shadow-Pfad gesendet werden.
+Der HA-Ersatzrechner hält Betriebsdaten bereit und meldet Kontaktverlust zum Hauptrechner. Die automatische Übernahme ist ausgesetzt. Die Shadow-Instanz berechnet lokal Vergleichswerte. Keine Steuerbefehle an Wallbox, Wärmepumpe, Heizstab, MQTT-Ausgänge, Matter oder den Speicher dürfen aus dem Shadow-Pfad gesendet werden.
 
 Die produktiven Writer- und Integrationsdienste einschließlich `e3dc-storage-manager`, `e3dc-wallbox-manager` und `e3dc-matter-bridge` bleiben im Shadow-Modus gestoppt. `e3dc-shadow-sync` holt ausschließlich die für Simulation und Vergleich benötigten Daten.
 

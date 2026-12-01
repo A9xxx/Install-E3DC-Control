@@ -509,12 +509,10 @@ function installCenterModuleConfigFields($moduleKey) {
             installCenterConfigField('climate_high_power_enable', 'High Power tagsüber', 'select', $bool),
         ],
         'ha' => [
-            array_merge(installCenterConfigField('ha_mode', 'Cluster-Rolle', 'select', $haModes, 'Rollenwechsel nur über Konsole 49'), ['disabled' => true]),
+            array_merge(installCenterConfigField('ha_mode', 'Cluster-Rolle', 'select', $haModes, 'Rolle über Konsole 49 wechseln. Ersatzrechner im Warm Standby halten und bei Kontaktverlust warnen.'), ['disabled' => true]),
             installCenterConfigField('ha_peer_ip', 'Partner-IP'),
             installCenterConfigField('ha_sync_interval', 'Sync-Intervall (Min)', 'number'),
-            installCenterConfigField('ha_fail_timeout', 'Failover Timeout (Min)', 'number'),
             installCenterConfigField('ha_auto_recover', 'Auto-Recover', 'select', $bool),
-            installCenterConfigField('ha_auto_failover', 'Auto-Failover', 'select', $bool),
         ],
         'shadow' => [
             array_merge(installCenterConfigField('ha_mode', 'Cluster-Rolle', 'select', $haModes, 'Rollenwechsel nur über Konsole 49'), ['disabled' => true]),
@@ -3349,6 +3347,7 @@ function installCenterDiagnosticPresets($items) {
         'log:pv_forecast.log',
         'ramdisk:storage_manager_state.json',
         'ramdisk:speicherkern_schatten.json',
+        'ramdisk:speicherkern_schatten_aggregate.json',
         'ramdisk:wb_pv_budget.json',
     ];
     $powerDecisionPreset = array_merge([

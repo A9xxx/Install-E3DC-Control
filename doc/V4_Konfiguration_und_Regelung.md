@@ -33,7 +33,7 @@ Wichtige Folgen:
 | `e3dc-storage-manager` / `storage_manager.py` | Batterie-EMS nach Ladekurve, Pre-Dump, Abregelgrenze und Preislogik führen | `storage_plan.json`, `storage_manager_state.json` |
 | `e3dc-wallbox-manager` / `wallbox_manager.py` | Native und externe Wallboxen nach Budget, Modus und Hysterese regeln | `storage_manager_state.json`, `e3dc_v4.json` |
 | `energy_manager` | Luxtronik, IDM, Stiebel/ISG, SG-Ready und Heizstab nach Budget steuern | `storage_manager_state.json`, `e3dc_v4.json` |
-| `e3dc-epex-manager` / `epex_manager.py` | EPEX/SMARD/ENTSO-E/aWATTar-Preise, Nutzerpreis und Eco-Score liefern | `e3dc_v4.json` |
+| `e3dc-epex-manager` / `epex_manager.py` | EPEX/SMARD/ENTSO-E/aWATTar-Preise, Nutzerpreis und Börsenpreis-Index liefern | `e3dc_v4.json` |
 | `e3dc-bluelink` / `bluelink_client.py` | Hyundai/Kia SoC in `vehicles.json` schreiben | `e3dc_v4.json` |
 | `e3dc-mqtt-hub` / `e3dc_mqtt_hub.py` | Livewerte publizieren und freigegebene MQTT-Messwerte annehmen | `e3dc_v4.json`, Ramdisk |
 
@@ -259,11 +259,12 @@ Ein neuer Plan beginnt beim dann gemessenen SoC.
   Anzeige und Diagnose trennen Sollboden, angeforderte Entladegrenze,
   bestätigten Readback und gemessene Leistung. Unterdeckung heißt Aufbau/Defizit.
   Eine SET-Antwort beweist keine physische Nichtunterschreitung.
-- Flash-Schreibschutz: Kurzzeitige Leistungsvorgaben laufen über die flüchtige
-  Vorgabe `EMS_REQ_SET_POWER`. Den Laderahmen im AUTO-Betrieb setzt die Regelung
-  über `EMS_REQ_SET_POWER_SETTINGS`. Die E3DC setzt diese Einstellung bei einem
-  Neustart zurück; die Regelung schreibt sie trotzdem nur bei
-  echter Änderung, nicht schützende Änderungen des Laderahmens höchstens alle
+- Flash-Schreibschutz: E3DC-Control nutzt flüchtige RSCP-Vorgaben für
+  kurzzeitige Leistung (`EMS_REQ_SET_POWER`) und für den Laderahmen im AUTO-Betrieb
+  (`EMS_REQ_SET_POWER_SETTINGS`). Nach dem Neustart galt an der geprüften
+  Anlage mit der dort eingesetzten Firmware wieder die Grundeinstellung.
+  E3DC-Control schreibt nur bei echter Änderung, Änderungen des Laderahmens
+  außerhalb der Schutzpfade höchstens alle
   30 s, bestätigt jeden Schreibvorgang per Rücklesen und zählt jeden
   gesendeten Schreibvorgang im Protokoll des Speicherreglers, auch wenn ihn
   erst der nächste Live-Readback bestätigt: Ein Wechsel in die Grenzklasse
@@ -310,7 +311,7 @@ Ein neuer Plan beginnt beim dann gemessenen SoC.
   laufenden Mindeststrom und kein Netzbezug über der Toleranz; ein als gültig
   markierter Netzwert mit Bezug in der ungültigen Probe verhindert den Halt
   ebenfalls. Sonst gilt das bisherige Verhalten. Nutzer-`Aus`, Pause, Sperre,
-  Notaus, Zwangsstopp, Ladefensterende, Ladeende sowie
+  Notaus, Zwangsstopp, Ladefensterende, erreichtes Ladeziel sowie
   Hausanschluss- und Phasenstromüberlast wirken sofort; Absenkungen bis
   hinunter zum Mindeststrom (ohne Schütz) laufen durch. Details:
   `doc/Native_Wallbox.md`, Abschnitt „Ungültige Liveprobe: kurzer Halt“.
@@ -566,9 +567,10 @@ Datenwächter behalten Vorrang.
    Strom, Phasen und Stop der Wallbox.
 7. **Harte Schranken unberührt.** Nutzer-`Aus`, Notstromreserve, Hausanschluss,
    Pre-Dump, Preisfenster und `Sofort bis Preislimit` behalten ihre Regeln.
-8. **Anzeige.** Der Entscheidungssatz je Ladepunkt nennt Anteil, Strom,
-   Phasen und Grund. Das Wolken-Kontingent und die gemessene Wirkung bleiben
-   von einer bloßen Freigabe unterscheidbar. Fehlende Quellen erscheinen als
+8. **Anzeige.** Die Wallbox-Seite zeigt kurze Meldungen zu Störungen, Grenzen und Wartegründen je Ladepunkt.
+   Die Diagnose nennt im Entscheidungssatz Anteil, Strom, Phasen und Grund.
+   Das Wolken-Kontingent und die gemessene Wirkung bleiben von einer bloßen
+   Freigabe unterscheidbar. Fehlende Quellen erscheinen als
    `null` mit Gültigkeit und Quelle. Fehlt nur der gültige PV-Teil, erhalten
    PV-Boxen weder Start noch Anhebung; ein gültiges Gesamtbudget bleibt für
    Akkuboxen nutzbar.
@@ -578,6 +580,22 @@ Datenwächter behalten Vorrang.
 - Auch bei eingeschalteter zentraler PV-Aufteilung liest der Kern den
   veröffentlichten Rahmen über denselben Budgetvertrag. Harte Schranken
   bleiben vorrangig.
+- Ein Auto, das nicht lädt, gilt wie eine Box ohne gestecktes Auto, an jedem
+  Wallbox-Typ: E3DC-Control erkennt kein „Fahrzeug voll“, sperrt nicht und senkt
+  das Angebot nicht ab. Vom gemeinsamen Hausanschluss belegt jede Box, was sie
+  gerade misst; ohne frische Messung zählt ihr Höchststrom. Vom Budget nimmt ein
+  ruhendes Auto nichts (ruhend nach 45 Sekunden unter 300 W), den Rest bekommen
+  die anderen Boxen. Das Angebot bleibt nur mit gültigen Phasenwerten, gültiger
+  Aufteilung auf die Boxen und solange der Hausanschluss ohne die Wallboxen den
+  Mindeststrom der Box trägt; sonst nimmt es der Schutz am Hausanschluss wie
+  bisher weg. Zieht das Auto wieder, gelten die Regeln einer laufenden
+  Ladung: im Modus das Wh-Konto, ohne Budget der Stopp nach drei Minuten
+  Unterdeckung und der Mindestladezeit; die Ruhezeit zählt nicht mit. Bei einer
+  kurzen Pause unter 45 Sekunden läuft die Unterdeckung weiter, nur ein fälliger
+  Stopp wartet bis zur nächsten Abnahme. Das wieder ziehende Auto sinkt im
+  nächsten Regeltakt selbst auf seinen Rahmen. Liegt der Hausanschluss dabei
+  kurz über der Grenze, sinken die anderen Boxen im nächsten Regeltakt, nie
+  unter den Mindeststrom (Abschnitt „Wallbox-Regelkern“).
 
 - Bei klassischer openWB wird die tatsächliche Rolle unterschieden: Secondary
   mit Sollstrom und Heartbeat, Primary-PV mit eigener PV-/Ladepunktlogik oder
@@ -810,7 +828,7 @@ Datenwächter behalten Vorrang.
 ## Speicher und Ladekurve
 
 Die Ladekurve ist eine Soll-SoC-Trajektorie für den Speicher. Sie wird vom
-`storage_simulator.py` mit Wetterprognose, Verbrauchsmodell, EPEX/Eco-Score,
+`storage_simulator.py` mit Wetterprognose, Verbrauchsmodell, Strompreisen,
 saisonalem Nachtverbrauch und optionalem Mittagsziel erstellt.
 
 Aktueller Stand:
@@ -862,7 +880,7 @@ Hysterese. Die sichtbaren Nutzer-Modi sind bewusst klein gehalten:
 | `PV-Kurve ruhig` | E3DC-Control lädt aus PV-Überschuss entlang der Speicher-Ladekurve mit Hysterese. Das Wolkenkontingent gilt nur unterhalb des Kurvenkorridors. Unter dem Korridor erhält die Wallbox bei ausgeschalteter zentraler PV-Aufteilung den reinen PV-Überschuss. Mit experimenteller zentraler PV-Aufteilung wird der Kurvenbedarf zuerst vom absoluten Wallboxrahmen abgezogen (Abschnitt „Akkustützung der Wallbox in `PV-Kurve ruhig` nach Korridorlage“). |
 | `Grundladung stabil` | Wie PV-Kurve ruhig, aber mit stabiler 1p/3p-Grundladung, solange `wbminSoc` laut Planung erreichbar bleibt. |
 | `PV + Akku bis Untergrenze` | Das Auto darf PV plus Hausspeicher oberhalb der Hausakku-Untergrenze nutzen. In der Haltezone direkt über der Untergrenze folgt die Wallbox dem PV-Rahmen des Speichers; der Akku überbrückt bis zum normalen Unterdeckungsstopp ohne eigenes Energiekonto. Oberhalb der Haltezone ist die Entladestützung freigegeben; die Ladegrenze folgt weiter der Ladekurve, einschließlich nötiger Ladung zur Vermeidung von Abregelung. Mit experimenteller zentraler PV-Aufteilung führt unterhalb der Haltezone bei geschlossenem Tor der Kurvenbedarf den Akkuanteil. Unterhalb der Grenze lädt das Auto wie in `PV-Kurve ruhig` nur aus PV-Überschuss, der Speicher stützt nur Hausverbrauch und Wärmepumpe, Netz bleibt außen vor. |
-| `Sofort bis Preislimit` | Netzladen im freigegebenen Preisfenster mit zulässigem Höchststrom, Start ohne Wartezeit; außerhalb des Fensters wie „PV + Akku bis Untergrenze“. Das Fenster endet mit Stopp; ein späterer Start aus PV oder Akku benötigt erneut 60 Sekunden ausreichenden Anteil. |
+| `Sofort bis Preislimit` | E3DC-Control bietet bei ausreichender Leistung sofort PV und Hausspeicher bis zur Hausakku-Untergrenze an. Der aktuelle Preis begrenzt spontanen Netzstrom. Echte Ladepläne und bestätigte Marktfreigaben können Netzstrom unabhängig davon freigeben. |
 | `Akku bis Abfahrt` | Lädt im Freigabefenster vor der Abfahrtszeit aus PV und Hausspeicher bis zur Hausakku-Untergrenze `wbminsoc`; Netzladen bleibt gesperrt. Außerhalb des Fensters, zur Abfahrtszeit und bei erreichtem Fahrzeugziel wird gestoppt; an der Untergrenze kann mit ausreichendem PV-Anteil weitergeladen werden (`wb<n>_battery_departure_time`, `wb<n>_battery_departure_window_h`). |
 
 Geplantes Netzladen per Zeitfenster/Slot darf in allen aktiven Modi laden und
@@ -962,8 +980,7 @@ Wichtige Schutzlogik:
 - Einphasiges Laden an einer openWB Pro darf über 20 A hinaus nur nach
   Messung freigegeben werden: `wb_pcc_phase_basis` (Standard
   `e3dc_pm_active_power` = Netzbezug je Phase vom E3DC-Wurzelzähler ÷
-  Wechselrichter-Spannung plus gemessener Wallbox-Strom; `off` = fest 20 A),
-  `wb_pcc_power_factor_margin` (Reserve auf den Fremdanteil, 0,8–1,0) und
+  Wechselrichter-Spannung plus gemessener Wallbox-Strom; `off` = fest 20 A) und
   `grid_pcc_imbalance_max_a` (Schieflast-Wächter, 10–32 A, Standard 20 A ≙
   4,6 kVA) stehen im Config-Editor unter Wallbox → „Hausanschluss & gemeinsame
   Grenzen“ → „Einphasiger Deckel openWB Pro (Messbasis)“. Voraussetzungen: eine einphasige Obergrenze über 20 A in `wb<n>_openwb_pro_1p_max_amp` (leer = 20 A), eine
@@ -993,32 +1010,15 @@ Wichtige Schutzlogik:
   Allein das oben beschriebene Angebot an die frisch bestätigte leere Box
   ist von der reinen Budgetsperre ausgenommen. Erzwungener Stop, Pre-Dump-Halt,
   Laufzeitsperre und Budget-Timeout sperren auch dieses Angebot.
-- openWB-Pro-Bereitschaft nach Fahrzeug-Ladeende bleibt an dieselbe
-  Stecksession gebunden. Das Quellenbudget des aktiven Modus muss die
-  Mindestleistung der gehaltenen oder erwarteten Phasen tragen; der
-  Ladepunktrahmen allein ist dafür kein Maß. Ist das eigenständige
-  Pro-Startfenster eröffnet, überbrückt es kurze Budgeteinbrüche für
-  `openwb_pro_start_hold_s` (Standard 180 s, 60–600 s, bestehender
-  HLC-Faktor 2), ohne Akkureservierung. Der reguläre PV-Start eröffnet dieses
-  Fenster nicht; er wartet auf 60 Sekunden ausreichendes Budget, eine laufende
-  Ladung folgt der Mindestladezeit und der Unterdeckungsprüfung. Nach Ablauf
-  des Fensters folgt einmal `ampere=0`; die Budgetrückkehr bietet
-  nach den bestehenden Schutzfristen nur den Mindeststrom an, ohne CP-,
-  Phasen- oder Startwiederholung. Für Mindestleistung und Ausgang gelten
-  die frischen Phasen; bei Abweichung zum Ladeendebeleg der größere Bedarf.
-  In „PV-Kurve ruhig“ ist das Akku-Wolkenkontingent keine Bereitschaftsquelle.
-  Ein 15 bis unter 45 Sekunden alter Budgetdatensatz hält nur ein zuvor
-  gedecktes, bereits stehendes Angebot unverändert; er erlaubt keine Anhebung
-  und keinen neuen Ausgang. Dasselbe gilt bei einem kurzen Statusausfall
-  eines anderen Ladepunkts bis 45 Sekunden nach dem letzten gültigen
-  Quellenbeleg. Danach gilt 0 A. Ein Mindestangebot erhält nur Quellenbudget,
-  das nicht bereits an andere Ladepunkte verteilt ist; Istleistung und
-  Zuteilung derselben Box zählen dabei einmal mit dem höheren Wert.
-  Ungültige eigene Status- und Live-Daten sowie
-  Gruppen-, Hausanschluss- und andere harte Schutzgrenzen wirken sofort.
-  Ohne Fahrzeug-Ladeende-Evidenz kehrt ein Kaskadenstopp über das normale
-  Startfenster zurück. Details: `doc/Native_Wallbox.md`, „Budgetabhängige
-  Bereitschaft“.
+- Beendet das Fahrzeug an der openWB Pro selbst die Ladung, bleibt ihr Angebot
+  stehen wie an jeder anderen Box (Wallbox-Grundregeln): kein `ampere=0`, keine
+  CP-, Phasen- oder Startwiederholung. Ein 15 bis unter 45 Sekunden alter
+  Budgetdatensatz hält ein stehendes Angebot unverändert; er erlaubt keine
+  Anhebung und keinen neuen Ausgang. Für den Hausanschluss zählen bis zur
+  Quittung eines Starts oder einer Erhöhung Istleistung und Zuteilung derselben
+  Box einmal mit dem höheren Wert, danach die Messung. Ungültige eigene Status-
+  und Live-Daten sowie Gruppen-, Hausanschluss- und andere harte Schutzgrenzen
+  wirken sofort.
 - Start und Phasen folgen dem gemeinsamen Regelkern. Ein gültiger Anteil
   über der Mindestleistung qualifiziert den Start nach 60 Sekunden; eine freigegebene Netzquelle startet ohne diese Wartezeit. Bleibt
   das Fahrzeug im Standby oder folgt seinem eigenen Ladeplan, wird der
@@ -1416,6 +1416,26 @@ Nutzer-Aus, Notstromreserve, Quellen- und Hausanschlussgrenzen bleiben vorrangig
 Der lesende Tagesexport `heat_tariff_diagnostics.php` liefert ausschließlich
 freigegebene Diagnosefelder. Details stehen in [Luxtronik](Luxtronik.md).
 
+### Wärmepumpe im Winter
+
+E3DC-Control zeigt im Wärmediagnose-Export unter `wp_winter_night`, wie viele
+belegte Verdichterläufe in der Nacht aus dem Netz versorgt werden, wenn der
+Speicher am vorherigen Tag unter seiner Ladekurve liegt. Der Export steht
+auch bei ausgeschaltetem Tariffenster-Heizen zur Verfügung. Die Nacht reicht
+von Sonnenuntergang bis Sonnenaufgang und trägt das Datum ihres Morgens.
+
+E3DC-Control zählt jeden bestätigten Verdichterstart in diesem Zeitraum
+höchstens einmal. Netzbezug am Hausanschluss allein belegt die Versorgung der
+Wärmepumpe noch nicht. Der Zähler verlangt eine zeitlich passende
+Verdichtermessung, genügend gemessenen Netzbezug und eine Messung ohne
+gleichzeitige PV-Erzeugung, Akkuentladung oder Fahrzeugrückspeisung. Eine
+Anlage ohne frische Verdichter- und Leistungsmessung kann deshalb eine unklare
+Nacht melden. Bei lückenhaften Daten zeigt der Export eine belegte Teilzahl
+oder `null` mit Grund. Eine vollständige Null steht für eine Nacht ohne
+belegpflichtigen Lauf oder einen Vortag mit vollständig beobachteter Kurve
+ohne Unterschreitung. Archivtage zeigen die Diagnose in der Tagesstatistik,
+soweit die Verlaufsmessungen des Vortags und der Nacht vorliegen.
+
 
 ## Preislogik
 
@@ -1538,6 +1558,9 @@ Bei gültiger Rückkehr beginnt die normale Wallbox-Logik mit der aktuellen
 Messung. Ausgefallene Ladepunkte erhalten keine gewöhnlichen Steuerbefehle. Schutzbefehle
 für Nutzer-Aus, Hausanschluss-Überlast, Notstrom und das Ladefensterende bleiben
 bei antwortendem Schreibkanal wirksam und ausdrücklich als Schutz gekennzeichnet.
+Als Störung gilt eine Wallboxmessung erst über 110 % des Höchststroms von 32 A,
+also über 35,2 A bzw. 9 152 W je Phase; darunter geht sie unverändert in Rahmen
+und Budget ein.
 
 Dashboard-Badge und Wallbox-Kachel warnen bis zur Rückkehr gültiger Daten.
 Bei reduzierter Bewegung bleibt die Hervorhebung ohne Animation sichtbar.
@@ -1601,28 +1624,44 @@ braucht eine erneute Anhebung 30 Sekunden Beruhigung unter 300 W.
 Die Regelung wählt die Phasen aller Ladepunkte gemeinsam. Je Netzphase darf
 die Summe der Wallboxströme höchstens Hausanschluss minus Wallbox-Reserve
 betragen: 50 A mit 10 A Reserve ergeben 40 A. Die Hauslast wird zusätzlich
-am Netzpunkt berücksichtigt: Erst werden die gemessenen Boxleistungen
-abgezogen, danach erhält ausschließlich die verbleibende Hauslast die
-Marge über den Leistungsfaktor. Für den Hausanschluss zählen ausschließlich die drei frischen, gültigen Phasenwerte des E3DC-Leistungsmessers. Darin sind Haus, Akku, Wärmepumpe und Wallboxen bereits enthalten. Die eigenen gemessenen Wallboxanteile werden genau einmal abgezogen; auf die verbleibende Last wirkt die Leistungsfaktormarge. Die Reserve begrenzt nur die Wallboxsumme: Der Rahmen ist der kleinere Wert aus Anschluss minus Reserve minus unbekannten Boxanteilen und Anschluss minus positiver gehaltener Hauslast. Die eingetragene Netzphase gilt wie eingetragen; eine abweichende Messung erscheint als Hinweis. Netzwert und Phasensumme werden für diesen Rahmen nicht gegeneinander geprüft.
+am Netzpunkt berücksichtigt: Die gemessenen Boxleistungen werden abgezogen,
+die verbleibende Hauslast geht ohne Zuschlag ein. Für den Hausanschluss zählen ausschließlich die drei frischen, gültigen Phasenwerte des E3DC-Leistungsmessers. Darin sind Haus, Akku, Wärmepumpe und Wallboxen bereits enthalten. Die eigenen gemessenen Wallboxanteile werden genau einmal abgezogen; eine Leistungsfaktor-Marge gibt es nicht. Die Reserve begrenzt nur die Wallboxsumme: Der Rahmen ist der kleinere Wert aus Anschluss minus Reserve minus unbekannten Boxanteilen und Anschluss minus positiver gehaltener Hauslast. Die eingetragene Netzphase gilt wie eingetragen; eine abweichende Messung erscheint als Hinweis. Netzwert und Phasensumme werden für diesen Rahmen nicht gegeneinander geprüft.
 
 Ohne gültige Phasenwerte warten neue Starts, Sofortladen, Fortsetzen und Phasenwechsel. Eine laufende Ladung nutzt während der vorhandenen Datenfrist den letzten gemessenen Hauswert unverändert und hält sofort Mindeststrom; nach 300 Sekunden endet sie. Nach dem Nullsetzen einer Phasenfolge bleibt die Box ohne gültige Phasenwerte auf 0 A. Elektrische Grenzen und Nutzerstopps wirken weiterhin sofort. Falsche, aber frische und gültige Zählerwerte oder eine falsch eingetragene Netzphase können zu einer dauerhaften Überschreitung führen. Ein fremder Lastsprung in der Datenlücke bleibt bis zum Fristende unbemerkt.
 
-Meldet eine Wallbox keine Phasenströme, rechnet E3DC-Control ihren Strom aus der gemessenen Leistung mit derselben Sicherheitsmarge wie die übrige Hauslast. Die Stromschätzung gilt für U·cos φ ≥ 207 V (Spannung mal Leistungsfaktor, bei Marge 0,9). Wallboxen ohne eigene Phasenstrommessung behalten auch mit eingetragener Netzphase diesen Abstand. Derselbe Abstand gilt bereits bei der Verteilung des Zielstroms, damit der verfügbare Raum beim Start gleich bleibt. Steigt eine andere Last im Haus sprunghaft,
-regelt E3DC-Control die Wallbox im nächsten Regeltakt herunter; für diesen
-einen Takt kann der Netzstrom über dem eingestellten Hausanschluss liegen.
-Mit `f` als Leistungsfaktor-Marge gilt je Phase:
-`Haus = (Netzwirkleistung − eigene Boxwirkleistung) / (230 V × f)` und
+Meldet eine Wallbox keine Phasenströme, rechnet E3DC-Control ihren Strom aus der gemessenen Wirkleistung je Phase bei 230 V. Derselbe Wert gilt bei der Verteilung des Zielstroms, damit der verfügbare Raum beim Start gleich bleibt.
+
+Vom gemeinsamen Hausanschluss belegt jede Box, was sie gerade misst. Ein
+gesendeter Start oder eine gesendete Erhöhung zählt mit dem gesendeten Strom,
+bis die Box ihn quittiert (Messung näher am neuen Wert, spätestens nach
+30 Sekunden); eine Absenkung zählt erst, wenn die Messung gesunken ist. Ein
+Angebot, das ein Auto nicht nimmt, belegt nichts. Erhöht wird nur im so
+gemessenen Rahmen und mit einem halben Ampere Abstand zum Deckel, damit kleine
+Schwankungen des Hauswerts den Sollstrom nicht pendeln lassen. Ein stehender
+Sollstrom bleibt bis zur gemeinsamen Zuteilung; so sinkt bei einer
+Überschreitung die nachrangige Box.
+
+Steigt eine andere Last im Haus sprunghaft, zieht ein ruhendes Auto wieder oder
+wird eine weitere Box angesteckt, wird der Rahmen kleiner, und E3DC-Control
+senkt die Wallboxen im nächsten Regeltakt ab. Reicht der gemessene Rahmen einer
+laufenden Box nicht einmal für ihren Mindeststrom, sinkt sie auf den
+Mindeststrom statt zu stoppen. Eine dabei verbleibende Überschreitung am
+Hausanschluss bis 30 Sekunden und bis zum 1,3-fachen Anschlussstrom je Phase ist
+getragen; dauert sie länger oder liegt sie höher, stoppt der Phasenschutz die
+Box auf dem Mindeststrom wie bisher. Ohne gültige Phasenwerte, bei ungültigen
+Budget- oder Boxdaten und bei einem Ausfall der Aufteilung auf die Boxen
+stoppt er sofort.
+Je Phase gilt:
+`Haus = (Netzwirkleistung − eigene Boxwirkleistung) / 230 V` und
 `Rahmen = min(Hausanschluss − Reserve − U, Hausanschluss − max(0, Haus))`.
 `U` ist der Hardwarehöchststrom veralteter Boxen, deren Leistung im Hauswert
 bleibt. Bis zur Stromquittung bleibt der höhere Hauswert erhalten.
 Ist die Netzphase einer ein- oder zweiphasig ladenden Wallbox nicht
-eingetragen, rechnet E3DC-Control ihren Strom mit Sicherheitsabstand:
-Die elektrische Belegung beträgt Zielstrom geteilt durch `f` auf allen
-möglichen Phasen. Sobald eine Phase die Grenze erreicht, wird die Box
-abgesenkt. Mit eingetragener Netzphase wird nur die Wallbox auf der
-betroffenen Phase abgesenkt; mit eigener Phasenstrommessung werden Sicherung und Hausanschluss voll genutzt.
-Bei 40 A zulässiger Boxsumme bleiben für eine unbekannte Box mit `f = 0,9`
-höchstens 36 A. Auf dem Dashboard und auf der Seite „Wallbox“
+eingetragen, belegt E3DC-Control ihren Strom auf allen möglichen Phasen.
+Sobald eine Phase die Grenze erreicht, wird die Box abgesenkt. Mit
+eingetragener Netzphase wird nur die Wallbox auf der betroffenen Phase
+abgesenkt; mit eigener Phasenstrommessung werden Sicherung und Hausanschluss voll genutzt.
+Auf dem Dashboard und auf der Seite „Wallbox“
 erscheint bei fehlender Netzphase ein Hinweis mit dem Feldnamen im
 Config-Editor. Der Hinweis verschwindet, sobald die Zuordnung eingetragen
 ist oder die Box nicht mehr ein- oder zweiphasig lädt.
@@ -1656,11 +1695,12 @@ kann es mit ausreichendem PV-Anteil weiterladen. Die Speicherentscheidung bei
 Netzladung bleibt bestehen: Ein freigegebener Preis-/Slot-Halt kann die
 Entladung sperren; AUTO-Freilauf allein garantiert keine Entladesperre.
 
-Auf der Seite „Wallbox“, auch in der mobilen Ansicht, steht je Ladepunkt der Entscheidungssatz
-mit Anteil, Strom, Phasen und Wartegrund. Bleibt nach einem Start das Fahrzeug
-aus, nennt der Satz dies spätestens nach 30 Sekunden; es wird kein weiterer
-Start allein wegen des ausbleibenden Ladebeginns gesendet. Beginnt das Fahrzeug
-später selbst zu laden, übernimmt der Kern die laufende Sitzung.
+Die Seite „Wallbox“ zeigt auch in der mobilen Ansicht kurze Meldungen zu
+Fehlern, elektrischen Grenzen und Wartegründen mit unmittelbarer Wirkung.
+Bleibt der Ladebeginn nach bestätigter Freigabe aus, zeigt E3DC-Control nach
+30 Sekunden den Wartegrund und hält das Ladeangebot aufrecht. Beginnt das
+Fahrzeug selbst zu laden, übernimmt der Regler die laufende Sitzung.
+Die Diagnose zeigt den Entscheidungssatz mit Anteil, Strom, Phasen und Grund.
 Die Diagnosefelder `simple_core_grid_corrections_1h` und
 `simple_core_grid_import_wh_1h` zeigen die letzte Stunde seit Managerstart.
 Ungültige Messungen und Lücken über 15 Sekunden werden ausgelassen.
@@ -1747,6 +1787,8 @@ Zu Beginn eines Netzladeauftrags wird ein Drittel des anfänglichen speicherseit
 
 Danach hält der Speicher ohne Entladung; PV lädt frei. Der Rest lädt mit voller aktuell zulässiger Leistung: Gerätegrenze beziehungsweise „Max. Laden“, Hausanschlussrahmen und „Speicher max.“ begrenzen gemeinsam. Das gelernte Profil je SoC-Band bestimmt die Ladedauer. Ziel bleiben 30 Minuten vor Fensterende (bei kurzen Fenstern höchstens das halbe Fenster), zusätzlich werden zehn Minuten Hochlauf eingeplant. PV senkt den Restbedarf und verschiebt den spätesten Start nach hinten; weniger zulässige Leistung zieht ihn vor. Ein begonnener Hauptblock kehrt nicht ins Warten zurück. Nutzer-Aus, Notstromreserve, Messwertgültigkeit und Hausanschluss wirken weiter unmittelbar.
 
+Liegen die Abrechnungspreise der Viertelstunden, in denen der Auftrag laden kann (von jetzt bis zum Ende eines Blocks, der zum spätesten Start beginnt), um mehr als 0,5 ct/kWh auseinander (typisch bei Börsentarifen), entfällt der Drittel-Puffer: E3DC-Control lädt den ganzen Auftrag als einen Block in der billigsten Lage des Fensters, spätestens zum spätesten Start. Die Lage legt es bei Auftragsbeginn einmal fest (bis dahin zeigt die Vorschau die jeweils billigste Lage nach aktueller Prognose); es zählen nur bekannte Preise im Fenster, und ein Block reicht nicht über eine Preislücke. Kann der Block zur gewählten Lage nicht beginnen, etwa wegen des Hausanschlusses, beginnt er, sobald es geht. Liegen diese Preise höchstens 0,5 ct/kWh auseinander (gleicher Preis, etwa bei Octopus Heat oder Spezialtarif), bleibt es bei Drittel-Puffer, Halten und Hauptblock. Steht der Speicher bis zur gewählten Lage an der Notstromreserve, bleibt die Entladung gesperrt und die Lage gebunden; die Statuszeile nennt dann neben dem Hinweis auf die Notstromreserve die geplante Ladezeit („Netzladen geplant um HH:MM“).
+
 ### Rücknahme nach Nutzer-Aus
 
 Für alle gesteuerten Wärmepumpen gilt nach Nutzer-Aus derselbe Restlaufvertrag.
@@ -1818,7 +1860,8 @@ bestehenden Regelung. Sie berechnet selbst:
   vollständige Lage gibt sie nichts frei.
 - **Pre-Dump-Netzrückfall:** Wartezeit des Verbraucherpfads, späteste Startzeit
   des Fahrzeugs, Exportgrenze, Komfortgrenze und Anhebung in Schritten; an der
-  Notstromreserve und ohne gültige Netzmessung beginnt kein Rückfall.
+  Notstromreserve und ohne gültige Netzmessung beginnt kein Rückfall. Ein
+  Pre-Dump, den die Reserve zurückhält, lässt die erlaubte PV-Ladung frei.
 - **Platzschaffen:** Boden aus Notstromreserve, Kurve, Planziel und hartem Boden,
   Ein- und Halteabstand, Kühlzeit, Druck, Zielplateau, Leistung mit Rampe,
   Restenergie je Plan und Planslot sowie Tagesgrenze je Kalendertag.
@@ -1829,11 +1872,18 @@ bestehenden Regelung. Sie berechnet selbst:
   Einspeisung, Pufferhalten und Nachladen aus dem Netz im Anschlussrahmen.
 - **Preis-Boost** aus dem Preisfenster des Plans und **geplante Lasten** als
   Entladekappe der normalen Regelung.
+- **Notstromreserve:** Die Vergleichsrechnung setzt die Entladegrenze auf 0 W,
+  wenn E3DC-Control die Reserve hält. Eine alleinige Gerätereserve hält der
+  E3DC selbst. Erlaubtes PV- und Netzladen bleiben verfügbar.
+  Nach Hausverbrauch und erlaubtem Akkuladen kann E3DC-Control freien
+  PV-Überschuss der Wärme zuteilen.
 - **Verbraucherbudget:** Betriebsrecht und Zusatzbudget getrennt (laufende Wärme
   ohne eigenen Akkuvertrag darf weiterlaufen, bekommt aber kein zweites Budget),
   Startangebote mit Annahme über die Messung und Wartezeit, Wärme-Nachlauf nach
   einem Prioritätswechsel auf monotoner Uhr, Phasenumschaltungen und
-  Datenausfälle der Wallbox mit eigenem Gedächtnis.
+  Datenausfälle der Wallbox mit eigenem Gedächtnis. Bei „Automatik aus“ zieht
+  die Vergleichsrechnung die automatische Wärmefreigabe zurück. Die
+  bestehende WP-Steuerung hält die Mindestlaufzeit des Verdichters ein.
 - **Diagnose:** Smart-Charge-Sperre aus dem eigenen Ladeangebot.
 
 Abweichungen dieser Teile zur bestehenden Regelung zählen als Diagnose oder
@@ -1852,9 +1902,9 @@ Gedächtnisse der neuen Regelung (Viertelstunde der Lastspitzen, Startangebote,
 Nachlauf, Datenausfall) bleiben bei einem Dienstneustart im selben Boot erhalten.
 Die Diagnose enthält keine dauerhafte Aufzeichnung einzelner Regelzyklen.
 
-Für eine Rückmeldung das Diagnosepaket erstellen und zusätzlich die wählbare
-Datei `speicherkern_schatten_aggregate.json` aufnehmen. „Forum kompakt“ enthält
-bereits `speicherkern_schatten.json`. Beide Dateien gemeinsam weitergeben.
+Das Diagnosepaket „Forum kompakt“ enthält den Vergleichsstand
+(`speicherkern_schatten.json`) und, sobald sie vorliegt, die bereinigte
+Stundentabelle (`speicherkern_schatten_aggregate.json`) mit bis zu 336 Stunden.
 
 Der Vergleich beschreibt Entscheidungen und keine gemessene Wirkung der neuen
 Regelung. Nicht abgedeckte Anforderungen bleiben sichtbar unvergleichbar.

@@ -127,7 +127,7 @@ zusätzlicher Regelkreis neben dem Storage Manager.
 ---
 
 ## 6. Feature: Universal SG-Ready & EVU-Sperre
-Der Energy Manager ist nicht mehr auf Luxtronik-Anlagen beschränkt. Über die Konfigurations-Parameter `shelly_sg_ip` und `shelly_pause_ip` können Sie einfache WLAN-Shelly-Relais an die Steuerungskontakte jeder handelsüblichen Wärmepumpe anschließen.
+Der Energy Manager steuert über Shelly-Relais die SG-Ready- und EVU-Kontakte einer entsprechend ausgestatteten Wärmepumpe. Die Adressen stehen in `shelly_sg_ip` und `shelly_pause_ip`.
 *   **SG-Ready (Boost):** Das System schließt den Kontakt bei einer zentralen Freigabe. Die Heizgrenze sperrt diese nicht: Für den automatischen Start zählt eine gültige, frische Warmwasser- oder Rücklauftemperatur unter ihrem Maximum abzüglich Totzone. Ohne gültige Temperaturdaten gibt es keine automatische Freigabe. Die Wärmepumpe entscheidet selbst über den Anlauf; Zieltemperaturen werden über den Kontakt nicht übertragen.
 *   **EVU-Sperre (Pause):** Das System unterbricht den (normalerweise geschlossenen) Kontakt, um die Wärmepumpe in die Prognose-Pause ("Aushungern") zu schicken oder bei extrem hohen Strompreisen abzuschalten.
 
@@ -172,7 +172,7 @@ Das alte Wallbox-Management wurde durch den nativen **Python Wallbox Manager** e
 * **PV-Kurve ruhig:** Laden aus PV-Überschuss entlang der Speicher-Ladekurve mit Hysterese; über oder im Kurvenkorridor stützt der Hausspeicher nur im Rahmen des Wolken-Kontingents. Unter dem Korridor erhält die Wallbox bei ausgeschalteter zentraler PV-Aufteilung den reinen PV-Überschuss. Mit experimenteller zentraler PV-Aufteilung reserviert der Speicher zuerst seinen Kurvenbedarf; die Wallbox erhält den absoluten Rest.
 * **Grundladung stabil:** Wie PV-Kurve ruhig, aber mit stabiler 1p/3p-Grundladung, solange `wbminSoc` laut Planung erreichbar bleibt.
 * **PV + Akku bis Untergrenze:** Das Auto darf PV plus Hausspeicher oberhalb der Hausakku-Untergrenze nutzen; oberhalb der Haltezone bleibt die bisherige Speicherfreigabe. Mit experimenteller zentraler PV-Aufteilung führt unterhalb der Haltezone bei geschlossenem Tor der Kurvenbedarf den Akkuanteil. Unterhalb der Grenze lädt das Auto wie in `PV-Kurve ruhig` nur aus PV-Überschuss, der Speicher stützt nur Hausverbrauch und Wärmepumpe, Netz bleibt außen vor.
-* **Sofort bis Preislimit:** Sofortiges Netzladen, solange der aktuelle Preis das Wallbox-Preislimit erfüllt.
+* **Sofort bis Preislimit:** E3DC-Control bietet die Ladung bei ausreichender Leistung aus PV und Hausspeicher bis zur Hausakku-Untergrenze an. Das Wallbox-Preislimit gilt für spontanen Netzstrom. Echte Ladepläne und bestätigte Marktfreigaben können Netzstrom unabhängig davon freigeben.
 * **Akku bis Abfahrt:** Lädt im Freigabefenster vor der Abfahrtszeit aus PV und Hausspeicher bis zur Hausakku-Untergrenze `wbminsoc`; Netzladen bleibt gesperrt. Gestoppt wird bei erreichter Abfahrtszeit und bei vollem Fahrzeug; an der Untergrenze kann mit ausreichendem PV-Anteil weitergeladen werden (`wb<n>_battery_departure_time`, `wb<n>_battery_departure_window_h`).
 
 Geplantes Netzladen per Zeitfenster/Slot ist davon getrennt: Es darf in allen aktiven Modi laden und ignoriert das globale Wallbox-Preislimit, weil die günstigsten Stunden bereits bei der Slotplanung ausgewählt werden. Im Modus **Aus** bleibt geplantes Laden gesperrt.

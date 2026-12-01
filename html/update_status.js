@@ -97,8 +97,8 @@ function e3dcUpdateObservation(scope, binding, startedAt, maxDurationMs) {
             let detail = 'Der aktuelle Auftragszustand ist nicht bestätigt.';
             if (auth) {
                 title = 'Statuszugriff nicht erlaubt (HTTP ' + status + ')';
-                detail = status === 401 ? 'Bitte melde Dich erneut an. Der Auftragszustand ist unbekannt.'
-                    : 'Bitte prüfe Deine Anmeldung und Zugriffsberechtigung. Der Auftragszustand ist unbekannt.';
+                detail = status === 401 ? 'Erneut anmelden. Der Auftragszustand ist unbekannt.'
+                    : 'Anmeldung und Zugriffsberechtigung prüfen. Der Auftragszustand ist unbekannt.';
             } else if (invalid) {
                 title = 'Statusantwort nicht verwertbar';
                 detail = 'Es liegt keine gültige, zusammenhängende Statusantwort vor.';
@@ -117,7 +117,7 @@ function e3dcUpdateObservation(scope, binding, startedAt, maxDurationMs) {
 
 function e3dcUpdatePhase(logText) {
     const log = typeof logText === 'string' ? logText : '';
-    let phase = {title: 'Auftrag wird vorbereitet', detail: 'Warte auf einen bestätigten Arbeitsschritt.', step: 'Start', progress: 5, warning: false};
+    let phase = {title: 'Auftrag wird vorbereitet', detail: 'Der erste bestätigte Arbeitsschritt steht noch aus.', step: 'Start', progress: 5, warning: false};
     if (log.includes('[1/4]')) phase = {title: 'Sicherung erstellen – Anlage läuft weiter', detail: 'Die Sicherung wird erstellt und geprüft.', step: 'Schritt 1 von 4', progress: 22, warning: false};
     if (log.includes('[2/4]')) phase = {title: 'Dateien und Rechte aktualisieren – kurze Anlagenunterbrechung', detail: 'Die Dienste werden für die abschließende Sicherung und den Dateiaustausch angehalten.', step: 'Schritt 2 von 4', progress: 48, warning: true};
     if (log.includes('[3/4]')) phase = {title: 'Dateien und Rechte aktualisieren – kurze Anlagenunterbrechung', detail: 'Produktdateien und Rechte werden aktualisiert.', step: 'Schritt 3 von 4', progress: 70, warning: true};

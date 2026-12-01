@@ -8,6 +8,10 @@ werden:
 2. **Normale Speicherstrategie:** Ladekurve, Prognose, Pre-Dump und Autonomie
    ohne Raten unbekannter Großlasten.
 
+E3DC-Control öffnet über „Tarifvorschau“ in der Desktop-Navigation und im
+Mobilmenü direkt die Vorschau unter „Tarif & Strompreise“ im erweiterten
+Config-Editor. Die gespeicherte Wahl der Editoransicht bleibt erhalten.
+
 ## 1. Marktpfad öffnen
 
 Der Schalter **Marktpfad öffnen** (`grid_friendly_mode`, bis 5.5.8 „Netzdienlichen
@@ -18,10 +22,16 @@ Verbraucher startet nichts; die Freigaben stehen im Config-Editor bei
 offen ist und welche Freigaben ohne ihn nicht wirken. Bei Festpreis gibt es keinen
 Marktpfad, der Schalter ist dort ausgeblendet.
 
-Der Schalter ändert den angezeigten Vertragspreis nicht. Den Eco-Score berechnet
-E3DC-Control aus den Börsenpreisen der nächsten 48 Stunden (100 = günstigster
-Preis). Er dient der Anzeige und dem Schalter **Eco** im Ladeplan der Wallbox;
-Speicher, Wärmepumpe und Heizstab folgen dem Abrechnungspreis.
+Der Schalter ändert den angezeigten Vertragspreis nicht. Den Börsenpreis-Index
+berechnet E3DC-Control aus den Börsenpreisen der nächsten 48 Stunden (100 =
+niedrigster, 0 = höchster Börsenpreis; negative Börsenpreise ergeben 100). Bei
+Festpreis und Zeittarifen zeigt das Dashboard ihn an, sobald Börsenpreise
+vorliegen. Im Ladeplan der Wallbox nutzt ihn dort der Schalter **Niedrigen
+Börsenpreis bevorzugen**. Bei dynamischem Tarif entfallen Anzeige und Schalter,
+weil die Preiskurve dasselbe zeigt. Wärmepumpe und Heizstab folgen dem
+Abrechnungspreis, der Speicher ebenso. Im Marktpfad gilt bei dynamischem Tarif eine
+Viertelstunde zusätzlich als günstig, wenn ihr Abrechnungspreis im unteren Viertel der
+Preisspanne des Planungszeitraums liegt, und im oberen Viertel als teuer.
 
 ## 2. Negativpreis-/Preis-Boost
 
@@ -117,6 +127,8 @@ nur bis zum Ende des laufenden 15-Minuten-Slots.
 Im günstigen Fenster lädt E3DC-Control zuerst ein Drittel des anfänglichen Energiebedarfs
 mit voller zulässiger Leistung. Danach hält der Speicher und PV lädt frei.
 Den Rest lädt E3DC-Control zum berechneten spätesten Start als Hauptblock.
+Unterscheiden sich die Preise im Fenster, lädt E3DC-Control den Auftrag stattdessen als einen
+Block in der billigsten Lage (Einzelheiten unten).
 Der Speicher nimmt PV-Überschuss dabei ungedrosselt auf; nur fehlende Leistung
 ergänzt E3DC-Control aus dem Netz. Ist das Ziel erreicht (Hysterese 1 SoC-Punkt, `market_target_hysteresis_pct`; kleinere Werte
 werden auf 1 angehoben), wird im selben Fenster nicht erneut aus dem Netz
@@ -138,7 +150,7 @@ für „Komfort“.
 Bei der Anrechnung späterer Nachladungen nimmt E3DC-Control den Sollbestandspuffer aus;
 im Komfortprofil zieht es dafür keinen Sollbestandspuffer ab. Dieser
 Sollbestandspuffer unterscheidet sich vom anfänglichen Drittel-Puffer: Der Ablauf
-mit Drittel-Puffer, Halten und Hauptblock gilt auch im Komfortprofil.
+mit Drittel-Puffer, Halten und Hauptblock oder mit einem Block in der billigsten Lage gilt auch im Komfortprofil.
 Beispiel: Bei 85 % Wirkungsgrad,
 4 ct/kWh Akkukosten und 24,91 ct/kWh im günstigen Fenster kostet nachgeladene
 Energie rund 33,3 ct/kWh; liegt der aktuelle Bezugspreis darunter, wird das
@@ -165,6 +177,7 @@ kehrt nicht wieder in die Wartephase zurück. Für den spätesten Start plant E3
 prognostizierte Restladezeit und zehn Minuten Hochlaufreserve vor der Zielzeit
 ein. Die Zielzeit liegt 30 Minuten vor Fensterende; bei Fenstern unter
 einer Stunde gilt stattdessen die halbe Fensterdauer als Zeitpuffer.
+Liegen die Abrechnungspreise der Viertelstunden, in denen der Auftrag laden kann (von jetzt bis zum Ende eines Blocks, der zum spätesten Start beginnt), um mehr als 0,5 ct/kWh auseinander (typisch bei Börsentarifen), entfällt der Drittel-Puffer: E3DC-Control lädt den ganzen Auftrag als einen Block in der billigsten Lage des Fensters, spätestens zum spätesten Start. Die Lage legt es bei Auftragsbeginn einmal fest (bis dahin zeigt die Vorschau die jeweils billigste Lage nach aktueller Prognose); es zählen nur bekannte Preise im Fenster, und ein Block reicht nicht über eine Preislücke. Kann der Block zur gewählten Lage nicht beginnen, etwa wegen des Hausanschlusses, beginnt er, sobald es geht. Liegen diese Preise höchstens 0,5 ct/kWh auseinander (gleicher Preis, etwa bei Octopus Heat oder Spezialtarif), bleibt es bei Drittel-Puffer, Halten und Hauptblock. Steht der Speicher bis zur gewählten Lage an der Notstromreserve, bleibt die Entladung gesperrt und die Lage gebunden; die Statuszeile nennt dann neben dem Hinweis auf die Notstromreserve die geplante Ladezeit („Netzladen geplant um HH:MM“).
 Der Speicher nutzt PV zuerst und lädt bei Überschuss oberhalb der zulässigen Netzladerate
 ungedrosselt im Automatikmodus. Bei bereits erreichtem spätestem Start
 beginnt direkt der Hauptblock. Ladeziel und Netzladejob leiten sich aus dem Sollbestand am
@@ -184,7 +197,7 @@ bei einem Neustart des Dienstes erhalten und verfällt nach sieben Tagen.
 Nach einem Neustart des Geräts rechnet E3DC-Control wieder mit den Startwerten der Ladeprognose.
 Für die Restladezeit berücksichtigt es die gelernte Ladeleistung je Ladezustand einschließlich der
 Drosselung kurz vor voll. Die
-Prognose stellt Drittel-Puffer, Warten und Hauptblock dar.
+Prognose stellt Drittel-Puffer, Warten und Hauptblock beziehungsweise Warten und Block dar.
 Für ein noch nicht begonnenes Netzladefenster und für die Wartezeit eines laufenden Fensters vor dem Hauptblock plant E3DC-Control mit der eingestellten Ladeleistung; der Restblock bleibt so in der Marktprognose sichtbar, auch wenn der Anschlussrahmen vorübergehend nicht nutzbar ist. Beim laufenden Laden begrenzt der frisch berechnete Anschlussrahmen die Leistung; veraltete oder fehlende Phasenwerte geben kein Netzladen frei.
 Fehlen im laufenden Fenster beim Lesen der Messwerte nur die Phasenwerte oder die Akkuleistung, plant E3DC-Control ebenfalls mit der eingestellten Ladeleistung; außerhalb der Wartezeit wirkt ein gültiger Rahmen, auch ein kleiner. Ist die gesamte Messung ungültig oder zu alt, plant E3DC-Control bis zum nächsten Planlauf kein Netzladen.
 Gerätegrenze, „Max. Laden“, Markt-Ladelimit und
@@ -280,6 +293,11 @@ standardmäßig 5 % der nutzbaren Kapazität ohne festen Sockel: bei 11,7 kWh
 | Mindestmenge je Netzladeauftrag | `market_grid_charge_min_job_wh` | 0 Wh | mindestens 0 |
 | Kapazitätsanteil der Mindestmenge | `market_grid_charge_min_job_pct` | 5 % | 0 bis 100 % |
 
+Die Verschleißkosten je nutzbarer Kilowattstunde entsprechen den
+Ersatzkosten geteilt durch die erwarteten Vollzyklen bis zum Lebensende und
+durch die nutzbare Akkukapazität. Beispiel: 4.000 € ÷ (10.000 Vollzyklen ×
+10 kWh) = 0,04 €/kWh, also 4 ct/kWh.
+
 Fehlende oder leere Werte für Verschleiß und Wirkungsgrad verwenden weiterhin
 `direct_marketing_degradation_ct_per_kwh` beziehungsweise
 `direct_marketing_roundtrip_efficiency_pct`, sofern dort ein Wert gesetzt ist,
@@ -333,7 +351,7 @@ Wirksame Schlüssel:
 |---|---|
 | `market_charge_profile` | Ladeprofil: `economic`, `balanced`, `comfort`, `custom` |
 | `market_price_limit_ct` | Komfort-Preislimit in ct/kWh; leer = Mittelpreis des Tarifs |
-| `cheap_grid_battery_max_soc` | Komfort-Ziel „Speicher max.“ (Standard 80 %), zugleich Obergrenze des Speichers im Preis-Boost |
+| `cheap_grid_battery_max_soc` | Komfort-Ziel „Speicher max.“ (Standard 80 %), zugleich Obergrenze des Speichers im Preis-Boost. Ein länger hoher Ladestand beschleunigt die kalendarische Alterung. |
 | `market_min_margin_pct` | Mindestmarge (vom Profil gesetzt, frei bei Eigene Einstellungen) und Preistoleranz für das nächste Fenster |
 | `market_safety_correction_ct_per_kwh` | Sicherheitskorrektur (vom Profil gesetzt, frei bei Eigene Einstellungen) |
 | `market_autarky_horizon_buffer_wh` | Prognosepuffer im Sollbestand am Fensterende und in der Autarkieprüfung (Standard 500 Wh) |
@@ -384,7 +402,7 @@ Relevante Dateien:
 | Datei | Bedeutung |
 |---|---|
 | `epex_daten.json` | Rohpreise und Zeitfenster |
-| `eco_score.json` | Nutzerpreis, Marktpreis, Eco-Score |
+| `eco_score.json` | Nutzerpreis, Marktpreis, Börsenpreis-Index |
 | `price_boost_plan.json` | erkannte Boost-Fenster |
 | `storage_manager_state.json` | aktueller Preis-/Speicherzustand |
 | `storage_plan.json` | Speicherplan des Storage Simulators mit Marktplan (`market_plan`), Netzladejob und Fensterdiagnose (`grid_charge_window_fill`) |
@@ -425,3 +443,9 @@ tatsächlich aktive Steuerung werden getrennt angezeigt.
 Die Standard-SoC-Prognose rechnet ohne Halten und ohne Nachladen und endet an der wirksamen Notstromreserve. Liegt der gemessene Startwert bereits unter der Reserve, bleibt die Linie mindestens beim Startwert; eine Reserve-Rückgewinnung durch Netzladung wird hier nicht prognostiziert. Ist keine gültige Reserve im Plan enthalten, bleibt der prognostizierte Verlauf sichtbar.
 
 Die SoC-Prognose mit Marktplan übernimmt die vollständige gültige Halteplanung bis zur letzten geplanten Akkuentnahme. E3DC-Control erzeugt ein zusätzliches Haltefenster aus dem reinen Haltehorizont nur bei mehr als 0,5 Wh oberhalb der Notstromreserve. Die Wartephase eines ausgewählten Netzladeauftrags bleibt davon getrennt. PV-Überschüsse laden wie im Standardverlauf; anschließend folgt die Prognose wieder dem Standardverlauf mit Reserveboden. Netzladen zeigt die Linie für den laufenden Ladeauftrag und für jedes spätere Ladefenster mit belegtem Ladeauftrag, jeweils bis zum Ziel des Auftrags. Zeigen Prognose und Hybrid diese Linie, stammen auch Batterie- und Netzleistung aus dem Marktplan, einschließlich Ladeverlust beim Netzladen. Die gestrichelte Linie „Planungsende“ markiert das Ende des Planungszeitraums; Ladefenster, die danach enden, plant E3DC-Control erst ein, sobald sie im Planungszeitraum liegen. Die Linie ist geplant, wird jede Viertelstunde neu bestätigt und ist keine Zusage eines durchgehenden Betriebszustands. Ohne gültige Halteplanung, oder wenn die Marktplanung das aktuelle Halten verworfen oder eine andere Aktion gewählt hat, gilt die bisherige Anzeige ausgewählter Marktaktionen.
+
+E3DC-Control zeichnet den geplanten Anstieg mit der angesetzten Ladeleistung ab dem berechneten Ladebeginn.
+Der Hinweis an den Netzladepunkten erklärt den tatsächlichen Anlauf. Nachts startet der Akku aus der Ruhe
+und erreicht die volle Ladeleistung nach einigen Minuten. Mit PV lädt der Akku sofort mit voller Ladeleistung.
+
+E3DC-Control lädt die offene Prognose und Hybridansicht sofort nach, wenn die Live-Daten eine neue Plan-ID melden. Die Anzeige verwirft verspätete Antworten sowie Antworten mit einer Planrevision, die älter ist als der bereits gemeldete Plan.

@@ -77,11 +77,19 @@ except ImportError:
 try:
     from Installer.control_time import system_boot_id, sample as control_clock
     from Installer.heatpump_channel_owner import user_stop_plan, user_stop_transport, user_stop_grant
-    from Installer.shelly_relay_owner import shelly_relay_conflict, SHELLY_OWNER_WARNING
+    from Installer.shelly_relay_owner import (
+        EVU_OFF, EVU_UNKNOWN, bind_shelly_address, bind_shelly_relay_config, read_shelly_relay,
+        same_shelly_address, shelly_configured, shelly_evu_reason, shelly_http_authority,
+        shelly_lock_key, shelly_relay_warnings,
+    )
 except ModuleNotFoundError:
     from control_time import system_boot_id, sample as control_clock
     from heatpump_channel_owner import user_stop_plan, user_stop_transport, user_stop_grant
-    from shelly_relay_owner import shelly_relay_conflict, SHELLY_OWNER_WARNING
+    from shelly_relay_owner import (
+        EVU_OFF, EVU_UNKNOWN, bind_shelly_address, bind_shelly_relay_config, read_shelly_relay,
+        same_shelly_address, shelly_configured, shelly_evu_reason, shelly_http_authority,
+        shelly_lock_key, shelly_relay_warnings,
+    )
 
 _INSTALLER_DIR = os.path.dirname(os.path.abspath(__file__))
 _INSTALL_ROOT = os.path.dirname(_INSTALLER_DIR)
@@ -391,7 +399,7 @@ def _invoke_actuator(func, *args, safety_gate=None):
     if off and plan is not None:
         episode = state["heatpump_user_stop"][output]
         driver = (f"transport:modbus-tcp:{args[0]}:{args[1]}" if output == "modbus"
-                  else f"transport:http-shelly:{args[0]}:switch:{int(args[1]) if output == 'pro3em' else 0}")
+                  else shelly_lock_key(args[0], int(args[1]) if output == "pro3em" else 0))
         result = user_stop_transport(episode, plan, state["user_stop_persist"],
             lambda begin: _authorize_heater_output(driver, "heatpump:user_stop", safety_gate=safety_gate,
                 safe_release=output != "pro3em", preserve_existing=output == "pro3em") and begin()
@@ -414,6 +422,7 @@ def _invoke_actuator(func, *args, safety_gate=None):
             state["s3em_owned"] = bool(args[2])
             if off:
                 state.pop("s3em_own_start", None)
+                state["s3em_startup_return_pending"] = False
     return result
 
 
@@ -466,7 +475,6 @@ def load_config():
         "heat_policy_runtime_enable": "0",
         "heat_heater_grid_boost_enable": "0",
         "heat_heater_grid_boost_ack": "0",
-        "heat_heater_grid_boost_requires_deficit": "1",
         "heat_heater_grid_boost_price_limit_ct": "0",
         "heat_heater_grid_boost_max_w": "3000",
         "heat_heater_min_temp_c": "45",
@@ -819,6 +827,9 @@ def shelly_3em_read(ip):
     Gibt None bei Fehler.
     """
     try:
+        ip = shelly_http_authority(ip)
+        if ip is None:
+            return None
         url = f"http://{ip}/rpc/EM.GetStatus?id=0"
         with urllib.request.urlopen(url, timeout=SHELLY_TIMEOUT) as r:
             d = json.loads(r.read().decode())
@@ -850,20 +861,18 @@ def shelly_3em_read(ip):
         return None
 
 
+def _shelly_get_json(url):
+    with urllib.request.urlopen(url, timeout=SHELLY_TIMEOUT) as response:
+        return json.loads(response.read().decode())
+
+
 def shelly_3em_get_relay(ip, relay_id):
     """Liest den exakten Gen2-Relaiskanal und liefert bool oder None."""
     try:
-        url = f"http://{ip}/rpc/Switch.GetStatus?id={int(relay_id)}"
-        with urllib.request.urlopen(url, timeout=SHELLY_TIMEOUT) as response:
-            data = json.loads(response.read().decode())
-        if (
-            not isinstance(data, dict)
-            or type(data.get("output")) is not bool
-        ):
-            return None
-        return data["output"]
-    except Exception:
+        channel = int(relay_id)
+    except (ValueError, TypeError, OverflowError):
         return None
+    return read_shelly_relay(ip, _shelly_get_json, channel=channel, gen2_only=True)
 
 
 def shelly_3em_set_relay(ip, relay_id, on: bool, safety_gate=None):
@@ -872,7 +881,10 @@ def shelly_3em_set_relay(ip, relay_id, on: bool, safety_gate=None):
     relay_id: 0, 1 oder 2 (je nach Shelly-Modell und Verdrahtung).
     Gibt True bei Erfolg, False bei Fehler.
     """
-    driver_key = f"transport:http-shelly:{ip}:switch:{int(relay_id)}"
+    ip = shelly_http_authority(ip)
+    if ip is None:
+        return False
+    driver_key = shelly_lock_key(ip, int(relay_id))
     if not _authorize_heater_output(
         driver_key,
         f"shelly-3em:{'on' if on else 'off'}",
@@ -1215,9 +1227,8 @@ def reconcile_shelly_3em_relay_state(
 ):
     """Synchronisiert Prozesszustand konservativ aus frischem Hardware-Readback.
 
-    Ist das Relais beim Prozessstart bereits EIN, ist sein echtes Einschaltalter
-    unbekannt. Dann beginnt genau für diesen Prozesszustand eine neue lokale
-    Mindestlaufzeit, statt das Relais sofort oder doppelt zu schalten.
+    Ein gelesenes EIN setzt nur den lokalen Beobachtungsanker. Besitz und
+    Restlauf für Nutzer-Aus stammen ausschließlich aus einem eigenen Start.
     """
     if type(relay_state) is not bool:
         status["wp_relay_state_reconciled"] = False
@@ -1333,6 +1344,8 @@ def update_shelly_3em_provider_contract(
         blockers.append("shelly_3em_relay_readback_invalid")
     elif relay_on:
         blockers.append("shelly_3em_relay_already_on")
+    if status.get("wp_evu_block_reason"):
+        blockers.append(status["wp_evu_block_reason"])
     if status.get("wp_accepting_power") is True:
         blockers.append("heatpump_already_accepting_power")
     if not soc_ok:
@@ -1369,6 +1382,9 @@ def shelly_get_state(ip):
     Gibt dict zurueck: {'on': bool, 'power_w': float} oder None bei Fehler.
     Unterstuetzt Shelly Gen1 (/relay/0 + /meter/0) und Gen2 (/rpc/Switch.GetStatus).
     """
+    ip = shelly_http_authority(ip)
+    if ip is None:
+        return None
     # Gen1 Versuch
     try:
         url = f"http://{ip}/relay/0"
@@ -1416,8 +1432,11 @@ def shelly_get_state(ip):
 
 def shelly_set_state(ip, on: bool, safety_gate=None):
     """Schaltet Shelly Plug ein oder aus (Gen1 und Gen2)."""
+    ip = shelly_http_authority(ip)
+    if ip is None:
+        return False
     turn = "on" if on else "off"
-    driver_key = f"transport:http-shelly:{ip}:switch:0"
+    driver_key = shelly_lock_key(ip, 0)
 
     # Gen1
     if _authorize_heater_output(
@@ -1956,7 +1975,6 @@ def build_heater_policy_decision(
         forecast_quality=forecast_result.quality,
         heater_grid_boost_enable=cfg_bool(cfg, "heat_heater_grid_boost_enable", False),
         heater_grid_boost_ack=cfg_bool(cfg, "heat_heater_grid_boost_ack", False),
-        heater_grid_boost_requires_deficit=cfg_bool(cfg, "heat_heater_grid_boost_requires_deficit", True),
         heater_grid_boost_max_w=max_grid_boost_w,
         heater_grid_boost_price_limit_ct=cfg_float(cfg, "heat_heater_grid_boost_price_limit_ct", 0.0),
         temperature_valid=temp_valid,
@@ -2043,6 +2061,12 @@ def _s3em_owned_start(state):
         and entry["started_ts"] > 0 else None)
 
 
+def _same_s3em_endpoint(first, second):
+    return bool(isinstance(first, list) and len(first) == 2
+                and first[1] == second[1]
+                and (first[0] == second[0] or same_shelly_address(first[0], second[0])))
+
+
 def _s3em_episode(cfg, state):
     """Bindet den Laufzeitbeleg auch über einen geordneten Dienststopp."""
     return {
@@ -2050,7 +2074,7 @@ def _s3em_episode(cfg, state):
         "endpoint": [str(cfg.get("shelly_3em_ip", "")).strip(), cfg_int(cfg, "shelly_3em_relay_id", -1)],
         "state": {key: state[key] for key in (
             "s3em_on", "s3em_owned", "s3em_own_start", "s3em_last_on_ts", "s3em_last_off_ts",
-            "s3em_on_clock", "s3em_off_clock", "s3em_startup_checked") if key in state},
+            "s3em_on_clock", "s3em_off_clock") if key in state},
     }
 
 
@@ -2082,6 +2106,8 @@ def _restore_s3em_episode(cfg, state, payload):
         try:
             with open(_s3em_state_path(), encoding="utf-8") as handle:
                 durable = json.load(handle)
+            if (not isinstance(durable, dict)):
+                return
             if (not isinstance(episode, dict) or episode.get("endpoint") != durable.get("endpoint")
                     or (episode.get("state") or {}).get("s3em_own_start") != (durable.get("state") or {}).get("s3em_own_start")):
                 episode = durable
@@ -2090,7 +2116,7 @@ def _restore_s3em_episode(cfg, state, payload):
         if not isinstance(episode, dict):
             return
         endpoint = [str(cfg.get("shelly_3em_ip", "")).strip(), cfg_int(cfg, "shelly_3em_relay_id", -1)]
-        if episode.get("schema") != 1 or episode.get("endpoint") != endpoint:
+        if episode.get("schema") != 1 or not _same_s3em_endpoint(episode.get("endpoint"), endpoint):
             return
         saved = episode.get("state", {})
         if not isinstance(saved, dict):
@@ -2101,21 +2127,33 @@ def _restore_s3em_episode(cfg, state, payload):
         if type(saved.get("s3em_on")) is not bool or type(saved.get("s3em_owned")) is not bool:
             return
         for key in ("s3em_on", "s3em_owned", "s3em_own_start", "s3em_last_on_ts", "s3em_last_off_ts",
-                    "s3em_on_clock", "s3em_off_clock", "s3em_startup_checked"):
+                    "s3em_on_clock", "s3em_off_clock"):
             if key in saved:
                 state[key] = saved[key]
+        own_start = _s3em_owned_start(state)
+        if not (saved["s3em_on"] and saved["s3em_owned"] and own_start
+                and own_start["started_ts"] <= time.time()):
+            state.pop("s3em_own_start", None)
         state["s3em_owned"] = bool(_s3em_owned_start(state))
         # Bestehende Normalfrist: fehlende gespeicherte Uhr ist kein lokaler Anker.
         for kind in ("on", "off"):
             key = "s3em_" + kind + "_clock"
             if state.get("s3em_last_" + kind + "_ts", 0) > 0 and state.get(key) is None:
                 state[key] = {}
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         pass
 
 
+def _bind_heater_shelly_config(cfg):
+    return dict(bind_shelly_relay_config(cfg), wp_type=cfg.get("wp_type", "0"),
+                shelly_heiz_ip=bind_shelly_address(cfg.get("shelly_heiz_ip")))
+
+
 def control_cycle(cfg, live, hs_state, safety_gate=None):
-    """Bindet ELWA-Lesen, bestätigte Schreibvorgänge und Abschluss an einen Socket."""
+    """Verwendet die Starttopologie und bindet ELWA-I/O an einen Socket je Zyklus."""
+    if "shelly_relay_config" not in hs_state:
+        hs_state["shelly_relay_config"] = _bind_heater_shelly_config(cfg)
+    cfg = dict(cfg, **hs_state["shelly_relay_config"])
     previous = _restore_user_stop(hs_state)
     _restore_s3em_episode(cfg, hs_state, previous)
     hs_state["s3em_owned"] = bool(_s3em_owned_start(hs_state))
@@ -2145,7 +2183,7 @@ def control_cycle(cfg, live, hs_state, safety_gate=None):
             status["elwa_timeout_warning"] = ("Gerätetimeout (Register 1004) nicht bestätigt – "
                                               "Heizstab läuft ohne geräteseitige Zeitgrenze")
         # Der Hinweis verändert weder Schaltbefehle noch bestehende Fehlergründe.
-        status["wp_relay_warning"] = SHELLY_OWNER_WARNING if shelly_relay_conflict(cfg) else None
+        status["wp_relay_warning"] = " ".join(shelly_relay_warnings(cfg, bound=True).values()) or None
         status["pymodbus"] = modbus_compatibility()
         if endpoint not in ("", "0.0.0.0") and not status["pymodbus"]["compatible"]:
             status["modbus_diagnostic"] = status["pymodbus"]["reason"]
@@ -2194,6 +2232,9 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
     heater_module_enabled = wp_type == "2" or cfg_bool(cfg, "heizstab", False)
     has_s3em      = wp_type == "3" and s3_ip not in ("", "0.0.0.0")
     s3_relay_auto_mode = global_auto and s3_enable and s3_relay >= 0
+    evu_ip = cfg.get("shelly_pause_ip", "")
+    separate_evu = (shelly_configured(evu_ip)
+                    and not (s3_relay == 0 and same_shelly_address(evu_ip, s3_ip, resolve=False)))
 
     hs_configured = hs_ip not in ("", "0.0.0.0")
     sh_configured = sh_ip not in ("", "0.0.0.0")
@@ -2296,6 +2337,8 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
     s3_wallbox_transition = False
     s3_actuator_context_valid = False
     s3_actuator_context_reason = "heatpump_not_configured"
+    evu_state = None
+    evu_ts = None
 
     def refresh_shelly_3em_provider(now_ts=None):
         """Aktualisiert den Providervertrag aus dem bereits gelesenen Zustand."""
@@ -2308,6 +2351,11 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
             if last_off_ts > 0
             else 0.0
         )
+        if s3_enable and s3_relay >= 0 and separate_evu:
+            evu_reason = shelly_evu_reason(evu_state, evu_ts, current_ts)
+            status["wp_evu_block_reason"] = evu_reason or None
+            status["wp_evu_readback_on"] = None if evu_reason == EVU_UNKNOWN else evu_state
+            status["wp_evu_readback_ts"] = evu_ts if type(evu_state) is bool else None
         update_shelly_3em_provider_contract(
             status,
             hs_state,
@@ -2439,6 +2487,11 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
             s3_relay_state,
             now_ts=s3_observed_ts,
         )
+        if type(s3_relay_state) is bool:
+            # Das erste gültige EIN bleibt bis zum bestätigten AUS rücknehmbar.
+            hs_state["s3em_startup_return_pending"] = (
+                s3_relay_state and hs_state.get("s3em_startup_return_pending", True)
+            )
         reconcile_shelly_3em_relay_state(
             status,
             hs_state,
@@ -2453,7 +2506,10 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
             s3_actuator_context_valid,
             s3_actuator_context_reason,
         ) = heat_actuator_context_readiness(safety_gate)
-        refresh_shelly_3em_provider(s3_observed_ts)
+        if s3_relay_auto_mode and separate_evu:
+            evu_ts = time.time()
+            evu_state = read_shelly_relay(evu_ip, _shelly_get_json)
+        refresh_shelly_3em_provider()
 
     manual_stop = read_manual_override() if heater_module_enabled else None
     heater_stopping = bool(not global_auto or manual_stop and manual_stop.get("mode") == "off")
@@ -2465,17 +2521,23 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
     for output, owned, endpoint, volatile in (
             ("modbus", hs_configured and hs_state.get("heater_owned_modbus", False), [hs_ip, str(hs_port)], False),
             ("shelly", sh_configured and hs_state.get("heater_owned_shelly", False), [sh_ip, 0], True),
-            ("pro3em", has_s3em and s3_enable and s3_relay >= 0 and (bool(own_start) or not global_auto and hs_state.get("s3em_on") is True),
-             [s3_ip, s3_relay], True)):
+            ("pro3em", has_s3em and s3_enable and s3_relay >= 0, [s3_ip, s3_relay], True)):
         previous_stop = stop_states.get(output) or {}
-        if previous_stop.get("endpoint", endpoint) != endpoint:
+        previous_endpoint = previous_stop.get("endpoint", endpoint)
+        if output == "pro3em":
+            # Die vorhandene Aus-Episode hält eine unbestätigte erste Rücknahme
+            # offen. Ein erstes AUS oder eine Quittung beendet diesen Auftrag.
+            if not _same_s3em_endpoint(previous_endpoint, endpoint):
+                previous_stop = {}
+            startup_return_pending = (previous_stop.get("active") and previous_stop.get("owned")
+                                      and not previous_stop.get("confirmed")
+                                      and status.get("wp_relay_readback_on") is not False)
+            owned = owned and bool(own_start or not global_auto and (
+                hs_state.get("s3em_startup_return_pending") or startup_return_pending))
+        elif previous_endpoint != endpoint:
             previous_stop = {}
             owned = False
-            if output == "pro3em":
-                hs_state.pop("s3em_own_start", None)
-                hs_state["s3em_owned"] = False
-            else:
-                hs_state["heater_owned_" + output] = False
+            hs_state["heater_owned_" + output] = False
         minimum = s3_min_runtime_s if output == "pro3em" else 0.0
         stop_states[output], stop_plans[output] = user_stop_plan(previous_stop,
             clock=control_clock(), stopping=not global_auto if output == "pro3em" else heater_stopping, owned=bool(owned),
@@ -2498,8 +2560,8 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
             if plan["warn"] and hs_state["user_stop_persist"]():
                 print("  [!] Eigene Rücknahme nicht bestätigt (" + output + ").")
     if not global_auto:
-        # Beobachten bleibt erlaubt. Nur eigene bestätigte Ausgänge werden
-        # zurückgenommen; ein späterer Fremdsollwert wird nicht bekämpft.
+        # Eigene Ausgänge und das beim Dienststart vorgefundene Pro3EM-EIN
+        # werden zurückgenommen. Spätere Fremdflanken bleiben unberührt.
         status["hs_mode"] = "global_off"
         status["hs_reason"] = "Globale Automatik aus – nur Messung"
         manual = read_manual_override()
@@ -3085,12 +3147,22 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
             last_off_ts = float(hs_state.get("s3em_last_off_ts", 0) or 0)
             runtime_left_s = _s3em_remaining(hs_state, "on", s3_min_runtime_s, now_ts)
             restart_left_s = _s3em_remaining(hs_state, "off", s3_restart_block_s, now_ts)
-            # SoC-Schutz und manuelles/Auto-Aus bleiben harte Stops. Reine Wolkenkanten
-            # halten wir bis zur Mindestlaufzeit, damit das WP-Relais nicht taktet.
-            relay_emergency_stop = soc_low
-            soc_withdrawal_due = not soc_valid and runtime_left_s <= 0
+            refresh_shelly_3em_provider(now_ts)
+            evu_block = status.get("wp_evu_block_reason")
+            # Wie beim Energy Manager beginnt die 45-s-Datenlücke mit der
+            # ersten ungültigen Probe. Nur ein laufender eigener Auftrag hält.
+            evu_gap_hold = False
+            if evu_block == EVU_UNKNOWN and managed_relay_on and hs_state.get("s3em_owned", False):
+                mono = time.monotonic()
+                gap_since = hs_state.setdefault("s3em_evu_gap_since_mono", mono)
+                evu_gap_hold = 0.0 <= mono - gap_since < 45.0
+            else:
+                hs_state.pop("s3em_evu_gap_since_mono", None)
+            relay_emergency_stop = soc_low or evu_block == EVU_OFF
+            evu_withdrawal_due = evu_block == EVU_UNKNOWN and not evu_gap_hold
+            withdrawal_due = (not soc_valid or evu_withdrawal_due) and runtime_left_s <= 0
 
-            if s3_wallbox_transition and wp_is_on and not relay_emergency_stop and not soc_withdrawal_due:
+            if s3_wallbox_transition and wp_is_on and not relay_emergency_stop and not withdrawal_due:
                 status["wp_relay_on"] = bool(managed_relay_on)
                 status["wp_takt_protect_active"] = True
                 status["hs_reason"] = "WP läuft weiter: Wallbox-Übergang darf sie nicht stoppen"
@@ -3102,6 +3174,11 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
                 if not hs_state.get("s3em_owned", False):
                     refresh_shelly_3em_provider(now_ts)
                     return _with_actuator_safety_status(status, safety_gate)
+
+            if evu_block and not evu_gap_hold:
+                should_wp = False
+                status["hs_reason"] = ("WP EIN gesperrt: EVU-Kontakt aus" if evu_block == EVU_OFF
+                                       else "WP EIN gesperrt: EVU-Rücklesung fehlt oder ist veraltet")
 
             if should_wp and not wp_is_on:
                 if not relay_readback_valid:
@@ -3207,6 +3284,8 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
                     status["wp_restart_block_remaining_s"] = round(s3_restart_block_s)
                     reason_off = ("SoC unbekannt – Mindestlaufzeit beendet" if not soc_valid
                                   else f"SOC zu niedrig ({soc:.0f}% < {min_soc}%)" if soc_low
+                                  else "EVU-Kontakt aus" if evu_block == EVU_OFF
+                                  else "EVU-Rücklesung fehlt oder ist veraltet" if evu_withdrawal_due
                                   else f"kein zugewiesenes WP-Budget ({s3_surplus_w:.0f}W)")
                     status["hs_reason"] = f"WP AUS: {reason_off}"
                     print(f"  [3EM] -> WP Relais {s3_relay} AUSgeschaltet ({reason_off})")
@@ -3297,11 +3376,12 @@ def main():
     print(f"[{time.strftime('%H:%M:%S')}] heizstab_manager.py gestartet")
 
     cfg = load_config()
+    relay_config = _bind_heater_shelly_config(cfg)
 
-    wp_type = str(cfg.get("wp_type", "0")).strip()
+    wp_type = str(relay_config["wp_type"]).strip()
     hs_ip = cfg.get("heizstab_ip", "0.0.0.0").strip()
-    sh_ip = cfg.get("shelly_heiz_ip", "0.0.0.0").strip()
-    s3_ip = cfg.get("shelly_3em_ip", "0.0.0.0").strip()
+    sh_ip = relay_config["shelly_heiz_ip"]
+    s3_ip = relay_config["shelly_3em_ip"]
     has_aux_heater = hs_ip not in ("", "0.0.0.0") or sh_ip not in ("", "0.0.0.0")
     has_s3em_wp = wp_type == "3" and s3_ip not in ("", "0.0.0.0")
     legacy_wp_type_2 = wp_type == "2" and has_aux_heater
@@ -3344,7 +3424,7 @@ def main():
           f"Shelly: {sh_ip} | "
           f"Auto-Modus: {'an' if cfg_bool(cfg, 'hs_auto_mode', True) else 'aus'}")
 
-    hs_state = {"is_on": False, "current_w": 0}
+    hs_state = {"is_on": False, "current_w": 0, "shelly_relay_config": relay_config}
 
     # SIGTERM-Handler: Heizstab und Shelly beim Dienst-Stop auf 0/AUS setzen.
     # WICHTIG fuer Generic-Heizstab (Register 1000): hat keinen Modbus-Timeout!
@@ -3363,7 +3443,7 @@ def main():
         print(f"[{time.strftime('%H:%M:%S')}] Dienststopp: Heizstab und Shelly werden abgeschaltet…")
         release_ok = True
         _hs = cfg.get("heizstab_ip", "0.0.0.0").strip()
-        _sh = cfg.get("shelly_heiz_ip", "0.0.0.0").strip()
+        _sh = sh_ip
         _ht = str(cfg.get("heizstab_type", "generic")).strip().lower()
         if _hs not in ("", "0.0.0.0") and MODBUS_OK and hs_state.get("heater_owned_modbus", False):
             try:
@@ -3405,7 +3485,7 @@ def main():
             "hs_measurement_valid": False,
             "source_fresh": False,
             "safe_release_confirmed": bool(release_ok),
-            "wp_relay_episode": _s3em_episode(cfg, hs_state) if wp_type == "3" else None,
+            "wp_relay_episode": _s3em_episode(relay_config, hs_state) if wp_type == "3" else None,
             "heatpump_user_stop": hs_state.get("heatpump_user_stop", {}),
             "heater_owned_modbus": hs_state.get("heater_owned_modbus", False),
             "heater_owned_shelly": hs_state.get("heater_owned_shelly", False),

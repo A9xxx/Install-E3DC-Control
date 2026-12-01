@@ -424,18 +424,27 @@ def _fv(resp, tag, default=0.0):
 
 def _optional_float(resp, tag):
     """Liest ausschließlich endliche RSCP-Zahlwerte; Fehler bleiben Quellen."""
-    item = find_tag(resp, tag)
+    return _optional_rscp_value(find_tag(resp, tag))
+
+
+def _optional_rscp_value(item, *, value_type=None):
     if item is None:
         return None, "rscp_missing"
     if item.get("type") == RscpType.Error:
         # Die lokale RSCP-Liste enthält keine Fehlernamen; Code als Quelle.
         return None, "rscp_error_%s" % item.get("value")
+    value = item.get("value")
+    if value_type is bool:
+        if item.get("type") == RscpType.Bool and type(value) is bool:
+            return value, "rscp"
+        return None, "rscp_invalid"
     numeric_types = (RscpType.Char8, RscpType.UChar8, RscpType.Int16,
         RscpType.Uint16, RscpType.Int32, RscpType.Uint32, RscpType.Int64,
         RscpType.Uint64, RscpType.Float32, RscpType.Double64)
-    value = item.get("value")
     if item.get("type") not in numeric_types or type(value) not in (int, float):
         return None, "rscp_invalid"
+    if value_type is int:
+        return (value, "rscp") if type(value) is int else (None, "rscp_invalid")
     try:
         value = float(value)
     except (TypeError, ValueError, OverflowError):
@@ -446,6 +455,10 @@ def _iv(resp, tag, default=0):
     """Ganzzahliger Diagnosewert mit explizitem Standard."""
     value, source = _optional_float(resp, tag)
     return int(value) if source == "rscp" else default
+
+
+def _live_field(key, value, source):
+    return {key: value, key + "_valid": value is not None, key + "_source": source}
 
 
 def _typed_int_tag(resp, tag, expected_type=None):
@@ -516,7 +529,17 @@ def _ems_live_request_items():
     ]
 
 
-def _decode_ems_live_response(resp):
+_EMS_LIVE_POWER_FIELDS = (
+    ("PV_Power", RscpTag.EMS_POWER_PV),
+    ("Battery_Power", RscpTag.EMS_POWER_BAT),
+    ("Home_Power", RscpTag.EMS_POWER_HOME),
+    ("Grid_Power", RscpTag.EMS_POWER_GRID),
+    ("Wallbox_Power", RscpTag.EMS_POWER_WB_ALL),
+    ("Ext_PV_Power", RscpTag.EMS_POWER_ADD),
+)
+
+
+def _decode_ems_live_response(resp, observed_at_s=None):
     derating_item = find_tag(resp, RscpTag.EMS_IS_PV_DERATING)
     derating_valid = (isinstance(derating_item, dict)
                       and derating_item.get("type") == RscpType.Bool
@@ -524,11 +547,7 @@ def _decode_ems_live_response(resp):
     derating = derating_item["value"] if derating_valid else None
     fields = {}
     for field, tag in (
-        ("PV_Power", RscpTag.EMS_POWER_PV),
-        ("Battery_Power", RscpTag.EMS_POWER_BAT),
-        ("Home_Power", RscpTag.EMS_POWER_HOME),
-        ("Grid_Power", RscpTag.EMS_POWER_GRID),
-        ("Wallbox_Power", RscpTag.EMS_POWER_WB_ALL),
+        *_EMS_LIVE_POWER_FIELDS,
         ("SOC", RscpTag.EMS_BAT_SOC),
         ("ems_emergency_power_status", RscpTag.EMS_EMERGENCY_POWER_STATUS),
     ):
@@ -546,9 +565,17 @@ def _decode_ems_live_response(resp):
             field + source_suffix: source})
     pv, bat, home, grid = (fields[key] for key in
         ("PV_Power", "Battery_Power", "Home_Power", "Grid_Power"))
-    add_value, add_source = _optional_float(resp, RscpTag.EMS_POWER_ADD)
-    add_valid = add_value is not None
-    add_raw = add_value if add_valid else None
+    own_pv, own_source = pv, fields["PV_Power_Source"]
+    stamp = _finite_optional_float(observed_at_s)
+    if own_pv is not None and own_pv < 0.0:
+        own_pv, own_source = None, "rscp_out_of_range"
+    if stamp is None or isinstance(observed_at_s, bool) or stamp <= 0.0:
+        stamp = None
+        if own_pv is not None:
+            own_pv, own_source = None, "rscp_measurement_time_unavailable"
+    add_raw = fields["Ext_PV_Power"]
+    add_valid = fields["Ext_PV_Power_Valid"]
+    add_source = fields["Ext_PV_Power_Source"]
     wb, soc = fields["Wallbox_Power"], fields["SOC"]
     remaining_charge_w, remaining_charge_valid = _typed_int_tag(
         resp,
@@ -561,7 +588,7 @@ def _decode_ems_live_response(resp):
 
     # ADD_POWER: negativ = ext. PV-Erzeuger, positiv = Zusatzlast (Heizstab)
     ext_pv = 0 if add_valid else None
-    heizstab = 0
+    heizstab = 0 if add_valid else None
     if add_valid and add_raw < 0:
         ext_pv = abs(add_raw)
         if pv is not None:
@@ -598,11 +625,17 @@ def _decode_ems_live_response(resp):
     return {
         **fields,
         "PV_Power": pv, "Ext_PV_Power": ext_pv,
+        "E3DC_PV_Power": own_pv,
+        "E3DC_PV_Power_Valid": own_pv is not None,
+        "E3DC_PV_Power_Source": "rscp_ems_power_pv" if own_pv is not None else own_source,
+        "E3DC_PV_Power_Observed_At_S": stamp if own_pv is not None else None,
+        "Ext_PV_Power_Observed_At_S": stamp if add_valid else None,
         "Ext_PV_Power_Valid": add_valid,
         "Ext_PV_Power_Source": "e3dc_add_power" if add_valid else add_source,
         "Ext_PV_Power_Age_S": 0.0 if add_valid else None,
         "Battery_Power": bat, "Home_Power": home,
-        "Grid_Power": grid, "Wallbox_Power": wb, "heizstab_power": heizstab,
+        "Grid_Power": grid, "Wallbox_Power": wb,
+        **_live_field("heizstab_power", heizstab, add_source),
         "SOC": soc,
         "autarky_pct": round(_fv(resp, RscpTag.EMS_AUTARKY), 1),
         "self_consumption_pct": round(_fv(resp, RscpTag.EMS_SELF_CONSUMPTION), 1),
@@ -633,7 +666,9 @@ def _decode_ems_live_response(resp):
 def get_ems_live(conn):
     """EMS Live-Leistungen, SOC, Autarkie, Status."""
     print("  -> EMS Live-Leistungen ...")
-    return _decode_ems_live_response(conn.request(_ems_live_request_items()))
+    response = conn.request(_ems_live_request_items())
+    _, observed_at_s = _snapshot_request_timing(None)
+    return _decode_ems_live_response(response, observed_at_s)
 
 
 def _decode_house_fuse(resp):
@@ -712,6 +747,25 @@ class HouseFuseReader:
         return self.snapshot()
 
 
+_EMS_LIVE_NUMBER_FIELDS = (
+    ("derate_at_percent", RscpTag.EMS_DERATE_AT_PERCENT_VALUE, lambda v: round(v * 100, 1)),
+    ("derate_at_power_w", RscpTag.EMS_DERATE_AT_POWER_VALUE, int),
+    ("used_charge_limit_w", RscpTag.EMS_USED_CHARGE_LIMIT, int),
+    ("user_charge_limit_w", RscpTag.EMS_USER_CHARGE_LIMIT, int),
+    ("used_discharge_limit_w", RscpTag.EMS_USED_DISCHARGE_LIMIT, lambda v: abs(int(v))),
+    ("bat_charge_limit_w", RscpTag.EMS_BAT_CHARGE_LIMIT, int),
+    ("ep_reserve_energy_wh", RscpTag.SE_PARAM_EP_RESERVE_W, lambda v: round(v, 1)),
+    ("ep_reserve_max_energy_wh", RscpTag.SE_PARAM_EP_RESERVE_MAX_W, lambda v: round(v, 1)),
+)
+
+
+_EMS_LIVE_SETTINGS_FIELDS = (
+    ("ems_max_charge_power_w", RscpTag.EMS_MAX_CHARGE_POWER),
+    ("ems_max_discharge_power_w", RscpTag.EMS_MAX_DISCHARGE_POWER),
+    ("ems_discharge_start_power_w", RscpTag.EMS_DISCHARGE_START_POWER),
+)
+
+
 def get_ems_config(conn, *, include_house_fuse=True):
     """EMS Anlagenparameter: kWp, Abregelung, Lade-Limits."""
     print("  -> EMS Anlagenparameter ...")
@@ -738,39 +792,30 @@ def get_ems_config(conn, *, include_house_fuse=True):
         if kwp is not None and kwp <= 0:
             peak_source = "rscp_zero"
         kwp = None
-    derat_frac = _fv(resp, RscpTag.EMS_DERATE_AT_PERCENT_VALUE)
-    derat_pct  = round(derat_frac * 100, 1)
-    derat_w    = _iv(resp, RscpTag.EMS_DERATE_AT_POWER_VALUE)
-    used_ch    = _iv(resp, RscpTag.EMS_USED_CHARGE_LIMIT)
-    user_ch    = _iv(resp, RscpTag.EMS_USER_CHARGE_LIMIT)
-    used_dis   = abs(_iv(resp, RscpTag.EMS_USED_DISCHARGE_LIMIT))  # E3DC liefert negativ
-    bat_ch     = _iv(resp, RscpTag.EMS_BAT_CHARGE_LIMIT)
+    power_fields = {}
+    for key, tag, convert in _EMS_LIVE_NUMBER_FIELDS:
+        value, source = _optional_float(resp, tag)
+        if (tag in (RscpTag.SE_PARAM_EP_RESERVE_W, RscpTag.SE_PARAM_EP_RESERVE_MAX_W)
+                and value is not None and value < 0):
+            value, source = None, "rscp_out_of_range"
+        power_fields.update(_live_field(key, convert(value) if value is not None else None, source))
+
     settings_read = find_tag(resp, RscpTag.EMS_GET_POWER_SETTINGS) is not None
-    settings_limits_item = find_tag(resp, RscpTag.EMS_POWER_LIMITS_USED)
-    settings_max_ch_item = find_tag(resp, RscpTag.EMS_MAX_CHARGE_POWER)
-    settings_max_dis_item = find_tag(resp, RscpTag.EMS_MAX_DISCHARGE_POWER)
-    settings_dis_start_item = find_tag(resp, RscpTag.EMS_DISCHARGE_START_POWER)
-    settings_valid = bool(
-        settings_read
-        and isinstance(settings_limits_item, dict)
-        and settings_limits_item.get("type") != RscpType.Error
-        and isinstance(settings_limits_item.get("value"), bool)
-        and all(
-            isinstance(item, dict)
-            and item.get("type") != RscpType.Error
-            and isinstance(item.get("value"), int)
-            and not isinstance(item.get("value"), bool)
-            and int(item.get("value")) >= 0
-            for item in (
-                settings_max_ch_item,
-                settings_max_dis_item,
-                settings_dis_start_item,
-            )
+    limits_on, limits_source = _optional_rscp_value(
+        find_tag(resp, RscpTag.EMS_POWER_LIMITS_USED), value_type=bool,
+    )
+    settings_fields = _live_field("power_limits_active", limits_on, limits_source)
+    for key, tag in _EMS_LIVE_SETTINGS_FIELDS:
+        value, source = _optional_rscp_value(find_tag(resp, tag), value_type=int)
+        if value is not None and value < 0:
+            value, source = None, "rscp_out_of_range"
+        settings_fields.update(_live_field(key, value, source))
+    settings_valid = settings_read and all(
+        settings_fields[key + "_valid"] for key in (
+            "power_limits_active", "ems_max_charge_power_w",
+            "ems_max_discharge_power_w", "ems_discharge_start_power_w",
         )
     )
-    settings_max_ch = _iv(resp, RscpTag.EMS_MAX_CHARGE_POWER)
-    settings_max_dis = _iv(resp, RscpTag.EMS_MAX_DISCHARGE_POWER)
-    settings_dis_start = _iv(resp, RscpTag.EMS_DISCHARGE_START_POWER)
     powersave_item = find_tag(resp, RscpTag.EMS_POWERSAVE_ENABLED)
     powersave_valid = (
         isinstance(powersave_item, dict)
@@ -781,7 +826,6 @@ def get_ems_config(conn, *, include_house_fuse=True):
     powersave_source = "rscp" if powersave_valid else (
         "rscp_missing" if powersave_item is None else "rscp_invalid"
     )
-    limits_on  = bool(find_tag_value(resp, RscpTag.EMS_POWER_LIMITS_USED))
     weather_ch = bool(find_tag_value(resp, RscpTag.EMS_WEATHER_REGULATED_CHARGE_ENABLED))
     manual_ch  = bool(find_tag_value(resp, RscpTag.EMS_MANUAL_CHARGE_ACTIVE))
     battery_to_car_mode = bool(find_tag_value(resp, RscpTag.EMS_BATTERY_TO_CAR_MODE))
@@ -799,27 +843,29 @@ def get_ems_config(conn, *, include_house_fuse=True):
     wb_floor_reason = "ok" if wb_floor_valid else (
         "missing" if wb_floor_tag is None else "invalid_type_or_range"
     )
-    ep_reserve_raw, ep_reserve_source = _optional_float(resp, RscpTag.SE_PARAM_EP_RESERVE)
-    ep_reserve_valid = ep_reserve_raw is not None and 0 <= ep_reserve_raw <= 100
-    ep_reserve_pct = ep_reserve_raw if ep_reserve_valid else None
-    ep_reserve_energy_wh = _fv(resp, RscpTag.SE_PARAM_EP_RESERVE_W, 0.0)
-    ep_reserve_max_energy_wh = _fv(resp, RscpTag.SE_PARAM_EP_RESERVE_MAX_W, 0.0)
+    ep_reserve_pct, ep_reserve_source = _optional_float(resp, RscpTag.SE_PARAM_EP_RESERVE)
+    if ep_reserve_pct is not None:
+        if 0 <= ep_reserve_pct <= 100:
+            ep_reserve_pct = round(ep_reserve_pct, 2)
+        else:
+            ep_reserve_pct, ep_reserve_source = None, "rscp_out_of_range"
 
     peak_label = (
         f"{kwp:.0f}Wp ({kwp/1000:.1f}kWp)"
         if peak_valid
         else f"nicht verfügbar ({peak_source})"
     )
-    ep_label = f"{ep_reserve_pct:.2f}%" if ep_reserve_valid else "nicht verfügbar"
-    print(f"     Installiert={peak_label}  Abregelung={derat_pct}% ({derat_w}W)  Notstrom={ep_label}")
-    if ep_reserve_energy_wh > 0 or ep_reserve_max_energy_wh > 0:
-        print(
-            f"     EP-Reserve: raw={ep_reserve_pct:.2f}%  "
-            f"Energie={ep_reserve_energy_wh:.0f}Wh  Max={ep_reserve_max_energy_wh:.0f}Wh"
-        )
-    print(f"     Lade-Limit: genutzt={used_ch}W  Nutzer={user_ch}W  Bat={bat_ch}W")
+    ep_label = f"{ep_reserve_pct:.2f}%" if ep_reserve_pct is not None else "nicht verfügbar"
+    print(f"     Installiert={peak_label}  Abregelung={power_fields['derate_at_percent']}% "
+          f"({power_fields['derate_at_power_w']}W)  Notstrom={ep_label}")
+    ep_energy = power_fields["ep_reserve_energy_wh"]
+    ep_max_energy = power_fields["ep_reserve_max_energy_wh"]
+    if ep_energy or ep_max_energy:
+        print(f"     EP-Reserve: raw={ep_label}  Energie={ep_energy}Wh  Max={ep_max_energy}Wh")
+    print(f"     Lade-Limit: genutzt={power_fields['used_charge_limit_w']}W  "
+          f"Nutzer={power_fields['user_charge_limit_w']}W  Bat={power_fields['bat_charge_limit_w']}W")
     powersave_label = ("an" if powersave_enabled else "aus") if powersave_valid else "unbekannt"
-    print(f"     Entlade-Limit={used_dis}W  ExtLimits={limits_on}  Wetter={weather_ch}  Manuell={manual_ch}  Energiesparen={powersave_label}")
+    print(f"     Entlade-Limit={power_fields['used_discharge_limit_w']}W  ExtLimits={limits_on}  Wetter={weather_ch}  Manuell={manual_ch}  Energiesparen={powersave_label}")
     print(
         f"     E3DC-Wallbox: Batterie->Auto={battery_to_car_mode}  "
         f"Batterie-vor-Auto={battery_before_car_mode}  "
@@ -828,8 +874,9 @@ def get_ems_config(conn, *, include_house_fuse=True):
     )
     if settings_read:
         print(
-            f"     Power-Settings: MaxLaden={settings_max_ch}W  "
-            f"MaxEntladen={settings_max_dis}W  EntladeStart={settings_dis_start}W  Aktiv={limits_on}"
+            f"     Power-Settings: MaxLaden={settings_fields['ems_max_charge_power_w']}W  "
+            f"MaxEntladen={settings_fields['ems_max_discharge_power_w']}W  "
+            f"EntladeStart={settings_fields['ems_discharge_start_power_w']}W  Aktiv={limits_on}"
         )
 
     return {
@@ -838,14 +885,11 @@ def get_ems_config(conn, *, include_house_fuse=True):
         "installed_peak_power_kwp": round(kwp / 1000, 2) if peak_valid else None,
         "installed_peak_power_valid": bool(peak_valid),
         "installed_peak_power_source": peak_source,
-        "derate_at_percent": derat_pct,
-        "derate_at_power_w": derat_w,
-        "ep_reserve_pct": round(ep_reserve_pct, 2) if ep_reserve_valid else None,
-        "ep_reserve_raw_pct": round(ep_reserve_pct, 2) if ep_reserve_valid else None,
-        "ep_reserve_valid": bool(ep_reserve_valid),
+        **power_fields,
+        "ep_reserve_pct": ep_reserve_pct,
+        "ep_reserve_valid": ep_reserve_pct is not None,
         "ep_reserve_source": ep_reserve_source,
-        "ep_reserve_energy_wh": round(ep_reserve_energy_wh, 1),
-        "ep_reserve_max_energy_wh": round(ep_reserve_max_energy_wh, 1),
+        **_live_field("ep_reserve_raw_pct", ep_reserve_pct, ep_reserve_source),
         "e3dc_battery_to_car_mode": bool(battery_to_car_mode),
         "e3dc_battery_before_car_mode": bool(battery_before_car_mode),
         "e3dc_wb_enforce_power_assignment": None,
@@ -855,19 +899,12 @@ def get_ems_config(conn, *, include_house_fuse=True):
         "e3dc_wb_discharge_bat_until_soc_valid": bool(wb_floor_valid),
         "e3dc_wb_discharge_bat_until_soc_source": "rscp_provisional_read_only",
         "e3dc_wb_discharge_bat_until_soc_reason": wb_floor_reason,
-        "used_charge_limit_w": used_ch,
-        "user_charge_limit_w": user_ch,
-        "bat_charge_limit_w": bat_ch,
-        "used_discharge_limit_w": used_dis,
-        "power_limits_active": limits_on,
+        **settings_fields,
         "ems_power_settings_read": settings_read,
         "ems_power_settings_valid": settings_valid,
         "ems_powersave_enabled": powersave_enabled,
         "ems_powersave_enabled_valid": powersave_valid,
         "ems_powersave_enabled_source": powersave_source,
-        "ems_max_charge_power_w": settings_max_ch,
-        "ems_max_discharge_power_w": settings_max_dis,
-        "ems_discharge_start_power_w": settings_dis_start,
         "weather_regulated_charge": weather_ch,
         "manual_charge_active": manual_ch,
     }
@@ -1139,10 +1176,15 @@ def get_pvi(conn):
     pvi_data = find_tag(info_resp, RscpTag.PVI_DATA)
     pd = pvi_data['value'] if pvi_data and isinstance(pvi_data.get('value'), list) else []
 
-    dc_count = _iv({'items': pd}, 0) or 2  # Fallback 2 Strings
-    dc_count_tag = find_tag(pd, RscpTag.PVI_DC_MAX_STRING_COUNT)
-    if dc_count_tag:
-        dc_count = int(dc_count_tag.get('value') or 2)
+    reported_dc_count, dc_count_valid = _typed_int_tag(pd, RscpTag.PVI_DC_MAX_STRING_COUNT)
+    if not dc_count_valid or reported_dc_count <= 0:
+        reported_dc_count = None
+    result["pvi_dc_max_string_count"] = reported_dc_count
+    result["pvi_dc_max_string_count_source"] = (
+        "rscp_pvi_dc_max_string_count_index_0" if reported_dc_count is not None
+        else "rscp_pvi_dc_max_string_count_missing_or_invalid")
+    # Die Ersatzabfrage liefert Messwerte, belegt aber keine Bestückung.
+    dc_count = reported_dc_count or 2
 
     ac_count_tag = find_tag(pd, RscpTag.PVI_AC_MAX_PHASE_COUNT)
     ac_phase_count = (_finite_optional_float(ac_count_tag.get('value'))
@@ -1188,6 +1230,7 @@ def get_pvi(conn):
     )
 
     # DC-Strings einzeln abfragen
+    dc_power_measured = False
     for s in range(dc_count):
         dc_req = [_container(RscpTag.PVI_REQ_DATA, [
             _uint16(RscpTag.PVI_INDEX, 0),
@@ -1208,17 +1251,27 @@ def get_pvi(conn):
                         return round(float(sub.get('value') or 0), 2)
             return 0.0
 
-        w = _dc_float(RscpTag.PVI_DC_POWER)
+        power = _optional_float_in_container(find_tag(dv, RscpTag.PVI_DC_POWER))
+        w = round(power, 2) if power is not None and power >= 0.0 else None
+        dc_power_measured = dc_power_measured or w is not None
         v = _dc_float(RscpTag.PVI_DC_VOLTAGE)
         a = _dc_float(RscpTag.PVI_DC_CURRENT)
         mp = _dc_float(RscpTag.PVI_DC_MAX_POWER)
-        # Rausch-Clamping: DC-Leistung unter Schwelle -> 0 (inaktiver String)
-        w = 0.0 if abs(w) < PVI_NOISE_THRESHOLD_W else w
-        print(f"     DC{s}: {w}W / {v}V / {a}A  (Max={mp}W)")
+        # Nur gemessene Werte unter der Rauschschwelle gelten als 0 W.
+        if w is not None and w < PVI_NOISE_THRESHOLD_W:
+            w = 0.0
+        power_text = f"{w}W" if w is not None else "Leistung nicht verfügbar"
+        print(f"     DC{s}: {power_text} / {v}V / {a}A  (Max={mp}W)")
         result[f"dc{s}_w"] = w
         result[f"dc{s}_v"] = v
         result[f"dc{s}_a"] = a
         result[f"dc{s}_max_w"] = mp
+
+    result.update(
+        pvi_dc_observed_at_s=time.time() if dc_power_measured else None,
+        pvi_dc_observed_at_s_valid=dc_power_measured,
+        pvi_dc_observed_at_s_source="rscp_pvi_dc" if dc_power_measured else "rscp_pvi_dc_power_unavailable",
+    )
 
     # AC-Phasen einzeln abfragen
     measured_ac = []
@@ -1449,10 +1502,14 @@ def _snapshot_clock():
 
 
 def _snapshot_request_timing(request_started_s):
+    # Die Messzeit des Rahmens ist unabhängig von der Diagnose der Abfragedauer.
     try:
-        return (float(time.monotonic()) - float(request_started_s), float(time.time()))
+        observed_at_s = float(time.time())
     except Exception:
-        return (None, None)
+        observed_at_s = None
+    request_finished_s = _snapshot_clock() if request_started_s is not None else None
+    request_s = request_finished_s - request_started_s if request_finished_s is not None else None
+    return request_s, observed_at_s
 
 
 def _power_snapshot_timing(started_s, request_timing, joint_attempts, pm_joint):
@@ -1491,7 +1548,7 @@ def get_power_snapshot(conn, cfg, roles_reader):
     # erzeugen. Echte Transportfehler dieser Leistungsprobe bleiben wirksam.
     response = conn.request(_ems_live_request_items() + ([_pm_request_item(idx)] if idx is not None else []))
     timing = _snapshot_request_timing(request_started)
-    data = _decode_ems_live_response(response)
+    data = _decode_ems_live_response(response, timing[1])
     if idx is not None:
         pm = _decode_pm_response(response, idx, _pm_configured_index(cfg))
     pm["grid_pm_type"] = reader.roles.get(idx)
@@ -1718,16 +1775,17 @@ def get_wb(conn, cfg):
         _nil(RscpTag.WB_REQ_EXTERN_DATA_ALG),
     ])])
     wb_data = find_tag(resp, RscpTag.WB_DATA)
-    result  = {"wb_p1": 0.0, "wb_p2": 0.0, "wb_p3": 0.0,
-               "wb_plugged": None, "wb_locked": None, "wb_charging": None,
+    result = {"wb_plugged": None, "wb_locked": None, "wb_charging": None,
                "wb_status_valid": False, "wb_status_source": "rscp_wb_extern_data_alg",
                "wb_status_reason": "missing", "wb_status_age_s": 0.0,
                "wb_mode": int(cfg.get("wbmode", "4"))}
-    if wb_data and isinstance(wb_data.get('value'), list):
-        wd = wb_data['value']
-        result["wb_p1"]      = round(float(find_tag_value(wd, RscpTag.WB_PM_POWER_L1) or 0), 1)
-        result["wb_p2"]      = round(float(find_tag_value(wd, RscpTag.WB_PM_POWER_L2) or 0), 1)
-        result["wb_p3"]      = round(float(find_tag_value(wd, RscpTag.WB_PM_POWER_L3) or 0), 1)
+    wd = wb_data["value"] if wb_data and isinstance(wb_data.get("value"), list) else []
+    for phase, tag in enumerate(
+        (RscpTag.WB_PM_POWER_L1, RscpTag.WB_PM_POWER_L2, RscpTag.WB_PM_POWER_L3), 1,
+    ):
+        value, source = _optional_float(wd, tag)
+        result.update(_live_field(f"wb_p{phase}", round(value, 1) if value is not None else None, source))
+    if wd:
         alg = find_tag(wd, RscpTag.WB_EXTERN_DATA_ALG)
         decoded = decode_wb_extern_data_alg(alg, age_s=0.0)
         result.update({
@@ -2384,19 +2442,57 @@ def build_live_frame(data, errors, cfg, *, now_s, elapsed_s=0.0,
         acquisition=None, grid_state=None, decision_state=None):
     """Erzeugt einen JSON-Rahmen ausschließlich aus übergebenen Daten."""
     clean = {key: value for key, value in data.items() if not key.startswith("_")}
+    clean.setdefault("E3DC_PV_Power", None)
+    clean.setdefault("E3DC_PV_Power_Valid", False)
+    clean.setdefault("E3DC_PV_Power_Source", "rscp_section_unavailable")
+    clean.setdefault("E3DC_PV_Power_Observed_At_S", None)
+    clean.setdefault("Ext_PV_Power", None)
+    clean.setdefault("Ext_PV_Power_Valid", False)
+    clean.setdefault("Ext_PV_Power_Source", "rscp_section_unavailable")
+    clean.setdefault("Ext_PV_Power_Observed_At_S", None)
     # Auch ein ganz ausgefallener PVI-Abschnitt veröffentlicht unbekannt explizit.
+    clean.setdefault("pvi_dc_observed_at_s", None)
+    clean.setdefault("pvi_dc_observed_at_s_valid", False)
+    clean.setdefault("pvi_dc_observed_at_s_source", "rscp_pvi_dc_section_unavailable")
+    clean.setdefault("pvi_dc_max_string_count", None)
+    clean.setdefault("pvi_dc_max_string_count_source", "rscp_pvi_dc_max_string_count_missing_or_invalid")
     clean.setdefault("pvi_ac_max_phase_count", None)
     clean.setdefault("pvi_ac_max_phase_count_valid", False)
     clean.setdefault("pvi_ac_max_phase_count_source", "rscp_pvi_ac_max_phase_count_missing_or_invalid")
-    timing = data.get(POWER_SNAPSHOT_TIMING_KEY)
-    measured_s = _finite_optional_float(timing.get("observed_at_s")) if isinstance(timing, dict) else None
-    if any(str(error).startswith("Power Snapshot:") for error in errors):
-        measured_s = None
-    clean.update(_source="python_rscp", _ts=int(now_s if measured_s is None else measured_s), _elapsed=round(elapsed_s, 3),
-        RSCP_Acquisition=acquisition)
+    # Der Dienst veröffentlicht auch bei ausgefallener Akquise den EMS-Vertrag.
+    # Ein separat gebauter Leistungsrahmen enthält nur seine eigenen Messfelder.
+    if acquisition is not None or any(str(error).startswith("EMS Anlagendata:") for error in errors):
+        for key in (
+            *(field[0] for field in _EMS_LIVE_NUMBER_FIELDS),
+            *(field[0] for field in _EMS_LIVE_SETTINGS_FIELDS),
+            "power_limits_active", "ep_reserve_raw_pct",
+        ):
+            for field, value in _live_field(key, None, "rscp_section_unavailable").items():
+                clean.setdefault(field, value)
+        clean.setdefault("ems_power_settings_read", False)
+        clean.setdefault("ems_power_settings_valid", False)
+    clean.update(_source="python_rscp", _elapsed=round(elapsed_s, 3), RSCP_Acquisition=acquisition)
     if errors:
         clean["_errors"] = list(errors)
     clean = apply_power_plausibility(clean, errors, cfg, now_s=now_s)
+
+    timing = data.get(POWER_SNAPSHOT_TIMING_KEY)
+    observed_at_s = timing.get("observed_at_s") if isinstance(timing, dict) else None
+    measured_s = None if isinstance(observed_at_s, bool) else _finite_optional_float(observed_at_s)
+    ems_measured = any(clean.get(field + "_Valid") is True for field, _ in _EMS_LIVE_POWER_FIELDS)
+    pm_measured = any(_plausibility_number(clean.get(field)) is not None
+                      for field in ("grid_p1", "grid_p2", "grid_p3"))
+    if not clean["RSCP_Sample_Valid"] or any(str(error).startswith("Power Snapshot:") for error in errors):
+        measurement_source = "rscp_power_snapshot_failed"
+    elif not (ems_measured or pm_measured):
+        measurement_source = "rscp_power_measurement_unavailable"
+    elif measured_s is None or measured_s < 1:
+        measurement_source = "rscp_measurement_time_unavailable"
+    else:
+        measurement_source = "rscp_power_snapshot"
+    measurement_valid = measurement_source == "rscp_power_snapshot"
+    clean.update(_ts=int(measured_s) if measurement_valid else None,
+        _ts_valid=measurement_valid, _ts_source=measurement_source)
     clean = apply_grid_power_filtered(clean, cfg, state_path=None, now_s=now_s,
         previous_state=grid_state)
     clean = apply_power_decision_stability(clean, cfg, state_path=None, now_s=now_s,
@@ -2415,9 +2511,12 @@ def compact_live_plausibility_frame(clean):
         effective_reasons = [str(effective_reasons)]
     if not isinstance(reasons, list):
         reasons = [str(reasons)]
-    valid = bool(clean.get("RSCP_Sample_Valid", plausibility.get("sample_valid", True)))
+    measured_s = _plausibility_number(clean.get("_ts", clean.get("ts")), 0)
+    has_measurement_time = (measured_s is not None and measured_s > 0
+                            and clean.get("_ts_valid", True) is True)
+    ts = measured_s if has_measurement_time else None
+    valid = has_measurement_time and bool(clean.get("RSCP_Sample_Valid", plausibility.get("sample_valid", True)))
     diagnostic_only = bool(valid and reasons)
-    ts = _round_or_none(clean.get("_ts", clean.get("ts")), 0)
     try:
         iso_ts = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(float(ts))) if ts else None
     except Exception:

@@ -2,9 +2,15 @@
 require_once __DIR__ . '/helpers.php';
 
 function e3dcSendTelegramTestMessage(array $config) {
+    $deviceName = trim((string)($config['telegram_device_name'] ?? 'E3DC-Control'));
+    $message = '✅ Telegram-Test von ' . ($deviceName !== '' ? $deviceName : 'E3DC-Control')
+        . ' (' . date('d.m.Y H:i:s') . ')';
+    return e3dcSendTelegramPlainMessage($config, $message, 'Testnachricht');
+}
+
+function e3dcSendTelegramPlainMessage(array $config, string $message, string $kind = 'Systemwarnung') {
     $token = trim((string)($config['telegram_token'] ?? ''));
     $chatIdRaw = trim((string)($config['telegram_chat_id'] ?? ''));
-    $deviceName = trim((string)($config['telegram_device_name'] ?? 'E3DC-Control'));
     if ($token === '' || $chatIdRaw === '') {
         return [
             'success' => false,
@@ -15,6 +21,7 @@ function e3dcSendTelegramTestMessage(array $config) {
         return [
             'success' => false,
             'message' => 'Die PHP-cURL-Erweiterung für Telegram ist nicht verfügbar.',
+            'retryable' => true,
         ];
     }
 
@@ -28,12 +35,13 @@ function e3dcSendTelegramTestMessage(array $config) {
         ];
     }
 
-    $message = '✅ Telegram-Test von ' . ($deviceName !== '' ? $deviceName : 'E3DC-Control')
-        . ' (' . date('d.m.Y H:i:s') . ')';
     $url = 'https://api.telegram.org/bot' . $token . '/sendMessage';
     $sent = 0;
     foreach ($chatIds as $chatId) {
         $handle = curl_init();
+        if ($handle === false) {
+            return ['success' => false, 'message' => 'Telegram ist derzeit nicht erreichbar.', 'retryable' => $sent === 0];
+        }
         curl_setopt($handle, CURLOPT_URL, $url);
         curl_setopt($handle, CURLOPT_POST, true);
         curl_setopt($handle, CURLOPT_POSTFIELDS, http_build_query([
@@ -52,11 +60,18 @@ function e3dcSendTelegramTestMessage(array $config) {
         curl_close($handle);
         $payload = is_string($response) ? json_decode($response, true) : null;
         if ($curlError !== 0 || $httpStatus < 200 || $httpStatus >= 300 || !is_array($payload) || ($payload['ok'] ?? false) !== true) {
+            // Ein Verbindungsabbruch nach der Übergabe kann trotz fehlender Antwort zugestellt worden sein.
+            $beforeSend = $curlError !== 0 && in_array($curlError, [
+                CURLE_COULDNT_RESOLVE_PROXY, CURLE_COULDNT_RESOLVE_HOST, CURLE_COULDNT_CONNECT,
+            ], true);
+            $rejected = $curlError === 0 && $httpStatus >= 400 && $httpStatus < 500
+                && ($payload['ok'] ?? null) === false;
             return [
                 'success' => false,
+                'retryable' => $sent === 0 && ($beforeSend || $rejected),
                 'message' => $curlError !== 0
                     ? 'Telegram ist derzeit nicht erreichbar.'
-                    : 'Telegram hat die Testnachricht abgelehnt (HTTP ' . ($httpStatus > 0 ? $httpStatus : 502) . ').',
+                    : 'Telegram hat die ' . $kind . ' abgelehnt (HTTP ' . ($httpStatus > 0 ? $httpStatus : 502) . ').',
             ];
         }
         $sent++;
@@ -66,8 +81,8 @@ function e3dcSendTelegramTestMessage(array $config) {
         'success' => true,
         'count' => $sent,
         'message' => $sent === 1
-            ? 'Telegram-Testnachricht wurde bestätigt.'
-            : $sent . ' Telegram-Testnachrichten wurden bestätigt.',
+            ? 'Telegram-' . $kind . ' wurde bestätigt.'
+            : $sent . ' Telegram-' . $kind . 'en wurden bestätigt.',
     ];
 }
 
@@ -84,6 +99,49 @@ if (PHP_SAPI !== 'cli') {
         exit('Telegram-Versand ist nur als bestätigte POST-Aktion zulässig.');
     }
     e3dcRequireCsrfToken(true);
+}
+
+if (PHP_SAPI === 'cli' && ($argv[1] ?? '') === '--ha-contact-loss') {
+    $loaded = loadE3dcConfig();
+    $config = $loaded['config'] ?? [];
+    $message = $argv[2] ?? '';
+    $channel = $argv[3] ?? 'all';
+    if ($message === '' || !in_array($channel, ['all', 'push', 'telegram'], true)) {
+        exit(1);
+    }
+    if (isset($loaded['error'])) {
+        exit(82);
+    }
+    $delivered = true;
+    $retryPush = $retryTelegram = false;
+    if ($channel !== 'telegram' && !empty($config['push_vapid_private'])
+        && e3dcPushSystemWarningsEnabled($config['push_notify_warnings'] ?? null)) {
+        $python = e3dcGetTrustedPythonInterpreter();
+        $script = dirname(__DIR__) . '/Installer/send_push.py';
+        if ($python === null || !is_file($script)) {
+            $delivered = false;
+            $retryPush = true;
+        } else {
+            $result = e3dcRunArgvProcess([$python, $script, 'E3DC-Control', $message, '--url', '/']);
+            if ($result['exit_code'] === 0) {
+                $push = json_decode(trim($result['stdout']), true);
+                $delivered = ($push['success'] ?? false) === true || ($push['configured'] ?? true) === false;
+                $retryPush = !$delivered && ($push['retryable'] ?? false) === true;
+            } else {
+                $delivered = false;
+            }
+        }
+    }
+    if ($channel !== 'push' && trim((string)($config['telegram_token'] ?? '')) !== '' && trim((string)($config['telegram_chat_id'] ?? '')) !== '') {
+        $telegram = e3dcSendTelegramPlainMessage($config, $message);
+        $delivered = $telegram['success'] && $delivered;
+        $retryTelegram = $telegram['retryable'] ?? false;
+    }
+    // Der HA-Manager wiederholt ausschließlich ausdrücklich als ungesendet gemeldete Kanäle.
+    if ($retryPush) {
+        exit($retryTelegram ? 82 : 80);
+    }
+    exit($retryTelegram ? 81 : ($delivered ? 0 : 1));
 }
 
 $paths = getInstallPaths();

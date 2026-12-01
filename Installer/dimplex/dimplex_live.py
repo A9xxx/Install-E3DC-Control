@@ -413,11 +413,10 @@ def read_dimplex(client: Any, cfg: dict[str, Any], unit_id: int) -> dict[str, An
     compressor_coil = None
     compressor_hours = None
     if compressor_points:
-        # Feste Adressen der Datenpunktliste, umgerechnet wie beim Softwarestand.
         # Beide Abfragen stehen hinter den Bestandsregistern; die Coil (Verdichterstatus) kommt vor
         # den Betriebsstunden (reine Anzeige).
-        compressor_coil = read_optional_coil(client, pdu_address(compressor_points[0], False), unit_id)
-        compressor_hours = read_optional_register(client, pdu_address(compressor_points[1], False), unit_id)
+        compressor_coil = read_optional_coil(client, pdu_address(compressor_points[0], zero_based), unit_id)
+        compressor_hours = read_optional_register(client, pdu_address(compressor_points[1], zero_based), unit_id)
     heat_power_w = scale_power_w(heat_power_raw)
     electric_power_w = scale_power_w(electric_power_raw)
     raw_heat_power_w = heat_power_w

@@ -102,16 +102,15 @@ Die Pro3EM-Messung läuft auch dann, wenn **Automatik darf Geräte steuern**
 ausgeschaltet ist. Schaltbefehle werden erst gesendet, wenn zusätzlich eine
 Relais-ID ab `0`, `PV-Auto = 1` und die Automatik freigegeben sind.
 
-Bei globalem „Automatik aus“ werden keine neuen Relaisstarts angefordert.
-Ein zugeordnetes Relais, das beim ersten erfolgreichen Readback nach
-Dienststart eingeschaltet vorgefunden wird, gilt als eigener laufender
-Auftrag. Seine Mindestlaufzeit beginnt bei unbekanntem Einschaltalter ab
-dieser Beobachtung. Nach Ablauf wird es genau einmal bestätigt ausgeschaltet.
-Ein später extern eingeschaltetes Relais bleibt bei globalem Aus reine
-Messung. Vom Dienst selbst eingeschaltete Relais bleiben eigene Aufträge.
-Fehlende oder veraltete Livedaten mit unbekanntem SoC verkürzen die
-Mindestlaufzeit nicht; ein gemessener SoC unter `hs_min_soc` bewirkt sofort
-die Sicherheitsabschaltung.
+Bei globalem „Automatik aus“ fordert E3DC-Control keine neuen Relaisstarts an.
+Findet der Heizstab-Dienst sein Pro3EM-Relais beim ersten gültigen Rücklesen
+nach dem Start eingeschaltet vor, nimmt er es bei „Automatik aus“ ohne
+plausiblen eigenen Startbeleg sofort zurück. Das gilt auch, wenn die Automatik
+beim Dienststart noch aktiv ist und bis zum Wechsel auf „Automatik aus“ keine
+Aus-Rücklesung vorliegt. Mit eigenem Startbeleg hält der Dienst die verbleibende
+Mindestlaufzeit ein. Bestätigtes Aus beendet die Rücknahme. Schaltet eine andere
+Quelle das Relais nach einer Aus-Rücklesung ein, liest der Dienst weiter und
+lässt den Kontakt in Ruhe.
 
 Bei einer myPV AC ELWA-E sperrt ein unbestätigter Gerätetimeout in Register
 1004 die Sollwertsteuerung nicht. Die Heizstabkarte warnt dann vor der
@@ -341,17 +340,28 @@ curl -X POST http://192.0.2.163/rpc/Switch.Set \
 
 ### Gemeinsames Relais mit SG-Ready oder EVU-Kontakt
 
-Zeigen die aktive Pro3EM-Relaissteuerung und ein Shelly-Kontakt des Energy
-Managers auf dieselbe Adresse und dasselbe Relais, erscheint dieser Hinweis:
-„Beide Dienste können dasselbe Shelly-Relais schalten. Eine der beiden
-Zuordnungen sollte entfernt werden.“ Die Warnung ist beratend; die
-Konfiguration kann gespeichert werden. Sie verändert das Schaltverhalten
-keines Dienstes. Für dieses Relais sollte nur eine Zuordnung verwendet
-werden, damit keine widersprüchlichen Schaltbefehle entstehen.
+E3DC-Control meldet doppelt eingetragene Shelly-Kontakte mit ihren Rollen
+(Pro3EM-Budgetrelais, SG-Ready-Boost und EVU-Pause). Die Konfiguration bleibt
+speicherbar. Die Warnung erinnert daran, die tatsächliche Verdrahtung zu prüfen
+und je Kontakt eine eindeutige Rolle einzutragen. Beim reinen Messbetrieb
+(`Relais-ID = -1`) bleibt der Pro3EM-Eintrag ein Zähler.
 
-Hostnamen werden unabhängig von Groß-/Kleinschreibung und Leerzeichen
-verglichen; ein fehlender HTTP-Port entspricht Port 80. Verschiedene Relais
-bleiben unabhängig. Die bestehenden SG-Ready- und EVU-Ausgänge verwenden
-fest Relais 0. Eine unlesbare Pro3EM-Relais-ID wird wie -1 behandelt
-(nur Messung) und erzeugt keine Konfliktwarnung. Ein unbekannter Port bei
-gleichem Host bleibt ein möglicher Konflikt.
+E3DC-Control bindet Adresse, HTTP-Port und Relaiskanal beim Dienststart.
+Hostname und IP-Adresse bezeichnen denselben Kontakt, wenn der Name zu
+derselben IP-Adresse auflöst. Ein fehlender HTTP-Port entspricht Port 80.
+SG-Ready und EVU-Pause verwenden jeweils Relais 0. Für einen Wechsel der
+Zuordnung zuerst den laufenden eigenen Auftrag auslaufen und quittiert
+zurücknehmen lassen. Danach die Zuordnung speichern und die beteiligten
+Dienste gemeinsam neu starten. Im Docker-Betrieb den Container neu starten.
+
+Ist ein separater EVU-Kontakt eingerichtet, liest ihn der schaltende Dienst
+vor der Wärmeanforderung im selben Zyklus. Bei bestätigtem EVU-Aus und
+bei fehlender oder veralteter Rücklesung zeigt E3DC-Control verschiedene
+Gründe und sendet kein Einschaltkommando. Beim Pro3EM-Budgetrelais liest
+der Heizstab-Dienst den EVU-Kontakt und nimmt die eigene Freigabe bei
+bestätigtem EVU-Aus sofort zurück. Bei ungültiger EVU-Probe hält der Dienst
+die laufende eigene Freigabe mit weiter gültigem Budget bis zu 45 Sekunden.
+Danach nutzt der Dienst den bestehenden Rücknahmepfad mit Mindestlaufzeit.
+Der Energy Manager schließt die Rücknahme einer eigenen EVU-Pause erst mit
+bestätigtem EVU-Ein ab und quittiert den SG-Ready-Ausgang anhand dessen
+Rücklesung.

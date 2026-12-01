@@ -1,7 +1,6 @@
 # Enterprise High Availability Cluster (HA)
 
-Dieses Dokument beschreibt die Einrichtung und Funktionsweise des E3DC-Control Failover-Clusters. 
-Dieses System ermöglicht den Betrieb eines zweiten Raspberry Pis als "Hot Standby" oder "Warm Standby", um im Falle eines Hardware- oder Netzwerkausfalls des Haupt-Systems nahtlos die Kontrolle über die Ladesteuerung und die Wärmepumpe zu übernehmen.
+E3DC-Control hält auf einem zweiten Raspberry Pi eine Sicherung der Konfiguration und der Betriebsdaten bereit und überwacht von dort den Kontakt zum Hauptrechner.
 
 ---
 
@@ -10,7 +9,7 @@ Dieses System ermöglicht den Betrieb eines zweiten Raspberry Pis als "Hot Stand
 Das Cluster-System basiert auf einer **Aktiv/Passiv (Master/Slave)** Architektur.
 
 *   **Der Master (Aktiv):** Steuert im Normalfall die Anlage (E3DC und Wärmepumpe). Er sichert fortlaufend im Hintergrund seine Konfiguration, seine Ramdisk-Daten und die E3DC-Historie über das Netzwerk (`rsync` via `ssh`) auf den Slave.
-*   **Der Slave (Standby):** Befindet sich im "Schlafmodus". Alle steuernden Dienste (wie `e3dc` oder `energy_manager`) sind gestoppt. Er überwacht den Master durch regelmäßige Ping-Signale (Heartbeat).
+*   **Der Slave (Standby):** Befindet sich im "Schlafmodus". Alle steuernden Dienste (wie `e3dc` oder `energy_manager`) sind gestoppt. Er prüft regelmäßig die Erreichbarkeit des Hauptrechners per Ping und SSH.
 
 ---
 
@@ -35,33 +34,27 @@ Setze auf jedem System den zuvor geprüften absoluten Produktpfad als
 ### Schritt 2: Dashboard Kontrolle
 Nach der Installation erscheint in der Web-Oberfläche beider Systeme ganz oben ein Cluster-Status-Schild. 
 *   Auf dem Master sollte es grün leuchten: `[Master (Sync OK)]`
-*   Auf dem Slave sollte es grau leuchten: `[Standby]`
+*   E3DC-Control zeigt am Ersatzrechner bei bestätigtem Stillstand `[Standby]`. Das Dashboard kennzeichnet einen blockierten oder veralteten Status ausdrücklich.
 
 ---
 
 ## 3. Die Cluster-Ereignisse
 
-### 🚨 Der Failover (Ausfall des Masters)
-Wenn der Master nicht mehr auf Ping-Anfragen reagiert, beginnt der Slave einen Countdown (Standard: 15 Minuten). Das Verhindert, dass kurze Reboots (z.B. nach einem Update) als Ausfall gewertet werden.
+### Kontaktverlust zum Hauptrechner
 
-Nach Ablauf des Countdowns passiert Folgendes:
-1.  **Alarmierung:** Der Slave sendet eine rote Telegram-Nachricht: *"🚨 E3DC FAILOVER: Master ist offline! Backup-Pi übernimmt."*
-2.  **Aktivierung:** Der Slave startet blitzschnell seine lokalen Dienste (`e3dc` und `energy_manager` erwachen aus dem Standby). Da er durch den Master fortlaufend mit den historischen Daten gefüttert wurde, setzt er exakt dort an, wo der Master stehen geblieben ist.
-3.  **Dashboard:** Das Status-Schild auf dem Slave blinkt rot: `[FAILOVER]`.
+Der Ersatzrechner meldet einen erkannten Kontaktverlust zum Hauptrechner einmal je Unterbrechung und hält seine Steuerdienste auch nach einem Neustart gestoppt.
 
-### ✅ Das Failback (Rückkehr des Masters)
-Wenn du das Problem am Master-Pi behoben hast (z.B. neues Netzteil oder Kabel) und ihn wieder einschaltest, passiert die Rückgabe automatisch und sicher:
+Bleibt der Ping ohne Antwort und meldet auch die SSH-Prüfung einen eindeutigen Verbindungsfehler, gibt E3DC-Control schon beim ersten erkannten Kontaktverlust die Meldung „Der Hauptrechner ist vom Ersatzrechner aus nicht erreichbar.“ aus. E3DC-Control meldet den Kontaktverlust im lokalen Log und über die eingerichteten Kanäle für Systemwarnungen. Telegram und Web-Push enthalten weder den Anlagennamen noch die lokale Adresse. Web-Push nutzt die Auswahl „Systemwarnungen“. Bei belegter Nichtzustellung wiederholt E3DC-Control den Versand für den betroffenen Kanal einmal, wenn die nächste Kontaktprüfung den Ausfall erneut bestätigt. Ein erfolgreicher Ping oder ein lesbarer Dienstzustand über SSH beendet die Unterbrechung. Bei einem Neustart des Meldedienstes kann E3DC-Control eine noch laufende Unterbrechung erneut melden.
 
-1.  Der Master fährt hoch. Durch den "Auto-Recover" Modus merkt er, dass er offline war, stoppt sofort seine Dienste und zieht sich die frisch gesammelten Daten vom aktiven Slave zurück (um Datenlücken zu verhindern).
-2.  Der Slave bemerkt, dass der Master wieder da ist.
-3.  Der Slave stoppt sofort seine eigene Steuerung, spiegelt den letzten Rest seiner Daten zum Master und versetzt den Master wieder in den Arbeitsmodus.
-4.  **Alarmierung:** Du erhältst eine grüne Telegram-Nachricht: *"✅ E3DC FAILBACK: Master ist wieder da!"*
+### Rückkehr des Hauptrechners
+
+E3DC-Control lässt die automatische Übernahme ausgesetzt. Der Hauptrechner steuert nach seiner Rückkehr, sobald er seine bestehende Schreibfreigabe fortsetzen oder den Stillstand der Steuerdienste am Ersatzrechner bestätigen kann. Danach setzt E3DC-Control die regelmäßige Datensicherung fort.
 
 ---
 
 ## 4. Konfiguration & Features
 
-Die Cluster-Parameter wie Ausfall-Timeout, Sync-Intervall und automatisches Failover lassen sich im **Config Editor** unter der Kategorie **HA Master/Slave Cluster** anpassen. Die Rolle und den Partner richtet dagegen der Installer ein (Schritt 1): Das Rollenfeld im Config-Editor ändert nur die Konfiguration, nicht die im System hinterlegte Rolle, und genügt für einen Rollenwechsel nicht.
+Der **Config Editor** zeigt in der Kategorie **HA Master/Slave Cluster** den Warm Standby und bietet das Sync-Intervall und „Auto-Recover“ zur Einstellung an. Der Installer hinterlegt Rolle und Partner im System. Das Rollenfeld im Config Editor zeigt die hinterlegte Rolle an.
 
 ### Konfiguration einspielen und Ersatzhardware
 Import und Rollback behalten Rolle, Partner und Gerätenamen eines HA-Knotens bei; die HA-Rolle aus der Datei wird nicht übernommen. Maßgeblich für Ersatzhardware und Rollenwechsel ist die folgende Tabelle. Eine bestandene Rollenprüfung bestätigt weder laufende Dienste noch die tatsächliche Hardwaresteuerung. Die fertig zusammengeführte Konfiguration darf beim Import, Rollback und normalen Speichern höchstens **64 KiB (65.536 Byte)** groß sein, einschließlich Formatierung und abschließendem Zeilenumbruch. Größere Dateien würden die Dienste nicht lesen; deshalb wird das Speichern vor jeder Änderung abgelehnt.
@@ -70,7 +63,7 @@ Import und Rollback behalten Rolle, Partner und Gerätenamen eines HA-Knotens be
 
 Vor jeder Änderung klären, welcher Knoten tatsächlich regelt. Ein ausgefallener oder nicht erreichbarer Partner ist **nicht** automatisch stillgelegt. Stilllegung bedeutet: keine Hardware-Schreibmöglichkeit und kein unkontrollierter Wiederanlauf, beispielsweise physisch ausgeschaltet und gegen Wiedereinschalten gesichert. Bei unklarer Zuständigkeit keine weitere Regelinstanz freigeben. Rolle oder Rollenanker nicht ändern, um eine Sperre zu umgehen – sonst könnten zwei Anlagen denselben Speicher regeln.
 
-Der Installerweg **„7) Expertenmenü“ → „49) High Availability (Cluster)“** ist für Master/Slave vorgesehen. Er benötigt eine funktionierende SSH-Verbindung zum Partner und startet den HA-Dienst; er ist kein reiner Einstellungsdialog. Er bietet weder Shadow noch einen Rückbau auf `off` an. Eine automatische Failover-/Failbackbeschreibung ersetzt keinen Nachweis der sicheren Übergabe im konkreten Zustand.
+Der Installerweg **„7) Expertenmenü“ → „49) High Availability (Cluster)“** ist für Master/Slave vorgesehen. Er benötigt eine funktionierende SSH-Verbindung zum Partner und startet den HA-Dienst; er ist kein reiner Einstellungsdialog. Er bietet weder Shadow noch einen Rückbau auf `off` an. Ein Rollenwechsel erfordert eine bestätigte Stilllegung der bisherigen Steuerung.
 
 | Situation | Sicherer Weg | Vorbedingung | Auf keinen Fall |
 |---|---|---|---|
@@ -99,9 +92,9 @@ Wenn du am Master im Config-Editor Einstellungen veränderst (z.B. ein neues Pre
 Konfigurations- und Matter-Geheimnisse bleiben lokal pro Knoten. Der Master
 stellt für den Slave nur eine gefilterte Konfiguration ohne Passwörter,
 API-Tokens, private Schlüssel und `web_pin` bereit; der Slave mischt seine
-eigenen lokalen Werte wieder ein. Für ein echtes Failover müssen die benötigten
-Zugangsdaten und die Web-PIN deshalb auf beiden Geräten einmal lokal
-hinterlegt sein.
+eigenen lokalen Werte wieder ein. Bei einem separat freigegebenen Rollenwechsel
+verwendet E3DC-Control die Zugangsdaten und die Web-PIN, die auf dem jeweiligen
+Rechner lokal hinterlegt sind.
 
 Folgende Pfade werden weder per Push noch Pull übertragen und von der
 allgemeinen Rechteprojektion nicht verändert:
@@ -144,11 +137,9 @@ Dateisystemgrenze.
 > vorhanden, rotiere die betroffenen Zugangsdaten beziehungsweise die Web-PIN
 > und kopple Matter bei Bedarf neu.
 
-### Hot Standby vs. Warm Standby
-Du kannst bestimmen, wie aggressiv der Slave eingreifen soll (`Auto-Failover`):
+### Auto-Failover
 
-*   **Auto-Failover AN (Hot Standby):** Der Standard. Der Slave übernimmt bei Ausfall vollautomatisch.
-*   **Auto-Failover AUS (Warm Standby):** Der Slave sichert nur die Daten des Masters. Fällt der Master aus, erhältst du nur eine Warnung, aber der Slave greift nicht ein. Die Rolle eines Knotens wechselt nur der Installer (`e3dc-setup`, Hauptmenü `7) Expertenmenü` → `49) High Availability (Cluster)`, dort Rolle `1` (Master)); das Rollenfeld im Config-Editor genügt dafür nicht. Der Installer richtet dabei auch die SSH-Verbindung zum Partner ein und bricht ab, wenn dieser nicht erreichbar ist. Bei einem ausgefallenen, nicht erreichbaren Master lässt sich der Slave auf diesem Weg derzeit nicht zum Master machen; siehe „Rolle und Rollenanker“, Zeile „Partner ausgefallen oder unerreichbar“.
+E3DC-Control betreibt den Ersatzrechner im Warm Standby. Bei „Auto-Failover aus“ bleiben seine Steuerdienste auch bei fehlendem Kontakt und nach einem lokalen Neustart gestoppt. Bereits gespeicherte Einstellungen für „Auto-Failover“ und das Ausfall-Timeout bleiben erhalten. Die automatische Übernahme ist auch bei eingeschalteter Einstellung ausgesetzt. Bei einem unerreichbaren Hauptrechner bricht der Installer den Rollenwechsel ab. Die Tabelle unter „Rolle und Rollenanker“ beschreibt die Voraussetzungen für einen Rollenwechsel.
 
 ### Auto-Recover
 Wenn diese Option aktiviert ist, zieht sich der Master nach jedem gewöhnlichen Neustart (z.B. nach einem System-Update) die neuesten Diagramm-Daten aus dem Standby-Slave. Dies schließt winzige Lücken im Live-Graphen.
@@ -157,9 +148,9 @@ Wenn diese Option aktiviert ist, zieht sich der Master nach jedem gewöhnlichen 
 
 ## 5. Tipps für Updates im Cluster-Betrieb
 
-Um bei manuellen Software-Updates keinen Fehlalarm oder ein ungeplantes Failover auszulösen, befolge diese einfache Reihenfolge:
+Für manuelle Software-Updates diese Reihenfolge einhalten:
 
-1.  Aktualisiere **immer zuerst den Slave (Standby)** über das Web-Interface.
-2.  Aktualisiere **danach den Master (Aktiv)**. 
+1.  **Zuerst den Slave (Standby)** über das Web-Interface aktualisieren.
+2.  **Danach den Master (Aktiv)** aktualisieren.
 
-*Erklärung:* Da der Master während des Updates für 1-2 Minuten offline ist, wird der Slave den Countdown starten. Da das Timeout aber auf 15 Minuten steht, wird der Zähler beim Wiederhochfahren des Masters einfach wieder auf Null gesetzt. Du bleibst also geschützt.
+Beim Neustart des Hauptrechners kann E3DC-Control schon im ersten HA-Takt der Unterbrechung warnen. Der Ersatzrechner bleibt im Standby.

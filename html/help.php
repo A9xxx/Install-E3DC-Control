@@ -125,7 +125,7 @@ $paths = getInstallPaths();
     <div class="container">
         <div class="d-flex justify-content-between align-items-center mb-4">
             <a href="index.php" class="nav-link-back"><i class="fas fa-arrow-left me-2"></i>Dashboard</a>
-            <span class="badge bg-success text-light">v5.5.9 Stable</span>
+            <span class="badge bg-success text-light">v5.6.0 Stable</span>
         </div>
         <h1 class="display-4 fw-bold">Hilfe & Support</h1>
         <p class="lead opacity-75">Häufige Fragen und Lösungen rund um E3DC-Control.</p>
@@ -145,14 +145,14 @@ $paths = getInstallPaths();
         <div class="col-12 faq-item" data-tags="docker image stable rollback update">
             <div class="card bg-card border-0 shadow-sm"><div class="card-body">
                 <h5 class="card-title"><span class="tag">Docker</span> Wie prüfe ich Image und Update?</h5>
-                <p>Die mitgelieferte Compose-Datei verwendet standardmäßig <code>image: "ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}"</code>. Ohne Pin folgt sie dem Stable-Tag <code>latest</code>. Ein fester Tag bleibt bei <code>pull</code> absichtlich fest; für einen bewussten Pin wird zum Beispiel <code>E3DC_IMAGE_TAG=v5.5.9</code> in <code>.env</code> gesetzt.</p>
+                <p>Die mitgelieferte Compose-Datei verwendet standardmäßig <code>image: "ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}"</code>. Ohne Pin folgt sie dem Stable-Tag <code>latest</code>. Ein fester Tag bleibt bei <code>pull</code> absichtlich fest; für einen bewussten Pin wird zum Beispiel <code>E3DC_IMAGE_TAG=v5.6.0</code> in <code>.env</code> gesetzt.</p>
                 <p><strong>Update-Knopf und Auto-Update:</strong> Der Container tauscht sein Image nicht selbst. Läuft das Compose-Profil <code>auto-update</code> (Watchtower-Fork <code>ghcr.io/nicholas-fedor/watchtower</code>), gibt der Knopf <strong>System Update</strong> Watchtower über dessen lokale HTTP-API das Signal: Watchtower lädt das Image, erstellt den Container neu, und die Oberfläche lädt nach dem Start neu. Mit <strong>Auto-Update</strong> im Config-Editor passiert dasselbe täglich zur eingestellten Uhrzeit; Watchtower selbst pollt nicht. Gibt es kein neues Image, passiert nichts.</p>
                 <p>Einmalige Freischaltung auf dem Docker-Host im Compose-Ordner (Token für beide Dienste in <code>.env</code>, Container mit Token neu erstellen, Watchtower starten):</p>
                 <pre>cd "${E3DC_DOCKER_PATH:-$HOME/e3dc-docker}"
 printf 'E3DC_WATCHTOWER_API_TOKEN=%s\n' "$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" >> .env
 sudo docker compose up -d
 sudo docker compose --profile auto-update up -d watchtower</pre>
-                <p>Ohne Watchtower aktualisierst Du auf dem Host mit <code>sudo docker compose pull &amp;&amp; sudo docker compose up -d</code>. Der Host-Helfer <code>Installer/docker_compose_update.py</code> bleibt der geprüfte Weg mit automatischem Rückfall und ist Pflicht für 5.3.2b-Altbestände sowie für den Rückfall von einem Runtime-Image auf ein älteres Root-Image. Wechsel auf eine bestimmte Runtime-Version, etwa der Rückfall auf 5.4.6d: <code>E3DC_IMAGE_TAG=v5.4.6d</code> in <code>.env</code> setzen und <code>sudo docker compose up -d</code>; Watchtower respektiert diesen Pin.</p>
+                <p>Ohne Watchtower erfolgt das Update auf dem Host mit <code>sudo docker compose pull &amp;&amp; sudo docker compose up -d</code>. Der Host-Helfer <code>Installer/docker_compose_update.py</code> bleibt der geprüfte Weg mit automatischem Rückfall und ist Pflicht für 5.3.2b-Altbestände sowie für den Rückfall von einem Runtime-Image auf ein älteres Root-Image. Wechsel auf eine bestimmte Runtime-Version, etwa der Rückfall auf 5.4.6d: <code>E3DC_IMAGE_TAG=v5.4.6d</code> in <code>.env</code> setzen und <code>sudo docker compose up -d</code>; Watchtower respektiert diesen Pin.</p>
                 <p><strong>Host-Helfer:</strong> Einen laufenden Watchtower vorher mit <code>sudo docker compose --profile auto-update stop watchtower</code> stoppen und den tatsächlich verwendeten Helfer aus dem aktuellen Release nutzen, einschließlich einer gegebenenfalls direkt im Compose-Ordner vorhandenen Kopie:</p>
                 <pre>cd "${E3DC_DOCKER_PATH:-$HOME/e3dc-docker}"
 if [ -f ./docker_compose_update.py ]; then
@@ -193,8 +193,9 @@ sudo docker compose logs --tail=80 e3dc-control</pre>
                     <p>Im Config-Editor „Erweiterte Ansicht“ → „Standort &amp; PV-Prognose“ → „M3 — Solcast (Satellit, optional)“ liegt der Kasten „PV-Flächen und Wechselrichtergruppen“. Er ist auch ohne Solcast nutzbar. Die vierte und jede weitere physische Fläche lässt sich nur über diesen Kasten anlegen; „Dachflächen &amp; PV-Ausrichtungen“ bietet drei Flächen.</p>
                     <p>Mit „Wechselrichtergruppe“ eine Gruppe anlegen und unter „Kopplung“ „E3DC-DC“ oder „Externer AC-WR“ wählen. Jede Fläche übernimmt die Kopplung ihrer Gruppe. Mit „Fläche hinzufügen“ ergänzen und „Neigung °“, „Ausrichtung °“ und „kWp“ eintragen. Ausrichtung: Süd = 0°, Ost = −90°, West = +90°, Nord = ±180°. Bestehende IDs bleiben erhalten. „Bestehende Flächen übernehmen“ bietet die Übernahme vorhandener Angaben an; die Zuordnung vor dem Speichern prüfen.</p>
                     <p>Bei „Externer AC-WR“ im Feld „Externe AC-WR-Leistung (W)“ oberhalb des Kastens die positive AC-Nennleistung bzw. das wirksame Ausgangslimit aller externen AC-Wechselrichter zusammen eintragen. Der Wert gilt gemeinsam für deren Flächen, nicht je Fläche. W bezeichnet die AC-Leistungsgrenze, kWp die Modulleistung. Ein leeres Pflichtfeld führt beim Speichern zu einer Meldung mit Sprung zum Feld; beim Tippen wird die Statuszeile erneuert.</p>
-                    <p><strong>Beispiel: zwei Gruppen, vier Flächen.</strong> „Hauptdach“ mit „E3DC-DC“: Süd (30°, 0°, 6 kWp) und Nord (30°, 180°, 6 kWp). „Nebendach“ mit „Externer AC-WR“: Ost (20°, −90°, 2 kWp) und West (20°, +90°, 2 kWp). Bei einem externen Wechselrichter mit 4 000 W einmal „4000“ in „Externe AC-WR-Leistung (W)“ eintragen. Die vierte Fläche mit „Fläche hinzufügen“ in „Nebendach“ ergänzen. Ohne Solcast bleiben die Solcast-Zuordnungen leer; bei Solcast-Nutzung die Resource IDs den passenden Gruppen zuordnen, jede Resource nur einmal. Statuszeile und „Technische Vertragsvorschau“ prüfen und „Speichern“ wählen.</p>
-                    <p>Weitere Angaben stehen in <?= e3dcDocLink('PV_Prognose_Berechnung.md') ?>, Abschnitt „PV-Flächen und Wechselrichtergruppen“.</p>
+                    <p><strong>Beispiel: zwei Gruppen, vier Flächen.</strong> „Hauptdach“ mit „E3DC-DC“: Süd (30°, 0°, 6 kWp) und Nord (30°, 180°, 6 kWp). „Nebendach“ mit „Externer AC-WR“: Ost (20°, −90°, 2 kWp) und West (20°, +90°, 2 kWp). Bei einem externen Wechselrichter mit 4 000 W einmal „4000“ in „Externe AC-WR-Leistung (W)“ eintragen. Die vierte Fläche mit „Fläche hinzufügen“ in „Nebendach“ ergänzen. Ohne Solcast bleiben die Solcast-Zuordnungen leer; bei Solcast-Nutzung die Resource IDs den passenden Gruppen oder Flächen zuordnen, jede Resource nur einmal. Statuszeile und „Technische Vertragsvorschau“ prüfen und „Speichern“ wählen.</p>
+                    <p>Unter „Strings für Schnee (optional)“ die Strings der jeweiligen Dachfläche zuordnen. Beim Zusatzwechselrichter entspricht die Stringnummer dem Eingang (MPPT) laut Typenschild. In der Desktop- und Mobilansicht die Meldung mit „Schnee melden“ starten und mit „Schneemeldung beenden“ von Hand beenden.</p>
+                    <p>Weitere Angaben stehen in <?= e3dcDocLink('PV_Prognose_Berechnung.md') ?>, in den Abschnitten „PV-Flächen und Wechselrichtergruppen“ und „Schneeschalter“.</p>
                     <?php /* Doku-Link */ ?>
                     <p class="mb-0">Die ausführliche Projekt-Dokumentation liegt in <?= e3dcDocLink('Frontend_Ansichten.md') ?>.</p>
                 </div>
@@ -258,6 +259,20 @@ sudo docker compose logs --tail=80 e3dc-control</pre>
         Ohne getrennte Nachricht unter <code>in/heatpump/electric_w</code> bleiben elektrische Einzelleistung und COP unbekannt.
         Ein getrenntes frisches <code>electric_w</code> ermöglicht den COP bei ebenfalls frischer Heizleistung.
         <?= e3dcDocLink('Smart_Home_Mqtt_Websockets.md', 'MQTT-Topics und Einheiten') ?></div>
+        <h4 class="mb-4 text-accent">Stable 5.6.0: Hausanschluss, Schnee je Dachfläche, Prognosetraining und Börsenpreis-Index</h4>
+        <div class="col-12 faq-item" data-tags="5.6.0 stable wallbox hausanschluss hausabsicherung leistungsfaktor mindeststrom phasenschutz zweite wallbox volles auto openwb pro messgrenze cloud ladestand ladeplan schnee schneeschalter dachfläche string solcast open-meteo prognose training verbrauchsprognose netzladen börsentarif börsenpreis-index eco-score pre-dump ha zweitsystem kontaktverlust heizstab shelly evu dimplex tarifvorschau update">
+            <div class="card bg-card border-0 shadow-sm"><div class="card-body">
+                <h5 class="card-title">Was bringt Stable-Release 5.6.0?</h5>
+                <p><strong>Wallbox und Hausanschluss:</strong> Gemessene Hauslast und Wallboxströme zählen ohne den bisherigen Leistungsfaktor-Zuschlag; die Einstellung „Leistungsfaktor-Reserve Fremdlast“ entfällt. Wird der Rahmen je Phase kleiner, sinken die Wallboxen auf den Mindeststrom, statt sofort zu stoppen; eine verbleibende Überschreitung bis 30 Sekunden und bis zum 1,3-fachen Anschlussstrom ist zulässig. Ein gestecktes Auto, das keinen Strom zieht, begrenzt eine zweite Wallbox nicht mehr. Eine Wallboxmessung gilt erst über 110 % des Höchststroms als Störung.</p>
+                <p><strong>Ladeplan:</strong> Steckt das Auto und lädt nicht, rechnet der Plan mit dem letzten Cloud-Ladestand dieser Stecksitzung weiter. „Frühestens ab: Jetzt“ mit einer schon vergangenen Fertig-Uhrzeit gilt für den nächsten Tag.</p>
+                <p><strong>Neu: Schneeschalter:</strong> Liegt Schnee auf den Modulen, rechnet die PV-Prognose nach „Schnee melden“ (Dashboard-Ansicht „Nur Prognose“, mobil auf der Seite „Prognose“) für die betroffenen Dachflächen mit 0, und Speicherplan, Netzladen und Wallbox-Planung richten sich danach. Die Strings je Dachfläche werden im Config-Editor unter „Standort &amp; PV-Prognose“ zugeordnet. Eine Meldung endet bei ausreichend Licht von selbst, spätestens nach 72 Stunden; „Schneemeldung beenden“ beendet sie von Hand. Solcast-Anlagen lassen sich einer Gruppe oder einer einzelnen Fläche zuordnen.</p>
+                <p><strong>Prognose:</strong> Die Verbrauchsprognose lernt jede Nacht ab 03:00 Uhr und rechnet nach dem Training sofort mit dem neuen Modell. Open-Meteo liefert Werte für alle Dachflächen; Zeitumstellung und die Stunden nach Mitternacht stimmen.</p>
+                <p><strong>Speicher und Preise:</strong> Bei Börsentarifen lädt der Speicher einen Netzladeauftrag als Block zum günstigsten Preis im Fenster. Die Preisbewertung in Kopfzeile, Netzkarte und Preis-Diagramm heißt jetzt Börsenpreis-Index und erscheint nur noch bei Festpreis, Octopus Heat und Spezialtarif. Rückt der PV-Beginn nach vorn, endet das Pre-Dump-Fenster früher.</p>
+                <p><strong>HA-Zweitsystem, Heizstab und Wärmepumpe:</strong> Der Ersatzrechner übernimmt die Regelung nicht automatisch, auch nicht bei eingeschaltetem „Auto-Failover“; er meldet einen Kontaktverlust zum Hauptrechner einmal je Unterbrechung. Der Heizstab startet nicht bei bestätigtem EVU-Aus eines separaten Shelly-Kontakts. Dimplex liest den Verdichterstatus bei 0-basierter Adresse wieder richtig.</p>
+                <p><strong>Grenzen:</strong> Eine automatische Schnee- oder Nebelerkennung gibt es nicht; das automatische Ende braucht gültige Messwerte. Weitere Grenzen stehen in den Release Notes.</p>
+                <p><strong>Update:</strong> Wie gewohnt über <strong>System Update</strong> beziehungsweise das Docker-Update; während des Updates kein Fahrzeug anstecken.</p>
+            </div></div>
+        </div>
         <h4 class="mb-4 text-accent">Stable 5.5.9: Zugriff von außen, Dashboard im Heimnetz, Wallbox-Start und Suche</h4>
         <div class="col-12 faq-item" data-tags="5.5.9 stable zugriff von außen domain web-pin portfreigabe heimnetz dashboard anmeldung localhost wallbox easy connect multi connect phasen fahrzeugprofil netzfreigabe ladeplan pv-start openwb pro pause ladepunktsperre netzladen puffer pause hauptblock direktvermarktung lastspitzen dimplex verdichter suche dokumentation einrichtungsstand marktpfad prognose training update">
             <div class="card bg-card border-0 shadow-sm"><div class="card-body">
@@ -278,7 +293,7 @@ sudo docker compose logs --tail=80 e3dc-control</pre>
             <div class="card bg-card border-0 shadow-sm"><div class="card-body">
                 <h5 class="card-title">Was bringt Stable-Release 5.5.8?</h5>
                 <p><strong>Hausanschluss und Netzladen:</strong> Akku-Netzladen und geregelte Fahrzeuge teilen sich das Phasenbudget, der Akku hat Vorrang. E3DC-Control rechnet die eigene Akkuleistung und frisch gemessene geregelte Fahrzeuganteile jeweils einmal aus den Phasenwerten des E3DC-Leistungsmessers heraus; die höchste verbleibende Grundlastphase begrenzt das Akku-Netzladen. Nur bei gültig gemeldeter einphasiger Speicheranbindung rechnet E3DC-Control einphasig. Ohne gültige frische Phasenwerte beginnt kein Netzladen. „Phasen invertieren“ entfällt; bei fehlenden Phasenwerten unter „E3DC System-Verbindung“ das Feld „Wurzelzähler / PM-Index“ prüfen.</p>
-                <p><strong>Speicher-Netzladen:</strong> „Speicher-Netzladen“ und „Speicher halten“ sind ab Werk ausgeschaltet. Eingeschaltet lädt E3DC-Control zunächst bis zu ein Drittel des anfänglichen Energiebedarfs mit voller zulässiger Leistung und hält danach den Speicher, während PV frei lädt. Der Hauptblock lädt den Rest so spät wie möglich mit bis zu 30 Minuten Zielpuffer (bei Fenstern unter einer Stunde die halbe Fensterdauer) und zehn Minuten Hochlaufreserve. Vorschau und Regler berechnen denselben spätesten Start. Ein manueller Ladeauftrag gibt den Speicher am Ladeziel frei und endet ab 95 % auch, wenn der Ladestand zehn Minuten lang nicht um mindestens einen Prozentpunkt steigt.</p>
+                <p><strong>Speicher-Netzladen:</strong> „Speicher-Netzladen“ und „Speicher halten“ sind ab Werk ausgeschaltet. Eingeschaltet lädt E3DC-Control zunächst bis zu ein Drittel des anfänglichen Energiebedarfs mit voller zulässiger Leistung und hält danach den Speicher, während PV frei lädt. Der Hauptblock lädt den Rest so spät wie möglich mit bis zu 30 Minuten Zielpuffer (bei Fenstern unter einer Stunde die halbe Fensterdauer) und zehn Minuten Hochlaufreserve. Unterscheiden sich die Preise im Fenster (typisch bei Börsentarifen), lädt E3DC-Control den Auftrag stattdessen als einen Block in der billigsten Lage des Fensters, spätestens zum spätesten Start. Vorschau und Regler berechnen denselben spätesten Start. Ein manueller Ladeauftrag gibt den Speicher am Ladeziel frei und endet ab 95 % auch, wenn der Ladestand zehn Minuten lang nicht um mindestens einen Prozentpunkt steigt.</p>
                 <p><strong>Wallbox:</strong> In „PV + Akku bis Untergrenze“ und in „Sofort bis Preislimit“ ohne Preisfenster führt E3DC-Control die Wallbox in der Haltezone direkt über der Hausakku-Untergrenze nach dem PV-Rahmen des Speichers; der Akku überbrückt Übergänge bis zum normalen Unterdeckungsstopp. Ein wiederholt angebotener Phasenwechsel, den die Wallbox nicht ausführt, verzögert den Stopp nach drei Minuten Unterdeckung nicht mehr. Mit dem Schalter „Wallbox“ im Bereich Pre-Dump (ab Werk aus) nutzt ein wirksamer Pre-Dump für freigegebene Wallboxen seinen Boden als Akku-Untergrenze. „Eigene Fahrzeug-Vorlagen“ speichern die geänderte Ladeleistung.</p>
                 <p><strong>Wärmepumpe:</strong> „Wärmepumpe im Hauswert“ hat keine automatische Auswahl mehr; bisher automatische oder leere Werte gelten als „Wärmepumpe steckt im Hauswert“. Beim Ausschalten der Automatik beendet E3DC-Control eigene Wärmeaufträge; ein belegter Verdichterrestlauf verlängert sich dadurch nicht. Der Heizstab hat nach Aus keinen Mindestlauf.</p>
                 <p><strong>Anzeige und Prognose:</strong> Fehlende RSCP-Kernwerte erscheinen als unbekannt mit Herkunft, im Leistungsverlauf als Lücken statt Nullwerten. Die PV-Prognose ordnet Forecast.Solar, Open-Meteo und Solcast den zugehörigen Erzeugungsstunden zu; nach dem Update verwirft E3DC-Control einmalig inkompatible Anbieter-Zwischenspeicher, ein Solcast-Neuabruf benötigt je Site einen Abruf aus dem Tageskontingent. Zur SoC-Prognose mit Marktplan zeigen Prognose und Hybrid Batterie und Netz aus demselben Plan, spätere Nachladefenster mit ihrem Auftrag und das Planungsende als gestrichelte Linie. Die Installationszentrale zeigt die neue Speicherregelung im Vergleichsbetrieb; sie berechnet nur Vorschläge und steuert keine Geräte.</p>
@@ -439,8 +454,11 @@ sudo docker compose logs --tail=80 e3dc-control</pre>
         <div class="col-12 faq-item" data-tags="tarif strompreise speicher netzladen akkuverschleiß wirkungsgrad mindestmenge ladeprofil">
             <div class="card bg-card border-0 shadow-sm"><div class="card-body">
                 <h5 class="card-title">Welche Kosten und Mindestmengen gelten beim Speicher-Netzladen?</h5>
-                <p>Im Config-Editor unter <strong>Tarif &amp; Strompreise → Details zur Speicher-Netzladung</strong> lassen sich Akkuverschleiß (ct/kWh), Speicher-Wirkungsgrad (%), Mindestmenge je Netzladeauftrag (Wh) und Kapazitätsanteil (%) einstellen. Ohne eigene Werte gelten für Verschleiß und Wirkungsgrad die bisherigen Direktvermarktungswerte, sonst 4 ct/kWh und 85 %. Der Standard ist 0 Wh und 5 % der nutzbaren Kapazität ohne festen Sockel: 11,7 kWh → 585 Wh, 35 kWh → 1 750 Wh. Gespeicherte eigene Werte bleiben erhalten. Leere Felder zeigen den wirksamen Wert mit Herkunft; das Speichern anderer Felder verändert diesen Rückfall nicht.</p>
+                <p>Im Config-Editor unter <strong>Tarif &amp; Strompreise → Details zur Speicher-Netzladung</strong> lassen sich Akkuverschleiß (ct/kWh), Speicher-Wirkungsgrad (%), Mindestmenge je Netzladeauftrag (Wh) und Kapazitätsanteil (%) einstellen. Ohne eigene Werte übernimmt E3DC-Control Verschleiß und Wirkungsgrad aus der Direktvermarktung. Sind dort keine Werte hinterlegt, gelten 4 ct/kWh und 85 %. Der Standard ist 0 Wh und 5 % der nutzbaren Kapazität ohne festen Sockel: 11,7 kWh → 585 Wh, 35 kWh → 1 750 Wh. Gespeicherte eigene Werte bleiben erhalten. Leere Felder zeigen den wirksamen Wert mit Herkunft; das Speichern anderer Felder verändert diesen Rückfall nicht.</p>
                 <p><strong>Mindestmenge = max(Wh-Wert, Kapazität × Prozent/100).</strong> Kleinere Ladeaufträge werden nicht ausgeführt. Es zählt die aus dem Netz bezogene Energie je Auftrag. Beispiel: Bei 40 kWh Kapazität und 5 % gilt mindestens 2 000 Wh, auch wenn die Wh-Mindestmenge auf 0 steht. Nur beide Werte 0 heben das Minimum auf.</p>
+                <p>Für den Akkuverschleiß die Ersatzkosten durch die erwarteten Vollzyklen bis zum Lebensende und die nutzbare Akkukapazität teilen. Beispiel: 4.000 € ÷ (10.000 Vollzyklen × 10 kWh) = 0,04 €/kWh, also 4 ct/kWh.</p>
+                <p>Für ein manuelles Speicherziel rechnet E3DC-Control mit einem Aufschlag auf die Energiemenge, die vom manuellen Ziel bis zum Tagesziel fehlt. Bei 4 kWh und dem Standardfaktor 1,10 müssen 4,4 kWh PV-Überschuss für den Rest des Tages erwartet werden. Der Faktor kann zwischen 1,00 und 1,35 liegen.</p>
+                <p>Das Komfortprofil nutzt das Ladeziel „Speicher max.“ (Standard 80 %). Ein über längere Zeit hoher Ladestand beschleunigt die kalendarische Alterung des Akkus. Bei der Direktvermarktung sind standardmäßig bis zu 1,0 zusätzliche Vollzyklen pro Tag vorgesehen. Der Einstellbereich ist 0 bis 3. Für einen vorsichtigen Test eignet sich 0,5.</p>
                 <p>Wirkungsgrad: 1 bis 100 %; Akkuverschleiß und Wh-Mindestmenge: mindestens 0; Kapazitätsanteil: 0 bis 100 %. Unplausible Werte erzeugen beratende Warnungen und bleiben speicherbar. Die Planung begrenzt Werte außerhalb ihres Bereichs. Alle vier Einstellungen bleiben bei jedem Ladeprofilwechsel unverändert. Die bestehende Profilwirkung auf Marge, Sicherheitskorrektur, Mindestpreisabstand, Autarkie und Komfort bleibt erhalten. Speichern ändert nur die Konfiguration; die Parameter starten oder installieren keinen Dienst.</p>
             </div></div>
         </div>
@@ -1422,7 +1440,7 @@ Was korrigiert das Stable-Release 5.4.1d?
                 </div>
                 <div class="faq-answer">
                     <p>Die interne E3DC-Firmware hat unter Volllast ein kleines Synchronisationsproblem: Sie fragt den Root-Zähler, die Batterie und die Wallbox nicht auf die exakte Millisekunde zeitgleich ab.</p>
-                    <p>Zieht Ihre Wallbox asymmetrisch Strom (taktendes Laden), verrechnet E3DC interne Zählerstände, die wenige Millisekunden auseinander liegen. Das resultiert in sogenannten "Glitches", bei denen der E3DC-Hausverbrauch oft extrem zuckt oder auf 0W fällt.</p>
+                    <p>Zieht die Wallbox asymmetrisch Strom (taktendes Laden), verrechnet E3DC interne Zählerstände, die wenige Millisekunden auseinander liegen. Das resultiert in sogenannten "Glitches", bei denen der E3DC-Hausverbrauch oft extrem zuckt oder auf 0W fällt.</p>
                     <p><strong>Die Lösung (Phase-Summation):</strong> Ab Version v3.9.6 nutzt E3DC-Control eine Anti-Glitch Fallbacksicherung. Bei unplausiblen E3DC-Daten berechnet PHP den echten Hausverbrauch über die physikalische Summe der einzelnen Netz-Phasen (<code>Haus = PV + Grid - Wallbox - Batterie</code>) vollautomatisch und ruckelfrei nach.</p>
                 </div>
             </div>
@@ -1445,7 +1463,7 @@ Was korrigiert das Stable-Release 5.4.1d?
                     <p><strong>Kurze Anzeige von 0&nbsp;kW:</strong> Wird ein einzelner unplausibler Messwertsatz aus Sicherheitsgründen verworfen, kann das Wallboxbudget kurz 0&nbsp;kW anzeigen. Das ist nicht automatisch ein Ladeabbruch. Mit dem nächsten gültigen Messwertsatz wird neu geregelt; wiederholte Nullwerte sind dagegen ein Diagnosehinweis.</p>
                     <p><strong>Grundladung stabil:</strong> hält bewusst eine 6A-Grundladung, solange wbminSoC beziehungsweise das Speicherziel erreichbar bleibt. Das ist die Anti-Flatter-Variante für empfindliche Fahrzeuge und Wallboxen.</p>
                     <p><strong>PV + Akku bis Untergrenze:</strong> Das Auto darf PV und Hausakku bis zur Hausakku-Reserve nutzen. Diese Untergrenze ist das Feld <strong>Haus-Priorität (Batterie-Reserve SoC %)</strong> im Konfigurations-Editor (Gruppe <em>Wallbox &amp; Fahrzeug</em>, Bereich <em>Regelung: PV-Überschuss und Hausakku</em>; Standard 70&nbsp;%). Bis zu dieser Untergrenze lädt das Auto aus PV und Hausakku; darunter bekommt es nur echten PV-Überschuss, Netz bleibt aus. Wenn die Wallbox mehr Leistung will, stützt der Akku darunter nur Hausverbrauch und Wärmepumpe. Die Notstromreserve ist davon unabhängig und immer geschützt: Ein Wert unterhalb der wirksamen Notstromreserve wird vom Konfigurationsprüfer abgewiesen. Reicht die PV unter den Speicher- und belegten Fahrzeug-Leistungsgrenzen nicht für Akku und geeignete Fahrzeuge, endet die heutige Speicher-PV-Kurve bei wbminSoC. Das gilt auch bei „Prognose auf 100%“. Fahrzeugbedarf 0 belässt das normale Ziel; unbekannter Bedarf zählt nach bestätigter Ladung weiter, nur am selben Kurventag und in derselben Steck-Episode; nach 60 Minuten unter 300 W bei ausreichendem PV- und Stromangebot endet dieser Beleg. Unterbrechungen bis zwei Minuten pausieren die Uhr; längere setzen sie zurück. Zur normalen Kurve geht es ab 110 % Deckung, zurück unter 100 %, mit etwa 15 Minuten Halt. Pause und bestätigtes Abstecken wirken ab dem nächsten Planlauf; relevante Änderungen lösen nach 60 Sekunden stabilem Zustand neu aus. Folgetage und Netzladeziele bleiben unverändert. Während des Rückfallziels bleibt die Schlechtwetterreserve aus. Das gilt für alle Wallboxen (geregelt und beobachtet), in Aus nur mit „Nur beobachten, Speicher oberhalb Hausreserve freigegeben“.</p>
-                    <p><strong>Sofort bis Preislimit:</strong> lädt ohne Wartezeit mit dem zulässigen Höchststrom aus dem Netz, solange der aktuelle Preis unter dem eingestellten Wallbox-Preislimit liegt. Sonst gilt das Verhalten von „PV + Akku bis Untergrenze“; ein Start aus PV oder Hausakku braucht dann 60&nbsp;Sekunden ausreichenden Anteil. Damit wird kein Auto versehentlich zu extremen Preisen geladen.</p>
+                    <p><strong>Sofort bis Preislimit:</strong> E3DC-Control bietet die Ladung aus PV und Hausakku an, sobald genügend Leistung bereitsteht. Der Hausakku liefert bis zur eingestellten Hausakku-Reserve. Das Preislimit gilt für spontanen Netzstrom. Echte Ladepläne und bestätigte Marktfreigaben können Netzstrom auch oberhalb dieses Limits freigeben. Die Wahl von „Sofort bis Preislimit“ allein legt keinen Ladeplan an.</p>
                     <p><strong>Akku bis Abfahrt:</strong> startet im Startfenster vor der eingestellten Abfahrtszeit und lädt mit PV und Hausakku bis zur Haus-Priorität (Batterie-Reserve SoC %). Netzladen bleibt gesperrt. Gestoppt wird bei Abfahrt und bei vollem Fahrzeug; an der Untergrenze kann mit ausreichendem PV-Anteil weitergeladen werden. <strong>Abfahrt</strong> (Standard 06:30) und <strong>Startfenster vor Abfahrt</strong> (Standard 3&nbsp;h, 1 bis 36&nbsp;h) werden je Wallbox auf der Wallbox-Seite eingestellt.</p>
                 </div>
             </div>
@@ -1464,7 +1482,7 @@ Was korrigiert das Stable-Release 5.4.1d?
                 <div class="faq-answer">
                     <p>Das mobile Dashboard wurde modernisiert, um Platz zu sparen. Das überladene, horizontale Top-Menü wurde ab Version 4.0 durch ein platzsparendes <strong>seitliches Schiebemenü (Offcanvas)</strong> ersetzt.</p>
                     <p>Sie erreichen das Menü über das Hamburger-Icon <code><i class="fas fa-bars"></i></code> oben links in der Ecke. Das alte "Archiv" wurde in diesem Zuge vollständig entfernt, da Langzeit-Auswertungen nun über "Verlauf" und "Langzeit-Statistiken" gebündelt abrufbar sind.</p>
-                    <p>Ebenso zeigt das Energiefluss-Diagramm nun bei statischen Stromtarifen anstelle pauschaler `0.0 ct` automatisch den qualitativen <strong>Eco-Score</strong> (0-100) an, sodass Sie sehen wie gut das System aktuell lädt.</p>
+                    <p>Bei Festpreis und Zeittarif zeigt das Preis-Diagramm zusätzlich den <strong>Börsenpreis-Index</strong>, sobald Börsenpreise vorliegen: 100 = niedrigster, 0 = höchster Börsenpreis der nächsten 48 Stunden.</p>
                 </div>
             </div>
         </div>
@@ -1506,7 +1524,7 @@ Was korrigiert das Stable-Release 5.4.1d?
                     <p>Wenn Sie E3DC-Control als <strong>Docker-Container</strong> betreiben, werden Hintergrunddienste wie der Native Wallbox Manager oder Smart-Home-Hubs aus Container-Architektur-Gründen immer <strong>nur einmalig beim Booten</strong> des Containers durch die <code>entrypoint.sh</code> gestartet.</p>
                     <p>Wenn Sie das Feature also gerade ganz frisch im Konfigurations-Editor nachträglich <strong>eingeschaltet</strong> und gespeichert haben, läuft der verantwortliche Python-Hintergrundprozess aktuell schlichtweg noch nicht!</p>
                     <div class="alert alert-warning mb-0 mt-3 border-0">
-                        <strong>🔌 Lösung:</strong> Starte den Container neu, zum Beispiel über <strong>Notfall-Neustart (Reset)</strong> (mobil: <strong>E3DC-Control Neustart</strong>) in der Oberfläche oder auf dem Host. Beim Hochfahren liest der Container Deine neue Konfiguration und startet das Ladeprogramm dauerhaft mit.
+                        <strong>🔌 Lösung:</strong> Den Container neu starten, zum Beispiel über <strong>Notfall-Neustart (Reset)</strong> (mobil: <strong>E3DC-Control Neustart</strong>) in der Oberfläche oder auf dem Host. Beim Hochfahren liest der Container die neue Konfiguration und startet das Ladeprogramm dauerhaft mit.
                         <pre>cd "${E3DC_DOCKER_PATH:-$HOME/e3dc-docker}"
 sudo docker compose restart e3dc-control</pre>
                     </div>
@@ -1595,7 +1613,7 @@ sudo docker compose restart e3dc-control</pre>
                         </li>
                     </ol>
                     <p>Die internen Config-Keys sind nur noch f&uuml;r Diagnose und Support interessant. Im normalen Betrieb reicht die Frontend-Auswahl plus anschlie&szlig;ender Container-Neustart.</p>
-                    <p>Updates startest Du über den Knopf <strong>System Update</strong> (mit eingerichtetem Watchtower) oder auf dem Host:</p>
+                    <p>Updates starten über den Knopf <strong>System Update</strong> (mit eingerichtetem Watchtower) oder auf dem Host:</p>
                     <pre>cd "${E3DC_DOCKER_PATH:-$HOME/e3dc-docker}"
 sudo docker compose pull
 sudo docker compose up -d
@@ -1616,13 +1634,13 @@ sudo docker compose logs --tail=80 e3dc-control</pre>
                     <i class="fas fa-chevron-down"></i>
                 </div>
                 <div class="faq-answer">
-                    <p>Wenn die Ladeleistung von evcc nicht erscheint, prüfen Sie folgende Punkte:</p>
+                    <p>Fehlt die evcc-Ladeleistung, die folgenden Einstellungen prüfen.</p>
                     <ul>
                         <li><strong>Zweite Wallbox aktiv?</strong> Wenn nur eine evcc-Wallbox vorhanden ist, muss der aktuelle Typ für WB2 auf <strong>Keine / Aus</strong> stehen. In älteren Konfigurationen ohne diesen Typ-Schlüssel gelten eine befüllte <code>wb2_ip</code> oder ein <code>wb2_topic</code> weiterhin als positiver Bestandsbeleg.</li>
                         <li><strong>MQTT Topics:</strong> evcc sendet die Ladeleistung standardmäßig auf <code>evcc/loadpoints/1/chargePower</code>. Dieses Topic gehört im Config Editor unter <strong>Schnittstellen & MQTT</strong> in <strong>Wallbox-Leistung per MQTT</strong> -> <code>wb_topic</code>, nicht in das Fahrzeug-SoC-Feld.</li>
                         <li><strong>SoC getrennt lassen:</strong> <code>evcc/loadpoints/1/vehicleSoc</code> bleibt bei <code>mqtt_hub_sub_soc_topic</code>. Ladeleistung und Fahrzeug-SoC sind zwei getrennte MQTT-Abos.</li>
                         <li><strong>Zugangsdaten:</strong> Falls Ihr Mosquitto-Broker passwortgeschützt ist, müssen die Daten für den direkten Wallbox-Leistungsbroker bei <code>wb_user</code> & <code>wb_pass</code> eingetragen werden.</li>
-                        <li><strong>localhost vs. IP:</strong> Wenn Mosquitto als Add-on in Home Assistant läuft, funktioniert <code>localhost</code> im Terminal meist nicht. Nutzen Sie die echte IP Ihres HA-Systems (z.B. <code>192.0.2.150</code>).</li>
+                        <li><strong>localhost vs. IP:</strong> Wenn Mosquitto als Add-on in Home Assistant läuft, funktioniert <code>localhost</code> im Terminal meist nicht. Die IP-Adresse des HA-Systems verwenden (z.B. <code>192.0.2.150</code>).</li>
                     </ul>
                     <pre>mosquitto_sub -h 192.0.2.150 -v -t "evcc/#" -u USER -P PASSWORD</pre>
                 </div>
@@ -1714,7 +1732,7 @@ cat /var/www/html/data/e3dc_v4.json | python3 -c \
   "import sys,json; d=json.load(sys.stdin); print('IP:', d.get('server_ip','FEHLT!'))"</pre>
 
                     <div class="alert alert-warning mt-3 mb-0 border-0">
-                        <strong>💡 Datenschutz:</strong> Erstellen Sie für Supportfälle das redigierte Diagnosepaket in der Installationszentrale. Prüfen Sie es vor jeder Weitergabe. Rohe Journal-, Konfigurations- oder Prozessausgaben können Host-, Pfad-, Nutzer- und Betriebsdaten enthalten und gehören nicht in öffentliche Beiträge.
+                        <strong>💡 Datenschutz:</strong> Für Supportfälle das bereinigte Diagnosepaket in der Installationszentrale erstellen und vor der Weitergabe prüfen. Rohe Journal-, Konfigurations- oder Prozessausgaben können Host-, Pfad-, Nutzer- und Betriebsdaten enthalten und gehören nicht in öffentliche Beiträge.
                     </div>
                 </div>
             </div>
@@ -1766,10 +1784,10 @@ cat /var/www/html/data/e3dc_v4.json | python3 -c \
                     <i class="fas fa-chevron-down"></i>
                 </div>
                 <div class="faq-answer">
-                    <p>Wenn das Dashboard minutenlang das gelbe Hinweisschild zeigt, kann der Python-Dienst <code>e3dc-live.service</code> sich nicht per RSCP am Hauskraftwerk anmelden. Häufigste Ursache ist eine falsche IP-Adresse oder ein Tippfehler. Dokumentationsbeispiel: <code>192.0.2.41</code> statt <code>192.0.2.36</code>; tragen Sie ausschließlich die Adresse Ihres eigenen Systems ein.</p>
-                    <p><strong>Fehler-Analyse:</strong> Öffnen Sie das Terminal (WinSCP / SSH) und prüfen Sie den Dienst:</p>
+                    <p>Wenn das Dashboard minutenlang das gelbe Hinweisschild zeigt, kann der Python-Dienst <code>e3dc-live.service</code> sich nicht per RSCP am Hauskraftwerk anmelden. Häufigste Ursache ist eine falsche IP-Adresse oder ein Tippfehler. Dokumentationsbeispiel: <code>192.0.2.41</code> statt <code>192.0.2.36</code>; ausschließlich die Adresse des eigenen Systems eintragen.</p>
+                    <p><strong>Fehler-Analyse:</strong> Den Dienst im Terminal (WinSCP oder SSH) prüfen.</p>
                     <pre>journalctl -u e3dc-live -n 20 --no-pager</pre>
-                    <p>Sehen Sie dort einen <code>[Errno 113] No route to host</code> oder <code>Connection refused</code>, prüfen Sie im Dashboard unter <em>Konfiguration -> E3DC Auth</em> sofort Ihre eingetragene "E3DC IP-Adresse".</p>
+                    <p>Bei <code>[Errno 113] No route to host</code> oder <code>Connection refused</code> die eingetragene „E3DC IP-Adresse“ unter <em>Konfiguration → E3DC Auth</em> prüfen.</p>
                 </div>
             </div>
         </div>
@@ -1785,7 +1803,7 @@ cat /var/www/html/data/e3dc_v4.json | python3 -c \
                     <i class="fas fa-chevron-down"></i>
                 </div>
                 <div class="faq-answer">
-                    <p>Der System-Watchdog (PiGuard) reagiert sensibel auf klemmende Dienste. Prüfen Sie zuerst, ob die V4-Dienste aktiv sind und ob alte Legacy-Prozesse den RSCP-Port 5033 blockieren.</p>
+                    <p>Der System-Watchdog (PiGuard) reagiert sensibel auf klemmende Dienste. Zuerst prüfen, ob die V4-Dienste aktiv sind und ob ältere Prozesse den RSCP-Port 5033 blockieren.</p>
                     <pre>systemctl is-active e3dc-live e3dc-storage-manager apache2
 journalctl -u e3dc-live -n 80 --no-pager</pre>
                     <p>Falls ein alter Legacy-Dienst noch existiert, kann er deaktiviert werden: <code>sudo systemctl disable --now e3dc.service</code>. Danach <code>sudo systemctl restart e3dc-live piguard</code> ausführen.</p>
@@ -1805,7 +1823,7 @@ journalctl -u e3dc-live -n 80 --no-pager</pre>
                 </div>
                 <div class="faq-answer">
                     <p>Dieser Fehler entstand vor Version 4.0.2, wenn im Konfigurations-Editor das Feld <strong>E3DC Port</strong> versehentlich komplett leer gelassen wurde. Beim Speichern legte das System einen leeren String <code>""</code> an. Beim Konvertieren dieses Strings in eine reine Zahl stürzte das Live-Skript ab.</p>
-                    <p><strong>Lösung:</strong> Installieren Sie das Hotfix-Update v4.0.2 oder tragen Sie im Dashboard unter <em>E3DC System & Auth</em> händisch den Standard-Port <strong>5033</strong> ein.</p>
+                    <p><strong>Lösung:</strong> Das Hotfix-Update v4.0.2 installieren oder im Dashboard unter <em>E3DC System & Auth</em> den Standard-Port <strong>5033</strong> eintragen.</p>
                 </div>
             </div>
         </div>
@@ -1880,7 +1898,7 @@ journalctl -u e3dc-live -n 80 --no-pager</pre>
                 <div class="faq-answer">
                     Das System legt Update- und Wiederherstellungsbackups in einem konfigurierten Sicherungsverzeichnis außerhalb des Installationsbaums ab. Jedes vollständige Backup besitzt ein Manifest und SHA-256-Prüfsummen; leere oder unlesbare Sicherungen gelten als Fehler.
                     <p>Der Zielbestand beträgt maximal drei automatisch verwaltete System-Backup-Familien und separat maximal drei Web-Installer-Sicherungen. Eine ruhende Daten-Nachsicherung zählt zusammen mit ihrem Vollbackup als eine Familie. Schutzbindungen dürfen die Zielgrenzen vorübergehend überschreiten; ungeschützte Altbestände werden weiter sicher bereinigt, die offene Zielgrenze bleibt sichtbar und wird bei der nächsten sicheren Backup-Bereinigung erneut angewendet.</p>
-                    <p>Für ein zusätzliches externes Ziel wählen Sie im Installer <em>Cloud-/Rclone-Backup</em>. Konfiguration, Statistikdatenbank, Matter-Kopplungsdaten und persistente Betriebszustände werden nur dann als gesichert gemeldet, wenn die Pflichtdateien lesbar geprüft wurden.</p>
+                    <p>Für ein zusätzliches externes Ziel im Installer <em>Cloud-/Rclone-Backup</em> wählen. Konfiguration, Statistikdatenbank, Matter-Kopplungsdaten und persistente Betriebszustände werden nur dann als gesichert gemeldet, wenn die Pflichtdateien lesbar geprüft wurden.</p>
                 </div>
             </div>
         </div>
@@ -1926,7 +1944,7 @@ journalctl -u e3dc-live -n 80 --no-pager</pre>
                     <p>Der damit gestartete veröffentlichte Updatepfad ermittelt Installationsordner, Installationsbenutzer und Anlagenrolle selbst und arbeitet im Hintergrund. Der Start gibt Status- und Protokollbefehl aus; das Terminal kann danach geschlossen werden. Bei mehreren gleichrangig erkannten Installationen oder einer widersprüchlichen Rolle stoppt der Auftrag mit Diagnose, statt zu raten.</p>
                     <p>Auch bei derselben installierten Version bleibt der Ablauf gleich: Vollbackup, ein kurzer Dienststopp, Austausch, Rechtekorrektur, Neustart und Ergebnisprüfung.</p>
                     <p><strong>Einmaliger Altstandsübergang:</strong> Auch bei einem fehlenden oder defekten lokalen Updater wird ausschließlich der oben gezeigte Ein-Datei-Bootstrap verwendet. Ein fester Installationspfad, ein vorgeschaltetes <code>chmod</code> oder ein direkter Aufruf von <code>installer_main.py</code> ist nicht erforderlich.</p>
-                    <p>Verwenden Sie für den einmaligen Wechsel auf die bereinigte Historie keinen manuellen <code>git pull --ff-only</code>-Ablauf. Der Installer erstellt und prüft zuerst das externe Backup und validiert anschließend Zielstand, Dienste und Weboberfläche.</p>
+                    <p>Für den einmaligen Wechsel auf die bereinigte Historie den Installer verwenden. Den manuellen Schritt <code>git pull --ff-only</code> dabei überspringen. Der Installer erstellt und prüft zuerst das externe Backup und validiert anschließend Zielstand, Dienste und Weboberfläche.</p>
                     Updates werden im Changelog oben rechts im Dashboard signalisiert.
                 </div>
             </div>
@@ -1962,8 +1980,8 @@ journalctl -u e3dc-live -n 80 --no-pager</pre>
                     <i class="fas fa-chevron-down"></i>
                 </div>
                 <div class="faq-answer">
-                    Der <strong>Smart Home MQTT-Hub</strong> sendet alle Live-Daten (PV, Batterie, Haus, Grid) an Ihren Broker.
-                    <p>Standard-Präfix ist <code>e3dc/</code>. In Home Assistant können Sie diese via MQTT-Integration abonnieren. Beispiel-Topic für den Hausverbrauch: <code>e3dc/live/home_w</code>. Die Weboberfläche aktualisiert ihre Daten über regelmäßige HTTP-Abfragen; der E3DC-WebSocket-Dienst ist seit 5.5.6 entfernt. Für externe Smart-Home-Systeme steht MQTT zur Verfügung.</p>
+                    Der <strong>Smart Home MQTT-Hub</strong> sendet alle Live-Daten (PV, Batterie, Haus, Grid) an den eingerichteten Broker.
+                    <p>Standard-Präfix ist <code>e3dc/</code>. In Home Assistant die Daten über die MQTT-Integration abonnieren. Beispiel-Topic für den Hausverbrauch: <code>e3dc/live/home_w</code>. Die Weboberfläche aktualisiert ihre Daten über regelmäßige HTTP-Abfragen; der E3DC-WebSocket-Dienst ist seit 5.5.6 entfernt. Für externe Smart-Home-Systeme steht MQTT zur Verfügung.</p>
                 </div>
             </div>
         </div>
@@ -1983,7 +2001,7 @@ journalctl -u e3dc-live -n 80 --no-pager</pre>
                 <div class="faq-answer">
                     Auto-APIs (wie Bluelink oder Kia Connect) haben oft Limits für Cloud-Anfragen. Damit der Ladestand flüssig wandert, berechnen wir die <strong>Interpolation</strong> basierend auf der geladenen Energie (kWh) und der Akkukapazität.
                     <br><br>
-                    Prüfen Sie den Wert <code>car_capacity</code> in Ihrer Konfiguration. Ist dieser zu klein, steigt der berechnete SoC schneller als der echte Wert. Beim nächsten Cloud-Sync wird der Wert dann unschön "zurückgesetzt".
+                    Den eingetragenen Wert <code>car_capacity</code> prüfen. Ist dieser zu klein, steigt der berechnete SoC schneller als der echte Wert. Beim nächsten Cloud-Sync wird der Wert dann unschön "zurückgesetzt".
                 </div>
             </div>
         </div>
@@ -2036,7 +2054,7 @@ journalctl -u e3dc-live -n 80 --no-pager</pre>
                 </div>
                 <div class="faq-answer">
                     <p>Wenn Anlagen einen PV-Überschuss aufweisen, wurde in der E3DC-History (bis v3.9.5) der Netzbezug fälschlicherweise als "Einspeisung" und die Einspeisung als "Bezug" gespeichert. Ebenso konnte es vorkommen, dass in Datenbanken (z.B. aus Altsystemen) der Netzbezug nicht korrekt zum Hausverbrauch addiert wurde, wodurch der errechnete Hausverbrauch geringer als der Netzbezug war.</p>
-                    <p><strong>Lösung ab v3.9.6:</strong> Das Live-System archiviert die Werte nun immer plausibel geprüft. Um die Fehler der Vergangenheit in der SQLite-Datenbank auszubügeln, können Sie im Terminal folgenden Reparatur-Befehl ausführen (dieser korrigiert historische Fehler):</p>
+                    <p><strong>Lösung ab v3.9.6:</strong> Das Live-System archiviert die Werte nun immer plausibel geprüft. Für die Korrektur historischer Werte in der SQLite-Datenbank den folgenden Reparaturbefehl ausführen.</p>
                     <pre>python3 &lt;INSTALL_PATH&gt;/Installer/repair_home_grid_doublecounting.py --force</pre>
                 </div>
             </div>
@@ -2087,8 +2105,8 @@ journalctl -u e3dc-live -n 80 --no-pager</pre>
                     <i class="fas fa-chevron-down"></i>
                 </div>
                 <div class="faq-answer">
-                    Die JAZ (Jahresarbeitszahl) ist ein Durchschnittswert über ein ganzes Jahr. Bei IDM-Wärmepumpen zeigen wir im Dashboard die <strong>Tages-AZ</strong> an.
-                    <p>Diese berechnet sich aus der am aktuellen Tag erzeugten Wärmemenge geteilt durch den elektrischen Verbrauch. Dies ermöglicht eine präzise Überwachung der Effizienz bei unterschiedlichen Außentemperaturen.</p>
+                    <p>Die Jahresarbeitszahl (JAZ) teilt die erzeugte Wärme eines Jahres durch den dafür verbrauchten Strom. Die Tages-AZ verwendet dieselbe Rechnung für den laufenden Tag. E3DC-Control zeigt eine Tages-AZ an, sobald belegte Wärme- und Stromwerte für den Zeitraum vorliegen.</p>
+                    <p>Bei iDM zeigt E3DC-Control die <strong>Gesamt-JAZ</strong> aus der gesamten erzeugten Wärmemenge und dem eingetragenen Gesamtstromverbrauch. Bei der Wärmequelle „Automatisch“ zeigt die Oberfläche die Arbeitszahl und den COP ohne Effizienzfarbe.</p>
                 </div>
             </div>
         </div>
@@ -2147,7 +2165,7 @@ journalctl -u e3dc-live -n 80 --no-pager</pre>
                     <p>Das Batterie-Vitals Dashboard kommuniziert direkt mit der E3DC via dem RSCP-Protokoll (Port 5033). Mögliche Ursachen:</p>
                     <ul>
                         <li><strong>RSCP nicht aktiviert:</strong> Im E3DC-Portal unter <em>Mein E3DC &gt; RSCP</em> muss der Zugang aktiv sein und ein AES-Passwort gesetzt werden.</li>
-                        <li><strong>Falsche Zugangsdaten:</strong> Prüfen Sie in der Config <code>e3dc_user</code>, <code>e3dc_password</code>, <code>server_ip</code> und <code>aes_password</code>.</li>
+                        <li><strong>Falsche Zugangsdaten:</strong> In der Konfiguration <code>e3dc_user</code>, <code>e3dc_password</code>, <code>server_ip</code> und <code>aes_password</code> prüfen.</li>
                     </ul>
                 </div>
             </div>
@@ -2224,7 +2242,7 @@ journalctl -u e3dc-live -n 80 --no-pager</pre>
                 </div>
                 <div class="faq-answer">
                     <p>Die E3DC-RSCP-API gibt für jeden möglichen Speichersteckplatz einen Container zurück – auch für leere. Das Vitals-Dashboard erkennt "Ghost Packs" (leere Steckplätze ohne echte Daten) automatisch und blendet diese aus.</p>
-                    <p>Sollte ein tatsächlich vorhandenes Pack fehlen, prüfen Sie ob alle Batterie-Module korrekt verbunden und im E3DC-Portal sichtbar sind.</p>
+                    <p>Fehlt ein vorhandenes Batteriepack, die Verbindungen aller Batteriemodule und deren Anzeige im E3DC-Portal prüfen.</p>
                 </div>
             </div>
         </div>
@@ -2395,10 +2413,10 @@ journalctl -u e3dc-live -n 80 --no-pager</pre>
                 <div class="faq-answer">
                     <p>E3DC-Control unterstützt native Web-Push-Benachrichtigungen (kein App-Store nötig). Voraussetzung ist die PWA-Installation:</p>
                     <ol>
-                        <li>Öffnen Sie das Dashboard im Browser (Chrome/Safari) über Ihre Cloudflare-URL oder lokale IP.</li>
+                        <li>Das Dashboard im Browser (Chrome oder Safari) über die Cloudflare-Adresse oder die lokale IP-Adresse öffnen.</li>
                         <li>Installieren Sie die Seite als PWA (<em>"Zum Home-Bildschirm hinzufügen"</em>).</li>
-                        <li>Öffnen Sie die PWA und navigieren Sie zu <strong>Konfiguration → Web-Push</strong>.</li>
-                        <li>Klicken Sie auf <strong>"Dieses Gerät registrieren"</strong> und bestätigen Sie die Browser-Erlaubnis.</li>
+                        <li>In der PWA <strong>Konfiguration → Web-Push</strong> öffnen.</li>
+                        <li><strong>„Dieses Gerät registrieren“</strong> wählen und die Browser-Berechtigung bestätigen.</li>
                     </ol>
                     <p>Benachrichtigungen werden gesendet für: Ziel-SoC erreicht, Netzausfall (Inselbtrieb), Updates verfügbar, Wallbox angesteckt und Automatik-Boost-Start. Interaktive <strong>Action-Buttons</strong> (z.B. "Sofortladen Max") ermöglichen direktes Reagieren ohne Dashboard öffnen zu müssen.</p>
                 </div>
@@ -2435,13 +2453,13 @@ journalctl -u e3dc-live -n 80 --no-pager</pre>
                 <div class="faq-question">
                     <div>
                         <span class="tag">Wallbox</span>
-                        Was bedeutet Mode 0 bei E3DC-native und Fremd-Wallboxen?
+                        Was bedeutet Modus 0 bei E3DC- und Fremd-Wallboxen?
                     </div>
                     <i class="fas fa-chevron-down"></i>
                 </div>
                 <div class="faq-answer">
-                    <p>Ab v4.8.9 ist Mode 0 wirklich still: Bei E3DC-nativen Wallboxen bedeutet <strong>Nur beobachten, E3DC regelt</strong>, dass E3DC-Control keine externen RSCP-Wallbox-Befehle und keinen Heartbeat mehr sendet. Die E3DC-Firmware regelt dann allein.</p>
-                    <p>Bei Fremd-Wallboxen bedeutet Mode 0 <strong>Nur beobachten, Wallbox regelt</strong>. Der Wallbox Manager überspringt diese Wallbox vollständig, während andere aktive Wallboxen weiter nach ihrem eigenen Modus geregelt werden können.</p>
+                    <p>Modus 0 („Aus / autonom“) heißt in der Wallbox-Auswahl <strong>Nur beobachten, E3DC regelt</strong> oder <strong>Nur beobachten, Wallbox regelt</strong>. E3DC-Control übergibt die laufende Laderegelung an den E3DC, die Wallbox oder ein anderes System. Dort muss die Hausanschlussgrenze eingerichtet sein. E3DC-Control startet in diesem Modus keine geplanten Ladefenster.</p>
+                    <p>Beim bewussten Wechsel oder beim Fortsetzen einer Pause gibt E3DC-Control die Grundeinstellung einmalig frei, sofern die Wallbox dafür freigegeben ist. Pause, Not-Aus und Ladepunktsperre wirken auch im autonomen Betrieb.</p>
                 </div>
             </div>
         </div>
@@ -2519,7 +2537,7 @@ journalctl -u e3dc-live -n 80 --no-pager</pre>
                     <i class="fas fa-chevron-down"></i>
                 </div>
                 <div class="faq-answer">
-                    <p>Ein wichtiger Faktor für zukünftigen Strombedarf ist der reale Wärmepumpen-Verbrauch (Heizen/Kühlen), der massiv von der Außentemperatur abhängt. Das "Machine-Learning" (ML) von E3DC-Control lernt deshalb stündlich Ihr Hausverhalten.</p>
+                    <p>Ein wichtiger Faktor für zukünftigen Strombedarf ist der reale Wärmepumpen-Verbrauch (Heizen/Kühlen), der massiv von der Außentemperatur abhängt. Das "Machine-Learning" (ML) von E3DC-Control lernt das Hausverhalten deshalb jede Nacht ab 03:00 Uhr neu aus dem Verlauf und rechnet danach die Verbrauchsprognose sofort neu.</p>
                     <p>Ab v3.9.6 liest das KI-Training historische Außen-Temperaturen aus Ihrem verlässlichen <strong>Luxtronik- / Wärmepumpen-Archiv</strong> in der Datenbank ein und gleicht diese mit der slot-genauen echten <strong>Wetter-Vorhersage für morgen (Open-Meteo API)</strong> ab. So weiß die Software im Voraus stets akkurat, auf welches exakte Temperaturniveau das Haus nachts absinken wird und wie hoch der reale Strombedarf zum Zuheizen sein wird.</p>
                 </div>
             </div>

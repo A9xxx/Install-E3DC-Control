@@ -53,7 +53,7 @@ http_response_code(503);
             und Dienststarts nicht anonym im Browser eingerichtet werden.
         </p>
         <p class="mb-0 text-body-secondary">
-            Bitte verwende die administrative Wiederherstellung am Zielsystem.
+            Die administrative Wiederherstellung am Zielsystem verwenden.
             Bei einer Bestandsanlage muss zuerst die vorhandene Konfiguration
             aus einem geprüften Backup wiederhergestellt und die gebundene
             Anlagenrolle kontrolliert werden.

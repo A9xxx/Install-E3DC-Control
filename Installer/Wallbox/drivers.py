@@ -309,6 +309,8 @@ def _amp_label(amp):
 
 MAX_PHASE_CURRENT_A = 32.0
 MAX_PHASE_POWER_W = MAX_PHASE_CURRENT_A * 260.0
+# Eine Messung gilt erst über 110 % des Höchststroms als Störung; darunter geht sie unverändert ein.
+MEASUREMENT_FAULT_FACTOR = 1.1
 ZERO_SAMPLE_GLITCH_HOLD_S = 3.0
 
 
@@ -443,9 +445,11 @@ class WallboxDriver:
             "amp", "evse_current", "offered_current_raw",
             "phase_current_l1_a", "phase_current_l2_a", "phase_current_l3_a",
         )
-        current_over_limit = any(_driver_float(status.get(key), 0.0) > MAX_PHASE_CURRENT_A + 0.1 for key in current_fields)
+        fault_current_a = MAX_PHASE_CURRENT_A * MEASUREMENT_FAULT_FACTOR
+        fault_power_w = MAX_PHASE_POWER_W * MEASUREMENT_FAULT_FACTOR
+        current_over_limit = any(_driver_float(status.get(key), 0.0) > fault_current_a for key in current_fields)
         phase_power_over_limit = any(
-            abs(_driver_float(status.get(key), 0.0)) > MAX_PHASE_POWER_W
+            abs(_driver_float(status.get(key), 0.0)) > fault_power_w
             for key in ("phase_power_l1_w", "phase_power_l2_w", "phase_power_l3_w")
         )
         if (current_over_limit or phase_power_over_limit) and recent_previous:
@@ -456,14 +460,14 @@ class WallboxDriver:
             )
         if current_over_limit:
             for key in current_fields:
-                if _driver_float(status.get(key), 0.0) > MAX_PHASE_CURRENT_A + 0.1:
+                if _driver_float(status.get(key), 0.0) > fault_current_a:
                     status[key] = MAX_PHASE_CURRENT_A
             status["amp"] = int(round(min(MAX_PHASE_CURRENT_A, _driver_float(status.get("amp"), 0.0))))
             status["driver_status_glitch"] = True
             status["driver_status_glitch_reason"] = "current_clamped_32a"
         if phase_power_over_limit:
             for key in ("phase_power_l1_w", "phase_power_l2_w", "phase_power_l3_w"):
-                if abs(_driver_float(status.get(key), 0.0)) > MAX_PHASE_POWER_W:
+                if abs(_driver_float(status.get(key), 0.0)) > fault_power_w:
                     status[key] = 0.0
             status["phase_power_sum_w"] = sum(_driver_float(status.get(key), 0.0) for key in ("phase_power_l1_w", "phase_power_l2_w", "phase_power_l3_w"))
             status["real_power_w"] = min(_driver_float(status.get("real_power_w"), 0.0), _driver_float(status.get("phase_power_sum_w"), 0.0))

@@ -6,6 +6,88 @@ Dieser Changelog dokumentiert die nutzerrelevante Produktgeschichte aller veröf
 
 Danke an die Community für Rückmeldungen, Praxiserfahrungen und die gemeinsame Weiterentwicklung. Historische Einzelzuordnungen werden in diesem bereinigten Changelog nicht geführt.
 
+## [5.6.0] – 2026-12-02
+
+Funktions- und Korrekturupdate zu 5.5.9. Die Wallbox-Regelung rechnet den Hausanschluss ohne den bisherigen Leistungsfaktor-Zuschlag und senkt die Wallboxen bei einem kleineren Rahmen auf den Mindeststrom, statt sofort zu stoppen; ein volles oder pausierendes Auto begrenzt eine zweite Wallbox nicht mehr. Ein neuer Schneeschalter setzt die PV-Prognose je Dachfläche auf 0 und endet bei ausreichend Licht von selbst, die Verbrauchsprognose lernt jede Nacht, und das Netzladen bei Börsentarifen lädt zum günstigsten Preis im Fenster. Der Eco-Score heißt jetzt Börsenpreis-Index.
+
+### Wärmepumpe
+
+- Dimplex: E3DC-Control erkennt den Verdichterstatus bei eingestellter 0-basierter Adresse wieder richtig und liest die Betriebsstunden passend dazu.
+- Shelly-SG-Ready-Wärmepumpe mit separatem EVU-Pausekontakt: Ein EVU-Aus, das E3DC-Control nicht selbst gesetzt hat, bleibt bestehen; ein Boost startet dann nicht, ebenso ohne gültige Rücklesung des Kontakts. Eine eigene EVU-Pause hebt E3DC-Control wieder auf.
+
+### HA-Zweitsystem
+
+- Der Ersatzrechner meldet erkannten Kontaktverlust zum Hauptrechner einmal je Unterbrechung über die eingerichteten Kanäle für Systemwarnungen. Er bleibt auch nach einem Neustart im Warm Standby. Das Web-Update bestätigt den Standby auch bei einem zuvor regelnden Ersatzrechner.
+
+### Heizstab
+
+- Die Einstellung „nur Prognose-Defizit“ beim Heizstab-Netzboost entfällt. Der Netzboost war unabhängig davon immer auf den vorhergesagten fehlenden Wärmebedarf begrenzt; am Verhalten ändert sich nichts. Ein gespeicherter Wert bleibt ohne Wirkung.
+
+- Der schaltende Dienst prüft einen separaten Shelly-EVU-Kontakt im selben Zyklus. Bei bestätigtem Aus oder fehlender gültiger Rücklesung sperrt der Dienst den Start. Bei laufendem eigenem Pro3EM-Auftrag hält der Heizstab-Dienst die Freigabe bei einer EVU-Datenlücke bis zu 45 Sekunden und nimmt sie bei bestätigtem EVU-Aus sofort zurück. Der Energy Manager schließt eine eigene EVU-Pause erst nach bestätigter Rücklesung ab. Geänderte Kontaktzuordnungen gelten nach dem Dienstneustart. Bei „Automatik aus“ nimmt der Heizstab-Dienst ein beim Start eingeschaltet vorgefundenes Pro3EM-Relais ohne eigenen Startbeleg sofort zurück. Das gilt auch beim späteren Wechsel auf „Automatik aus“, solange noch keine Aus-Rücklesung vorliegt.
+
+### Speicher
+
+- Im Vergleichsbetrieb haben Lastspitzenkappe und Pufferhalten denselben Vorrang. Das Viertelstundenkonto begrenzt die Entladung auch bei Pre-Dump, Direktvermarktung und bestätigter geplanter Last. Strengere Entladegrenzen und laufende Ladeaufträge gehen vor.
+- Im Vergleichsbetrieb setzt E3DC-Control die Entladegrenze auf genau 0 W, wenn es die Notstromreserve selbst hält. Die Wärme-Zuteilung nutzt dort den aktuellen PV-Überschuss nach Hausverbrauch und Akkuladen. Bei „Automatik aus“ endet die automatische Freigabe in der Vergleichsrechnung sofort.
+
+- E3DC-Control kennzeichnet fehlende RSCP-Werte für Akkugrenzen, Reserveenergie, Abregelung und Heizstableistung als unbekannt. Die Wallbox-Regelung rechnet eine Einschwingreserve nur aus einer belegten Entladegrenze. Für die Phasenzahl aus der nativen Wallbox-Messung braucht sie alle drei Messwerte. Gemessene 0 W bleiben gültig. Ohne frische BMS-Ladegrenze oder konfiguriertes Limit plant der Speicher keine Akkuladung ein. Bei fehlender Entladegrenze beruht der Wallbox-Rahmen allein auf der verfügbaren PV-Leistung.
+- E3DC-Control zählt den Freilauf an der vom Gerät gehaltenen Notstromreserve im Vergleichsbetrieb als Übereinstimmung, wenn beide Speicherregelungen dieselben Grenzen nutzen.
+- E3DC-Control zeigt bei 0 % Fallback-Reserve und frisch gelesener Gerätereserve einen Hinweis zur Reserve des E3DC. Liegt die eigene Reserve deutlich höher, zeigt die Batterie-Karte den Hinweis zum Angleichen der Gerätereserve.
+- Pre-Dump: Rückt der Beginn der PV-Erzeugung nach der ersten Planung des Tages nach vorn, endet das Vorab-Fenster jetzt ebenfalls früher. Bisher konnte der Speicher bis zum zuerst geplanten Ende weiter entladen, obwohl die Ladekurve schon begonnen hatte. Ein späterer Beginn verlängert das Fenster nicht.
+- Der Marktpfad stuft Viertelstunden bei dynamischem Tarif allein nach dem Abrechnungspreis als günstig oder teuer ein; der Börsenpreis-Index der Anzeige zählt nicht mehr mit. Ein negativer Börsenpreis macht eine Viertelstunde damit nicht mehr von selbst günstig, es zählt ihr Abrechnungspreis im Vergleich zu den übrigen bekannten Preisen.
+- Die Viertelstunden im Speicherplan (`storage_plan.json`) enthalten die Felder `optimization_score`, `pure_eco_score` und `eco_score_available` nicht mehr.
+- Netzladen bei Börsentarifen: Unterscheiden sich die Preise im günstigen Fenster, lädt der Speicher den Auftrag als einen Block in der billigsten Lage, statt zuerst ein Drittel am Fensteranfang und den Rest so spät wie möglich zu laden. Der Fensteranfang ist bei Börsentarifen oft der teuerste günstige Slot. Bei gleichem Preis im Fenster (Octopus Heat, Spezialtarif) bleibt der bisherige Ablauf. Die Statuszeile nennt den Beginn „zum günstigsten Preis im Fenster“; steht der Speicher bis dahin an der Notstromreserve, nennt sie neben dem Hinweis auf die Notstromreserve die geplante Ladezeit.
+
+### Prognose
+
+- E3DC-Control erklärt an den Netzladepunkten der SoC-Prognose den Anlauf des Akkus. Nachts erreicht der Akku die volle Ladeleistung nach einigen Minuten, mit PV sofort.
+- E3DC-Control kennzeichnet Schneefenster im Archiv der PV-Diagnose und lässt belegte Schneetage bei der Faktorberechnung aus. Die Anzeige benennt den E3DC-DC-Vergleich und unterscheidet eine verworfene Korrektur von der Datensammlung.
+- E3DC-Control verwirft in Prognose und Hybridansicht Antworten mit einem älteren Marktplan, sobald die Ansicht einen neueren Plan über die Live-Daten kennt.
+- E3DC-Control übernimmt Open-Meteo-Stunden mit Strahlungswerten für alle Dachflächen und gewichtet je Fläche die verfügbaren Wettermodelle. Fehlt ein Quellintervall im Speicherplan, bleibt der PV-Punkt unbekannt. Nach dem Update ruft E3DC-Control Open-Meteo neu ab, wenn der Zwischenspeicher aus einem älteren Rechenstand stammt. Bei DNS-Ausfällen bewertet E3DC-Control die Frische der Wetterquellen wie bei fehlgeschlagenen Anbieterabrufen.
+- E3DC-Control ordnet die Prognosestunden von Open-Meteo auch über die Zeitumstellung hinweg richtig zu. Speicherplan und Marktlinie bleiben mit einer gültigen Prognose verfügbar.
+- Prognose: Nach Mitternacht fehlte bis zum nächsten Prognoseabruf die letzte Planstunde. Die Anzeige zeigte deshalb bis zu zwei Stunden „Marktplan nicht verfügbar“. Die PV-Prognose reicht jetzt bis zum Planende des nächsten Tages.
+- E3DC-Control bietet einen Schneeschalter für die PV-Prognose. Mit „Schnee melden“ (Dashboard-Ansicht „Nur Prognose“, mobil auf der Seite „Prognose“) rechnet die PV-Prognose für die betroffenen Dachflächen mit 0; Speicherplan, Netzladen, Ladekurve, Pre-Dump und Wallbox-Planung sehen denselben Wert. Die Strings je Dachfläche werden im Config-Editor unter „Standort & PV-Prognose“ zugeordnet, auch für mehrere Flächen am selben Wechselrichter; Flächen ohne Zuordnung teilen sich einen Schalter je Wechselrichter. Solcast-Anlagen lassen sich einer Gruppe oder einer einzelnen Fläche zuordnen. Die Schneekarte zeigt je Fläche die nächstliegende von acht Himmelsrichtungen.
+- Die Schneemeldung endet bei ausreichend Licht von selbst, wenn die mittlere Leistung einer Prognose-Viertelstunde mindestens die Hälfte der Prognose ohne Schnee erreicht. Mindestens die Hälfte der Viertelstunde muss mit gültigen Messwerten abgedeckt sein. Eigene Dachschalter vergleichen ihre Strings, gemeinsame Schalter die Leistung des jeweiligen Wechselrichters. Spätestens nach 72 Stunden endet die Meldung; „Schneemeldung beenden“ beendet sie jederzeit von Hand, im Dashboard und mobil.
+- Das Training der Verbrauchsprognose ist jede Nacht ab 03:00 Uhr fällig statt einmal je Woche am Sonntag; ein verpasstes Training holt E3DC-Control wie bisher zur nächsten vollen Stunde nach. Neue Tage, etwa ein besonders kalter, stehen damit schon am nächsten Morgen im Modell. Das zusätzliche Nachtraining aus der Prognose bei noch unvollständiger Trainingswoche entfällt, weil das nächtliche Training es abdeckt.
+- Nach jedem erfolgreichen Training rechnet E3DC-Control die Verbrauchsprognose sofort mit dem neuen Modell neu; bisher wirkte ein neues Modell erst mit dem nächsten Prognoselauf, bis zu zwei Stunden später. `ml_prediction.json` nennt dazu Trainingszeitpunkt (`model_trained_at`) und Kennung (`model_identity`) des geladenen Modells. Leere Felder unter `retraining` bedeuten, dass kein Trainingsversuch offen oder fehlgeschlagen ist.
+
+### Direktvermarktung
+
+- E3DC-Control berechnet den Preis-Score der Direktvermarktung immer selbst aus den Marktpreisen des Planungszeitraums. Der Rückfall auf den Börsenpreis-Index, etwa kurz nach dem Einschalten der Direktvermarktung, entfällt. Im laufenden Betrieb ändert sich dadurch nichts.
+
+### Anzeige
+
+- E3DC-Control öffnet über „Tarifvorschau“ in der Desktop-Navigation und im Mobilmenü direkt die Vorschau im Config-Editor.
+
+- E3DC-Control zeigt auf der Wallbox-Seite kurze Meldungen bei Fehlern, elektrischen Grenzen oder wenn ein Fahrzeug trotz Freigabe nicht lädt. Fehlt die PV-Aufteilung, erscheint ein eigener Wartehinweis. Pause, Ladepunktsperre und Not-Aus sind in beiden Wallbox-Ansichten erkennbar. Die Speicherkarte zeigt den Hinweis auf die Notstromreserve. Die Diagnose zeigt den ausführlichen Entscheidungssatz. Die Ladekurvenkarte nennt den „WB-Entladungsschutz“ auch während der PV-Ladung des Hausspeichers.
+
+- Der Eco-Score heißt jetzt Börsenpreis-Index (100 = niedrigster, 0 = höchster Börsenpreis der nächsten 48 Stunden). Kopfzeile, Netzkarte und Preis-Diagramm zeigen ihn nur noch bei Festpreis, Octopus Heat und Spezialtarif; bei dynamischem Tarif zeigt die Preiskurve dasselbe. Ohne Börsenpreise bleibt die Anzeige leer, bisher stand dort ein Festwert. Wer die Linie im Preis-Diagramm ausgeblendet hatte, muss sie einmal neu ausblenden.
+- Hinweistexte in Konfiguration, Hilfe und Speicherzustand sowie zwei Meldungen des Installers sprechen neutral an statt mit „Du“.
+
+### Wallbox
+
+- Die Dokumentation erklärt die getrennten Netz- und PV-Aufträge zweier Wallboxen und die Wahl eines einzigen Systems für die Akkugrenzen bei Betrieb mit evcc.
+- Der Schalter „Eco“ im Ladeplan heißt jetzt „Niedrigen Börsenpreis bevorzugen“ und steht nur noch bei Festpreis, Octopus Heat und Spezialtarif zur Wahl. Bei dynamischem Tarif bestimmt allein der Tarifpreis die geplanten Stunden; der gespeicherte Wert bleibt erhalten.
+- Die laufende Wallbox-Regelung liest den Index nicht mehr; am Laden ändert sich nichts. Das Feld `eco_score` in `wallbox_native.json` entfällt.
+- Auto lädt nicht: Ein gestecktes Auto, das keinen Strom zieht, etwa weil es voll ist oder eine Pause macht, behandelt E3DC-Control wie eine Box ohne Auto. Das Angebot bleibt stehen, ohne Stopp, Sperre oder Absenkung; vom Hausanschluss belegt die Box nur, was sie misst, und vom Budget nimmt sie nichts. Eine zweite Wallbox am selben Hausanschluss bekommt den Rest; seit 5.5.6 blieb sie neben einem vollen Auto begrenzt. Zieht das Auto wieder, etwa zum Vorklimatisieren, gelten die Regeln einer laufenden Ladung. Ohne gültige Phasenwerte, bei einem Ausfall der Aufteilung auf die Boxen oder wenn schon der Hausanschluss ohne die Wallboxen den Mindeststrom nicht trägt, greift der Schutz am Hausanschluss wie bisher. Gilt für alle Wallbox-Typen; eine gespeicherte Ladeende-Sperre älterer Versionen sperrt nicht mehr.
+- Hausanschluss ohne Marge: Gemessene Hauslast und Wallboxströme gehen ohne den bisherigen Leistungsfaktor-Zuschlag (Faktor 0,9) in den Rahmen je Phase ein. Die Einstellung „Leistungsfaktor-Reserve Fremdlast“ entfällt; ein gespeicherter Wert wird ignoriert.
+- Boxen sinken statt Stopp: Wird der Rahmen je Phase kleiner, etwa durch einen Lastsprung im Haus, ein wieder ladendes Auto oder eine weitere angesteckte Box, sinken die Wallboxen auf den Mindeststrom, statt sofort zu stoppen. Eine dabei verbleibende Überschreitung am Hausanschluss bis 30 Sekunden und bis zum 1,3-fachen Anschlussstrom ist zulässig; länger oder höher stoppt der Phasenschutz wie bisher. Eine Erhöhung braucht einen halben Ampere Abstand zum Deckel, damit der Sollstrom nicht pendelt.
+- Messgrenze der Wallbox-Messung: Eine Wallboxmessung gilt erst über 110 % des Höchststroms von 32 A, also über 35,2 A bzw. 9 152 W je Phase, als Störung; darunter geht sie unverändert in Rahmen und Budget ein. Bisher galt schon ein Wert knapp über 32 A als ungültig, etwa 32,4 A an einer openWB Pro mit 32 A; die Box lief dann ohne gültige Messung, und ihr Strom zählte als Hauslast.
+- Steckt das Auto und lädt nicht, rechnet der Ladeplan mit dem letzten Cloud-Ladestand dieser Stecksitzung weiter, auch wenn der Abruf älter als die Frist ist (bei Bluelink bisher 35 Minuten bei 30 Minuten Abrufabstand). Bisher fiel er dann auf 0 % zurück und plante für fast die ganze Nacht Ladefenster zu hohen Preisen. Das Protokoll nennt den Stand mit Uhrzeit. E3DC-Control beendet das Halten beim Ladebeginn, beim Abstecken und mit dem nächsten Cloudwert. Bei der nativen E3DC-Wallbox erkennt E3DC-Control den Ladebeginn auch am bestätigten Zuwachs der Sitzungsenergie, wenn Ladebit und Leistung noch keine Ladung melden.
+- Laden zwei Wallboxen einphasig auf derselben eingetragenen Netzphase, nennt der Hinweis jetzt auch die Abhilfe: eine Box auf eine andere Netzphase drehen lassen.
+- Ladeplanung „Frühestens ab: Jetzt“: Eine Fertig-Uhrzeit, die beim Speichern schon vorbei ist, gilt wie beschrieben für den nächsten Tag. Bisher verwarf E3DC-Control eine abends gespeicherte Planung „Jetzt, fertig bis 7:00“ sofort als abgelaufen; das Auto lud dann nicht nach Plan. Das betraf auch die einfache Ansicht „Fertig bis“. Ein abgelaufenes Fenster ohne spätere Änderung der Einstellungen bleibt verbraucht.
+
+### Hilfe und Dokumentation
+
+- E3DC-Control formuliert die Hinweise in Matter, Webansicht, Update und Konfiguration neutral. Die Hilfe erklärt die Wallbox-Betriebsarten, den Akkuverschleiß, den Prognoseaufschlag für manuelle Speicherziele und das Zyklenlimit der Direktvermarktung.
+
+- Die Docker-Anleitung erklärt, wie sich ein angeforderter Web-Neustart anhand von Startzeit und Gesundheitsstatus bestätigen lässt. Die Anleitung zum Hardwareumzug zeigt, welche Archive optional sind und wie sich übernommene Statistik, Verlauf, Kosten und Lernmodell prüfen lassen.
+
+### Diagnose
+
+- Das Diagnosepaket „Forum kompakt“ enthält automatisch die bereinigte Stundentabelle des Vergleichsbetriebs, sobald sie vorliegt. Sie zeigt bis zu 336 Stunden.
+- E3DC-Control zählt in der Wärmediagnose belegte nächtliche Verdichterläufe aus dem Netz, wenn der Akku am vorherigen Tag unter seiner Ladekurve liegt. Datenlücken bleiben erkennbar.
+
 ## [5.5.9] – 2026-11-25
 
 Funktions- und Korrekturupdate zu 5.5.8. E3DC-Control verlangt für den Zugriff von außen eine Web-PIN und zeigt das Dashboard im Heimnetz mit Web-PIN ohne Anmeldung. Der Wallbox-Start ist einfacher, Speicher, Direktvermarktung und Lastspitzenkappung regeln ruhiger, das Netzladen folgt auch auf langsameren Geräten Puffer, Pause und Hauptblock, und Einstellungen und Dokumentation lassen sich vollständig durchsuchen.
@@ -698,6 +780,10 @@ Korrekturupdate „Hardwareschutz“ für Wallbox, Speicherregler und Wärmepump
 
 ## [5.5.1] – 2026-09-28
 
+### Anzeige
+
+- Bei der Wärmequelle „Automatisch“ zeigt E3DC-Control COP und Arbeitszahl ohne Effizienzfarbe an.
+
 ### Wallbox
 
 - Hochschaltung 1p→3p an der openWB Pro und am E3DC-Direktvertrag: Der Speicherregler reserviert jetzt die bisher laufende Leistung beziehungsweise den Wiederanlauf mit 6 A je Phase, nicht mehr den bisherigen einphasigen Strom auf drei Phasen umgerechnet. Ein Auftrag ohne Geräteausgang bricht nach 90 s ohne ausreichende Freigabe, 90 s nach einer ungenutzten Freigabe oder wenn die Regelung die Hochschaltung zwei Zyklen lang nicht mehr anfordert. Danach folgt der nächste Versuch frühestens nach `wb_phase_retry_block_s` (Standard 900 s); Vorlauf, Export-Wh-Konto und das 10-min-Fenster werden neu verdient. Nach dem Wechsel begrenzt die Regelung jeden Strom auf die freigegebene Reservierung, bis der Wiederanlauf unter Last bestätigt ist (mindestens drei Messungen über 500 W, stabil über 10 s); bis zum Ende der Reservierung bleibt die Umrechnung dreiphasig, ein zwei- oder einphasig ladendes Fahrzeug erreicht in dieser Zeit deshalb höchstens etwa zwei Drittel beziehungsweise ein Drittel des Budgets. Bei mehreren Wallboxen bleibt die Stromzuteilung zum Schutz des Hausanschlusses weiterhin dreiphasig. Diese Grenzen sind bekannte Einschränkungen, kein Regelungsziel.
@@ -711,7 +797,7 @@ Korrekturupdate „Hardwareschutz“ für Wallbox, Speicherregler und Wärmepump
 - Börsenpreis-Optimierung: Hält die Preisregelung vorhandene Akkuenergie für spätere teure Stunden zurück („Speicher halten“), sperrt sie nur noch die Entladung. Das Laden aus PV-Überschuss bleibt im Rahmen der Ladekurve frei; bisher wurde während des Haltens auch das PV-Laden gesperrt und der Überschuss eingespeist.
 - Wärmepumpen-Brücke: Führt ein Schutzwächter den Speicher gerade im Automatikbetrieb, überschreibt die Übersetzung einer Wärmepumpen-Freigabe diesen Zustand nicht mehr mit einer eigenen Speichervorgabe.
 - Neuer Grundsatz „Eine Stellgröße je Regelkreis“: Der Laderahmen (`iFc`) ist die obere Stellgröße der Speicherladung, die Entladegrenze legt nur fest, wen der Speicher versorgen darf, und Verbraucher regeln ausschließlich am verbleibenden PV-Budget. In `PV + Akku bis Untergrenze` bleibt der Laderahmen dabei aktiv, statt den Speicher in den freien Automatikbetrieb zu schalten.
-- Flash-Schreibschutz erweitert: Der AUTO-Laderahmen (`EMS_REQ_SET_POWER_SETTINGS`) wird jetzt wie ein möglicherweise dauerhaft gespeichertes Register behandelt und nur bei echter Änderung geschrieben, nicht schützende Änderungen höchstens alle 30 s, jeweils mit Rücklese-Bestätigung.
+- Flash-Schreibschutz erweitert: E3DC-Control schreibt den AUTO-Laderahmen (`EMS_REQ_SET_POWER_SETTINGS`) nur bei echter Änderung und bestätigt ihn per Rücklesen. Änderungen außerhalb der Schutzpfade erfolgen höchstens alle 30 s. An der geprüften Anlage galt nach dem E3DC-Neustart wieder die Grundeinstellung.
 - Backup-Prüfung gehärtet: Die Manifest-Liste der Backup-Kodierungen muss jetzt genau zu den tatsächlich verwendeten Kodierungen der Dateieinträge passen (keine Doppelnennung, keine zusätzliche oder fehlende Kodierung), sonst gilt das Backup als ungültig.
 
 ### Wärmepumpe (Luxtronik)

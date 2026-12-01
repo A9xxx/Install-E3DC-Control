@@ -246,7 +246,7 @@ def main():
             safe_execute(["/usr/bin/python3", sqlite_script])
             last_run['archiver'] = archiver_id
             
-        # 6b. ML-Modelltraining: stündlich prüfen, fällig ab Sonntag 03:00 Uhr (auch nachträglich)
+        # 6b. ML-Modelltraining: stündlich prüfen, fällig jede Nacht ab 03:00 Uhr (auch nachträglich)
         ml_train_id = f"{c_date}_{now.strftime('%H')}"
         if c_minute == "00" and last_run.get('ml_train') != ml_train_id and not is_standby:
             safe_execute(["/usr/bin/python3", ml_script, "--train-due"], silent=True)

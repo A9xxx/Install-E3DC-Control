@@ -14,8 +14,11 @@ MQTT-/Shelly-Messpunkte.
 * **Statistik:** Verbrauch von WB1 und WB2 wird getrennt erfasst. Tageswerte
   führen beide Ladepunkte zusammen und weisen deren Einzelanteile aus; die
   Langzeitstatistik übernimmt dieselbe bestätigte Summe ohne Doppelzählung.
-* **Hausverbrauch:** Externe Wallboxleistung wird vom reinen Hausverbrauch
-  abgezogen, damit keine Doppelzählung entsteht.
+* **Hausverbrauch:** Das E3DC misst externe Wallboxen im Hausverbrauch
+  und die native E3DC-Wallbox separat. Für eine getrennte Anzeige rechnet
+  E3DC-Control eine gültig gemessene externe Wallboxleistung einmal aus dem
+  Hauswert heraus. Fehlt die Einzelmessung, zeigt E3DC-Control „Haus inkl.
+  Wallbox“.
 
 ## Konfiguration
 
@@ -33,8 +36,22 @@ wb2_topic = evcc/loadpoints/2/chargePower
 ```
 
 `chargePower` ist eine Leistung in Watt und gehört nicht in das
-Fahrzeug-SoC-Feld. Der MQTT-Hub verarbeitet diese Werte NaN-/Inf-sicher und
-schreibt sie in Dashboard, Historie, Planung und Hausverbrauchsbereinigung.
+Fahrzeug-SoC-Feld. Bei Wallbox-Typ „Keine“ zeigt E3DC-Control die gültige
+MQTT-Messung in Dashboard, Verlauf und Statistik. Die MQTT-Leistung erteilt
+keinen Wallbox-Befehl. Für die Regelung bleibt die externe Last im
+gemessenen Hausverbrauch enthalten.
+
+### Akkugrenzen bei Betrieb mit evcc
+
+Genau ein System schreibt die Akkugrenzen. Die Wallbox kann in beiden Fällen
+weiter über evcc laden.
+
+- **E3DC-Control führt den Hausakku.** Die Speicherregelung in E3DC-Control
+  aktiv lassen und die Batteriesteuerung in evcc ausschalten.
+- **evcc führt den Hausakku.** Die Speicherregelung in E3DC-Control
+  ausschalten. Beim Wechsel die einmalige Freigabe der bisherigen Grenzen
+  abwarten, bevor evcc die Akkugrenzen übernimmt. E3DC-Control zeigt
+  weiter Messwerte an und plant kein Preis-Netzladen für den Hausakku.
 
 ### Shelly-Messung
 
@@ -54,7 +71,13 @@ Ampere pro Wallbox gesetzt. Die sichtbaren Modi sind:
 * `PV + Akku bis Untergrenze`
 * `Sofort bis Preislimit`
 
-Geplantes Netzladen per Slot funktioniert in allen aktiven Modi. `Aus` bleibt
+Geplantes Netzladen per Slot funktioniert in allen aktiven Modi. Die
+Netzfreigabe gilt für den Ladepunkt mit dem aktiven Netzauftrag. Eine zweite
+Wallbox in „PV-Kurve ruhig“ folgt weiter ihrem PV-Anteil und der vorhandenen
+Wolkenstützung. Nach einem beendeten Netzauftrag kann dieselbe Box mit
+angestecktem Fahrzeug wieder nach den PV-Regeln laden.
+
+`Aus` bleibt
 wirklich aus: Der Manager beobachtet nur und sendet keine laufenden Befehle. Die
 Wallbox-Grundeinstellung wird nur einmalig nach bewusstem Wechsel auf `Aus` in
 der WebUI freigegeben.
@@ -113,8 +136,8 @@ Frontend an. Dadurch fällt eine falsche Primary-/Secondary-Annahme sofort auf.
 
 ### Ampere-Schrittweite
 
-Die zentrale Regelung gibt ein Leistungsbudget vor; die Rundung auf konkrete
-Ampere-Schritte passiert im Treiber. openWB Pro kann über `connect.php`
+E3DC-Control rundet den Ladestrom nur, wenn es ihn selbst vorgibt. Im autonomen
+Betrieb bestimmt die Wallbox den Strom und seine Schrittweite. openWB Pro kann über `connect.php`
 0,1-Ampere-Schritte übernehmen. Normale openWB Software im Secondary-Pfad
 bleibt aus Kompatibilitätsgründen standardmäßig bei 1,0 A. Wenn die konkrete
 openWB-/Firmware-Kombination Dezimal-Ampere sauber annimmt und weitergibt,

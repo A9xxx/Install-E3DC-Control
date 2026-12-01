@@ -1302,6 +1302,9 @@ function e3dcWebLoginTarget($target) {
     if (!is_string($page) || !in_array($page, $pages, true)) return null;
     // Aktionsparameter gehören nicht in einen Rücksprung nach der Anmeldung.
     $params = isset($query['seite']) ? ['seite' => $page] : [];
+    if ($page === 'config' && ($query['expand'] ?? '') === 'tarifvorschau') {
+        $params['expand'] = 'tarifvorschau';
+    }
     return $entrypoint . ($params ? '?' . http_build_query($params) : '');
 }
 
@@ -5230,6 +5233,11 @@ function handleEnergyFlowLayout() {
     exit;
 }
 
+function e3dcPushSystemWarningsEnabled($value): bool {
+    return $value === null || $value === ''
+        || (is_scalar($value) && in_array(strtolower(trim((string)$value)), ['1', 'true', 'yes', 'on', 'ja'], true));
+}
+
 function cfgBool($value, $default = false) {
     if (is_bool($value)) return $value;
     if ($value === null || $value === '') return $default;
@@ -6903,7 +6911,7 @@ function e3dcBuildReleaseRollbackOptions($dockerEnvironment = null) {
             'notes' => trim((string)($entry['notes'] ?? '')),
             'docker_commands' => $dockerSupported ? e3dcDockerReleaseCommandText($tag) : '',
             'bare_metal_summary' => $bareMetalSupported
-                ? "Ein Bare-Metal-Rückfall wird im Web nicht gestartet. Nutze dafür die verifizierte Backup-Wiederherstellung über die administrative Konsole."
+                ? "Für einen Bare-Metal-Rückfall das geprüfte Backup über die administrative Konsole wiederherstellen."
                 : '',
         ];
     }
@@ -8323,34 +8331,34 @@ function e3dcDockerMatterResetGuardReady() {
 function e3dcMatterResetFailureMessage($code) {
     $code = trim((string)$code);
     $messages = [
-        'MATTER_RESET_ERROR_UNIT_MASKED' => 'Der Matter-Dienst ist maskiert. Hebe ausschließlich die Maskierung des Matter-Dienstes im Installationscenter auf und führe den Reset erneut aus.',
-        'MATTER_RESET_ERROR_UNIT_STATE' => 'Der Matter-Dienst ist fehlgeschlagen oder wechselt gerade den Zustand. Stoppe ihn im Installationscenter vollständig und führe den Reset erneut aus.',
-        'MATTER_RESET_ERROR_UNIT_LOAD_STATE' => 'Der Matter-Dienst besitzt keinen sicher bindbaren Ladezustand. Repariere die Matter-Dienstinstallation im Installationscenter und führe den Reset erneut aus.',
-        'MATTER_RESET_ERROR_STORAGE_FOREIGN_MOUNT' => 'Unter „/var/www/html/data/matter-storage“ ist ein fremder Mount aktiv. Hänge genau diesen Mount aus und führe den Reset erneut aus.',
-        'MATTER_RESET_ERROR_DOCKER_FOREIGN_MOUNT' => 'Unter „/var/www/html/data/matter-storage“ ist ein fremder Mount aktiv. Hänge genau diesen Mount im Container-Host aus und führe den Reset erneut aus.',
-        'MATTER_RESET_ERROR_STORAGE_HARDLINK' => 'Im Matter-Storage wurde eine reguläre Datei mit zusätzlichem Hardlink gefunden. E3DC-Control hat Datei, externen Alias und Storage nicht verändert. Sichere und prüfe beide Namen, löse ausschließlich diesen Hardlink manuell auf und starte den Reset danach erneut.',
-        'MATTER_RESET_ERROR_DOCKER_HARDLINK' => 'Im persistenten Docker-Matter-Storage wurde eine reguläre Datei mit zusätzlichem Hardlink gefunden. E3DC-Control hat Datei, externen Alias und Storage nicht verändert. Sichere und prüfe beide Namen auf dem Container-Host, löse ausschließlich diesen Hardlink manuell auf und starte den Reset danach erneut.',
-        'MATTER_RESET_ERROR_PAIRING_HARDLINK' => 'Der feste Pairing-Name driftete während des nofollow-Resets. Führe denselben Reset erneut aus.',
-        'MATTER_RESET_ERROR_DOCKER_PAIRING_HARDLINK' => 'Der feste Docker-Pairing-Name driftete während des nofollow-Resets. Führe denselben Reset erneut aus.',
-        'MATTER_RESET_ERROR_STORAGE_LIMIT' => 'Die automatische private Storage-Quarantäne konnte nicht vollständig bestätigt werden. Führe denselben Reset erneut aus; ein enger Quarantänerest wird dabei zuerst bereinigt.',
-        'MATTER_RESET_ERROR_DOCKER_LIMIT' => 'Die automatische private Docker-Storage-Quarantäne konnte nicht vollständig bestätigt werden. Führe denselben Reset erneut aus; ein enger Quarantänerest wird dabei zuerst bereinigt.',
-        'MATTER_RESET_ERROR_STORAGE_TIMEOUT' => 'Die gebundene Matter-Resettransaktion überschritt ihr Sicherheitszeitfenster. Führe denselben Reset erneut aus; ein bereits isolierter Quarantänerest wird dabei zuerst weiter bereinigt.',
-        'MATTER_RESET_ERROR_DOCKER_TIMEOUT' => 'Die gebundene Docker-Matter-Resettransaktion überschritt ihr Sicherheitszeitfenster. Führe denselben Reset erneut aus; ein bereits isolierter Quarantänerest wird dabei zuerst weiter bereinigt.',
-        'MATTER_RESET_ERROR_QUARANTINE_COLLISION' => 'Der reservierte Matter-Quarantänenamespace oder sein Transaktionsmarker ist abweichend belegt. Der fremde Bestand blieb vollständig unangetastet. Prüfe im Datenverzeichnis ausschließlich „.matter-storage-reset-quarantine“, „.matter-storage-reset-quarantine.prepare“ und „.e3dc-matter-reset-transaction.json“ und benenne den fremden Knoten nach eigener Sicherung manuell um.',
-        'MATTER_RESET_ERROR_DOCKER_QUARANTINE_COLLISION' => 'Der reservierte Docker-Matter-Quarantänenamespace oder sein Transaktionsmarker ist abweichend belegt. Der fremde Bestand blieb vollständig unangetastet. Prüfe im persistenten data-Volume ausschließlich „.matter-storage-reset-quarantine“, „.matter-storage-reset-quarantine.prepare“ und „.e3dc-matter-reset-transaction.json“ und benenne den fremden Knoten nach eigener Sicherung manuell um.',
-        'MATTER_RESET_ERROR_DOCKER_REQUEST_COLLISION' => '„matter_pairing_reset.request“ oder „matter_pairing_reset_repair.request“ ist bereits mit einem abweichenden Datei-, Rechte- oder Inhaltsvertrag belegt. E3DC-Control hat den vorhandenen Knoten weder überschrieben noch gelöscht. Benenne ausschließlich den kollidierenden Knoten nach eigener Prüfung manuell um und starte den Reset erneut.',
-        'MATTER_RESET_ERROR_DOCKER_REQUEST_INVALID' => '„matter_pairing_reset.request“ besitzt einen abweichenden Datei-, Rechte- oder Inhaltsvertrag und blieb vollständig unangetastet. Prüfe und sichere genau diesen Knoten im persistenten data-Volume. Benenne ihn anschließend reversibel unter einer neuen, noch nicht vorhandenen Sicherungsbezeichnung um und starte den Reset erneut.',
-        'MATTER_RESET_ERROR_DOCKER_REQUEST_REPAIR_BLOCKED' => '„matter_pairing_reset_repair.request“ besitzt einen abweichenden Datei-, Rechte- oder Inhaltsvertrag und blieb vollständig unangetastet. Prüfe und sichere genau diesen Knoten im persistenten data-Volume. Benenne ihn anschließend reversibel unter einer neuen, noch nicht vorhandenen Sicherungsbezeichnung um und starte den Reset erneut.',
-        'MATTER_RESET_ERROR_DOCKER_GUARD' => 'Der root-eigene Docker-Guard fehlt oder ist unsicher. Aktualisiere das Container-Image regulär und führe den Reset erneut aus.',
-        'MATTER_RESET_ERROR_DOCKER_CAPABILITY' => 'Das laufende Container-Image unterstützt den reparierbaren Matter-Reset noch nicht. Aktualisiere das Image regulär und führe den Reset erneut aus.',
-        'MATTER_RESET_ERROR_DOCKER_BINDING' => 'Der persistente Docker-Matter-Storage konnte vor dem Reset nicht sicher gebunden werden und blieb unverändert. Führe zunächst die reguläre Rechte-Reparatur aus. Bleibt der Fehler bestehen, sichere und prüfe genau „matter-storage“ auf Datei, Symlink, Sonderknoten, zusätzliche Hardlinks oder einen fremden Mount; lösche oder ändere nichts blind.',
-        'MATTER_RESET_ERROR_STORAGE_BINDING' => 'Der Bare-Metal-Matter-Storage konnte vor dem Reset nicht sicher gebunden werden und blieb unverändert. Führe zunächst die reguläre Rechte-Reparatur aus. Bleibt der Fehler bestehen, sichere und prüfe genau „matter-storage“ auf Datei, Symlink, Sonderknoten, zusätzliche Hardlinks oder einen fremden Mount; lösche oder ändere nichts blind.',
-        'MATTER_RESET_ERROR_START_FAILED' => 'Die Kopplungsdaten sind gelöscht, aber der zuvor laufende Matter-Dienst konnte nicht starten. Repariere oder starte ausschließlich den Matter-Dienst im Installationscenter.',
-        'MATTER_RESET_ERROR_START_UNSTABLE' => 'Die Kopplungsdaten sind gelöscht, aber der zuvor laufende Matter-Dienst blieb nicht stabil. Prüfe den Matter-Dienst im Installationscenter und starte ihn nach der Reparatur erneut.',
-        'MATTER_RESET_ERROR_START_STOP_FAILED' => 'Die Kopplungsdaten sind zurückgesetzt, aber nach dem fehlgeschlagenen Start konnte auch der gestoppte Endzustand des Matter-Dienstes nicht bestätigt werden. Klicke den Reset nicht wiederholt an. Prüfe im Installationscenter den Dienststatus und das Matter-Protokoll und stoppe ausschließlich diesen Dienst kontrolliert.',
-        'MATTER_RESET_ERROR_CONFIG_BINDING' => 'Die Matter-Konfiguration konnte für den sicheren Reset oder Wiederanlauf nicht unverändert gebunden werden. Matter bleibt gestoppt. Prüfe die Konfiguration, führe bei einem Rechtefehler „Rechte reparieren“ aus und starte den Reset danach erneut.',
-        'MATTER_RESET_ERROR_LOCK' => 'Der root-kontrollierte Matter-Lock ist nicht sicher bindbar. Führe im Installationscenter „Rechte reparieren“ aus und starte den Reset erneut.',
-        'MATTER_RESET_ERROR_UPDATE_BUSY' => 'Ein Update oder Backup läuft bereits. Warte dessen Abschluss ab und starte den Matter-Reset danach erneut.',
+        'MATTER_RESET_ERROR_UNIT_MASKED' => 'Der Matter-Dienst ist maskiert. Im Installationscenter ausschließlich die Maskierung des Matter-Dienstes aufheben und den Reset erneut ausführen.',
+        'MATTER_RESET_ERROR_UNIT_STATE' => 'Der Matter-Dienst ist fehlgeschlagen oder wechselt gerade den Zustand. Den Matter-Dienst im Installationscenter vollständig stoppen und den Reset erneut ausführen.',
+        'MATTER_RESET_ERROR_UNIT_LOAD_STATE' => 'Der Matter-Dienst besitzt keinen sicher bindbaren Ladezustand. Den Matter-Dienst im Installationscenter reparieren und den Reset erneut ausführen.',
+        'MATTER_RESET_ERROR_STORAGE_FOREIGN_MOUNT' => 'Unter „/var/www/html/data/matter-storage“ ist ein fremder Mount aktiv. Ausschließlich diesen Mount aushängen und den Reset erneut ausführen.',
+        'MATTER_RESET_ERROR_DOCKER_FOREIGN_MOUNT' => 'Unter „/var/www/html/data/matter-storage“ ist ein fremder Mount aktiv. Ausschließlich diesen Mount auf dem Container-Host aushängen und den Reset erneut ausführen.',
+        'MATTER_RESET_ERROR_STORAGE_HARDLINK' => 'Im Matter-Storage wurde eine reguläre Datei mit zusätzlichem Hardlink gefunden. E3DC-Control hat Datei, externen Alias und Storage nicht verändert. Beide Dateinamen sichern und prüfen. Ausschließlich diesen Hardlink manuell auflösen und den Reset erneut starten.',
+        'MATTER_RESET_ERROR_DOCKER_HARDLINK' => 'Im persistenten Docker-Matter-Storage wurde eine reguläre Datei mit zusätzlichem Hardlink gefunden. E3DC-Control hat Datei, externen Alias und Storage nicht verändert. Beide Dateinamen auf dem Container-Host sichern und prüfen. Ausschließlich diesen Hardlink manuell auflösen und den Reset erneut starten.',
+        'MATTER_RESET_ERROR_PAIRING_HARDLINK' => 'Die Matter-Kopplungsdatei hat sich während des Resets geändert. Denselben Reset erneut ausführen.',
+        'MATTER_RESET_ERROR_DOCKER_PAIRING_HARDLINK' => 'Die Matter-Kopplungsdatei im Docker-Container hat sich während des Resets geändert. Denselben Reset erneut ausführen.',
+        'MATTER_RESET_ERROR_STORAGE_LIMIT' => 'Die automatische private Storage-Quarantäne konnte nicht vollständig bestätigt werden. Denselben Reset erneut ausführen. E3DC-Control bereinigt dabei zunächst den verbliebenen Teil der Quarantäne.',
+        'MATTER_RESET_ERROR_DOCKER_LIMIT' => 'Die automatische private Docker-Storage-Quarantäne konnte nicht vollständig bestätigt werden. Denselben Reset erneut ausführen. E3DC-Control bereinigt dabei zunächst den verbliebenen Teil der Quarantäne.',
+        'MATTER_RESET_ERROR_STORAGE_TIMEOUT' => 'Die gebundene Matter-Resettransaktion überschritt ihr Sicherheitszeitfenster. Denselben Reset erneut ausführen. E3DC-Control setzt dabei zunächst die bereits begonnene Bereinigung fort.',
+        'MATTER_RESET_ERROR_DOCKER_TIMEOUT' => 'Die gebundene Docker-Matter-Resettransaktion überschritt ihr Sicherheitszeitfenster. Denselben Reset erneut ausführen. E3DC-Control setzt dabei zunächst die bereits begonnene Bereinigung fort.',
+        'MATTER_RESET_ERROR_QUARANTINE_COLLISION' => 'Der reservierte Matter-Quarantänenamespace oder sein Transaktionsmarker ist abweichend belegt. Der fremde Bestand blieb vollständig unangetastet. Im Datenverzeichnis ausschließlich „.matter-storage-reset-quarantine“, „.matter-storage-reset-quarantine.prepare“ und „.e3dc-matter-reset-transaction.json“ prüfen. Anschließend den fremden Eintrag sichern und manuell umbenennen.',
+        'MATTER_RESET_ERROR_DOCKER_QUARANTINE_COLLISION' => 'Der reservierte Docker-Matter-Quarantänenamespace oder sein Transaktionsmarker ist abweichend belegt. Der fremde Bestand blieb vollständig unangetastet. Im persistenten Daten-Volume ausschließlich „.matter-storage-reset-quarantine“, „.matter-storage-reset-quarantine.prepare“ und „.e3dc-matter-reset-transaction.json“ prüfen. Anschließend den fremden Eintrag sichern und manuell umbenennen.',
+        'MATTER_RESET_ERROR_DOCKER_REQUEST_COLLISION' => '„matter_pairing_reset.request“ oder „matter_pairing_reset_repair.request“ ist bereits mit einem abweichenden Datei-, Rechte- oder Inhaltsvertrag belegt. E3DC-Control hat den vorhandenen Knoten weder überschrieben noch gelöscht. Ausschließlich den kollidierenden Eintrag prüfen und manuell umbenennen. Anschließend den Reset erneut starten.',
+        'MATTER_RESET_ERROR_DOCKER_REQUEST_INVALID' => '„matter_pairing_reset.request“ besitzt einen abweichenden Datei-, Rechte- oder Inhaltsvertrag und blieb vollständig unangetastet. Genau diesen Eintrag im persistenten Daten-Volume prüfen und sichern. Unter einem freien Sicherungsnamen umbenennen und den Reset erneut starten.',
+        'MATTER_RESET_ERROR_DOCKER_REQUEST_REPAIR_BLOCKED' => '„matter_pairing_reset_repair.request“ besitzt einen abweichenden Datei-, Rechte- oder Inhaltsvertrag und blieb vollständig unangetastet. Genau diesen Eintrag im persistenten Daten-Volume prüfen und sichern. Unter einem freien Sicherungsnamen umbenennen und den Reset erneut starten.',
+        'MATTER_RESET_ERROR_DOCKER_GUARD' => 'Der root-eigene Docker-Guard fehlt oder ist unsicher. Das Container-Image regulär aktualisieren und den Reset erneut ausführen.',
+        'MATTER_RESET_ERROR_DOCKER_CAPABILITY' => 'Das laufende Container-Image unterstützt den reparierbaren Matter-Reset noch nicht. Das Container-Image regulär aktualisieren und den Reset erneut ausführen.',
+        'MATTER_RESET_ERROR_DOCKER_BINDING' => 'Der persistente Docker-Matter-Storage konnte vor dem Reset nicht sicher gebunden werden und blieb unverändert. Zuerst „Rechte reparieren“ ausführen. Bleibt der Fehler bestehen, ausschließlich „matter-storage“ sichern und prüfen, ob es sich um eine Datei, einen symbolischen Link, einen Sonderknoten oder einen fremden Mount handelt oder ob zusätzliche Hardlinks vorliegen.',
+        'MATTER_RESET_ERROR_STORAGE_BINDING' => 'Der Bare-Metal-Matter-Storage konnte vor dem Reset nicht sicher gebunden werden und blieb unverändert. Zuerst „Rechte reparieren“ ausführen. Bleibt der Fehler bestehen, ausschließlich „matter-storage“ sichern und prüfen, ob es sich um eine Datei, einen symbolischen Link, einen Sonderknoten oder einen fremden Mount handelt oder ob zusätzliche Hardlinks vorliegen.',
+        'MATTER_RESET_ERROR_START_FAILED' => 'Die Kopplungsdaten sind gelöscht, aber der zuvor laufende Matter-Dienst konnte nicht starten. Ausschließlich den Matter-Dienst im Installationscenter reparieren oder starten.',
+        'MATTER_RESET_ERROR_START_UNSTABLE' => 'Die Kopplungsdaten sind gelöscht, aber der zuvor laufende Matter-Dienst blieb nicht stabil. Den Matter-Dienst im Installationscenter prüfen und nach der Reparatur erneut starten.',
+        'MATTER_RESET_ERROR_START_STOP_FAILED' => 'Die Kopplungsdaten sind zurückgesetzt, aber nach dem fehlgeschlagenen Start konnte auch der gestoppte Endzustand des Matter-Dienstes nicht bestätigt werden. Vor einem weiteren Reset den Dienststatus und das Matter-Protokoll im Installationscenter prüfen und ausschließlich den Matter-Dienst kontrolliert stoppen.',
+        'MATTER_RESET_ERROR_CONFIG_BINDING' => 'Die Matter-Konfiguration konnte für den sicheren Reset oder Wiederanlauf nicht unverändert gebunden werden. Matter bleibt gestoppt. Die Konfiguration prüfen und bei einem Rechtefehler „Rechte reparieren“ ausführen. Anschließend den Reset erneut starten.',
+        'MATTER_RESET_ERROR_LOCK' => 'Der root-kontrollierte Matter-Lock ist nicht sicher bindbar. Im Installationscenter „Rechte reparieren“ ausführen und den Reset erneut starten.',
+        'MATTER_RESET_ERROR_UPDATE_BUSY' => 'Ein Update oder Backup läuft bereits. Den Abschluss abwarten und den Matter-Reset anschließend erneut starten.',
         'MATTER_RESET_ERROR_UPDATE_LOCK' => 'Der gemeinsame Update-/Backup-Lock ist nicht sicher bindbar. Führe im Installationscenter „Rechte reparieren“ aus und starte den Matter-Reset danach erneut.',
     ];
     if (isset($messages[$code])) {
@@ -8359,7 +8367,7 @@ function e3dcMatterResetFailureMessage($code) {
     if (str_starts_with($code, 'MATTER_RESET_ERROR_DOCKER_PAIRING_')
         || str_starts_with($code, 'MATTER_RESET_ERROR_PAIRING_')) {
         return 'Die feste Ramdisk-Pairingdatei konnte nicht sicher gebunden oder entfernt werden. '
-            . 'Stoppe Matter vollständig, führe „Rechte reparieren“ aus und starte den Reset erneut. Fehlercode: ' . $code;
+            . 'Matter vollständig stoppen, „Rechte reparieren“ ausführen und den Reset erneut starten. Fehlercode: ' . $code;
     }
     if (str_starts_with($code, 'MATTER_RESET_ERROR_DOCKER_')
         || str_starts_with($code, 'MATTER_RESET_ERROR_STORAGE_')
@@ -8372,10 +8380,10 @@ function e3dcMatterResetFailureMessage($code) {
             'MATTER_RESET_ERROR_INACTIVE_UNCONFIRMED',
             'MATTER_RESET_ERROR_INTERNAL',
         ], true)) {
-        return 'Der Matter-Reset blieb fail-closed. Führe im Installationscenter „Rechte reparieren“ aus, '
-            . 'stoppe Matter vollständig und starte den Reset erneut. Fehlercode: ' . $code;
+        return 'E3DC-Control hat den Matter-Reset aus Sicherheitsgründen abgebrochen. Im Installationscenter „Rechte reparieren“ ausführen, '
+            . 'Matter vollständig stoppen und den Reset erneut starten. Fehlercode: ' . $code;
     }
-    return 'Der privilegierte Matter-Reset blieb fail-closed. Führe im Installationscenter „Rechte reparieren“ aus und starte den Reset erneut. Fehlercode: MATTER_RESET_ERROR_INTERNAL';
+    return 'E3DC-Control hat den Matter-Reset aus Sicherheitsgründen abgebrochen. Im Installationscenter „Rechte reparieren“ ausführen und den Reset erneut starten. Fehlercode: MATTER_RESET_ERROR_INTERNAL';
 }
 
 function e3dcMatterResetDockerStatus() {
@@ -9815,7 +9823,7 @@ function renderDiagnoseModal($dialogClass = 'modal-lg modal-dialog-scrollable') 
                     </select>
                 </div>
                 <div class="modal-body e3dc-log-body p-2">
-                    <pre id="diagnose-log-content" class="e3dc-log-pre">Wähle ein Log aus...</pre>
+                    <pre id="diagnose-log-content" class="e3dc-log-pre">Ein Protokoll auswählen …</pre>
                 </div>
                 <div class="modal-footer border-secondary">
                     <button type="button" class="btn btn-outline-info w-100" onclick="loadDiagnoseLog()"><i class="fas fa-sync-alt me-2"></i> Aktualisieren</button>
@@ -10259,6 +10267,15 @@ function handleDailyStats() {
                 $lines = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
                 $statsData = calculateDailyEnergyStats($lines, ['require_day_start' => true]);
                 $confData = loadE3dcConfig();
+                $day = substr($file, 8, 10);
+                $noon = strtotime($day . ' 12:00:00');
+                if ($noon !== false && date('Y-m-d', $noon) === $day) {
+                    $previousFile = dirname($path) . '/history_' . date('Y-m-d', strtotime('-1 day', $noon)) . '.txt';
+                    $priorLines = is_file($previousFile) && !is_link($previousFile)
+                        ? (@file($previousFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []) : [];
+                    $statsData['wp_winter_night'] = e3dcWpWinterNight(array_merge($priorLines, $lines),
+                        $day, $confData['config'] ?? [], time());
+                }
                 $statsData = e3dcWallboxMeasureStatsDisplay($statsData);
                 e3dcApplyEegRevenueToDailyStats($statsData, $confData['config'] ?? []);
                 echo json_encode($statsData);
@@ -10282,6 +10299,21 @@ function parseNumericConfigValue($value, $default) {
     if ($cleaned === '') return (float)$default;
     $normalized = str_replace(',', '.', $cleaned);
     return is_numeric($normalized) ? (float)$normalized : (float)$default;
+}
+
+/** Tarif mit Börsenpreis je Slot (Tibber, EPEX); dieselbe Liste wie SPOT_MARKET_TARIFF_TYPES in tariff_schedule.py. */
+function e3dcDynamicTariff($config) {
+    $tariff = strtolower(trim((string)($config['stromtarif_typ'] ?? 'static')));
+    return in_array($tariff, ['tibber', 'awattar', 'dynamic', 'epex'], true);
+}
+
+/**
+ * Börsenpreis-Index für die Anzeige: 100 = niedrigster, 0 = höchster Börsenpreis der nächsten 48 Stunden.
+ * Bei dynamischem Tarif zeigt die Preiskurve dasselbe. Ohne Börsenpreise gibt es keinen Index. Beides: null.
+ */
+function e3dcBoersenpreisIndex($config, $pureEcoScore) {
+    if (e3dcDynamicTariff($config) || !is_numeric($pureEcoScore)) return null;
+    return (float)$pureEcoScore;
 }
 
 function e3dcEegConfigString($config, $key, $default = '') {
@@ -11854,6 +11886,136 @@ function e3dcClimateStatsBreakdown($db, $period, $length) {
     }
     unset($m);
     return array_values($result);
+}
+
+/** Bindet die Winterdiagnose an den Messrahmen und die Beobachtungen beider Dienste. */
+function e3dcWpWinterSample(array $frame, array $sample, int $ts, int $now, int $wpType, $storage, $heat): array {
+    $evidence = ['curve_below' => null, 'grid_only' => null, 'run_start_ts' => null];
+    if (($frame['RSCP_Sample_Valid'] ?? null) !== true || $now < $ts || $now - $ts > 30
+        || e3dcParsePayloadTimestamp($frame['_ts'] ?? null) !== $ts) return $evidence;
+    $number = static fn($value) => (is_int($value) || is_float($value)) && is_finite((float)$value) ? $value : null;
+    $near = static fn($value, $age) => $value !== null && $value <= $now && abs($value - $ts) <= $age;
+
+    $corridor = $storage['corridor_now'] ?? [];
+    $plan = $storage['storage_plan_id'] ?? null;
+    $floor = $number($corridor['floor_soc'] ?? null);
+    $soc = $sample['soc'];
+    if ($soc !== null && ($frame['SOC_Valid'] ?? null) === true && ($storage['soc_valid'] ?? null) === true
+        && $number($storage['soc'] ?? null) !== null && (float)$soc === (float)$storage['soc'] && ($storage['live_stale'] ?? null) === false
+        && ($corridor['valid'] ?? null) === true && ($corridor['source'] ?? null) === 'storage_manager.adaptive_curve_context'
+        && is_string($plan) && $plan !== '' && ($corridor['plan_id'] ?? null) === $plan
+        && $floor !== null && $floor >= 0 && $floor <= 100
+        && $near($number($corridor['ts'] ?? null), 10) && ($number($corridor['valid_until_ts'] ?? null) ?? 0) >= $now) {
+        $evidence['curve_below'] = $soc < $floor;
+    }
+
+    $status = $heat['status'] ?? [];
+    $running = $heat['wp_compressor_running'] ?? null;
+    if (($heat['wp_type'] ?? null) !== $wpType || ($heat['wp_compressor_observation_valid'] ?? null) !== true
+        || !is_bool($running) || ($status['valid'] ?? null) !== true || ($status['source_fresh'] ?? null) !== true
+        || !$near($number($status['source_ts'] ?? null), 30)
+        || !$near(e3dcParsePayloadTimestamp($heat['ts'] ?? null), 30)) return $evidence;
+    $heatData = $heat['data'] ?? [];
+    $power = $number($heatData['Leistung_Verdichter_W'] ?? null);
+    if ($wpType === 5 && ($heatData['dimplex_compressor_source'] ?? null) !== 'modbus_coil'
+        && (($heatData['dimplex_compressor_source'] ?? null) !== 'electric_power_threshold'
+            || $power === null || $power < 0)) return $evidence;
+    if (!$running) {
+        $evidence['grid_only'] = false;
+        return $evidence;
+    }
+
+    $start = $number($heat['wp_compressor_last_start_ts'] ?? null);
+    if ($start === null || $start <= 0 || $start > $ts) return $evidence;
+    $evidence['run_start_ts'] = $start;
+    $grid = $sample['grid'];
+    if ($grid === null || ($frame['Grid_Power_Valid'] ?? null) !== true) return $evidence;
+    if ($grid <= 0) {
+        $evidence['grid_only'] = false;
+        return $evidence;
+    }
+    // Nur bei gemessener Netzdeckung ohne PV, Akkuentladung oder Fahrzeugrückspeisung
+    // ist der Netzbezug der WP eindeutig zuzuordnen. Die Hausbilanz bleibt unberührt.
+    if ($wpType === 4 && ($heatData['stiebel_power_estimated'] ?? null) !== false) return $evidence;
+    $extPv = $number($frame['Ext_PV_Power'] ?? null);
+    $wallbox = $number($frame['Wallbox_Power'] ?? null);
+    $inverter = $frame['ext_inverter'] ?? [];
+    $inverterQuiet = empty($inverter['enabled'])
+        || (($inverter['valid'] ?? null) === true && $number($inverter['ac_w'] ?? null) !== null
+            && (float)$inverter['ac_w'] === 0.0
+            && $near($number($inverter['sample_ts'] ?? null), 30));
+    if ($power !== null && $power > 0 && $grid >= $power
+        && ($frame['PV_Power_Valid'] ?? null) === true && $sample['pv'] !== null && $sample['pv'] == 0
+        && ($frame['Ext_PV_Power_Valid'] ?? null) === true && $extPv !== null && $extPv == 0
+        && ($frame['Battery_Power_Valid'] ?? null) === true && $sample['bat'] !== null && $sample['bat'] >= 0
+        && ($frame['Wallbox_Power_Valid'] ?? null) === true && $wallbox !== null && $wallbox >= 0
+        && $inverterQuiet) {
+        $evidence['grid_only'] = true;
+    }
+    return $evidence;
+}
+
+/** Ordnet Läufe einer Ortsnacht zu. Die Nacht trägt das Datum ihres Morgens. */
+function e3dcWpWinterNight(array $historyLines, string $day, array $config, int $now): array {
+    $result = ['day' => $day, 'count' => null, 'complete' => false, 'curve_below' => null, 'reason' => 'daylight_unknown'];
+    $noon = new DateTimeImmutable($day . ' 12:00:00', new DateTimeZone('Europe/Berlin'));
+    $prior = $noon->modify('-1 day');
+    $lat = parseNumericConfigValue($config['hoehe'] ?? null, 51.16);
+    $lon = parseNumericConfigValue($config['laenge'] ?? null, 10.45);
+    if (!is_finite($lat) || abs($lat) > 90 || !is_finite($lon) || abs($lon) > 180) return $result;
+    $priorSun = date_sun_info($prior->getTimestamp(), $lat, $lon);
+    $dayStart = $priorSun['sunrise'];
+    $nightStart = $priorSun['sunset'];
+    $nightEnd = date_sun_info($noon->getTimestamp(), $lat, $lon)['sunrise'];
+    if (!is_int($dayStart) || !is_int($nightStart) || !is_int($nightEnd)
+        || $dayStart >= $nightStart || $nightStart >= $nightEnd) return $result;
+
+    $curveSamples = [];
+    $nightSamples = [];
+    $runs = [];
+    $curveBelow = false;
+    foreach ($historyLines as $line) {
+        $row = json_decode($line, true);
+        $sample = $row['wp_winter'] ?? []; // Altbestand ohne zusätzliche Messbelege.
+        $ts = e3dcParsePayloadTimestamp($row['ts'] ?? null);
+        if ($ts === null || $ts < $dayStart || $ts > $now || $ts >= $nightEnd) continue;
+        if ($ts < $nightStart) {
+            $below = $sample['curve_below'] ?? null;
+            $curveSamples[$ts] = is_bool($below);
+            $curveBelow = $curveBelow || $below === true;
+            continue;
+        }
+        $grid = $sample['grid_only'] ?? null;
+        $start = $sample['run_start_ts'] ?? null;
+        $startKnown = (is_int($start) || is_float($start)) && $start > 0 && $start <= $ts;
+        $nightSamples[$ts] = $grid === false || ($grid === true && $startKnown);
+        if ($grid === true && $startKnown && $start >= $nightStart) $runs[(string)$start] = true;
+    }
+
+    // Die Verlaufsabtastung schreibt etwa einmal pro Minute. Lücken dürfen nur
+    // positive Belege übrig lassen, niemals eine vermeintlich vollständige Null.
+    $covered = static function(array $samples, int $start, int $end): bool {
+        if (!$samples) return false;
+        ksort($samples, SORT_NUMERIC);
+        $previous = $start;
+        foreach ($samples as $ts => $valid) {
+            if (!$valid || $ts - $previous > 90) return false;
+            $previous = $ts;
+        }
+        return $end - $previous <= 90;
+    };
+    $curveKnown = $curveBelow || $covered($curveSamples, $dayStart, $nightStart);
+    $nightKnown = $now >= $nightEnd && $covered($nightSamples, $nightStart, $nightEnd);
+    $result['curve_below'] = $curveKnown ? $curveBelow : null;
+    $result['complete'] = ($curveKnown && !$curveBelow) || ($nightKnown && ($curveKnown || !$runs));
+    if ($curveBelow && $runs) {
+        $result['count'] = count($runs);
+    } elseif ($result['complete']) {
+        $result['count'] = 0;
+    }
+    $result['reason'] = $result['complete'] ? null
+        : ($now < $nightEnd ? 'night_in_progress' : (!$curveKnown ? 'prior_day_incomplete' : 'night_data_incomplete'));
+    return $result;
 }
 
 function calculateDailyEnergyStats($historyLines, $options = []) {

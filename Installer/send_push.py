@@ -56,20 +56,14 @@ def get_vapid_claims():
 
 
 def send_push_message(title, body, url=None, actions_json=None):
-    try:
-        from pywebpush import webpush, WebPushException
-    except Exception as e:
-        print(json.dumps({"error": f"python3-pywebpush Ladefehler: {str(e)}"}))
-        return
-
     vapid_private, vapid_public = get_vapid_claims()
     if not vapid_private:
-        print(json.dumps({"error": "VAPID private key nicht in e3dc_v4.json gefunden."}))
+        print(json.dumps({"error": "VAPID private key nicht in e3dc_v4.json gefunden.", "retryable": True}))
         return
 
     db_path = "/var/www/html/data/e3dc_stats.db"
     if not os.path.exists(db_path):
-        print(json.dumps({"error": "Datenbank e3dc_stats.db existiert nicht."}))
+        print(json.dumps({"error": "Datenbank e3dc_stats.db existiert nicht.", "retryable": True}))
         return
 
     try:
@@ -80,11 +74,17 @@ def send_push_message(title, body, url=None, actions_json=None):
         rows = cursor.fetchall()
         conn.close()
     except Exception as e:
-        print(json.dumps({"error": f"Datenbank-Fehler: {e}"}))
+        print(json.dumps({"error": f"Datenbank-Fehler: {e}", "retryable": True}))
         return
 
     if not rows:
-        print(json.dumps({"error": "Keine registrierten Geräte gefunden."}))
+        print(json.dumps({"error": "Keine registrierten Geräte gefunden.", "configured": False}))
+        return
+
+    try:
+        from pywebpush import webpush, WebPushException
+    except Exception as e:
+        print(json.dumps({"error": f"python3-pywebpush Ladefehler: {str(e)}", "retryable": True}))
         return
 
     payload_dict = {
@@ -100,6 +100,7 @@ def send_push_message(title, body, url=None, actions_json=None):
 
     success_count = 0
     skipped_count = 0
+    all_rejected = True
     errors = []
 
     for row in rows:
@@ -124,14 +125,33 @@ def send_push_message(title, body, url=None, actions_json=None):
                 }
             )
             success_count += 1
-        except WebPushException as ex:
+        except (WebPushException, OSError) as ex:
+            # Nur Fehler vor dem Senden und eindeutige Ablehnungen erlauben einen Folgeversuch.
+            if isinstance(ex, WebPushException):
+                status = getattr(getattr(ex, "response", None), "status_code", 0)
+                rejected = 400 <= status < 500
+            else:
+                from requests.exceptions import ConnectionError, ConnectTimeout
+                from urllib3.exceptions import MaxRetryError, NewConnectionError
+
+                if not isinstance(ex, ConnectionError):
+                    raise
+                cause = ex.args[0] if ex.args else None
+                rejected = isinstance(ex, ConnectTimeout) or (
+                    isinstance(cause, MaxRetryError) and isinstance(cause.reason, NewConnectionError)
+                )
+            all_rejected = all_rejected and rejected
             errors.append("Push-Dienst hat den Versand nicht bestätigt.")
             # Optional: Bei Gone (410) könnte man die Row löschen
 
     if success_count > 0:
         print(json.dumps({"success": True, "count": success_count, "skipped": skipped_count, "errors": errors}))
     else:
-        print(json.dumps({"success": False, "count": 0, "skipped": skipped_count, "error": "Konnte an kein Gerät senden.", "errors": errors}))
+        print(json.dumps({
+            "success": False, "count": 0, "skipped": skipped_count,
+            "error": "Konnte an kein Gerät senden.", "errors": errors,
+            "retryable": all_rejected,
+        }))
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

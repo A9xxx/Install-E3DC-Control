@@ -262,6 +262,7 @@ def configured_generator_groups(config: Optional[Mapping[str, Any]]) -> list:
         if raw_surfaces is None and any(key in raw_group for key in ("tilt", "azimuth", "kwp")):
             raw_surfaces = [raw_group]
         surfaces = []
+        surface_strings = {}
         surface_errors = []
         for raw_surface in _as_list(raw_surfaces):
             surface, surface_error = _surface(raw_surface)
@@ -272,6 +273,10 @@ def configured_generator_groups(config: Optional[Mapping[str, Any]]) -> list:
             else:
                 seen_surface_ids.add(surface["surface_id"])
                 surfaces.append(surface)
+                if "strings" in raw_surface:
+                    surface_strings[surface["surface_id"]] = raw_surface["strings"]
+        if len(surfaces) == 1 and len(_as_list(raw_surfaces)) == 1:
+            surface_strings.setdefault(surfaces[0]["surface_id"], raw_group.get("strings"))
         coupling = _coupling(raw_group.get("coupling"))
         errors = []
         if coupling is None:
@@ -283,11 +288,65 @@ def configured_generator_groups(config: Optional[Mapping[str, Any]]) -> list:
             "group_id": group_id,
             "coupling": coupling,
             "inverter_group": _stable_id(raw_group.get("inverter_group")) or None,
+            "surface_strings": surface_strings,
             "surfaces": surfaces,
             "invalid": errors[0] if errors else "",
             "invalid_reasons": errors,
         })
     return groups
+
+
+def _provider_surface_allocations(binding, groups, surface_groups):
+    """Prüft die Flächenziele gegen die für alle Leser gültige Gruppenprojektion."""
+    surface_id = _stable_id(binding.get("surface_id"))
+    group_id = _stable_id(binding.get("generator_group_id"))
+    refinement = binding.get("surface_allocations")
+    projection = binding.get("allocations")
+    if projection is not None and (group_id or surface_id):
+        return [], "BINDING_TARGET_AMBIGUOUS"
+    if any(isinstance(row, Mapping) and _stable_id(row.get("surface_id")) for row in _as_list(projection)):
+        return [], "BINDING_TARGET_AMBIGUOUS"
+    if refinement is None and not surface_id:
+        return [], ""
+    if projection is None:
+        if refinement is not None:
+            return [], "BINDING_TARGET_AMBIGUOUS"
+        if surface_id not in surface_groups:
+            return [], "BINDING_SURFACE_UNKNOWN"
+        if group_id != surface_groups[surface_id]:
+            return [], "BINDING_SURFACE_GROUP_MISMATCH"
+        return [{"group_id": group_id, "surface_id": surface_id, "share": 1.0}], ""
+    if not isinstance(refinement, list) or not refinement:
+        return [], "BINDING_ALLOCATION_SHARE_INVALID"
+    allocations = []
+    projected = {}
+    seen = set()
+    for target in refinement:
+        if not isinstance(target, Mapping):
+            return [], "BINDING_ALLOCATION_SHARE_INVALID"
+        group_id = _stable_id(target.get("generator_group_id"))
+        surface_id = _stable_id(target.get("surface_id"))
+        share = _safe_float(target.get("share"), None)
+        if surface_id and surface_id not in surface_groups:
+            return [], "BINDING_SURFACE_UNKNOWN"
+        if surface_id and group_id != surface_groups[surface_id]:
+            return [], "BINDING_SURFACE_GROUP_MISMATCH"
+        if not group_id or share is None or share <= 0.0:
+            return [], "BINDING_ALLOCATION_SHARE_INVALID"
+        target_key = (group_id, surface_id)
+        if target_key in seen:
+            return [], "BINDING_GROUP_DUPLICATE"
+        seen.add(target_key)
+        allocation = {"group_id": group_id, "share": share}
+        if surface_id:
+            allocation["surface_id"] = surface_id
+        allocations.append(allocation)
+        projected[group_id] = projected.get(group_id, 0.0) + share
+    if projected.keys() != groups.keys() or any(
+        abs(share - groups[group_id]) > 1e-9 for group_id, share in projected.items()
+    ):
+        return [], "BINDING_SURFACE_GROUP_MISMATCH"
+    return allocations, ""
 
 
 def configured_provider_bindings(config: Optional[Mapping[str, Any]]) -> list:
@@ -298,6 +357,11 @@ def configured_provider_bindings(config: Optional[Mapping[str, Any]]) -> list:
     """
 
     contract = _topology_config(config)
+    surface_groups = {
+        surface["surface_id"]: group["group_id"]
+        for group in configured_generator_groups(config)
+        for surface in group["surfaces"]
+    }
     bindings = []
     seen = set()
     seen_resources = set()
@@ -327,6 +391,9 @@ def configured_provider_bindings(config: Optional[Mapping[str, Any]]) -> list:
             provider,
             resource_id.casefold(),
         )
+        surface_allocations, target_error = _provider_surface_allocations(
+            raw_binding, {item["group_id"]: item["share"] for item in allocations}, surface_groups,
+        )
         invalid = ""
         if not binding_id:
             invalid = "BINDING_ID_MISSING"
@@ -344,6 +411,8 @@ def configured_provider_bindings(config: Optional[Mapping[str, Any]]) -> list:
             invalid = "BINDING_GROUP_DUPLICATE"
         elif abs(sum(item["share"] for item in allocations) - 1.0) > 0.0001:
             invalid = "BINDING_ALLOCATION_SHARE_INVALID"
+        elif target_error:
+            invalid = target_error
         elif binding_id in seen:
             invalid = "BINDING_ID_DUPLICATE"
         if binding_id:
@@ -356,6 +425,7 @@ def configured_provider_bindings(config: Optional[Mapping[str, Any]]) -> list:
             "resource_id": resource_id,
             "group_ids": group_ids,
             "allocations": allocations,
+            **({"surface_allocations": surface_allocations} if surface_allocations else {}),
             "account_slot": raw_binding.get("account_slot", raw_binding.get("solcast_account_slot")),
             "invalid": invalid,
         })

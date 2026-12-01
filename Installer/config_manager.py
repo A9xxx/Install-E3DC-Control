@@ -79,6 +79,9 @@ V4_BLOCK_PV = {
     'solcast_api_slot_fc1', 'solcast_api_slot_fc2', 'solcast_api_slot_fc3', 'solcast_api_slot_fc4',
     'pv_forecast_coupling_fc1', 'pv_forecast_coupling_fc2',
     'pv_forecast_coupling_fc3', 'pv_forecast_coupling_fc4',
+    # Stringzuordnung je Dachfläche für den Schneeschalter (leer = keine Zuordnung).
+    'pv_forecast_strings_fc1', 'pv_forecast_strings_fc2',
+    'pv_forecast_strings_fc3', 'pv_forecast_strings_fc4',
     # Versionierter V4-JSON-Vertrag: Gruppen, Flächen und Providerbindungen.
     # Legacy forecast*/FC-Felder bleiben parallel lesbar und werden nicht ersetzt.
     'pv_forecast_topology_config',
@@ -342,9 +345,8 @@ V4_BLOCK_WALLBOX = {
     'grid_wallbox_reserve_amps_l1', 'grid_wallbox_reserve_amps_l2',
     'grid_wallbox_reserve_amps_l3', 'dvcarlimit',
     # 1p-Deckel openWB Pro aus Netzphasenmessung –
-    # Messbasis (e3dc_pm_active_power | off), Leistungsfaktor-Reserve auf den
-    # Fremdanteil (0,8–1,0) und Schieflast-Wächter am Netzpunkt (10–32 A).
-    'wb_pcc_phase_basis', 'wb_pcc_power_factor_margin', 'grid_pcc_imbalance_max_a',
+    # Messbasis (e3dc_pm_active_power | off) und Schieflast-Wächter am Netzpunkt (10–32 A).
+    'wb_pcc_phase_basis', 'grid_pcc_imbalance_max_a',
     # Nur Inventar (kein Editor/Validator). Gelesen in wallbox_manager.py
     # (Energie-Phasenpolitik 1p→3p: Export-Wh-Konto, Marge, Hochschaltpuffer,
     # Netzfreigabe; Zeitkonstante der Deckel-Anhebung); ohne Inventar-Eintrag
@@ -631,6 +633,8 @@ V4_TXT_IMPORT_SKIP_KEYS = frozenset({
 V4_BLACKLIST = {
     # Altlast ohne Wirkung; nach zwei Releases entfernbar.
     'tl_enable', 'storage_pv_floor_ratio', 'storage_pv_floor_threshold_w', 'storage_pv_floor_max_w',
+    # Die Leistungsfaktor-Marge im Hausanschluss entfällt; ein Altwert wird ignoriert.
+    'wb_pcc_power_factor_margin',
     # Laufzeitzustände (gehören in die Ramdisk)
     'wbhour', 'wb_sofort', 'wb_locked', 'wbbis', 'wbvon', 'wbmode',
     # Lokale Installationspfade sind gültige Metadaten. Import/Rollback schützt sie

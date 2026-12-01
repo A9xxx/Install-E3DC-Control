@@ -80,7 +80,7 @@ def setup_ssh_keys(user, peer_ip):
 
     # 2. Key auf den anderen Pi kopieren
     print(f"\nBitte gib nun das Passwort für den Benutzer '{user}' auf dem ANDEREN Pi ({peer_ip}) ein.")
-    print("Hinweis: Bei der ersten Verbindung musst du eventuell 'yes' tippen, um den Fingerprint zu akzeptieren.")
+    print("Hinweis: Bei der ersten Verbindung den Fingerabdruck des Zielsystems prüfen und bei Übereinstimmung mit 'yes' bestätigen.")
     
     # ssh-copy-id interaktiv ausführen, da wir das Passwort nicht im Script abfragen/speichern wollen
     try:
@@ -252,7 +252,7 @@ def install_ha():
     
     print("Welche Rolle soll dieser Raspberry Pi im Cluster einnehmen?")
     print("1 = Master (Aktiv - steuert normalerweise die Anlage)")
-    print("2 = Slave  (Standby - übernimmt nur bei Ausfall des Masters)")
+    print("2 = Slave  (Warm Standby: bei Kontaktverlust warnen, Steuerdienste gestoppt halten)")
     role_choice = input("Auswahl (1/2) [1]: ").strip()
     role = "slave" if role_choice == "2" else "master"
 
@@ -281,11 +281,9 @@ def install_ha():
     print("✓ High Availability Setup abgeschlossen!")
     print("="*60)
     print("\nBITTE BEACHTEN:")
-    print("1. Führe dieses Setup auch auf dem ANDEREN Raspberry Pi aus,")
-    print("   damit die Verbindung in beide Richtungen (für Failback) funktioniert!")
-    print(f"   (Wähle dort dann die Rolle: {'Master' if role == 'slave' else 'Slave'})")
-    print("2. Der Dienst läuft jetzt im Hintergrund. Du kannst den Status")
-    print("   jederzeit im Web-Dashboard (Kopfzeile) überprüfen.")
+    print("1. HA auch auf dem anderen Raspberry Pi einrichten.")
+    print(f"   Dort die Rolle {'Master' if role == 'slave' else 'Slave'} wählen.")
+    print("2. Den HA-Status in der Kopfzeile des Web-Dashboards prüfen.")
     print("="*60 + "\n")
     
     log_task_completed("High Availability Setup")

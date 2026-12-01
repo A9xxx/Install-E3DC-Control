@@ -88,6 +88,9 @@ MARKET_CHARGE_BANDS = ((0.0, 90.0, 0.73), (90.0, 95.0, 0.58),
 MARKET_CHARGE_MAX_AGE_S = 7 * 86400.0
 MARKET_CHARGE_BUFFER_S = 1800.0
 MARKET_CHARGE_INITIAL_SHARE = 1.0 / 3.0
+# Liegen die Abrechnungspreise der Viertelstunden, die der Auftrag belegen kann, um mehr als diesen Preis auseinander,
+# lädt der Auftrag als ein Block in der billigsten Lage statt mit Polster am Anfang und Rest am Ende.
+MARKET_CHARGE_PRICE_TOLERANCE_CT = 0.5
 MARKET_CHARGE_RAMP_S = 600.0
 MARKET_CHARGE_CHANGE_W = 300
 MARKET_CHARGE_MODE_DWELL_S = 120.0
@@ -123,6 +126,45 @@ def market_charge_duration_s(capacity_wh, soc, target, rate_w, device_w, profile
         power = min(rate_w, device_w * profile.get(str(index), {}).get("factor", initial))
         duration += energy / max(1.0, power) * 3600.0
     return duration
+
+
+def market_charge_price_start(prices, now_ms, latest_ms, duration_s):
+    """Beginn des billigsten zusammenhängenden Blocks; None bei gleichem Preis.
+
+    prices: (Beginn, Ende, ct/kWh) der lückenlos bekannten Fensterslots. Gleicher Preis: Die Abrechnungspreise der
+    Viertelstunden, die der Auftrag von jetzt bis zum spätesten Start plus Blockdauer belegen kann (die laufende
+    Viertelstunde eingeschlossen), liegen höchstens um die Toleranz auseinander. Kosten zwei Lagen gleich viel, gilt die
+    früheste.
+    """
+    if not prices or not math.isfinite(duration_s) or duration_s <= 0 or latest_ms < now_ms:
+        return None
+    rows = sorted((int(a), int(b), float(c)) for a, b, c in prices if b > a and math.isfinite(float(c)))
+    length = int(duration_s * 1000)
+    reach = [c for a, b, c in rows if b > now_ms and a < latest_ms + length]
+    if not reach or max(reach) - min(reach) <= MARKET_CHARGE_PRICE_TOLERANCE_CT + 1e-9:
+        return None
+    starts = {int(now_ms), int(latest_ms)}
+    for a, b, _c in rows:
+        for start in (a, b - length):
+            if now_ms < start < latest_ms:
+                starts.add(int(start))
+    costs = []
+    for start in sorted(starts):
+        end, edge, total = start + length, start, 0.0
+        for a, b, c in rows:
+            if b <= edge:
+                continue
+            if a > edge or edge >= end:
+                break
+            stop = min(b, end)
+            total += (stop - edge) * c
+            edge = stop
+        if edge >= end:
+            costs.append((total / length, start))
+    if not costs:
+        return None
+    best = min(cost for cost, _start in costs)
+    return min(start for cost, start in costs if cost <= best + 1e-9)
 
 
 def market_charge_deliverable_wh(capacity_wh, soc, target, seconds, limit_w, device_w, profile):
@@ -219,7 +261,7 @@ def grid_charge_phase_replacement_w(live, budget, now_s):
 
 def market_charge_schedule(capacity_wh, soc, target, limit_w, device_w, profile,
                            now_ms, window_start_ms, window_end_ms, target_ms,
-                           previous=None, job_storage_wh=None):
+                           previous=None, job_storage_wh=None, prices=None):
     """Ein Energieauftrag: festes erstes Drittel, Halten, gelatchter Hauptblock.
 
     Der SoC-Zuwachs belegt die im Akku angekommene Energie einschließlich PV.
@@ -239,12 +281,16 @@ def market_charge_schedule(capacity_wh, soc, target, limit_w, device_w, profile,
              and 0 < old.get("bound_ts", 0) <= now_ms)
     remaining_wh = max(0.0, target - soc) * capacity_wh / 100.0
     initial_wh = remaining_wh if job_storage_wh is None else max(0.0, min(remaining_wh, job_storage_wh))
-    buffer_wh = old["buffer_wh"] if bound else initial_wh * MARKET_CHARGE_INITIAL_SHARE
     initial_soc = old["initial_soc"] if bound else soc
     arrived_wh = max(0.0, soc - initial_soc) * capacity_wh / 100.0
     rate = max(0.0, min(limit_w, device_w))
     duration = market_charge_duration_s(capacity_wh, soc, target, rate, device_w, profile)
     latest = max(window_start_ms, int(target_ms - (duration + MARKET_CHARGE_RAMP_S) * 1000)) if math.isfinite(duration) else window_start_ms
+    # Lage einmal je Auftrag: billigster Block bei Preisunterschied, sonst Polster und Rest zum spätesten Start.
+    preferred = old.get("preferred_start_ts") if bound else market_charge_price_start(prices, now_ms, latest, duration)
+    preferred = int(preferred) if isinstance(preferred, (int, float)) and math.isfinite(preferred) else None
+    buffer_wh = old["buffer_wh"] if bound else (0.0 if preferred is not None else initial_wh * MARKET_CHARGE_INITIAL_SHARE)
+    latest = latest if preferred is None else min(latest, max(window_start_ms, preferred))
     # Nach Beginn bleibt der Hauptblock aktiv, auch wenn PV den Start verschöbe.
     phase = ("main" if (bound and old["phase"] == "main") or now_ms >= latest else
              "buffer" if (not bound or old["phase"] == "buffer") and arrived_wh + 0.001 < buffer_wh else "wait")
@@ -252,7 +298,7 @@ def market_charge_schedule(capacity_wh, soc, target, limit_w, device_w, profile,
         target_ts=target_ms, bound_ts=old["bound_ts"] if bound else now_ms,
         initial_soc=initial_soc, buffer_wh=buffer_wh, buffer_arrived_wh=arrived_wh,
         buffer_remaining_wh=max(0.0, min(remaining_wh, buffer_wh-arrived_wh)),
-        remaining_wh=remaining_wh, latest_start_ts=latest, phase=phase,
+        remaining_wh=remaining_wh, latest_start_ts=latest, preferred_start_ts=preferred, phase=phase,
         calculation_power_w=rate, charge_duration_s=duration if math.isfinite(duration) else None)
 
 
@@ -373,10 +419,6 @@ def _duration_h(slot):
 
 
 def _price_score(slot, min_billing_ct, max_billing_ct):
-    for key in ("optimization_score", "pure_eco_score", "eco_score"):
-        raw = slot.get(key)
-        if raw is not None and str(raw).strip() != "":
-            return _clamp(safe_float(raw, 50.0), 0.0, 100.0)
     span = max_billing_ct - min_billing_ct
     if span <= 0.001:
         return 50.0
@@ -917,10 +959,13 @@ def _grid_charge_job_state(
         isinstance(control_source, dict) and control_source.get("window_end_ts") == window["end_ts"]
         and control_source.get("phase") == "wait") else min(
             configured_power_w, safe_float(config.get("_market_grid_charge_room_w"), configured_power_w))
+    prices = [(int(slot["ts"]), int(slot["end_ts"]), slot["billing_ct"])
+              for slot in annotated[current_idx:int(window["end_idx"]) + 1]
+              if slot.get("price_inputs_complete") and slot.get("billing_ct") is not None]
     control = market_charge_schedule(capacity_wh, start_soc, end_soc,
         planning_power_w, device_w, profile_state, now_ms, bound_start,
         int(window["end_ts"]), target_ts, config.get("_market_grid_charge_control"),
-        job_storage_wh=job_grid_wh * efficiency)
+        job_storage_wh=job_grid_wh * efficiency, prices=prices)
     result = dict(base)
     result.update({
         "charge_control": control,
@@ -1533,8 +1578,8 @@ def _annotate_slots(
             is_low = _fixed_tariff_low(billing_ct, fixed_tariff, config) if price_complete else None
             is_high = bool(len(fixed_tariff["prices"]) > 1 and billing_ct >= fixed_tariff["prices"][-1] - 0.001) if price_complete else None
         else:
-            is_low = bool(price_complete and (billing_ct <= low_cut_ct + 0.001 or score >= 75.0))
-            is_high = bool(price_complete and (billing_ct >= high_cut_ct - 0.001 or score <= 25.0))
+            is_low = bool(price_complete and (billing_ct <= low_cut_ct + 0.001 or score >= 75.0 - 1e-6))
+            is_high = bool(price_complete and (billing_ct >= high_cut_ct - 0.001 or score <= 25.0 + 1e-6))
         energy_quality = _slot_energy_quality(slot)
         annotated.append({
             "ts": ts,

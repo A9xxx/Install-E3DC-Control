@@ -887,6 +887,9 @@ if ($wpvAjaxRequest && $seite === 'waermepumpe_vorschau') {
                 <a href="mobile.php?seite=hybrid" class="list-group-item list-group-item-action bg-transparent text-body border-secondary py-3 <?= $seite=='hybrid'?'fw-bold text-primary active-style':'' ?>">
                     <i class="fas fa-chart-pie text-secondary me-3 text-center" style="width: 20px; font-size: 1.1rem;"></i> Hybrid Ansicht
                 </a>
+                <a href="mobile.php?seite=config&amp;expand=tarifvorschau" class="list-group-item list-group-item-action bg-transparent text-body border-secondary py-3">
+                    <i class="fas fa-chart-line text-secondary me-3 text-center" style="width: 20px; font-size: 1.1rem;" aria-hidden="true"></i> Tarifvorschau
+                </a>
                 <a href="mobile.php?seite=history" class="list-group-item list-group-item-action bg-transparent text-body border-secondary py-3 <?= $seite=='history'?'fw-bold text-primary active-style':'' ?>">
                     <i class="fas fa-chart-line text-secondary me-3 text-center" style="width: 20px; font-size: 1.1rem;"></i> Verlauf
                 </a>
@@ -1339,6 +1342,15 @@ if ($wpvAjaxRequest && $seite === 'waermepumpe_vorschau') {
             </div>
         </div>
         <div id="forecast-kwh-summary" class="text-center text-info small fw-bold mb-2" style="display:none; letter-spacing: 0.02em;"></div>
+        <?php /* Schneeschalter je Dachfläche; Anzeige und Bedienung, geschaltet wird per POST über pv_snow_switch.php */ ?>
+        <div class="dashboard-card mobile-storage-strip mb-2" id="m-pv-snow-strip" style="display:none;cursor:default;" title="Bei Schnee rechnet die Prognose für die gewählten Dachflächen mit 0. Der Schalter endet von selbst, sobald die Strings 15 Minuten lang mindestens die Hälfte der Prognose bringen, spätestens nach 72 Stunden.">
+            <div class="mobile-storage-head">
+                <div class="mobile-storage-kicker"><i class="fas fa-snowflake me-1"></i>Schnee auf den Modulen</div>
+                <span class="mobile-storage-state-pill" id="m-pv-snow-state">--</span>
+            </div>
+            <div id="m-pv-snow-list" class="d-flex flex-column gap-2 mt-2 small"></div>
+            <div class="mobile-storage-reason" id="m-pv-snow-msg"></div>
+        </div>
         <div class="dashboard-card" style="height: calc(100vh - 180px); min-height: 400px; display: flex; flex-direction: column; position: relative;">
             <div id="primaryChartSurface" style="flex: 1; border-radius: 20px; overflow: hidden; position: relative;">
                 <!-- Live JS Chart Overlay -->

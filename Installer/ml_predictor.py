@@ -2240,13 +2240,13 @@ def train_model():
     return True
 
 
-def _weekly_training_due(now):
-    """Fälligkeit des Wochentrainings: letzter Sonntag, 03:00 Uhr Ortszeit."""
-    due = now.replace(hour=3, minute=0, second=0, microsecond=0) - datetime.timedelta(days=(now.weekday() + 1) % 7)
-    return due if due <= now else due - datetime.timedelta(days=7)
+def _training_due(now):
+    """Fälligkeit des nächtlichen Trainings: heute 03:00 Uhr Ortszeit, vor 03:00 Uhr die der Vornacht."""
+    due = now.replace(hour=3, minute=0, second=0, microsecond=0)
+    return due if due <= now else due - datetime.timedelta(days=1)
 
 
-def _weekly_training_state(now):
+def _training_state(now):
     """(aktuell, Modellidentität) aus dem Manifest des geprüften Modells.
 
     Ohne prüfbares Modell oder plausiblen Trainingszeitpunkt ist der Stand nie
@@ -2258,20 +2258,41 @@ def _weekly_training_state(now):
         return False, None
     try:
         trained = datetime.datetime.fromisoformat(manifest["trained_at"])
-        return _weekly_training_due(now) <= trained <= now + datetime.timedelta(days=1), identity
+        return _training_due(now) <= trained <= now + datetime.timedelta(days=1), identity
     except (KeyError, TypeError, ValueError):
         return False, identity
 
 
+def _train_and_predict():
+    """Training für --train und --train-due; danach rechnet die Prognose sofort mit dem neuen Modell.
+
+    Einzige Stelle der Neuberechnung nach einem Training. Sie steht nicht in train_model(),
+    weil predict_today() selbst über train_model() nachschult. Scheitert die Neuberechnung,
+    bleibt das Training erfolgreich; der nächste Prognoselauf rechnet neu.
+    """
+    if not train_model():
+        return False
+    try:
+        predicted, reason = predict_today(), "ohne Prognose"
+    except Exception as exc:
+        predicted, reason = False, type(exc).__name__
+    if predicted:
+        print("[OK] Verbrauchsprognose mit dem neuen Modell neu berechnet.", flush=True)
+    else:
+        print(f"WARNUNG: ML-Modell trainiert, Verbrauchsprognose nicht neu berechnet ({reason}); "
+              "der nächste Prognoselauf rechnet sie neu.", flush=True)
+    return True
+
+
 def train_model_if_due():
-    """Wochentraining, auch nachträglich; ohne prüfbares Modell ist es sofort fällig.
+    """Nächtliches Training ab 03:00 Uhr, auch nachträglich; ohne prüfbares Modell ist es sofort fällig.
 
     Erledigt ist es allein durch den Trainingszeitpunkt des geprüften Modells,
     auch nach einem Neustart. Versuche teilen die Sperre der Nachschulung.
     False nur nach einem fehlgeschlagenen oder nicht möglichen Versuch.
     """
     now = datetime.datetime.now()
-    current, identity = _weekly_training_state(now)
+    current, identity = _training_state(now)
     if current:
         return True
     try:
@@ -2282,7 +2303,7 @@ def train_model_if_due():
     if not attempt["allowed"]:
         return True
     try:
-        trained = train_model() and _weekly_training_state(now)[0]
+        trained = _train_and_predict() and _training_state(now)[0]
     except Exception as exc:
         print(f"ML-Training fehlgeschlagen: {type(exc).__name__}")
         trained = False
@@ -2304,6 +2325,7 @@ def predict_today():
     model_wp = None
     empirical_profile = None
     models = {}
+    model_identity = None
     retraining = {"last_attempt": None, "result": None, "next_earliest_attempt": None}
 
     # Das signierte Modell bleibt die führende Quelle. Fehlt sklearn oder ist
@@ -2322,14 +2344,11 @@ def predict_today():
                 models, model_identity = _load_ml_model_safely(MODEL_PATH, with_identity=True)
                 training = models.get('training_diagnostics', {})
                 mode_changed = bool(training.get('legacy_source', True)) != legacy_source
-                partial_week = (not legacy_source and (not training or
-                                (set(training.get('weekdays', [])) != set(range(7))
-                                 and str(models.get('trained_at', ''))[:10] != now.date().isoformat())))
                 temperature = training.get("temperature", {})
                 incomplete_temperature = (not legacy_source and temperature.get("enabled", True)
                                           and not isinstance(temperature.get("hour_means"), dict))
                 retraining = _training_attempt(now)
-                if not (mode_changed or partial_week or incomplete_temperature):
+                if not (mode_changed or incomplete_temperature):
                     model_reason = ""
                     break
                 print("ML-Training: Quellenwechsel oder unvollständige Trainingsdiagnose.")
@@ -2345,7 +2364,7 @@ def predict_today():
                         print(f"ML-Nachtraining fehlgeschlagen: {type(exc).__name__}")
                         trained = False
                     if trained:
-                        models = _load_ml_model_safely(MODEL_PATH)
+                        models, model_identity = _load_ml_model_safely(MODEL_PATH, with_identity=True)
                         unusable = retraining.get("attempt_state_unusable", False)
                         retraining = {"last_attempt": now.timestamp(), "result": "success",
                                       "next_earliest_attempt": None, "attempt_state_unusable": unusable}
@@ -2661,6 +2680,7 @@ def predict_today():
         accuracy["temperature_diagnostics"] = temperature_diagnostics
         accuracy["retraining"] = retraining
         _write_consumption_eval_log(accuracy)
+    model_trained_at = models.get("trained_at")
     prediction_payload = {
         "schema_version": ML_PREDICTION_SCHEMA_VERSION,
         "ts":         datetime.datetime.now().isoformat(),
@@ -2671,6 +2691,8 @@ def predict_today():
         "retraining": retraining,
         "history_profile": history_profile_meta,
         "training_diagnostics": models.get("training_diagnostics"),
+        "model_trained_at": model_trained_at if isinstance(model_trained_at, str) and model_trained_at else None,
+        "model_identity": model_identity,
         "corrections": corrections,
         "consumer_sources": {
             "home": {
@@ -2754,7 +2776,7 @@ def analyze_data():
 
 if __name__ == "__main__":
     if "--train" in sys.argv:
-        raise SystemExit(0 if train_model() else 1)
+        raise SystemExit(0 if _train_and_predict() else 1)
     elif "--train-due" in sys.argv:
         raise SystemExit(0 if train_model_if_due() else 1)
     elif "--predict" in sys.argv:

@@ -25,9 +25,9 @@ except ImportError:
     from Installer.data_models import LIVE_SAMPLE_MAX_AGE_S, parse_mqtt_vehicle_allowlist, mqtt_vehicle_record_allowed
 
 try:
-    from .shelly_relay_owner import shelly_relay_conflict, SHELLY_OWNER_WARNING
+    from .shelly_relay_owner import shelly_relay_warnings
 except ImportError:
-    from shelly_relay_owner import shelly_relay_conflict, SHELLY_OWNER_WARNING
+    from shelly_relay_owner import shelly_relay_warnings
 import json
 import math
 import os
@@ -106,6 +106,10 @@ except Exception:  # pragma: no cover - direct script execution fallback
         has_explicit_topology_config,
         legacy_provider_resource_duplicate_keys,
     )
+try:
+    from .Forecast.pv_snow_switch import STRING_CHOICES as _PV_SNOW_STRING_CHOICES
+except Exception:  # pragma: no cover - direct script execution fallback
+    from Forecast.pv_snow_switch import STRING_CHOICES as _PV_SNOW_STRING_CHOICES  # type: ignore
 # Zusatzwechselrichter (Sungrow Modbus TCP, nur lesend) – Grenzen aus dem Treiber.
 try:
     from .ext_inverter_modbus import (
@@ -554,6 +558,55 @@ def validate_pv_forecast_topology_config(cfg: Optional[Dict[str, Any]], live: Op
             source="user" if configured is not None else "missing",
             severity=severity,
             message=message,
+        )
+
+    # Stringzuordnung für den Schneeschalter: nur gültige Auswahlwerte, keine
+    # Plausibilitätsprüfung (dafür ist der Nutzer zuständig).
+    for _label in ("FC1", "FC2", "FC3", "FC4"):
+        strings_key = f"pv_forecast_strings_{_label.lower()}"
+        if not _has_user_value(cfg, strings_key):
+            continue
+        raw = str(cfg.get(strings_key) or "").replace(" ", "").strip()
+        if explicit_contract:
+            result[strings_key] = _entry(
+                key=strings_key,
+                label=f"Strings der alten PV-Fläche {_label}",
+                unit="-",
+                configured=raw,
+                live_value=None,
+                live_key=None,
+                effective=None,
+                source="user",
+                severity="info",
+                message="E3DC-Control verwendet die Stringauswahl an der jeweiligen Dachfläche.",
+            )
+            continue
+        valid = raw in _PV_SNOW_STRING_CHOICES
+        external = str(cfg.get(f"pv_forecast_coupling_{_label.lower()}") or "").strip().upper() == "EXTERNAL_AC"
+        numbers = raw.split(",") if valid and raw else []
+        listed = " und ".join([", ".join(numbers[:-1]), numbers[-1]] if len(numbers) > 1 else numbers)
+        target = (
+            ("die Eingänge " if len(numbers) > 1 else "den Eingang ") + listed + " des Zusatzwechselrichters"
+            if external
+            else ("die Strings " if len(numbers) > 1 else "den String ") + listed + " des E3DC"
+        )
+        result[strings_key] = _entry(
+            key=strings_key,
+            label=f"Strings der PV-Fläche {_label} für den Schneeschalter",
+            unit="-",
+            configured=raw,
+            live_value=None,
+            live_key=None,
+            effective=raw if valid else None,
+            source="user",
+            severity="ok" if valid else "warning",
+            message=(
+                f"Die Fläche {_label} hat einen eigenen Schneeschalter; sein Ende misst {target}."
+                if valid and numbers
+                else f"Die Fläche {_label} hat keine Stringzuordnung und zählt zum gemeinsamen Schneeschalter."
+                if valid
+                else f'Die Stringauswahl der Fläche {_label} ist unlesbar; die Fläche zählt zum gemeinsamen Schneeschalter. Im Config-Editor unter „Standort & PV-Prognose“ die Stringauswahl in der jeweiligen FC-Zeile prüfen.'
+            ),
         )
 
     external_raw = cfg.get("pv_external_ac_inverter_limit_w")
@@ -1114,11 +1167,11 @@ def validate_storage_config(
     consumer.update(validate_heatpump_pv_config(cfg))
     consumer.update(validate_heatpump_display_config(cfg))
     consumer.update(validate_stiebel_sg_ready_config(cfg))
-    if shelly_relay_conflict(cfg):
-        consumer["shelly_3em_relay_id"] = _entry(
-            key="shelly_3em_relay_id", label='Doppelt zugeordnetes Shelly-Relais', unit="",
-            configured=cfg.get("shelly_3em_relay_id"), live_value=None, live_key=None,
-            effective=None, source="user", severity="warning", message='Zwei Verbraucher verwenden dasselbe Shelly-Relais; die Relaissteuerung ist widersprüchlich. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „Relais-ID“ beim Heizstab sowie „SG-Ready Shelly IP (Boost)“ und „EVU-Pause Shelly IP (Sperre)“ bei der Wärmepumpe prüfen.',
+    for key, message in shelly_relay_warnings(cfg).items():
+        consumer[key] = _entry(
+            key=key, label="Doppelt zugeordnetes Shelly-Relais", unit="",
+            configured=cfg.get(key), live_value=None, live_key=None,
+            effective=None, source="user", severity="warning", message=message,
         )
     consumer.update(validate_heatpump_start_config(cfg))
     price: Dict[str, Dict[str, Any]] = {}
@@ -1264,6 +1317,16 @@ def validate_storage_config(
         reserve_cfg if reserve_cfg is not None and math.isfinite(reserve_cfg) else reserve_default,
         safe_float(reserve_live, 0.0),
     )
+    # Eine Geräte-Null zählt nur aus einer frischen, ausdrücklich gültigen Prozentprobe.
+    raw_reserve_pct = live.get("ep_reserve_raw_pct")
+    if reserve_live is None or reserve_live == 0:
+        if (reserve_sample_fresh is True and live.get("ep_reserve_valid") is True
+                and type(raw_reserve_pct) in (int, float) and raw_reserve_pct == 0):
+            reserve_live = 0.0
+            reserve_live_key = reserve_live_key or "rscp_percent"
+        elif reserve_live == 0:
+            reserve_live = None
+            reserve_live_key = None
     reserve_source = "rscp" if reserve_live is not None else ("user" if reserve_cfg is not None else "default")
     reserve_severity = "ok" if reserve_live is not None else "info"
     reserve_message = f"Die Notstromreserve des E3DC ist maßgeblich; wirksam sind {reserve_effective:g} %. Der eingestellte Ersatzwert greift nur ohne aktuellen Gerätewert."
@@ -1271,14 +1334,26 @@ def validate_storage_config(
         reserve_message = (
             f"Die Notstromreserve des E3DC wurde aus der Energiemenge auf den Gesamtspeicher umgerechnet; wirksam sind {reserve_effective:g} %. Die Prozentangabe des Geräts gilt nur für den reservierten Teil."
         )
+    if reserve_live == 0:
+        reserve_message = f"Der E3DC meldet 0 % Notstromreserve. Wirksam sind {reserve_effective:g} %."
     if reserve_live is None:
         reserve_message = f"Die Notstromreserve des E3DC ist nicht verfügbar; wirksam ist der Ersatzwert von {reserve_effective:g} %."
+    elif reserve_cfg == 0:
+        if reserve_sample_fresh is not True:
+            reserve_severity = "info"
+        elif reserve_live > 0:
+            reserve_message = (
+                f"Der E3DC hält seine Notstromreserve selbst ({_fmt_de(reserve_live, 2)} %). "
+                "E3DC-Control sperrt darunter eigene Entladebefehle."
+            )
+            if reserve_details.get("normalised"):
+                reserve_message += " Die Gerätereserve wurde auf die Gesamtspeicherkapazität normalisiert."
     elif reserve_cfg is not None and math.isfinite(reserve_cfg):
-        delta, _rel = _deviation(reserve_cfg, safe_float(reserve_live, 0.0))
+        delta = reserve_cfg - reserve_live
         # Der aufrufende Dienst liefert die Frische aus seinem bestehenden Vertrag.
-        # Ohne bestätigte Frische bleibt die Gerätereserve für Hinweise unsicher.
-        if delta >= 2.0 and reserve_sample_fresh is True:
-            if reserve_cfg < reserve_live:
+        # Für den Hinweis nach oben gilt die Anzeigetoleranz von 0,1 Prozentpunkten.
+        if reserve_sample_fresh is True and (delta <= -2.0 or round(delta, 12) >= 0.1):
+            if delta < 0.0:
                 reserve_severity = "warning"
                 reserve_message = 'Die eigene Notstromreserve %.2f %% liegt unter der Gerätereserve %.2f %%; der höhere Wert bleibt wirksam. Im Config-Editor unter „Speicher & Konfiguration“ das Feld „Fallback-Reserve (%%)“ prüfen.' % (reserve_cfg, reserve_live)
             else:
@@ -1717,9 +1792,8 @@ def validate_storage_config(
             message=message,
         )
 
-    # Messbasis, PF-Reserve und Schieflast-Wächter des
-    # einphasigen openWB-Pro-Deckels (Manager: _wb_pcc_phase_basis,
-    # _wb_pcc_power_factor_margin, _grid_pcc_imbalance_max_a – identische Regeln).
+    # Messbasis und Schieflast-Wächter des einphasigen openWB-Pro-Deckels
+    # (Manager: _wb_pcc_phase_basis, _grid_pcc_imbalance_max_a – identische Regeln).
     pcc_basis_user = _has_user_value(cfg, "wb_pcc_phase_basis")
     pcc_basis_raw = str(cfg.get("wb_pcc_phase_basis", "e3dc_pm_active_power") or "").strip().lower()
     if pcc_basis_raw in ("", "e3dc_pm_active_power"):
@@ -1757,37 +1831,6 @@ def validate_storage_config(
         source="user" if pcc_basis_user else "default",
         severity=pcc_basis_severity,
         message=pcc_basis_message,
-    )
-
-    pf_user = _has_user_value(cfg, "wb_pcc_power_factor_margin")
-    pf_candidate = safe_float(cfg.get("wb_pcc_power_factor_margin"), float("nan")) if pf_user else None
-    pf_valid = bool(
-        pf_candidate is not None
-        and math.isfinite(pf_candidate)
-        and 0.8 <= pf_candidate <= 1.0
-    )
-    pf_effective = pf_candidate if pf_valid else 0.9
-    if pf_user and not pf_valid:
-        pf_severity = "warning"
-        pf_message = (
-            f'Die Reserve für die Stromberechnung liegt außerhalb 0,8 bis 1,0; verwendet wird 0,9. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Leistungsfaktor-Reserve Fremdlast“ prüfen.'
-        )
-    else:
-        pf_severity = "ok"
-        pf_message = (
-            f"Der Netzstrom anderer Verbraucher auf der Wallboxphase wird mit dem Faktor {pf_effective:g} vorsichtig höher angesetzt, weil die Leistungsmessung Blindstrom nicht erfasst. Der Faktor 1,0 eignet sich nur für rein ohmsche Lasten."
-        )
-    wallbox["wb_pcc_power_factor_margin"] = _entry(
-        key="wb_pcc_power_factor_margin",
-        label="Leistungsfaktor-Reserve Fremdlast",
-        unit="-",
-        configured=pf_candidate if pf_valid else (cfg.get("wb_pcc_power_factor_margin") if pf_user else None),
-        live_value=None,
-        live_key=None,
-        effective=pf_effective,
-        source="user" if pf_valid else ("invalid" if pf_user else "default"),
-        severity=pf_severity,
-        message=pf_message,
     )
 
     imbalance_user = _has_user_value(cfg, "grid_pcc_imbalance_max_a")
@@ -3288,11 +3331,6 @@ def validate_storage_config(
     ems_budget_runtime = _is_enabled(cfg, "ems_budget_runtime_enable")
     heater_grid_boost = _is_enabled(cfg, "heat_heater_grid_boost_enable")
     heater_grid_ack = _is_enabled(cfg, "heat_heater_grid_boost_ack")
-    heater_requires_deficit = (
-        _is_enabled(cfg, "heat_heater_grid_boost_requires_deficit")
-        if _has_user_value(cfg, "heat_heater_grid_boost_requires_deficit")
-        else True
-    )
     heater_price_limit = safe_float(cfg.get("heat_heater_grid_boost_price_limit_ct"), 0.0)
     heater_grid_max_w = safe_float(cfg.get("heat_heater_grid_boost_max_w"), 3000.0)
     heater_min_temp = safe_float(cfg.get("heat_heater_min_temp_c"), 45.0)
@@ -3353,20 +3391,6 @@ def validate_storage_config(
         severity="warning" if heater_grid_boost and not heater_grid_ack else "ok",
         message=(
             'Die Kostenwarnung ist nicht bestätigt; zusätzliches Heizstabheizen mit Netzstrom bleibt gesperrt. Im Config-Editor unter „Tarif & Strompreise“ das Feld „COP=1-Warnung verstanden“ nur nach Prüfung der Kosten bestätigen.' if heater_grid_boost and (not heater_grid_ack) else 'Die Kostenwarnung ist bestätigt; eine Kilowattstunde Heizstabstrom liefert etwa eine Kilowattstunde Wärme.' if heater_grid_ack else 'Zusätzliches Heizstabheizen mit Netzstrom ist aus; die Bestätigung der Kostenwarnung ist deshalb nicht erforderlich.'
-        ),
-    )
-    price["heat_heater_grid_boost_requires_deficit"] = _entry(
-        key="heat_heater_grid_boost_requires_deficit",
-        label='Heizstab auf fehlenden Wärmebedarf begrenzen',
-        unit="-",
-        configured=cfg.get("heat_heater_grid_boost_requires_deficit") if _has_user_value(cfg, "heat_heater_grid_boost_requires_deficit") else None,
-        live_value=None,
-        live_key=None,
-        effective=heater_requires_deficit,
-        source="user" if _has_user_value(cfg, "heat_heater_grid_boost_requires_deficit") else "default",
-        severity="warning" if heater_grid_boost and not heater_requires_deficit else "ok",
-        message=(
-            'Zusätzliches Heizstabheizen mit Netzstrom ist auf den vorhergesagten fehlenden Wärmebedarf begrenzt.' if heater_requires_deficit else 'Zusätzliches Heizstabheizen mit Netzstrom ist aus; die ausgeschaltete Begrenzung auf den vorhergesagten fehlenden Wärmebedarf hat deshalb keine Wirkung.' if not heater_grid_boost else 'Die Begrenzung auf den vorhergesagten fehlenden Wärmebedarf ist ausgeschaltet; der Heizstab kann dadurch mehr Netzstrom verbrauchen. Im Config-Editor unter „Tarif & Strompreise“ das Feld „nur Prognose-Defizit“ einschalten oder nur für bewusst gewünschte Sonderfälle ausgeschaltet lassen.'
         ),
     )
     for key, label, value, unit, low, high in (

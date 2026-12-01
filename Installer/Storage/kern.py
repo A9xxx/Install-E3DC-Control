@@ -979,7 +979,7 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
     # Andere Vorgabenbeginne/-enden bleiben unmittelbare Anweisungen.
     faellig = (o is None or e.zeitbasis != z.zeitbasis or not _zahl(o.monoton_s)
                or not 0 <= e.monoton_s - o.monoton_s < OPTIMIERUNGSTAKT_S
-               or vergleich != o.vorgabe)
+               or vergleich != o.vorgabe or aktiv != z.reserve_aktiv)
     vorab = (_auftrag_gueltig(a, e.jetzt_s) and a.modus == "VORAB"
         and _zahl(a.ziel_pct) and 0 <= a.ziel_pct <= 100
         and _zahl(a.rate_w) and 300 <= a.rate_w <= entladen)
@@ -1059,7 +1059,7 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
         elif a.modus == "LADEBLOCK":
             # Planauftrag mit gleicher Wirkung wie die Ladesperre, aber Optimierung statt Nutzerwunsch.
             modus, rate, code = "KURVE", 0.0, "PLAN_LADEBLOCK"
-        elif a.modus == "VORAB" and vorab:
+        elif a.modus == "VORAB" and vorab and not (aktiv or nur_geraet and soc <= reserve):
             if neu.vorab_latch is not None:
                 code = "ZIEL_ERREICHT"
             elif not kurve_ok or soc >= e.kurve.boden_pct:
@@ -1141,16 +1141,14 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
                     neu = replace(neu, pv_laden_seit_s=z.pv_laden_seit_s if lief and _zahl(z.pv_laden_seit_s)
                         else e.monoton_s)
 
-    # L03: Lastspitzenpuffer halten: kein Entladen bis zum nächsten echten Bedarf, Laden bleibt offen. Handaufträge
-    # und Laden gehen vor (wie im Produkt); andere Entladeaufträge ruhen über dem Puffer. Vor Budget und Haltezone
-    # gesetzt, damit wie bei jedem HALTEN kein Akkuanteil zugesagt wird.
-    # Die Ladeseite eines Auftrags (Ladesperre, Kurvenformung) bleibt dabei, wie sie ist: ein Merker vor der
-    # Übersteuerung, das Produkt behält die bestehende Ladegrenze ebenso.
+    # Halten und Begrenzen nutzen dieselbe Vorrangregel. Handaufträge und aktives Laden gehen vor.
+    # Beim Pufferhalten bleibt die Ladeseite erhalten, und das Budget sagt keinen Akkuanteil zu.
     ladesperre = code in ("NUTZER_LADESP", "PLAN_LADEBLOCK", "PLAN_VORAB", "PLAN_ENTLADEN", "PLAN_VORAB_NETZ")
     kurvenladung = modus == "KURVE"
     hand = a is not None and a.quelle == "manual" and _auftrag_gueltig(a, e.jetzt_s)
-    if (e.spitze is not None and e.spitze.klasse == "reserve_hold" and not hand
-            and modus not in ("NETZLADEN", "LADEN")):
+    spitze = e.spitze
+    spitzenrahmen = spitze is not None and not hand and modus not in ("NETZLADEN", "LADEN")
+    if spitzenrahmen and spitze.klasse == "reserve_hold":
         modus, code = "HALTEN", "LASTSPITZE_PUFFER"
     bedarf = e.einspeise_ladebedarf.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W)
     kurvenkappe = min(laden, max(rate, bedarf or 0.0)) if faellig else min(laden, o.kurvenkappe_w)
@@ -1191,6 +1189,9 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
         ladegrenze = lade_soll
     # Genau ein Anspruch; niemals Akku-Istleistung oder Wallboxlast als Rate.
     anspruch = (grid if modus == "NETZLADEN" else lade_soll if modus == "LADEN" else rate if kurve_ok else 0.0)
+    if aktiv and modus in ("FREI", "KURVE", "HALTEN"):
+        # Die normale Ladeseite kann den PV-Überschuss bis zur Ladegrenze aufnehmen.
+        anspruch = ladegrenze
     if ladesperre:
         anspruch = 0.0
     pv_anteil = (Anteil(None, False, "PV_ODER_HAUS_UNGUELTIG") if pv is None or haus is None
@@ -1216,11 +1217,13 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
             if pv is not None and haus is not None else 0),
         previous=z.haltezone, now_s=e.jetzt_s)
     neu = replace(neu, haltezone={key: zone[key] for key in ("band_inside", "ts")})
+    # Am Reserveboden zählt nur der aktuelle Überschuss hinter Haus und Ladeanspruch.
+    pv_gehalten = not (faellig or aktiv or zone["active"]) and pv is not None and haus is not None
     if zone["active"]:
         # Produktregel: Im Band keine vorrangige Kurvenladung.
         anspruch = 0.0
         pv_anteil = Anteil(max(0.0, pv - haus), True, "PV_HALTEZONE")
-    elif not faellig and pv is not None and haus is not None:
+    elif pv_gehalten:
         pv_anteil = o.budget.pv_w
         anspruch = o.budget.akkuanspruch_w
     anteile = tuple(_vorab_anteil(v, e, soc, reserve, aktiv or nur_geraet,
@@ -1282,7 +1285,6 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
     # Nach der Überbrückung gilt ohne Messung „Haus inkl. Verbraucher“.
     if not eingeschraenkt:
         entladegrenze = entlade_max
-    spitze = e.spitze
     if modus == "HALTEN":
         entladegrenze = 0.0
     elif modus == "ENTLADEN":
@@ -1290,17 +1292,17 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
     elif modus == "LADEN":
         entladegrenze = 0.0
     normalbetrieb = modus in ("FREI", "KURVE") and not (a is not None and _auftrag_gueltig(a, e.jetzt_s))
-    # T06: Bestätigte geplante Last in der normalen Regelung: Halten sperrt die Entladung, die Preisstütze begrenzt
-    # sie (mindestens 300 W). Sie geht der Lastspitzen-Kappe vor (wie im Produkt).
+    # Bestätigte geplante Last in der normalen Regelung: Halten sperrt die Entladung, die Preisstütze begrenzt
+    # sie (mindestens 300 W). Die Lastspitzenkappe kann den Rahmen weiter verkleinern.
     last_kappe = bool(e.last is not None and normalbetrieb)
     if last_kappe:
         entladegrenze = 0.0 if e.last.klasse == "halten" else min(entladegrenze, max(ENTLADE_MINDEST_W, e.last.kappe_w))
-    # L02: Aktive Kappe nur im Normalbetrieb ohne gültigen Auftrag: Entladung höchstens bis zum Bedarf der
-    # Viertelstunde, nie über den bestehenden Rahmen und ohne Einspeisung (eine Kappe, kein zweiter Regler).
-    spitzen_kappe = bool(spitze is not None and spitze.klasse == "active_cap" and normalbetrieb
-        and not last_kappe and entladegrenze > 0)
+    spitzen_kappe = spitzenrahmen and spitze.klasse == "active_cap" and entladegrenze > 0
     if spitzen_kappe:
         entladegrenze = min(entladegrenze, max(0.0, spitze.ziel_w))
+        # Als AUTO-Grenze deckt die Kappe nur lokalen Bedarf, auch bei einem aktiven Exportauftrag.
+        if modus == "ENTLADEN":
+            modus, code = "FREI", "LASTSPITZE_KAPPE"
 
     # Ein alleiniger belegter Geräteboden hat keine zweite eigene Nullgrenze.
     # Andere Vorgaben (HALTEN, Kurve, Ladesperre) bleiben unabhängig wirksam.
@@ -1318,7 +1320,8 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
         for feld, maximum in (("ladegrenze_w", laden), ("entladegrenze_w", entlade_max)):
             alt, wert = getattr(z.soll, feld), getattr(soll, feld)
             if (alt is not None and wert is not None and 0 < wert and alt <= maximum
-                    and abs(wert - alt) < SCHREIBTOTBAND_W):
+                    and abs(wert - alt) < SCHREIBTOTBAND_W
+                    and not (spitzen_kappe and feld == "entladegrenze_w" and alt > wert)):
                 werte[feld] = alt
         soll = replace(soll, **werte)
         if (grid is not None and z.soll.grid_soll_w is not None
@@ -1343,10 +1346,10 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
     rahmen_w = (min(pv_anteil.wert_w + batterie.wert_w, pv + entlade_max)
         if pv_anteil.gueltig else None)
     budget = Budget(pv_anteil, batterie,
-        o.budget.house_base_w if not faellig and not zone["active"] and haus is not None and pv is not None else haus,
+        o.budget.house_base_w if pv_gehalten else haus,
         anspruch, rahmen_w, anteile, zone,
-        house_base_quelle=("gehaltene_optimierung:" if not faellig and not zone["active"]
-            and haus is not None and pv is not None else "aktuelle_verbraucherbereinigung:") + e.haus.quelle)
+        house_base_quelle=("gehaltene_optimierung:" if pv_gehalten
+            else "aktuelle_verbraucherbereinigung:") + e.haus.quelle)
     if vorab and not aktiv:
         budget = replace(budget, vorab_rate_w=rate if code == "PLAN_VORAB" else None,
             vorab_boden_pct=_vorab_boden(reserve, a.ziel_pct))

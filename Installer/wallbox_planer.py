@@ -41,6 +41,7 @@ try:
         vehicle_soc_rule_age_valid,
     )
     from .tariff_schedule import (
+        supports_spot_market_prices,
         tariff_type as configured_tariff_type,
         uses_recurring_tariff_axis,
     )
@@ -62,6 +63,7 @@ except ImportError:  # Aufruf als Script-Modul direkt aus dem Installer-Verzeich
         vehicle_soc_rule_age_valid,
     )
     from tariff_schedule import (
+        supports_spot_market_prices,
         tariff_type as configured_tariff_type,
         uses_recurring_tariff_axis,
     )
@@ -146,6 +148,7 @@ MANUAL_SOC_UNCONFIRMED_SOURCES = frozenset({
 # kommt aus dem Manager-Status; die Planung (0-%-Annahme) bleibt unverändert.
 MISSING_SOC_PLUG_STATUS_MAX_AGE_S = 120.0
 _missing_soc_session_noted = {}
+_held_soc_noted = {}
 _CANDIDATE_MODE = False
 
 _CANDIDATE_SCHEMA = "wallbox_plan_candidate_v1"
@@ -232,6 +235,38 @@ def _note_missing_vehicle_soc(wb_id, plug_state=None):
     logger.info(
         "[Scheduler] WB%d: Kein Fahrzeug-SoC bekannt – plane konservativ mit 0 %%.",
         wb,
+    )
+    return True
+
+
+def _note_held_vehicle_soc(wb_id, sample, data):
+    """Eine INFO-Zeile je Wallbox und Fahrzeugwert: der Plan rechnet mit dem letzten Stand.
+
+    Gemeint ist der vom Tracker gehaltene Cloudwert eines steckenden, nicht
+    ladenden Autos (Quelle ``wallbox_estimated_from_<cloud>`` ohne
+    Fortschreibung), dessen eigene Frist abgelaufen ist.
+    """
+    prefix = "wallbox_estimated_from_"
+    source = str((sample or {}).get("source") or "").strip().lower()
+    if (
+        not source.startswith(prefix)
+        or (data or {}).get("is_interpolated") is not False
+        or sample["age_s"] <= vehicle_soc_max_age_s(source[len(prefix):])
+    ):
+        return False
+    try:
+        wb = int(wb_id or 1)
+    except (TypeError, ValueError):
+        wb = 1
+    if _held_soc_noted.get(wb) == sample["source_ts"]:
+        return False
+    _held_soc_noted[wb] = sample["source_ts"]
+    logger.info(
+        "[Scheduler] WB%d: Der Ladeplan rechnet mit dem letzten Fahrzeugstand von %s "
+        "(%.0f %%); das Auto steckt und hat seitdem nicht geladen.",
+        wb,
+        time.strftime("%H:%M", time.localtime(sample["source_ts"])),
+        sample["soc"],
     )
     return True
 
@@ -602,6 +637,16 @@ def _remove_schedule_file(path, wb_id=None, reason=""):
             logger.info("[Scheduler] WB%s: %s", wb_id or "?", reason)
     except Exception as e:
         logger.warning("[Scheduler] WB%s: Schedule konnte nicht gelöscht werden: %s", wb_id or "?", e)
+
+
+def _config_changed_at():
+    """Letzte Änderung der Einstellungen, die ``get_config`` liest.
+
+    Oberfläche und Config-Editor speichern in der e3dc_v4.json; die alte
+    e3dc.config.txt zählt mit, falls sie noch geändert wird.
+    """
+    mtimes = [os.path.getmtime(path) for path in (V4_CONFIG_FILE, CONFIG_FILE) if os.path.exists(path)]
+    return max(mtimes) if mtimes else 0
 
 
 def _clear_consumed_manual_plan(wb_id, reason=""):
@@ -1001,6 +1046,7 @@ def generate_native_charging_schedule(config, wb_id=None):
                         )
                         if sample is not None:
                             current_soc = sample["soc"]
+                            _note_held_vehicle_soc(wb_id, sample, soc_data)
                             logger.debug(
                                 f"[Scheduler] SoC aus {os.path.basename(soc_file)}: "
                                 f"{current_soc:.1f}% "
@@ -1203,7 +1249,11 @@ def generate_native_charging_schedule(config, wb_id=None):
     if von_h == 0 and von_m == 0 and bis_h == 0 and bis_m == 0:
         no_time_limit = True
 
-    eco_mode  = str(config.get(f"wb{wb_id}_native_eco", config.get("wb_native_eco", "0"))).strip() == "1"
+    # Bei dynamischem Tarif steckt der Börsenpreis schon im Slotpreis; dort sortiert der Index nicht mit.
+    eco_mode = (
+        not supports_spot_market_prices(config)
+        and str(config.get(f"wb{wb_id}_native_eco", config.get("wb_native_eco", "0"))).strip() == "1"
+    )
 
     # Tägliche Wiederholung: Ein manueller Stundenplan wird nach dem Fenster
     # nicht auf 0 h zurückgesetzt, sondern für das nächste Fenster neu
@@ -1276,8 +1326,8 @@ def generate_native_charging_schedule(config, wb_id=None):
         von_dt = now - datetime.timedelta(minutes=15)
         bis_dt = now.replace(hour=bis_h, minute=bis_m, second=0, microsecond=0)
         if now >= bis_dt:
-            config_mtime = os.path.getmtime(CONFIG_FILE) if os.path.exists(CONFIG_FILE) else 0
-            if config_mtime <= bis_dt.timestamp() + 60:
+            # Gespeichert nach der Fertig-Uhrzeit von heute: Das Fenster endet morgen.
+            if _config_changed_at() <= bis_dt.timestamp() + 60:
                 _clear_consumed_manual_plan(
                     wb_id,
                     "Ladefenster %s-%s ist abgelaufen - Plan verbraucht." % (wbvon, wbbis),

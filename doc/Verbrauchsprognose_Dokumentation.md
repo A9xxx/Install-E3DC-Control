@@ -37,14 +37,23 @@ nicht, wird keine alte Modelldatei geladen. E3DC-Control verwendet bis zu einem
 Neutraining den konservativen, lokal berechneten Fallback. Das hebt weder
 Reserve-, Netz-, Speicher- noch Verbraucher-Schutzgrenzen auf.
 
-Scheitert ein Training, während das bisherige Modell nutzbar ist, bleiben Modell
-und Verbrauchsprognose bestehen. Ein fehlendes oder verpasstes Training holt
-E3DC-Control selbst nach, höchstens einmal je sechs Stunden.
+Das Training ist jede Nacht ab 03:00 Uhr fällig; nach jedem erfolgreichen
+Training rechnet E3DC-Control die Verbrauchsprognose sofort mit dem neuen Modell
+neu. Scheitert ein Training, während das bisherige Modell nutzbar ist, bleiben
+Modell und Verbrauchsprognose bestehen. Ein fehlendes oder verpasstes Training
+holt E3DC-Control zur nächsten vollen Stunde nach; nach einem Fehlschlag folgt
+der nächste Versuch frühestens nach sechs Stunden.
 
 ## Prüfung und Reparatur
 
 Das Installationscenter zeigt, ob eine aktuelle Prognose und genügend lokale
-Trainingsdaten vorhanden sind. Ein Modell wird nur über den vorgesehenen
+Trainingsdaten vorhanden sind. In `ml_prediction.json` nennen `model_trained_at`
+und `model_identity` Trainingszeitpunkt und Kennung des geladenen, geprüften
+Modells; ohne geprüftes Modell sind beide `null`. Ob die Prognose dieses Modell
+verwendet, zeigt `model_ready`: Bei `false`, etwa wenn dem Modell die gemessenen
+Temperaturmittel fehlen, rechnet E3DC-Control mit dem Historienprofil
+(`forecast_mode` `historical_profile`), und die beiden Felder beschreiben nur das
+vorhandene Modell. Ein Modell wird nur über den vorgesehenen
 Installer-/Dienstpfad neu aufgebaut; Dateien im privaten Modellverzeichnis
 sollten nicht manuell kopiert, umbenannt oder durch Downloads ersetzt werden.
 

@@ -111,7 +111,6 @@ class HeatPolicyInput:
     heatpump_grid_boost_max_w: float = 3500.0
     heater_grid_boost_enable: bool = False
     heater_grid_boost_ack: bool = False
-    heater_grid_boost_requires_deficit: bool = True
     heater_grid_boost_max_w: float = 3000.0
     heater_grid_boost_price_limit_ct: float = 0.0
 
@@ -515,9 +514,6 @@ def decide_heat_policy(ctx: HeatPolicyInput) -> HeatPolicyDecision:
         elif ctx.current_price_ct is None or _safe_float(ctx.current_price_ct, 999.0) > _safe_float(ctx.heater_grid_boost_price_limit_ct, 0.0):
             heater_wait_reason = "Waiting for Heater Grid Boost Price Limit"
             heater_wait_owner = "heater_grid_boost_price"
-        elif ctx.heater_grid_boost_requires_deficit and remaining_kwh <= 0.0:
-            heater_wait_reason = "No Heater Forecast Deficit"
-            heater_wait_owner = "heater_grid_boost_deficit"
         else:
             heater_w = deficit_limited_power_w(ctx, ctx.heater_grid_boost_max_w)
 

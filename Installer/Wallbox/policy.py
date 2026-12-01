@@ -45,7 +45,7 @@ CONTROL_MODE_PARAMS: Dict[int, Dict[str, Any]] = {
     # getrennt, zeit- und energiebegrenzt im PV-Hybrid-Gate behandelt.
     3: {"bat": False, "band_up": 3.0, "band_dn": 4.0},
     4: {"bat": True, "band_up": 3.0, "band_dn": 0.0},
-    5: {"bat": True, "band_up": 3.0, "band_dn": 4.0, "eco": True},
+    5: {"bat": True, "band_up": 3.0, "band_dn": 4.0},
     6: {"bat": True, "band_up": 3.0, "band_dn": 4.0, "base_6a": True},
 }
 
@@ -71,9 +71,6 @@ def resolve_mode_policy(
     effective_wb_mode: int,
     delta_pct: float,
     pv_power_w: float,
-    eco_score_now: float,
-    eco_grid_score: float,
-    eco_pv_score: float,
     battery_soc: Optional[float],
     wb_soc_hyst_pct: float,
     curve_wb_relief_active: bool,
@@ -118,11 +115,6 @@ def resolve_mode_policy(
             fz = 0.0
     else:
         params = dict(CONTROL_MODE_PARAMS.get(mode, CONTROL_MODE_PARAMS[3]))
-        if params.get("eco"):
-            if _safe_float(eco_score_now, 0.0) >= _safe_float(eco_grid_score, 0.0):
-                effective_allow_grid = True
-            elif _safe_float(eco_score_now, 0.0) < _safe_float(eco_pv_score, 0.0):
-                params = dict(CONTROL_MODE_PARAMS[1])
 
         if mode == 4:
             band_dn_eff = 0.0

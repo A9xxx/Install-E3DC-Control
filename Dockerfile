@@ -159,8 +159,10 @@ RUN find -P /app/pi/Install -xdev -type d -exec chmod 0755 -- {} + && \
     test -f /app/pi/Install/html/get_cost_history.php && \
     test -f /app/pi/Install/html/heatpump_season.php && \
     test -f /app/pi/Install/html/pv_entity_projection.php && \
+    test -f /app/pi/Install/html/pv_snow_switch.php && \
     test -f /app/pi/Install/Installer/Forecast/pv_entity_archive.py && \
     test -f /app/pi/Install/Installer/Forecast/pv_forecast_method.py && \
+    test -f /app/pi/Install/Installer/Forecast/pv_snow_switch.py && \
     test -f /app/pi/Install/Installer/battery_vitals_history.py && \
     test -f /app/pi/Install/Installer/probe_pm.py && \
     test -f /app/pi/Install/Installer/secure_file_transaction.py && \

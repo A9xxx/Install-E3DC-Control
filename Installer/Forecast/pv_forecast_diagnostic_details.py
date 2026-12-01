@@ -9,6 +9,8 @@ import hashlib
 import json
 import math
 from collections import Counter
+from datetime import datetime
+from zoneinfo import ZoneInfo
 try:
     from . import pv_entity_archive as entity_archive
 except ImportError:
@@ -26,6 +28,9 @@ SIGNALS = ("pv_e3dc_dc", "pv_external_ac")
 STAGES = ("provider_m1_raw", "provider_m2_raw", "provider_m3_raw",
           "ensemble_before_bias", "bias_corrected_before_caps", "displayed_postprocessed")
 MAX_SAMPLE_GAP_S = 45.0
+SLOT_ACTIVE_KEY = "pv_snow_switch_active"
+SNOW_AFFECTED = "snow_affected"
+LOCAL_TIME = ZoneInfo("Europe/Berlin")
 
 
 def number(value):
@@ -197,12 +202,14 @@ def archive_details(connection, issue_id, slots):
                         "fresh_mask": sum(1 << i for i, key in enumerate(
                             (stage, signal) for stage in STAGES for signal in SIGNALS) if key in fresh),
                         "energy_wh": [values.get((stage, signal)) for stage in STAGES for signal in SIGNALS]}
+        source_status = "bound" if slot.get("pv_topology_status") == "bound" else "unbound"
+        if slot.get(SLOT_ACTIVE_KEY) is True:
+            source_status = SNOW_AFFECTED
         connection.execute("""INSERT OR IGNORE INTO forecast_diagnostic_slots
             VALUES (?, ?, ?, ?, ?, ?, ?)""", (issue_id, int(start / 1000),
             int(daylight) if isinstance(daylight, bool) else None,
             int(slot.get("pv_forecast_fresh") is True),
-            "bound" if slot.get("pv_topology_status") == "bound" else "unbound",
-            canonical(metadata) if metadata else None,
+            source_status, canonical(metadata) if metadata else None,
             metadata["parameter_revision"] if metadata else None))
 
 
@@ -416,6 +423,8 @@ def calculate_details(connection, topology_revision, method_revision, now_s):
         ORDER BY c.producer_issued_at_utc_s, d.issue_id
     """, (topology_revision, json.dumps(evaluation_method_revisions(method_revision)), cutoff, end)).fetchall()
     latest = {r["slot_start_utc_s"]: r for r in rows}
+    snow_days = {datetime.fromtimestamp(row["slot_start_utc_s"], LOCAL_TIME).date()
+                 for row in rows if row["source_status"] == SNOW_AFFECTED}
     actual = {}
     for row in connection.execute("""SELECT * FROM observed_slots
             WHERE topology_revision=? AND source_contract='e3dc_db_history_day_15m_v2'
@@ -428,7 +437,9 @@ def calculate_details(connection, topology_revision, method_revision, now_s):
         if row["daylight_expected"] == 1:
             expected += 1
             matched += int(actual.get(start) is not None and row["predicted"] is not None and row["source_fresh"] == 1)
-        if row["source_status"] != "bound":
+        if row["source_status"] == SNOW_AFFECTED:
+            excluded[SNOW_AFFECTED] += 1
+        elif row["source_status"] != "bound":
             excluded["topology_unbound"] += 1
         elif not row["source_fresh"]:
             excluded["forecast_not_fresh"] += 1
@@ -471,7 +482,7 @@ def calculate_details(connection, topology_revision, method_revision, now_s):
     stages = {}
     stage_archive_count = 0
     for start, row in latest.items():
-        if row["source_status"] != "bound" or not row["source_fresh"]:
+        if row["source_status"] not in ("bound", SNOW_AFFECTED) or not row["source_fresh"]:
             continue
         stored = connection.execute("""SELECT stages_json FROM forecast_diagnostic_slots
             WHERE issue_id=? AND slot_start_utc_s=?""", (row["issue_id"], start)).fetchone()
@@ -479,6 +490,8 @@ def calculate_details(connection, topology_revision, method_revision, now_s):
             continue
         metadata = json.loads(stored[0])
         stage_archive_count += 1
+        can_calibrate = (row["predicted"] is not None
+                         and datetime.fromtimestamp(start, LOCAL_TIME).date() not in snow_days)
         for item in expanded_stages(metadata):
             key = (item.get("signal"), item.get("stage"))
             if key[0] not in SIGNALS or key[1] not in STAGES:
@@ -490,7 +503,7 @@ def calculate_details(connection, topology_revision, method_revision, now_s):
                 quality = observation_quality.slot_quality(external.get(start) or {}, key[0], latest_quality_binding)
                 if quality["eligible"]:
                     filtered_stages.setdefault(key, []).append((predicted, measured))
-                    if key[1] == "ensemble_before_bias":
+                    if key[1] == "ensemble_before_bias" and can_calibrate:
                         calibration_pairs[key[0]].append((start, predicted, measured))
     for source in source_quality:
         source["calibration"] = observation_quality.calibration(calibration_pairs[source["signal"]])
@@ -552,7 +565,8 @@ def sanitize_details(value):
             "daylight_coverage_pct", "stage_archived_slots")
     result.update({key: number(value.get(key)) for key in keys})
     result["exclusion_counts"] = {k: int(number((value.get("exclusion_counts") or {}).get(k)) or 0)
-        for k in ("topology_unbound", "forecast_not_fresh", "forecast_value_missing", "observation_missing_or_invalid", "below_25_wh")}
+        for k in ("topology_unbound", "forecast_not_fresh", "forecast_value_missing",
+                  "observation_missing_or_invalid", "below_25_wh", SNOW_AFFECTED)}
     result["stage_metrics"] = []
     for item in (value.get("stage_metrics") or [])[:len(SIGNALS) * len(STAGES)]:
         if isinstance(item, dict) and item.get("signal") in SIGNALS and item.get("stage") in STAGES:

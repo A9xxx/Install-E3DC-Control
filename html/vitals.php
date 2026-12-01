@@ -671,8 +671,8 @@ function saveVitalsPdf() {
                                 BMS-Nutzkapazität (aus Ah abgeleitet): <?= fmtVital($bms_usable_kwh, 2, ' kWh') ?>
                             </p>
                             <p class="text-muted small mb-0">
-                                Die nutzbare Neuzustandsreferenz kannst Du in der Konfiguration über <strong>speichergroesse</strong> anpassen.
-                                Verwende dafür die passende Herstellerangabe. BMS-Angaben ersetzen das Typenschild nicht.
+                                Die nutzbare Neuzustandsreferenz lässt sich in der Konfiguration über <strong>speichergroesse</strong> anpassen.
+                                Dafür die passende Herstellerangabe verwenden. BMS-Angaben ersetzen das Typenschild nicht.
                                 Die Ah-Umrechnung verwendet die angenommene Nennspannung von 51,8 V.
                                 Die SOH-Schätzung ist kein Kapazitätstest; auf ausgelesene BMS-Kapazitäten wird kein weiterer SOH-Abschlag angewendet.
                             </p>

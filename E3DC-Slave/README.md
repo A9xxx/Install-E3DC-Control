@@ -82,7 +82,7 @@ keine Ausgänge: Dafür ist weiterhin `--execute` erforderlich. Der Nachtanteil
 richtet sich nach der verfügbaren Energie oberhalb der jeweiligen Reserve.
 Die Bilanz ist wegen unbekannter Umwandlungsverluste eine Näherung.
 
-Beim Anhalten nach begonnenen Regelbefehlen versucht das Skript IDLE mit 0 W.
+Beim Anhalten nach begonnenen Regelbefehlen fordert das Skript bewusst `IDLE` mit 0 W an. Der Befehl beendet den laufenden Lade- oder Entladeauftrag, sofern das Gerät ihn annimmt.
 Die Gerätegrenzen einschließlich Startschwelle bleiben gesetzt. Ihre vorherigen
 Werte stehen im ersten Logeintrag `power_settings.before`; das Skript setzt sie
 nicht beim Beenden automatisch zurück. Nach Prozessende ist die Batterie nicht

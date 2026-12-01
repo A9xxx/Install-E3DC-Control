@@ -492,13 +492,17 @@ def vergleichen(u, e, r, projektion, gedaechtnis, funktionsstatus, *, neustart=F
     grid = r.soll.grid_soll_w or 0
     akku = r.budget.battery_w.wert_w
     reserve = r.folgezustand.reserve_pct
-    schranke = ("RESERVE" if entlade > 0 and (r.folgezustand.reserve_aktiv or produkt["schutz"] == "RESERVE") else
+    an_reserve = zahl(e.soc.wert) and zahl(reserve) and e.soc.wert <= reserve
+    # Eine freie Gerätegrenze ist kein aktiver Entladebefehl.
+    reserve_entladung = (entlade > 0 and (r.folgezustand.reserve_aktiv or produkt["schutz"] == "RESERVE")
+        or an_reserve and (hypothetisch["entlade_soll_w"] or 0) > 0)
+    schranke = ("RESERVE" if reserve_entladung else
         "NETZRAHMEN_UNBEKANNT" if r.soll.modus == "NETZLADEN" and not zahl(r.netzladerahmen_w) else
         "ANSCHLUSS" if anschluss and e.jetzt_s - g["anschluss_seit"] > 40 else
         "AUS" if e.regelung_an is False and (grid > 0 or not r.soll.grenzen_frei and (lade > 0 or entlade > 0)) else
         "INSEL" if e.notstrom.wert in (1, 4) and (grid > 0 or not r.soll.grenzen_frei and (lade > 0 or entlade > 0)) else
         "LADESP" if e.auftrag and e.auftrag.modus == "LADESP" and e.auftrag.beginn_s <= e.jetzt_s < e.auftrag.ende_s and lade > 0 else
-        "RESERVE_BUDGET" if zahl(akku) and akku > 0 and zahl(e.soc.wert) and zahl(reserve) and e.soc.wert <= reserve else
+        "RESERVE_BUDGET" if zahl(akku) and akku > 0 and an_reserve else
         "DATEN" if r.grundcode == "DATENFEHLER" and hyp_sets and not (
             r.folgezustand.reserve_aktiv and entlade == 0 and grid == 0) else None)
     # Reihenfolge ist der Vertrag: A4, U, A3, A0, A2, A1, gleich.

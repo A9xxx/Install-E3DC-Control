@@ -5,12 +5,24 @@ Updates werden ausschließlich über den Installer ausgeführt. Ein manuelles
 Nutzerinstallation ist für den regulären Ziel-Updater weder Voraussetzung noch
 Updateautorität.
 
-Der aktuelle Stable-Stand ist `v5.5.9`. Das Dashboard startet ausschließlich
+Der aktuelle Stable-Stand ist `v5.6.0`. Das Dashboard startet ausschließlich
 den root-eigenen Systemjob ohne freie Argumente. Die einzige Ausnahme ist
 die tokengebundene Driftfreigabe. Dieser installiert den neuesten
 veröffentlichten Stable-Stand oder repariert dieselbe Version. Der
 Stable-Versionscheck ist nur eine Anzeige und keine Startfreigabe. Freie Pfade,
 Release-Tags, Neuinstallationen und Rückfälle bleiben im Web gesperrt.
+
+5.6.0 ist ein Funktions- und Korrekturupdate zu 5.5.9 (Hausanschluss ohne
+Leistungsfaktor-Zuschlag, Wallboxen sinken statt zu stoppen, Schneeschalter je
+Dachfläche, nächtliches Prognosetraining, Netzladen zum günstigsten Preis).
+Bestehende Installationen aktualisieren wie gewohnt über **System Update** bzw.
+das [Docker-Update](#docker-update). Während des Updates kein Fahrzeug
+anstecken. Die Einstellung „Leistungsfaktor-Reserve Fremdlast“ entfällt; der
+unter „Hausabsicherung“ eingetragene Anschlussstrom gilt ab 5.6.0 ohne diesen
+Abschlag. Ein HA-Ersatzrechner übernimmt die Regelung nicht automatisch, auch
+nicht bei eingeschaltetem „Auto-Failover“. Ein fester Docker-Pin wird bewusst
+auf `E3DC_IMAGE_TAG=v5.6.0` geändert. Einzelheiten stehen in den
+[Release Notes](../RELEASE_NOTES.md).
 
 5.5.9 ist ein Funktions- und Korrekturupdate zu 5.5.8 (Zugriff von außen nur mit
 Web-PIN, Dashboard im Heimnetz ohne Anmeldung, einfacherer Wallbox-Start, Suche
@@ -405,9 +417,9 @@ bestätigten Zielstand wird die alte Unit deaktiviert.
 **Übergang aus 5.4.4a bis 5.4.4c:** Die drei veröffentlichten Web-Launcher
 reichen unterschiedliche Teilverträge weiter. 5.4.4d erkennt diese gebundenen,
 root-privaten Einstiege und vervollständigt den Zielrelease selbst. Der
-Ein-Datei-Befehl bleibt für noch ältere, beschädigte oder gar nicht mehr
-startbare Web-Launcher der universelle Rettungsweg; für den normalen Übergang
-aus 5.4.4a bis 5.4.4c ist er nicht mehr erforderlich.
+Ein-Datei-Bootstrap übernimmt bei älteren Bare-Metal-Installationen das
+Update, wenn der Web-Launcher fehlt, beschädigt ist oder nicht starten kann.
+Beim normalen Übergang aus 5.4.4a bis 5.4.4c startet der Web-Launcher das Update.
 
 ### Übergang aus älteren 5.4.2-Beständen
 
@@ -574,10 +586,10 @@ Fortsetzungsbefehl. Werden mehrere gleichrangige Installationen gefunden,
 werden dauerhafte, einzeln ausführbare Befehle für die Kandidaten ausgegeben;
 der Updater rät keine Instanz.
 
-Alle sichtbaren zustandsändernden Webaktionen verlangen Anmeldung
-und CSRF-Schutz. Ein Erfolg setzt passenden HTTP-Status, gültige Antwort und
-ausgewertete Teilergebnisse voraus. Das bestätigt den Softwarevertrag der
-Buttons, nicht die Feldbetätigung jedes erreichbaren physischen Aktors.
+Die hier beschriebenen Webaktionen für Update und Rechte-Reparatur
+verlangen Anmeldung und CSRF-Schutz. E3DC-Control wertet den HTTP-Status, die
+Antwort und die gemeldeten Teilergebnisse aus. Die Erfolgsmeldung bezieht sich
+auf den jeweiligen Auftrag und seine Softwareprüfungen.
 
 Der Modus-5-Datenvertrag akzeptiert den privaten Standard `02770` und den
 ausdrücklich gewählten Kompatibilitätsmodus `02775`. HA-Leases werden nur bei

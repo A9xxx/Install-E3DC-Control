@@ -12,6 +12,8 @@ Diese Anleitung beschreibt den Umzug einer Einzelanlage (`ha_mode=off`) auf ein 
 - **Benutzername und Installationspfad dürfen abweichen.** Der Import behält die Pfade des neuen Geräts; die Rechte-Reparatur passt die Eigentümer der übernommenen Dateien an.
 - **Die Umzugsdateien sind vertraulich.** Sie enthalten Zugangsdaten, die Web-PIN und Fahrzeugdaten. Ablage mit eingeschränkten Rechten anlegen, nur über vertrauenswürdige Wege übertragen und danach löschen. Nicht in Forum oder Diagnosebeiträge stellen.
 
+- **Leerer Umzugsordner auf beiden Geräten.** Vorhandene Umzugsordner vor dem Umzug umbenennen. Sicherung und Zielordner enthalten damit ausschließlich Dateien dieses Umzugs.
+
 ## Was übernommen wird
 
 | Bereich | Weg | Hinweis |
@@ -143,8 +145,14 @@ sudo tar --numeric-owner -p -czf "$HOME/umzug/daten.tar.gz" $ITEMS
 **Gelernte PV-Korrektur** (optional):
 
 ```bash
-sudo tar --numeric-owner -p -czf "$HOME/umzug/auswertung.tar.gz" \
-  -C /var/www/html/logs pv_forecast_eval.json ml_consumption_eval.json
+auswertung=()
+for n in pv_forecast_eval.json ml_consumption_eval.json; do
+  [ ! -f "/var/www/html/logs/$n" ] || auswertung+=("$n")
+done
+if [ "${#auswertung[@]}" -gt 0 ]; then
+  sudo tar --numeric-owner -p -czf "$HOME/umzug/auswertung.tar.gz" \
+    -C /var/www/html/logs "${auswertung[@]}"
+fi
 ```
 
 **Lernmodell** (optional, siehe A7):
@@ -192,7 +200,9 @@ sudo install -o <benutzer> -g www-data -m 664 "$HOME/umzug/e3dc_stats.db" /var/w
 
 ```bash
 sudo tar --numeric-owner -p -xzf "$HOME/umzug/daten.tar.gz" -C /var/www/html/data
-sudo tar --numeric-owner -p -xzf "$HOME/umzug/auswertung.tar.gz" -C /var/www/html/logs
+if [ -f "$HOME/umzug/auswertung.tar.gz" ]; then
+  sudo tar --numeric-owner -p -xzf "$HOME/umzug/auswertung.tar.gz" -C /var/www/html/logs
+fi
 ```
 
 **Rechte setzen:**
@@ -238,7 +248,7 @@ Maßgeblich ist die Ausgabe von `--predict`. `--model-ready` prüft nur Manifest
 ## A8. Prüfen
 
 1. **Systemstatus:** `bash "$E3DC_INSTALL_PATH/e3dc-setup"` → „2) Systemstatus anzeigen“. Erwartet: „Keine offensichtlichen Probleme gefunden.“
-2. **Statistik übernommen:** Die Abfrage aus A1 Schritt 5 liefert dieselbe Zeilenzahl und denselben Datumsbereich von `daily_stats` und dieselbe Anzahl Tageshistorien. Die Langzeitansicht zeigt die Tage seit Beginn der Aufzeichnung, die Kostenhistorie (falls eingeschaltet) die früheren Werte.
+2. **Statistik übernommen:** Die Abfrage aus A1 Schritt 5 liefert dieselbe Zeilenzahl und denselben Datumsbereich von `daily_stats` und dieselbe Anzahl Tageshistorien. In der Langzeitansicht und im Tagesverlauf einen bereits abgeschlossenen Tag auswählen und die Werte mit dem Altgerät vergleichen. In der Kostenhistorie (falls eingeschaltet) eine bereits abgerechnete Viertelstunde desselben Tages vergleichen.
 3. **Lernmodell:** `--predict` meldet das manifest- und hashgeprüfte Modell.
 4. **Regelung:** Speicher, Wallbox und Wärmepumpe zeigen aktuelle Werte; es erscheint keine Meldung zur Rollenbindung.
 5. **Ladepunkte:** Pause und Ladepunktsperre stehen wie auf dem Altgerät. Ein notiertes Not-Aus erneut auslösen. Erst danach Fahrzeuge anstecken.
@@ -274,7 +284,7 @@ Die mitgelieferte Compose-Datei verwendet fünf Volumes. Ihr Name beginnt mit de
 |---|---|---|
 | `e3dc_data` | `/var/www/html/data` | **ja** (Konfiguration, Statistik, Historien) |
 | `e3dc_logs` | `/var/www/html/logs` | optional (gelernte Auswertungsreihen, Protokolle) |
-| `e3dc_ml` | `/var/lib/e3dc-control/ml` | optional; fehlt es, trainiert der Container beim ersten Start einmalig aus der übertragenen Historie |
+| `e3dc_ml` | `/var/lib/e3dc-control/ml` | optional; fehlt das Modell, trainiert E3DC-Control beim ersten Start aus der übertragenen Historie, sofern genug gültige Daten vorliegen |
 | `e3dc_forecast_evidence` | `/var/lib/e3dc-control/forecast-evidence` | nein (Diagnosearchiv) |
 | `e3dc_instance_role` | `/etc/e3dc-control` | **nein**: nie auf einen anderen Host kopieren. Der Container hat auf jedem Host denselben Hostnamen; eine Kopie würde deshalb passen und ein zweites System als dieselbe Anlage ausweisen. |
 
@@ -335,16 +345,19 @@ Den Container des Altsystems danach nicht wieder starten und dort kein Update au
    sudo docker volume ls
    ```
 3. Sicherung übertragen (`scp`) und prüfen: `( cd umzug && sha256sum -c SHA256SUMS )`.
-4. Einspielen:
+4. Das Datenvolume einspielen. Für ein vorhandenes Logarchiv die Zeile für `e3dc_logs` aktivieren. Die Zeile für `e3dc_ml` nur aktivieren, wenn das Modellarchiv vorliegt und Image-Tag und Architektur übereinstimmen:
    ```bash
-   for v in <projekt>_e3dc_data <projekt>_e3dc_logs <projekt>_e3dc_ml; do
+   projekt="mein-compose-projekt"
+   volumes=("${projekt}_e3dc_data")
+   # volumes+=("${projekt}_e3dc_logs")
+   # volumes+=("${projekt}_e3dc_ml")
+   for v in "${volumes[@]}"; do
      sudo docker run --rm -v "$v":/ziel -v "$PWD/umzug":/quelle:ro debian:bookworm-slim \
        tar --numeric-owner -xpzf "/quelle/$v.tar.gz" -C /ziel
    done
    ```
-   Das Volume `e3dc_instance_role` bleibt leer; der erste Start legt die Rollenbindung für `ha_mode=off` an.
-5. `e3dc_ml` nur einspielen, wenn Image-Tag und Architektur gleich sind. Sonst die Sicherung weglassen; der Container trainiert beim Start aus der Historie.
-6. Starten und prüfen:
+   `mein-compose-projekt` durch den Compose-Projektnamen ersetzen. Das Volume `e3dc_instance_role` bleibt leer. E3DC-Control legt beim ersten Start die Rollenbindung für `ha_mode=off` an.
+5. Starten und prüfen:
    ```bash
    sudo docker compose up -d
    sudo docker compose ps
@@ -355,7 +368,7 @@ Den Container des Altsystems danach nicht wieder starten und dort kein Update au
 ## B5. Prüfung
 
 - Container gesund, Weboberfläche erreichbar, Systemstatus ohne Fehler.
-- Statistik: Zeilenzahl und Datumsbereich von `daily_stats` und Anzahl der Tageshistorien wie auf dem Altsystem (Befehle aus B3).
+- Statistik, Tagesverlauf und Kosten wie in A8 prüfen. Für Zeilenzahl und Datumsbereich von `daily_stats` und die Anzahl der Tageshistorien gelten die Befehle aus B3.
 - Lernmodell mit dem festen Launcher prüfen (siehe [Docker-Dokumentation](Docker_Dokumentation.md), Abschnitt „ML-Prognose fehlt“): `ml_predictor.py --predict`, bei Bedarf `--train`. Ein direkter Aufruf als Root ist nicht zulässig.
 - Ladepunkte: Pause und Ladepunktsperre sind übernommen; ein notiertes Not-Aus erneut auslösen, erst danach Fahrzeuge anstecken. Matter-Kopplung ggf. neu herstellen.
 - Bei der Volume-Kopie bleibt eine bestätigte Hausabsicherung erhalten; den Wert im Config-Editor kontrollieren.

@@ -101,3 +101,31 @@ Live-Dienste erzeugen sie aus frischen Messungen neu. Fachlich notwendige,
 begrenzte Wiederanlaufstände liegen getrennt im persistenten Datenbereich.
 Sicherheitsereignisse und Restart-Checkpoints dürfen daher nicht pauschal in
 die RAM-Disk verschoben oder abgeschaltet werden.
+
+### RSCP-Live-Werte
+
+E3DC-Control schreibt Akkugrenzen, Reserveenergie, Abregelwerte sowie
+Heizstab- und Wallbox-Phasenleistungen in `live_data_py.json`. Bei einem
+fehlenden oder unlesbaren RSCP-Tag enthält das Feld `null`. Das zugehörige
+Feld mit Endung `_valid` zeigt die Gültigkeit und `_source` nennt die
+Quelle oder den Grund, etwa `rscp_missing`, `rscp_error_1` oder
+`rscp_invalid`. Ein gültiger Nullwert bleibt als Zahl erhalten.
+
+Der Wallbox-Manager berechnet die Einschwingreserve des Akkus aus den
+gültigen Leistungseinstellungen und der gemeldeten Entladegrenze. Er
+ermittelt die Phasenzahl aus der nativen Wallbox-Messung, wenn alle drei
+Phasen einen Messwert liefern. Für den Hausanschluss gilt die separate
+Messung des Netz-Leistungsmessers. Die Messfrist der Verbraucher richtet
+sich nach der Messzeit `_ts` der Leistungsprobe.
+
+Fällt der EMS-Parameterabruf vollständig aus, kennzeichnet E3DC-Control
+seine Werte als unbekannt (`rscp_section_unavailable`). Eine gültige
+Leistungsprobe bleibt für die übrigen Verbraucher verfügbar. Fehlt eine
+konfigurierte Ladegrenze, verwendet der Speicherplan nur eine BMS-Ladegrenze
+aus einer frischen, gültigen Leistungsprobe. Bei fehlender oder überalterter
+BMS-Grenze plant er keine Akkuladung ein. Unwetter-Netzladen und Preis-Boost
+erzeugen einen Ladeauftrag nur im belegten Leistungsrahmen. Die physische Verbraucherobergrenze
+berücksichtigt bei fehlender oder als 0 W gemeldeter maximaler Entladeleistung
+allein die verfügbare PV-Leistung. Ein physischer Rahmen von 0 W begrenzt
+auch die Fortsetzung aus dem Speicherbudget. Die getrennten Messpunkte für
+native und externe Wallboxen bleiben für die Berechnung maßgeblich.

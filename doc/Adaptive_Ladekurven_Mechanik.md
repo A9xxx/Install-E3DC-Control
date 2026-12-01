@@ -47,6 +47,15 @@ In der aktuellen Regelung ist Q aber nicht mehr der einzige Formgeber. Wetter,
 saisonaler Nachtverbrauch, reale Verbraucher, adaptive Headroom-Reserve,
 Pre-Dump und Plausibilitätskappen fließen ebenfalls ein.
 
+## Prognoseaufschlag bei manuellen Speicherzielen
+
+E3DC-Control übernimmt ein manuelles Lade- oder Entladeziel in die Ladekurve
+nur, wenn der erwartete verbleibende PV-Überschuss für das Tagesziel ausreicht.
+Dazu multipliziert die Planung die Energie vom manuellen Ziel bis zum Tagesziel
+mit `storage_manual_anchor_forecast_margin`. Der Faktor beträgt standardmäßig
+1,10 und wird auf 1,00 bis 1,35 begrenzt. Fehlen vom manuellen Ziel bis zum
+Tagesziel 4 kWh, rechnet E3DC-Control mit 4,4 kWh notwendigem PV-Überschuss.
+
 ## Headroom-Reserve
 
 Headroom heißt: Speicherplatz für eine spätere PV-Spitze freihalten. Die

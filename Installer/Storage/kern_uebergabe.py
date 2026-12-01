@@ -262,7 +262,7 @@ def eingaenge_binden(*, live, plan, wb_native, wb_intent, manual, cycle_cfg,
 
 # Nur benötigte fachliche Ergebnisse, kein Rohdump der Controllerdiagnose.
 ERGEBNIS_FELDER = (
-    "state", "mode", "val", "auto_limit", "wallbox_data_outage", "abregel_charge_req_w", "smartcharge_external_veto",
+    "state", "mode", "val", "auto_limit", "ep_reserve_mode", "wallbox_data_outage", "abregel_charge_req_w", "smartcharge_external_veto",
     "market_economics_action", "market_economics_contract", "market_economics_forecast",
     "market_economics_target_soc_pct", "market_economics_planned_charge_w",
     "market_grid_charge_control", "market_grid_job_done", "market_late_fill_window_end_ts", "market_plan_grace",

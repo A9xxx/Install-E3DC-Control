@@ -178,9 +178,11 @@
                 p50Proven ? 'P50 bestätigt' : 'kein belegtes P50'
             ];
             if (diagnostic.external_ac_configured === true && externalQuality && Number(externalQuality.meter_confirmed_slots) > 0) {
-                parts.push((progressFresh ? '' : 'Archivstand: ') + (externalQuality.calibration?.status === 'validated'
-                    ? 'Zusatz-WR: Korrekturfaktor auf späteren Tagen geprüft'
-                    : 'Zusatz-WR: Erzeugungszähler bestätigt, Kalibrierung sammelt Daten'));
+                const status = externalQuality.calibration?.status;
+                const fitStatus = status === 'validated' ? 'Korrekturfaktor auf späteren Tagen geprüft'
+                    : status === 'not_improved' ? 'Korrekturfaktor verfehlt die Prüfbedingungen'
+                        : 'Erzeugungszähler bestätigt, Kalibrierung sammelt Daten';
+                parts.push((progressFresh ? '' : 'Archivstand: ') + 'Zusatz-WR: ' + fitStatus);
             } else if (diagnostic.external_ac_configured === true && externalAcMissing) {
                 parts.push('Zusatz-WR ohne getrennte Ist-Kalibrierung');
             }
@@ -260,7 +262,7 @@
                 showPrevious
                     ? `Früherer Bericht: RMSE ${fmt(finiteMetric('quadratische_fehlerwurzel_wh'))} Wh/15 min. Skill gegen Tagespersistenz ${fmt(finiteMetric('persistenz_skill_score_pct'))} %; positiv bedeutet besser.`
                     : `RMSE: ${fmt(finiteMetric('quadratische_fehlerwurzel_wh'))} Wh/15 min. Skill gegen Tagespersistenz: ${fmt(finiteMetric('persistenz_skill_score_pct'))} % bei ${fmt(diagnostic.persistence_compared_slots, 0)} Ertragsfenstern; positiv bedeutet besser.`,
-                'Gesamtvergleich: je Fenster die letzte vorher archivierte Ausgabe; die Vorläufe sind gemischt. UTC-Ertragstage können unvollständig sein.'
+                'E3DC-DC-Vergleich: je Fenster die letzte vorher archivierte Ausgabe; die Vorläufe sind gemischt. UTC-Ertragstage können unvollständig sein.'
             ];
             if (showPrevious) {
                 lines.unshift(`${priorLabel} Zeitraum ${utcDate(previous.evaluation_start_utc_s)} bis ${utcDate(previous.evaluation_end_utc_s)}. Frühere Methodenrevision: ${previous.method_revision || 'nicht belegt'}. Die Kennzahlen oben stammen aus diesem getrennten Bericht; aktuelle Fallzahlen und Vorläufe bleiben beim neuen Methodenstand.`);
@@ -294,7 +296,7 @@
                     ? `Aktueller Kalibrier-Sammelstand: ${date(progress.calculated_at_utc_s)}; abgeschlossene Messfenster bis ${date(progress.evaluation_end_utc_s)}. Aktualisierung etwa alle 15 Minuten, mit einer Stunde Abschlussabstand. Die Kennzahlen des archivierten Berichts bleiben unverändert.`
                     : 'Aktueller Kalibrier-Sammelstand nicht verfügbar. Die folgenden Quellen- und Kalibrierwerte zeigen den archivierten Bericht.');
                 lines.push(`Erwartetes Tageslicht nach Sonnenfenster-Schätzung: ${fmt(details.compared_daylight_slots, 0)} / ${fmt(details.expected_daylight_slots, 0)} Fenster (${fmt(details.daylight_coverage_pct)} %). ${fmt(details.daylight_unknown_slots, 0)} Fenster mit unbekannter Tageslichtzuordnung; ${fmt(details.unarchived_slots, 0)} Lücken zwischen erster und letzter Ausgabe.`);
-                const reasons = { topology_unbound: 'Zuordnung fehlt', forecast_not_fresh: 'Prognose veraltet', forecast_value_missing: 'Prognosewert fehlt', observation_missing_or_invalid: 'Ist fehlt/ungültig', below_25_wh: 'unter 25 Wh' };
+                const reasons = { topology_unbound: 'Zuordnung fehlt', forecast_not_fresh: 'Prognose veraltet', forecast_value_missing: 'Prognosewert fehlt', observation_missing_or_invalid: 'Ist fehlt/ungültig', below_25_wh: 'unter 25 Wh', snow_affected: 'Schneeschalter aktiv' };
                 const counts = details.exclusion_counts || {};
                 lines.push('Ausschlüsse in der Detailaufzeichnung: ' + Object.entries(reasons).map(([key, label]) => `${label}: ${fmt(counts[key], 0)}`).join(' · ') + '.');
                 const daily = details.frozen_daily || {};
@@ -309,11 +311,11 @@
                     const label = source.signal === 'pv_e3dc_dc' ? 'E3DC-DC' : 'Zusatz-WR';
                     lines.push(`${label}: ${fmt(source.eligible_slots, 0)} für Kalibrierung geeignete Viertelstunden; ${fmt(source.excluded_slots, 0)} ausgeschlossen oder unbekannt. AC-Grenze ${fmt(source.ac_limit_w, 0)} W. Abgeregelt ${fmt(Number(states.curtailed || 0) / 60)} min, Clipping-Verdacht ${fmt(Number(states.clipping_suspected || 0) / 60)} min, abgeschaltet ${fmt(Number(states.shutdown || 0) / 60)} min, Zustand unbekannt ${fmt(Number(states.unknown || 0) / 60)} min.`);
                     const fitting = fit.status === 'validated' ? `Korrekturfaktor ${fmt(fit.factor, 3)} auf späteren Tagen geprüft`
-                        : fit.status === 'not_improved' ? 'Korrektur verbessert die späteren Prüftage nicht ausreichend'
+                        : fit.status === 'not_improved' ? 'Der Faktor verfehlt die Grenzen für Faktorhöhe, Änderung oder Verbesserung auf späteren Tagen'
                             : 'Kalibrierung sammelt unabhängige Tage';
                     lines.push(`${label}: ${fitting}; ${fmt(fit.compared_days, 0)} Tage, ${fmt(fit.training_slots, 0)} Lernfenster und ${fmt(fit.validation_slots, 0)} spätere Prüffenster. Prüf-MAE roh ${fmt(fit.validation_raw_mae_wh)} Wh, korrigiert ${fmt(fit.validation_corrected_mae_wh)} Wh.`);
                 }
-                if (qualitySources.length) lines.push('Die neue Kalibrierung ist diagnostisch: Faktoren werden noch nicht automatisch auf die Ladekurve angewandt. Abregelung, Clipping-Verdacht, Abschaltung und unbekannte Zustände werden nur im gesonderten Kalibriervergleich ausgeschlossen; Gesamtkennzahlen enthalten sie weiterhin. Der Abregelschutz bleibt aktiv. Ohne Vergleichsanlage ist vermiedene Abregelung eine Abschätzung; eine P50-Aussage erfordert eine eigene statistische Prüfung.');
+                if (qualitySources.length) lines.push('Die Kalibrierung dient der Diagnose. E3DC-Control schließt Tage mit belegtem Schneeschalter aus der Faktorberechnung aus. Abregelung, Clipping-Verdacht, Abschaltung und unbekannte Zustände werden nur im gesonderten Kalibriervergleich ausgeschlossen; Gesamtkennzahlen enthalten sie weiterhin. Der Abregelschutz bleibt aktiv. Ohne Vergleichsanlage ist vermiedene Abregelung eine Abschätzung; eine P50-Aussage erfordert eine eigene statistische Prüfung.');
                 const names = { provider_m1_raw: 'Forecast.Solar roh', provider_m2_raw: 'Open-Meteo roh', provider_m3_raw: 'Solcast roh', ensemble_before_bias: 'Ensemble vor Bias', bias_corrected_before_caps: 'Nach Bias, vor Limits', displayed_postprocessed: 'Endprognose' };
                 const filteredStages = (details.quality_filtered_stage_metrics || []).filter(item => Number(item.compared_slots) > 0);
                 if (filteredStages.length) lines.push('Begrenzungsgefilterter Vergleich im archivierten Bericht: ' + filteredStages.map(item => `${item.signal === 'pv_e3dc_dc' ? 'E3DC-DC' : 'Zusatz-WR'} ${names[item.stage] || ''}: ${fmt(item.compared_slots, 0)} Fenster, MAE ${fmt(item.mae_wh)} Wh`).join(' · ') + '.');

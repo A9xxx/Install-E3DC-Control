@@ -7125,7 +7125,7 @@ def _services_to_start(
         # ihm verwalteten Dienste. Ein bewusst deaktivierter Rollenmanager
         # bleibt aus.
         services = [role_service] if role_intended and role_service else []
-        if role in {"master", "slave"} and "piguard.service" in active_before:
+        if role_intended and role in {"master", "slave"} and "piguard.service" in active_before:
             services.append("piguard.service")
     if "apache2.service" in active_before:
         services.append("apache2.service")
@@ -7161,8 +7161,8 @@ def _services_to_enable(
     if "apache2.service" in enabled_before:
         enabled.add("apache2.service")
     for source, target in LEGACY_SERVICE_MIGRATIONS.items():
-        if source in enabled_before or (
-            role in {"master", "slave"} and source in set(prestate.active)
+        if role != "slave" and (
+            source in enabled_before or (role == "master" and source in prestate.active)
         ):
             enabled.add(target)
     role_service_missing = bool(
@@ -7179,9 +7179,9 @@ def _services_to_enable(
         enabled.add(role_service)
     if role == "off":
         enabled.update(CORE_RESULT_SERVICES)
-    elif role in {"master", "slave"} and role_intended:
-        # Der HA-Manager startet die Writer selbst. Sie werden deshalb nur
-        # rebootfest vorbereitet und niemals mit `enable --now` gestartet.
+    elif role == "master" and role_intended:
+        # Der HA-Manager startet die Writer des Hauptrechners selbst.
+        # Für den Ersatzrechner werden durch das Update keine Writer aktiviert.
         enabled.update(enabled_before & set(CORE_RESULT_SERVICES))
         if role_service in enabled_before or role_service_missing:
             enabled.update(CORE_RESULT_SERVICES)
@@ -7203,15 +7203,11 @@ def _required_services(
     role_service = ROLE_SERVICE_BY_MODE.get(role)
     if role != "off":
         if (
-            role in {"master", "slave"}
+            role == "master"
             and role_service_intended
             and role_service is not None
-            and (role == "master" or bool(selected_units))
         ):
-            # Der HA-Manager bleibt der einzige Starter. Der Updater wartet
-            # jedoch auf genau die Dienste, die auf diesem Master oder zuvor
-            # aktiven Slave-Failover vor dem kurzen Cutover aktiv waren. Ein
-            # reiner Standby-Slave erhält keine zusätzliche Startforderung.
+            # Nur beim Hauptrechner gehören zuvor aktive Writer zur Pflichtliste.
             return tuple(
                 unit
                 for unit in dict.fromkeys((role_service, *sorted(selected_units)))
@@ -7271,9 +7267,11 @@ def _forbidden_services_after_start(
             if unit != role_service
         ),
     }
-    if role == "shadow" or (role in {"master", "slave"} and not role_intended):
+    if role in {"slave", "shadow"} or (role == "master" and not role_intended):
         forbidden.update(_normalize_unit(item) for item in allowed_services())
-        forbidden.update({"piguard.service", "luxtronik.service"})
+        forbidden.add("luxtronik.service")
+        if role != "slave" or not role_intended:
+            forbidden.add("piguard.service")
         if role_intended and role_service is not None:
             forbidden.discard(role_service)
     return tuple(sorted(forbidden))
@@ -7639,6 +7637,7 @@ def _final_confirmation(
     forbidden_services: Iterable[str] = (),
     *,
     required_writer_admission_mode: str = "",
+    standby_slave: bool = False,
     apache_was_active: bool = True,
     masked_units: Iterable[str] = (),
 ) -> list[str]:
@@ -7677,7 +7676,21 @@ def _final_confirmation(
                 code="E3DC-UPD-EMERGENCY-004",
                 phase="während der Abschlussprüfung",
             )
-        competing = {unit for unit in forbidden if _service_active(unit)}
+        unconfirmed = set()
+        if standby_slave:
+            states = {unit: _read_service_state(unit) for unit in forbidden}
+            competing = {
+                unit for unit, state in states.items()
+                if state["active"] in {"active", "activating", "deactivating", "reloading", "refreshing"}
+                or state["pid"] > 0
+            }
+            unconfirmed = {
+                unit for unit, state in states.items()
+                if state["load"] != "not-found"
+                and (state["active"] not in {"inactive", "failed"} or state["pid"] != 0)
+            }
+        else:
+            competing = {unit for unit in forbidden if _service_active(unit)}
         if competing:
             unit = sorted(competing)[0]
             _fail(
@@ -7686,7 +7699,7 @@ def _final_confirmation(
                 + ", ".join(sorted(competing)),
                 f"Stoppe und deaktiviere ihn mit: sudo systemctl disable --now {unit}",
             )
-        pending = {
+        pending = unconfirmed | {
             unit for unit in effective_required if not _service_active(unit)
         }
         role_service = ROLE_SERVICE_BY_MODE.get(required_writer_admission_mode)
@@ -8860,7 +8873,7 @@ def perform_update(
             )
             required_writer_admission_mode = (
                 role
-                if role in {"master", "slave"}
+                if role == "master"
                 and any(
                     unit != ROLE_SERVICE_BY_MODE[role]
                     for unit in required
@@ -8895,6 +8908,7 @@ def perform_update(
                         role_service_intended=role_service_intended,
                     ),
                     required_writer_admission_mode=required_writer_admission_mode,
+                    standby_slave=role == "slave",
                     apache_was_active="apache2.service" in service_prestate.active,
                     masked_units=service_prestate.masked,
                 )
@@ -8902,8 +8916,9 @@ def perform_update(
             replacement_confirmed = True
             services_confirmed_at = time.monotonic()
             print(
-                "[STATUS] Regelung und Weboberfläche laufen wieder. "
-                "Abschlussbereinigung läuft.",
+                ("[STATUS] Standby des Ersatzrechners bestätigt. "
+                 if role == "slave" else "[STATUS] Regelung und Weboberfläche laufen wieder. ")
+                + "Abschlussbereinigung läuft.",
                 flush=True,
             )
             warnings.extend(

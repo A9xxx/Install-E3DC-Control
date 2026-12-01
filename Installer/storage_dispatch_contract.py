@@ -1114,9 +1114,15 @@ def _build_slot(
     topology_diagnostic_material = row.get("pv_topology_status") is not None
     slot_topology_material = topology_bound or material_pressure
 
+    pv_freshness_source = str(
+        row.get("pv_store_forecast_freshness_source")
+        or row.get("pv_forecast_freshness_source")
+        or "unconfirmed"
+    )
+    pv_point_w = None if pv_freshness_source == "source_interval_missing" else round(pv_w, 3)
     forecast_contract = {
         "pv": {
-            "point": round(pv_w, 3),
+            "point": pv_point_w,
             "p10": _round_or_none(pv_quantiles.get("p10"), 3),
             "p50": _round_or_none(pv_quantiles.get("p50"), 3),
             "p90": _round_or_none(pv_quantiles.get("p90"), 3),
@@ -1173,11 +1179,7 @@ def _build_slot(
                 )
                 is True
             ),
-            "pv_freshness_source": str(
-                row.get("pv_store_forecast_freshness_source")
-                or row.get("pv_forecast_freshness_source")
-                or "unconfirmed"
-            ),
+            "pv_freshness_source": pv_freshness_source,
             **load_evidence,
         },
     }
@@ -1248,7 +1250,7 @@ def _build_slot(
         })
 
     projection = {
-        "pv_w": round(pv_w, 3),
+        "pv_w": pv_point_w,
         "home_w": round(home_w, 3),
         "home_source": row.get("home_source"),
         "home_quality": row.get("home_quality"),

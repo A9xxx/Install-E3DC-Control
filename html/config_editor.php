@@ -113,6 +113,68 @@ function e3dc_config_editor_normalize_solcast_slots(array $postedValues): array 
     return ['values' => $postedValues, 'remove' => $remove, 'invalid' => $invalid];
 }
 
+function e3dc_config_editor_pv_snow_fc_options($value): void {
+    $selected = str_replace(' ', '', trim((string)$value));
+    ?>
+    <option value="" <?= $selected === '' ? 'selected' : '' ?>>Keine Stringzuordnung</option>
+    <option value="1" <?= $selected === '1' ? 'selected' : '' ?>>String 1</option>
+    <option value="2" <?= $selected === '2' ? 'selected' : '' ?>>String 2</option>
+    <option value="3" <?= $selected === '3' ? 'selected' : '' ?>>String 3</option>
+    <option value="1,2" <?= $selected === '1,2' ? 'selected' : '' ?>>Strings 1 und 2</option>
+    <option value="1,3" <?= $selected === '1,3' ? 'selected' : '' ?>>Strings 1 und 3</option>
+    <option value="2,3" <?= $selected === '2,3' ? 'selected' : '' ?>>Strings 2 und 3</option>
+    <option value="1,2,3" <?= $selected === '1,2,3' ? 'selected' : '' ?>>Strings 1, 2 und 3</option>
+    <?php
+}
+
+function e3dc_config_editor_pv_topology_target($target, $groupIds, $surfaceIds, $draft): ?array {
+    if (!is_array($target)) {
+        return null;
+    }
+    $group = trim((string)($target['generator_group_id'] ?? ''));
+    $surface = trim((string)($target['surface_id'] ?? ''));
+    if ($surface === '') {
+        return isset($groupIds[$group]) ? ['generator_group_id' => $group] : null;
+    }
+    $parent = $surfaceIds[$surface] ?? null;
+    if ($parent === null || ($group !== $parent && !($draft && $group === ''))) {
+        return null;
+    }
+    return ['generator_group_id' => $parent, 'surface_id' => $surface];
+}
+
+function e3dc_config_editor_pv_topology_allocations($rows, $groupIds, $surfaceIds, $draft, &$error): ?array {
+    $shares = [];
+    $targets = [];
+    $hasSurfaces = false;
+    if (!is_array($rows) || !$rows) {
+        $error = 'Für die Solcast-Zuordnung Allokationen angeben.';
+        return null;
+    }
+    foreach ($rows as $row) {
+        $target = e3dc_config_editor_pv_topology_target($row, $groupIds, $surfaceIds, $draft);
+        $share = $row['share'] ?? null;
+        if ($target === null || !is_numeric($share) || !is_finite((float)$share) || (float)$share <= 0) {
+            $error = 'Je Allokation ein gültiges Ziel und einen positiven Anteil angeben.';
+            return null;
+        }
+        $group = $target['generator_group_id'];
+        $key = isset($target['surface_id']) ? 'surface:' . $target['surface_id'] : 'group:' . $group;
+        if (isset($targets[$key])) {
+            $error = 'Je Allokation ein eindeutiges Ziel angeben.';
+            return null;
+        }
+        $hasSurfaces = $hasSurfaces || isset($target['surface_id']);
+        $targets[$key] = $target + ['share' => (float)$share];
+        $shares[$group] = ($shares[$group] ?? 0.0) + (float)$share;
+    }
+    if (abs(array_sum($shares) - 1.0) > 0.0001) {
+        $error = 'Für die Allokationen zusammen 1,0 angeben.';
+        return null;
+    }
+    return ['shares' => $shares, 'targets' => $targets, 'has_surfaces' => $hasSurfaces];
+}
+
 function e3dc_config_editor_normalize_pv_topology($raw, &$error = '') {
     $error = '';
     $decoded = is_string($raw) ? json_decode($raw, true) : (is_array($raw) ? $raw : null);
@@ -178,7 +240,7 @@ function e3dc_config_editor_normalize_pv_topology($raw, &$error = '') {
                 $error = 'PV-Flächen brauchen eindeutige IDs sowie gültige Neigung, Ausrichtung und kWp.';
                 return null;
             }
-            $surfaceIds[$surfaceId] = true;
+            $surfaceIds[$surfaceId] = $groupId;
         }
     }
 
@@ -204,44 +266,57 @@ function e3dc_config_editor_normalize_pv_topology($raw, &$error = '') {
         }
         $bindingIds[$bindingId] = true;
         $bindingResources[$resourceKey] = true;
-        $directGroup = trim((string)($binding['generator_group_id'] ?? ''));
+        $hasTarget = trim((string)($binding['generator_group_id'] ?? '')) !== ''
+            || trim((string)($binding['surface_id'] ?? '')) !== '';
         $allocations = $binding['allocations'] ?? null;
-        if ($directGroup !== '' && $allocations !== null && $allocations !== []) {
-            $error = 'Eine Providerbindung darf entweder eine Gruppe oder explizite Allokationen enthalten.';
+        $refinement = $binding['surface_allocations'] ?? null;
+        if ($hasTarget && ($refinement !== null || ($allocations !== null && $allocations !== []))) {
+            $error = 'Pro Solcast-Zuordnung entweder ein Ziel oder Allokationen wählen.';
             return null;
         }
-        if ($directGroup !== '') {
-            if (!isset($groupIds[$directGroup])) {
-                $error = 'Providerbindung ' . $bindingId . ' verweist auf eine unbekannte Generatorgruppe.';
+        if ($hasTarget) {
+            $target = e3dc_config_editor_pv_topology_target($binding, $groupIds, $surfaceIds, true);
+            if ($target === null) {
+                $error = 'Für Solcast-Zuordnung ' . $bindingId . ' eine vorhandene Gruppe oder Fläche wählen.';
                 return null;
             }
-        } elseif (is_array($allocations) && count($allocations) > 0) {
-            $sum = 0.0;
-            $allocationTargets = [];
-            foreach ($allocations as $allocation) {
-                $target = trim((string)($allocation['generator_group_id'] ?? ''));
-                $share = $allocation['share'] ?? null;
-                if (
-                    !isset($groupIds[$target])
-                    || isset($allocationTargets[$target])
-                    || !is_numeric($share)
-                    || (float)$share <= 0
-                ) {
-                    $error = 'Providerbindung ' . $bindingId . ' enthält eine ungültige Allokation.';
+            unset($binding['allocations']);
+            $decoded['provider_resources'][$index] = $target + $binding;
+            continue;
+        }
+        $projection = e3dc_config_editor_pv_topology_allocations(
+            $allocations, $groupIds, $refinement === null ? $surfaceIds : [], $refinement === null, $error
+        );
+        if ($projection === null) {
+            return null;
+        }
+        if ($refinement !== null) {
+            $details = e3dc_config_editor_pv_topology_allocations($refinement, $groupIds, $surfaceIds, false, $error);
+            if ($details === null) {
+                return null;
+            }
+            $shares = $projection['shares'];
+            if (count($shares) !== count($details['shares'])) {
+                $error = 'Die Flächenanteile müssen den Gruppenanteilen entsprechen.';
+                return null;
+            }
+            foreach ($details['shares'] as $group => $share) {
+                if (!isset($shares[$group]) || abs($share - $shares[$group]) > 1e-9) {
+                    $error = 'Die Flächenanteile müssen den Gruppenanteilen entsprechen.';
                     return null;
                 }
-                $allocationTargets[$target] = true;
-                $sum += (float)$share;
             }
-            if (abs($sum - 1.0) > 0.0001) {
-                $error = 'Die Allokationsanteile der Providerbindung ' . $bindingId . ' müssen zusammen 1,0 ergeben.';
-                return null;
+        } elseif ($projection['has_surfaces']) {
+            // Der Editor liefert Ziele je Fläche. Der gemeinsame Vertrag verwendet je Gruppe einen Anteil.
+            $groupAllocations = [];
+            foreach ($projection['shares'] as $group => $share) {
+                $groupAllocations[] = ['generator_group_id' => (string)$group, 'share' => $share];
             }
-        } else {
-            $error = 'Providerbindung ' . $bindingId . ' braucht eine Zielgruppe oder explizite Allokationen.';
-            return null;
+            $decoded['provider_resources'][$index]['allocations'] = $groupAllocations;
+            $decoded['provider_resources'][$index]['surface_allocations'] = array_values($projection['targets']);
         }
     }
+
     return $decoded;
 }
 
@@ -388,7 +463,7 @@ $defaults = [
     "cheap_grid_battery_enable" => "1", "cheap_grid_wallbox_enable" => "0", "cheap_grid_heatpump_enable" => "0", "cheap_grid_heater_enable" => "0",
     "cheap_grid_battery_max_soc" => "80", "cheap_grid_battery_max_w" => "0", "cheap_grid_pv_buffer_pct" => "2.0", "cheap_grid_soc_hysteresis_pct" => "0.5",
     "heat_policy_runtime_enable" => "0", "ems_budget_runtime_enable" => "0",
-    "heat_heater_grid_boost_enable" => "0", "heat_heater_grid_boost_ack" => "0", "heat_heater_grid_boost_requires_deficit" => "1",
+    "heat_heater_grid_boost_enable" => "0", "heat_heater_grid_boost_ack" => "0",
     "heat_heater_grid_boost_price_limit_ct" => "0.0", "heat_heater_grid_boost_max_w" => "3000",
     "heat_heater_min_temp_c" => "45.0", "heat_heater_max_temp_c" => "60.0", "heat_wp_daily_kwh" => "",
     "market_charge_profile" => "", "market_price_limit_ct" => "",
@@ -465,6 +540,7 @@ $defaults = [
     "solcast_resource_id" => "", "solcast_resource_id_2" => "", "solcast_resource_id_3" => "", "solcast_resource_id_4" => "",
     "solcast_api_slot_fc1" => "", "solcast_api_slot_fc2" => "", "solcast_api_slot_fc3" => "", "solcast_api_slot_fc4" => "",
     "pv_forecast_coupling_fc1" => "", "pv_forecast_coupling_fc2" => "", "pv_forecast_coupling_fc3" => "", "pv_forecast_coupling_fc4" => "",
+    "pv_forecast_strings_fc1" => "", "pv_forecast_strings_fc2" => "", "pv_forecast_strings_fc3" => "", "pv_forecast_strings_fc4" => "",
     "pv_external_ac_inverter_limit_w" => "", "pv_e3dc_dc_inverter_limit_w" => "",
     "pv_external_ac_observation_mode" => "unverified",
     "pv_forecast_topology_config" => "",
@@ -531,7 +607,7 @@ $defaults = [
     "grid_wallbox_reserve_amps" => "2", "grid_wallbox_reserve_amps_l1" => "", "grid_wallbox_reserve_amps_l2" => "", "grid_wallbox_reserve_amps_l3" => "",
     "wb1_grid_phase" => "", "wb2_grid_phase" => "", "wb1_openwb_pro_1p_max_amp" => "", "wb2_openwb_pro_1p_max_amp" => "",
     "wb1_openwb_pro_unplug_offer" => "safe", "wb2_openwb_pro_unplug_offer" => "safe", // openWB Pro nach dem Abstecken
-    "wb_pcc_phase_basis" => "e3dc_pm_active_power", "wb_pcc_power_factor_margin" => "0.9", "grid_pcc_imbalance_max_a" => "20", // 1p-Deckel openWB Pro aus Netzphasenmessung
+    "wb_pcc_phase_basis" => "e3dc_pm_active_power", "grid_pcc_imbalance_max_a" => "20", // 1p-Deckel openWB Pro aus Netzphasenmessung
     "wb_surplus_target_grid_w" => "-125", "wb_surplus_noise_w" => "100", "phase_transition_safety_margin_w" => "0", "heatpump_start_settle_s" => "30",
     "wb_curve_pv_only_house_reserve_w" => "300", // Messreserve der PV-only-Entladeklemme
     "storage_backup_hold_enable" => "0",
@@ -633,7 +709,7 @@ $tooltips = [
     "solcast_resource_id_4" => "Solcast Resource ID für FC4. Gilt nur ohne explizite Flächentopologie; bei expliziter Topologie werden die dort eingetragenen Solcast-Zuordnungen verwendet.",
     "climate_control_poll_s" => "Abfrageintervall der Klimasteuerung in Sekunden. Standard und Rückfall bei leer: 60 s. Werte werden auf 15 bis 900 s begrenzt; 0 bedeutet daher 15 s und schaltet die Steuerung nicht ab.",
     "wb_native_cp_id" => "Historische openWB-Ladepunktnummer für Wallbox 1. Standard: keine feste Nummer. Leer oder 0 lässt sie ungesetzt; eine Ladepunktnummer im Topic-Prefix hat Vorrang.",
-    "wb_native_eco" => "Aktiviert den Eco-Modus im Wallbox-Ladeplaner mit 1. Standard: 0 (aus); leer oder 0 aktiviert ihn nicht. Eine eigene Eco-Einstellung des jeweiligen Ladepunkts hat Vorrang.",
+    "wb_native_eco" => "Mit dem Wert 1 bevorzugt der Wallbox-Ladeplaner Zeiten mit niedrigem Börsenpreis; das wirkt nur bei Festpreis und Zeittarif. Standard: 0 (aus); leer oder 0 schaltet es nicht ein. Eine eigene Einstellung des jeweiligen Ladepunkts hat Vorrang.",
     "ui_notstrom_reserve" => "Read-only: vom E3DC per RSCP gemeldete Notstromreserve. Diese Reserve wird nicht in der Config gesetzt, sondern nur angezeigt.",
     "ui_ems_charge_limit" => "Read-only: aktuell aktive EMS-Ladegrenze aus TAG_EMS_REQ_GET_POWER_SETTINGS. Dieser Wert kann vom Storage Manager bewusst gesetzt sein und ist kein Hardware-Fallback.",
     "ui_ems_discharge_limit" => "Read-only: aktuell aktive EMS-Entladegrenze aus TAG_EMS_REQ_GET_POWER_SETTINGS. Dieser Wert kann vom Storage Manager bewusst gesetzt sein und ist kein Hardware-Fallback.",
@@ -780,9 +856,14 @@ $tooltips = [
     "pv_forecast_coupling_fc2" => "Physische Kopplung von FC2: Auswahl „Topologie offen“, „E3DC DC“ oder „Externer AC-WR“. Ist ein externer AC-Wechselrichter bekannt (über „Externer AC-WR“ in der Kopplungsauswahl der Flächen, den Kasten „PV-Flächen und Wechselrichtergruppen“, „Externe AC-WR-Leistung (W)“, AC-Speicherroute, Shelly-IP oder zentrale Steuerung des Zusatz-WR eingetragen), hält die Notstrom-Vorhaltung die volle Energie, bis alle Flächen eingetragen sind. Ohne bekannten externen AC-Wechselrichter gilt eine offene Fläche wie eine E3DC-Fläche; die Vorhaltung nutzt die Gesamtprognose wie bei einer E3DC-Anlage. Bei „Speicherladung auf E3DC-DC begrenzen“ oder aktivem Sicherheitsveto „ausschließlich E3DC-DC-PV“ der Direktvermarktung bleibt ohne gebundene Aufteilung die volle Energie stehen. Ohne Aufteilung bleiben zusätzlicher DC-Headroom und die Zusatzladung aus dem AC-Überschuss in der Direktvermarktung aus.",
     "pv_forecast_coupling_fc3" => "Physische Kopplung von FC3: Auswahl „Topologie offen“, „E3DC DC“ oder „Externer AC-WR“. Ist ein externer AC-Wechselrichter bekannt (über „Externer AC-WR“ in der Kopplungsauswahl der Flächen, den Kasten „PV-Flächen und Wechselrichtergruppen“, „Externe AC-WR-Leistung (W)“, AC-Speicherroute, Shelly-IP oder zentrale Steuerung des Zusatz-WR eingetragen), hält die Notstrom-Vorhaltung die volle Energie, bis alle Flächen eingetragen sind. Ohne bekannten externen AC-Wechselrichter gilt eine offene Fläche wie eine E3DC-Fläche; die Vorhaltung nutzt die Gesamtprognose wie bei einer E3DC-Anlage. Bei „Speicherladung auf E3DC-DC begrenzen“ oder aktivem Sicherheitsveto „ausschließlich E3DC-DC-PV“ der Direktvermarktung bleibt ohne gebundene Aufteilung die volle Energie stehen. Ohne Aufteilung bleiben zusätzlicher DC-Headroom und die Zusatzladung aus dem AC-Überschuss in der Direktvermarktung aus.",
     "pv_forecast_coupling_fc4" => "Physische Kopplung von FC4: Auswahl „Topologie offen“, „E3DC DC“ oder „Externer AC-WR“. Ist ein externer AC-Wechselrichter bekannt (über „Externer AC-WR“ in der Kopplungsauswahl der Flächen, den Kasten „PV-Flächen und Wechselrichtergruppen“, „Externe AC-WR-Leistung (W)“, AC-Speicherroute, Shelly-IP oder zentrale Steuerung des Zusatz-WR eingetragen), hält die Notstrom-Vorhaltung die volle Energie, bis alle Flächen eingetragen sind. Ohne bekannten externen AC-Wechselrichter gilt eine offene Fläche wie eine E3DC-Fläche; die Vorhaltung nutzt die Gesamtprognose wie bei einer E3DC-Anlage. Bei „Speicherladung auf E3DC-DC begrenzen“ oder aktivem Sicherheitsveto „ausschließlich E3DC-DC-PV“ der Direktvermarktung bleibt ohne gebundene Aufteilung die volle Energie stehen. Ohne Aufteilung bleiben zusätzlicher DC-Headroom und die Zusatzladung aus dem AC-Überschuss in der Direktvermarktung aus.",
+    "pv_forecast_strings_fc1" => "Strings der Dachfläche FC1 für den Schneeschalter zuordnen. Beim Zusatzwechselrichter entspricht die Stringnummer dem Eingang (MPPT) laut Typenschild. Bei eingerichteten Wechselrichtergruppen die Strings an der jeweiligen Dachfläche zuordnen.",
+    "pv_forecast_strings_fc2" => "Strings der Dachfläche FC2 für den Schneeschalter zuordnen. Beim Zusatzwechselrichter entspricht die Stringnummer dem Eingang (MPPT) laut Typenschild. Bei eingerichteten Wechselrichtergruppen die Strings an der jeweiligen Dachfläche zuordnen.",
+    "pv_forecast_strings_fc3" => "Strings der Dachfläche FC3 für den Schneeschalter zuordnen. Beim Zusatzwechselrichter entspricht die Stringnummer dem Eingang (MPPT) laut Typenschild. Bei eingerichteten Wechselrichtergruppen die Strings an der jeweiligen Dachfläche zuordnen.",
+    "pv_forecast_strings_fc4" => "Strings der Dachfläche FC4 für den Schneeschalter zuordnen. Beim Zusatzwechselrichter entspricht die Stringnummer dem Eingang (MPPT) laut Typenschild. Bei eingerichteten Wechselrichtergruppen die Strings an der jeweiligen Dachfläche zuordnen.",
     "pv_external_ac_inverter_limit_w" => "AC-Nennleistung bzw. wirksames Ausgangslimit aller als „Externer AC-WR“ zugeordneten Zusatzwechselrichter in Watt. Eine positive oder unlesbare Eingabe macht den Zusatz-WR bekannt; solange dann eine PV-Fläche offen ist, hält die Notstrom-Vorhaltung die volle Energie. Leer und 0 gelten als nicht eingetragen. Kein anlagenspezifischer Standard.",
     "pv_e3dc_dc_inverter_limit_w" => "Optionales E3DC-DC-/Wechselrichterlimit in Watt, nur als Fallback wenn kein frischer PVI_DC_MAX_POWER-Readback verfügbar ist.",
     "pv_forecast_topology_config" => "Versionierter Vertrag für beliebig viele Generatorgruppen, physische PV-Flächen und Solcast-Providerbindungen. Ungültige oder unvollständige Topologien bleiben bewusst nicht bindbar.",
+    "pv_forecast_topology_strings" => "Für den Schneeschalter die Strings dieser Dachfläche auswählen. Beim Zusatzwechselrichter entspricht die Stringnummer dem Eingang (MPPT) laut Typenschild. E3DC-Control zeigt ohne Zuordnung den gemeinsamen Schalter des jeweiligen Wechselrichters an.",
     "forecast_diagnostics_enable" => "Schaltet ausschließlich die lokale, read-only PV-Prognosediagnose ein. Sie vergleicht die E3/DC-DC-Punktprognose insgesamt und nach Erfassungs-Vorlauf mit gültigen Messwerten, behauptet kein P50 und ändert weder Regelentscheidungen noch Modelle oder Konfigurationswerte. Die Auswertung steht in der Installationszentrale.",
     "ml_home_daily_cap_kwh" => "Obergrenze der Referenzbasis für die Haus-Plausibilitätsprüfung, keine Grenze der ausgegebenen Prognose. Werte unter 8 oder über 80 kWh bitte auf Plausibilität prüfen. Standard: 24 kWh.",
     "ml_training_legacy_source" => "Aus: Training aus den letzten 30 Tagen der gesicherten Minutenhistorie und dem laufenden Tag. Temperatur wird nur mit ausreichender Messabdeckung verwendet; die Haus-Plausibilitätsprüfung erfolgt vor der Bias-Korrektur. Ein: bisherige Trainingsquelle und bisherige Reihenfolge der Korrekturen. Beim Wechsel wird das Modell neu trainiert.",
@@ -790,7 +871,7 @@ $tooltips = [
 
     // Tarife
     "stromtarif_typ"         => "Tarifmodell: fester Tarif, Börsenstrom, Tibber, Octopus Heat oder Spezialtarif.",
-    "strompreis_basis"       => "Arbeitspreis Ihres Stromvertrags in ct/kWh (Brutto inkl. MwSt.).",
+    "strompreis_basis"       => "Arbeitspreis des Stromvertrags in ct/kWh (Brutto inkl. MwSt.).",
     "strompreis_cheap" => "Günstiger Octopus-Heat-Zeitpreis in ct/kWh, täglich von 02–06 und 12–16 Uhr. Außerhalb dieser und der Hochpreiszeiten gilt der Arbeitspreis.",
     "strompreis_uht" => "Hoher Octopus-Heat-Zeitpreis in ct/kWh, täglich von 18–21 Uhr. Von 02–06 und 12–16 Uhr gilt der günstige Zeitpreis, sonst der Arbeitspreis.",
     "strompreis_spezial"     => "Spezialtarif als Tagesprofil: Startzeit und Preis in ct/kWh, z.B. '00:00 20' und '04:00 40'. Der Preis gilt bis zum nächsten Eintrag.",
@@ -809,7 +890,7 @@ $tooltips = [
     "peak_shaving_hysteresis_w" => "Kleinste Änderung der Entladegrenze. E3DC-Control rechnet die Grenze alle 30 Sekunden aus dem Netzbezug der laufenden Viertelstunde und schreibt nur Änderungen ab diesem Wert. Bei weniger als 300 W Bedarf hält der Akku ganz (0 W). Der Wert muss größer als 300 W sein; empfohlen sind mindestens 600 W.",
     "peak_shaving_soc_hysteresis_pct" => "SoC-Abstand zum stabilen Freigeben beziehungsweise Nachladen der reservierten Speicherzone.",
     "peak_shaving_max_sample_gap_s" => "Größte zulässige Lücke zwischen zwei Netzpunktmessungen. Bei größeren Lücken begrenzt die Regelung nicht, und der Puffer unterhalb der Speicherschwelle bleibt stehen; erst ab der nächsten festen Viertelstundengrenze kann wieder eine lückenlose Messfolge aufgebaut werden.",
-    "awattar"                => "Legacy aWATTar Flag (1=an, 0=aus). Nutze stattdessen Tariff Provider.",
+    "awattar"                => "Alte aWATTar-Einstellung (1 = an, 0 = aus). Den Anbieter unter „Börsen-Datenquelle“ auswählen.",
     "awmwst"                 => "Mehrwertsteuer-Satz für aWATTar/Börsenpreise (z.B. 19.0).",
     "awnebenkosten"          => "Zusätzliche Nebenkosten in ct/kWh (Netzentgelte, Umlagen etc.).",
     "awreserve"              => "Aufschlag in % für Preis-Toleranz.",
@@ -825,17 +906,16 @@ $tooltips = [
     "ems_budget_runtime_enable" => "Aus: Speicher, Wallbox und Wärme verwenden weiterhin ihre bisherigen Regeln. Ein: Nur eine gültige und bestätigte Gesamtplanung darf zusätzliche Leistung verteilen; fehlen aktuelle Daten, wird nichts zusätzlich freigegeben.",
     "heat_heater_grid_boost_enable" => "Erlaubt der zentralen Wärme-Policy, Heizstab-Netzboost überhaupt zu prüfen. Ohne Runtime-Schalter bleibt das nur Diagnose.",
     "heat_heater_grid_boost_ack" => "Bewusste Bestätigung: Heizstab hat COP=1. Netzboost ist nur bei Negativpreis, echtem Prognose-Defizit oder ausdrücklichem Betreiberwunsch sinnvoll.",
-    "heat_heater_grid_boost_requires_deficit" => "Wenn aktiv, darf Heizstab-Netzboost nur die berechnete 24h-Wärmeprognose-Lücke decken.",
     "heat_heater_grid_boost_price_limit_ct" => "Maximaler Strompreis in ct/kWh für Heizstab-Netzboost. Standard 0 erlaubt nur Null-/Negativpreise.",
     "heat_heater_grid_boost_max_w" => "Maximale Heizstab-Leistung, die die Policy aus dem Netz freigeben darf.",
     "heat_heater_min_temp_c" => "Unterhalb dieser Temperatur darf ein Heizstab-Boost Bedarf haben.",
     "heat_heater_max_temp_c" => "Ab dieser Temperatur sperrt die Policy den Heizstab-Boost.",
     "heat_wp_daily_kwh" => "Fallback-Wärmebedarf pro 24h, wenn keine empirischen Messdaten vorhanden sind. Leer bedeutet: erst ML/Historie, dann konservativer wissenschaftlicher Fallback.",
-    "cheap_grid_battery_max_soc" => "Obergrenze für Netzladen des Speichers im Preis-Boost in %. Zusätzlich begrenzt die PV-Prognose, damit PV-Freiraum erhalten bleibt. Derselbe Wert ist im Marktpfad das Ladeziel des Profils „Komfort“.",
+    "cheap_grid_battery_max_soc" => "Obergrenze für das Netzladen des Speichers im Preis-Boost und Ladeziel des Profils „Komfort“ (Standard 80 %). Die PV-Prognose begrenzt das Laden zusätzlich, damit Platz für Solarstrom bleibt. Ein über längere Zeit hoher Ladestand beschleunigt die kalendarische Alterung des Akkus.",
     "cheap_grid_battery_max_w" => "Maximale Netzladeleistung in Watt. 0 = Systemlimit aus der Speicher-Konfiguration nutzen.",
     "market_charge_profile" => "Ladeprofil für preisbasiertes Speicher-Netzladen. Wirtschaftlich: nur bei Prognosedefizit und 10 % Marge. Ausgeglichen: nur bei Prognosedefizit, ohne Marge. Komfort: im Preisfenster bis zum Zielstand am Fensterende, PV wird zuerst angerechnet, kein Defizit nötig. Eigene Einstellungen: alle Felder frei. Notstromreserve, Hausanschluss und Reserven gelten in jedem Profil.",
     "market_price_limit_ct" => "Komfort-Preislimit in ct/kWh: bis zu diesem Abrechnungspreis wird im Preisfenster geladen. Leer = Mittelpreis des Tarifs (Octopus Heat aus den festen Fenstern) bzw. des gebundenen Preishorizonts, je Plan bestimmt. Nur im Profil Komfort wirksam; der Negativpreis-Boost nutzt weiterhin seine eigene Preisgrenze.",
-    "market_degradation_ct_per_kwh" => "Akkuverschleiß je später nutzbarer Kilowattstunde in ct/kWh, mindestens 0. Ohne eigenen Wert gilt der Wert aus der Direktvermarktung, sonst 4 ct/kWh. Bleibt bei jedem Profilwechsel unverändert.",
+    "market_degradation_ct_per_kwh" => "Verschleißkosten je später nutzbarer kWh (mindestens 0). Ersatzkosten durch Vollzyklen bis zum Lebensende und nutzbare Kapazität teilen. Beispiel: 4.000 € ÷ (10.000 × 10 kWh) = 4 ct/kWh. Ohne eigenen Wert gilt der Wert aus der Direktvermarktung oder als Rückfall 4 ct/kWh. Profilwechsel ändern den Wert nicht.",
     "market_roundtrip_efficiency_pct" => "Speicher-Wirkungsgrad für Laden und Entladen zusammen, 1 bis 100 %. Ohne eigenen Wert gilt der Wert aus der Direktvermarktung, sonst 85 %. Bleibt bei jedem Profilwechsel unverändert.",
     "market_grid_charge_min_job_wh" => "Mindestmenge: kleinere Ladeaufträge werden nicht ausgeführt; gilt für die aus dem Netz bezogene Energie je Auftrag. Es gilt der größere Wert aus Wh-Mindestmenge und nutzbarer Speicherkapazität × Kapazitätsanteil / 100. Standard 0 Wh: 5 % der nutzbaren Kapazität ohne festen Sockel. 0 hebt das Minimum nur auf, wenn auch der Kapazitätsanteil 0 ist.",
     "market_grid_charge_min_job_pct" => "Kapazitätsanteil der Mindestmenge, 0 bis 100 % der nutzbaren Speicherkapazität. Es gilt max(Wh-Wert, Kapazität × Prozent/100), bezogen auf die Netzenergie je Auftrag. Standard 5 %. Ein Wh-Wert von 0 deaktiviert bei positivem Kapazitätsanteil das Minimum nicht.",
@@ -907,7 +987,7 @@ $tooltips = [
     "direct_marketing_max_export_w" => "Basis-Entladung im Direktvermarktungs-Verkaufsfenster in Watt. Der Live-Netzpunktwächter darf darüber erhöhen, wenn sonst Netzbezug entsteht.",
     "direct_marketing_min_grid_export_w" => "Mindest-Netzeinspeisung im aktiven Verkaufsfenster. Der Storage Manager regelt bei Netzbezug schnell hoch und senkt bei stabiler Einspeisung langsam zur Basis-Entladung zurück. 0 deaktiviert diesen Netzpunkt-Puffer.",
     "direct_marketing_max_grid_charge_w" => "Maximale Netzladeleistung für Direktvermarktung in Watt. 0 bedeutet kein Netzladen.",
-    "direct_marketing_max_cycles_per_day" => "Begrenzt die tägliche Zyklenbelastung des Speichers für Direktvermarktung.",
+    "direct_marketing_max_cycles_per_day" => "Begrenzt zusätzliche Speicherzyklen für die Direktvermarktung pro Tag. Der Einstellbereich ist 0 bis 3, der Standard 1,0. Für einen vorsichtigen Test eignet sich 0,5.",
     "direct_marketing_home_reserve_soc_pct" => "Optionale Hausreserve in %. Leer bedeutet: aus bestehenden Reservewerten ableiten.",
     "direct_marketing_night_reserve_soc_pct" => "Optionale Nachtreserve in %. Leer bedeutet: aus Prognose und bestehender Reserve ableiten.",
     "direct_marketing_morning_export_target_soc_pct" => "Tiefster Morgen-Ziel-SoC für Eco+-Export. Leer bedeutet: kein aktiver Morgenexport.",
@@ -992,7 +1072,7 @@ $tooltips = [
     "dimplex_unit_id" => "Modbus-Teilnehmeradresse der Dimplex-Wärmepumpe. Standard und Rückfall bei leer: 1. 0 wird als Adresse weitergegeben, nicht als Ausschalter behandelt.",
     "dimplex_wpm_software"   => "Optionaler WPM-Softwarestand, z.B. M3.21. Leer lassen, dann liest der Live-Dienst Register 65/66/67 automatisch.",
     "dimplex_sg_register"    => "Holding Register für Smart Grid. Standard: 5167 als Dokumentationsadresse; intern wird auf 5166 umgerechnet.",
-    "dimplex_modbus_zero_based" => "1, wenn du bereits 0-basierte Modbus-Adressen einträgst. Bei Register 5167 aus der Dokumentation auf 0 lassen.",
+    "dimplex_modbus_zero_based" => "Für bereits nullbasierte Modbus-Adressen 1 wählen. Bei Register 5167 aus der Dokumentation 0 belassen.",
     "dimplex_outdoor_register" => "Register für Außentemperatur. Offizielle WPM-Touch-Datenpunktliste: 1.",
     "dimplex_dhw_register"   => "Register für Warmwasser-Isttemperatur. Offizielle WPM-Touch-Datenpunktliste: 3.",
     "dimplex_return_register" => "Register für Rücklauf-Isttemperatur. Offizielle WPM-Touch-Datenpunktliste: 2.",
@@ -1117,8 +1197,8 @@ $tooltips = [
     "wbmaxladestrom"         => "Standard-Maximalstrom je Wallbox (A). Hier gehört der Installationswert der Wallbox hin (Absicherung und Zuleitung der Box); ab Werk gelten 16 A und wirken als Obergrenze. Gilt, wenn bei Wallbox 1 oder 2 kein eigener Wert steht. Die Hausabsicherung bleibt immer die harte Obergrenze. Manche Fahrzeuge nehmen bei der Vorgabe weniger als den eingestellten Strom auf.",
     "wb1_max_amp"            => "Eigener Maximalstrom für Wallbox 1 (A). Leer = Standard-Maximalstrom.",
     "wb2_max_amp"            => "Eigener Maximalstrom für Wallbox 2 (A). Leer = Standard-Maximalstrom.",
-    "wb1_current_step_amp"   => "Schrittweite, in der der Ladestrom von Wallbox 1 geändert wird. 1 A ist für alle Wallboxen sicher; 0,5 A und 0,1 A nur, wenn Wallbox und Firmware Dezimal-Ampere wirklich umsetzen (openWB Pro kann 0,1 A).",
-    "wb2_current_step_amp"   => "Schrittweite, in der der Ladestrom von Wallbox 2 geändert wird. 1 A ist für alle Wallboxen sicher; 0,5 A und 0,1 A nur, wenn Wallbox und Firmware Dezimal-Ampere wirklich umsetzen (openWB Pro kann 0,1 A).",
+    "wb1_current_step_amp"   => "Schrittweite für den von E3DC-Control gesetzten Ladestrom der Wallbox 1. Im autonomen Betrieb bestimmt die Wallbox die Schrittweite. Bei openWB Pro sind 0,1 A möglich. Bei openWB Secondary gilt ab Werk 1 A. 0,5 A oder 0,1 A nur wählen, wenn die Box und ihre Firmware die Werte umsetzen.",
+    "wb2_current_step_amp"   => "Schrittweite für den von E3DC-Control gesetzten Ladestrom der Wallbox 2. Im autonomen Betrieb bestimmt die Wallbox die Schrittweite. Bei openWB Pro sind 0,1 A möglich. Bei openWB Secondary gilt ab Werk 1 A. 0,5 A oder 0,1 A nur wählen, wenn die Box und ihre Firmware die Werte umsetzen.",
     "wb_surplus_target_grid_w" => "Zielwert am Netzanschluss für die schnelle PV-Regelung der Wallbox (W). Negativ = kleine Resteinspeisung als Sicherheitsabstand zum Netzbezug, z. B. −125 W.",
     "wb_surplus_noise_w"     => "Totbereich der schnellen PV-Regelung (W): Abweichungen unterhalb dieses Werts werden ignoriert, damit der Ladestrom nicht auf Messrauschen reagiert.",
     "phase_transition_safety_margin_w" => "Zusätzliche Leistungsreserve während eines Phasenwechsels (W). 0 = automatisch aus Mindeststrom und Phasenzahl berechnet.",
@@ -1149,7 +1229,6 @@ $tooltips = [
     "wb1_openwb_pro_unplug_offer" => "Verhalten nach dem bestätigten Abstecken. Sicherheitsvariante: immer 0 A. Schneller Start hält 6 A bereit, solange der gewählte Modus gerade einen Start erlaubt: qualifiziertes Budget oder freigegebenes Netzladen, ausreichend Hausanschluss je Phase und gültige Daten. Sonst 0 A; das Angebot kann über den Tag wechseln. Aus, Pause, Sperre und Reserve nehmen die Freigabe sofort zurück. Bei anliegenden 6 A übernimmt die Regelung nach dem Anstecken ohne zweite Startqualifizierung.",
     "wb2_openwb_pro_unplug_offer" => "Verhalten nach dem bestätigten Abstecken. Sicherheitsvariante: immer 0 A. Schneller Start hält 6 A bereit, solange der gewählte Modus gerade einen Start erlaubt: qualifiziertes Budget oder freigegebenes Netzladen, ausreichend Hausanschluss je Phase und gültige Daten. Sonst 0 A; das Angebot kann über den Tag wechseln. Aus, Pause, Sperre und Reserve nehmen die Freigabe sofort zurück. Bei anliegenden 6 A übernimmt die Regelung nach dem Anstecken ohne zweite Startqualifizierung.",
     "wb_pcc_phase_basis"     => "Messbasis 1p-Deckel openWB Pro: Woraus der einphasige Stromdeckel der openWB Pro oberhalb von 20 A berechnet wird. Standard: Netzbezug je Phase vom E3DC-Wurzelzähler geteilt durch die vom Wechselrichter gemessene Phasenspannung (sonst 230 V) plus gemessener Wallbox-Strom. „Aus“ hält fest 20 A. Für mehr als 20 A müssen eine einphasige Obergrenze über 20 A („openWB Pro 1p Max.“ der Wallbox) und die Hausabsicherung ausdrücklich eingetragen und die Netzphase der Wallbox zugeordnet sein. Die automatische Prüfung der Zuordnung beim Laden („Zuordnung bestätigt“ im Dashboard) ist ein Hinweis und keine Voraussetzung. Fehlen frische Messwerte (10 s), gilt sofort wieder 20 A.",
-    "wb_pcc_power_factor_margin" => "Leistungsfaktor-Reserve Hauslast: Vom Netzpunktwert werden zuerst die gemessenen Wirkleistungen aller frischen Wallboxen abgezogen. Nur die verbleibende Hauslast einschließlich weiterer Verbraucher wird durch diesen Faktor geteilt, weil Wirkleistung und Spannung den Blindstrom nicht zeigen. 0,9 = rund 11 % Aufschlag. Mit bekannter Netzphase und eigener Phasenstrommessung erhält der Boxanteil keinen Aufschlag. Wallboxen ohne eigene Phasenstrommessung behalten auch mit eingetragener Netzphase diesen Abstand. Die Stromschätzung gilt für U·cos φ ≥ 207 V (Spannung mal Leistungsfaktor, bei Marge 0,9). Ohne Zuordnung wird der Strom einer ein- oder zweiphasigen Box auf allen möglichen Phasen durch den Faktor geteilt reserviert. Der einphasige Pro-Deckel liest denselben Rest ohne zweite Marge.",
     "grid_pcc_imbalance_max_a" => "Schieflast-Wächter am Netzpunkt (A), nur openWB Pro: Höchste zulässige Differenz der Bezugsströme zwischen der Wallbox-Phase und der am wenigsten belasteten Phase am Hausanschluss; Einspeisung zählt als 0 A (20 A ≙ 4,6 kVA, übliche Netzbetreiber-Vorgabe). Das E3DC entlädt und speist in der Regel gleichmäßig über alle drei Phasen: Dann sinkt der Bezug der Wallbox-Phase, und der Deckel steigt nachts auf etwa 28–29 A, tagsüber je nach Einspeisung bis zur eingestellten 1p-Obergrenze. Ohne jeden Ausgleich (leerer Akku, keine PV) bleibt er bei 20 A; unter 20 A senkt der Wächter nie. Wer einphasig strikt 20 A einhalten muss, lässt die 1p-Obergrenze der openWB Pro leer. Nur nach Rücksprache mit dem Netzbetreiber erhöhen.",
     "wbcostpowers"           => "Typische Wallbox-Ladeleistungen in kW für Kostenberechnung, z.B. '7.2, 11.0, 22.0'.",
     "smart_wbhour_enable"    => "Dynamische Ladeplanung: 1=Auto (SoC-basiert), 0=Manuell (wbhour aus UI).",
@@ -1227,10 +1306,8 @@ $tooltips = [
     "shadow_snapshot_max_age_s" => "Maximales Snapshot-Alter, bevor Shadow-Auswertungen als stale gelten.",
     "ha_mode"                => "High-Availability Cluster-Rolle: 'master', 'slave' oder 'off'. Nur für Multi-Pi-Setups.",
     "ha_peer_ip" => "Netzwerkadresse der Partnerinstanz für den HA-Verbund. Standard: leer, dann bleibt HA inaktiv. 0 ist keine gültige Partneradresse und führt bei aktivem HA zu einem Konfigurationsfehler.",
-    "ha_fail_timeout"        => "Sekunden ohne Puls vom Master bis der Slave übernimmt.",
     "ha_sync_interval"       => "Sekunden zwischen Konfigurations-Synchronisationen im Cluster.",
-    "ha_auto_recover"        => "Master übernimmt nach Wiederherstellung automatisch zurück (1=ja).",
-    "ha_auto_failover"       => "Slave übernimmt automatisch bei Master-Ausfall (1=ja). Immer 1 setzen!",
+    "ha_auto_recover"        => "Beim Neustart Daten vom Ersatzrechner laden, sobald dessen Steuerdienste bestätigt gestoppt sind.",
 
     // Heizstab
     "heizstab"               => "Aktiviert Heizstab/BWWP als Zusatzverbraucher. Das ändert den Wärmepumpen-Typ nicht; Luxtronik oder IDM können parallel aktiv bleiben.",
@@ -1256,7 +1333,7 @@ $tooltips = [
     "climate_toshiba_cloud_enable" => "Freigabe für den Toshiba-Cloud-Lesepfad. Steuerbefehle bleiben unabhängig davon gesperrt.",
     "climate_toshiba_username" => "Benutzername für den Toshiba-Cloud-Lesepfad.",
     "climate_toshiba_password" => "Passwort für den Toshiba-Cloud-Lesepfad. Es wird nicht in Statusdateien oder Live-JSON ausgegeben.",
-    "climate_toshiba_device_ids" => "Optionale kommagetrennte Toshiba-Geräteauswahl. Du kannst Cloud-Namen wie Oben/Unten oder technische ID-Endungen eintragen; der Lesepfad findet Geräte auch ohne diese Liste.",
+    "climate_toshiba_device_ids" => "Optionale kommagetrennte Toshiba-Geräteauswahl. Möglich sind Cloud-Namen wie Oben/Unten oder technische ID-Endungen; der Lesepfad findet Geräte auch ohne diese Liste.",
     "climate_day_temp_c" => "Gewünschte Tag-Temperatur für das spätere Klima-Zeitprofil.",
     "climate_night_temp_c" => "Gewünschte Nacht-Temperatur für Eco-/Leise-Betrieb.",
     "climate_night_start" => "Beginn des Nachtprofils im Format HH:MM.",
@@ -1266,7 +1343,7 @@ $tooltips = [
     "climate_high_power_enable" => "Markiert das Tagprofil für späteren High-Power-Betrieb.",
     // Shelly Pro3EM WP-Integration (wp_type=3)
     "shelly_3em_ip"          => "IP-Adresse des Shelly Pro3EM Energiemessers (z.B. 192.0.2.163). Dieser misst den Wärmepumpen-Stromverbrauch auf allen 3 Phasen — unabhängig davon ob eine native Modbus-Anbindung vorhanden ist.",
-    "shelly_3em_relay_id"    => "Relais-ID des integrierten Schalters: 0, 1 oder 2 (je nach Shelly-Modell). Setze -1 um nur zu messen ohne zu schalten (reiner Monitor-Modus).",
+    "shelly_3em_relay_id"    => "Relais-ID des integrierten Schalters: 0, 1 oder 2 (je nach Shelly-Modell). Für den reinen Messbetrieb ohne Schalten -1 einstellen.",
     "shelly_3em_wp_min_w"    => "Mindest-Wirkleistung der Wärmepumpe in Watt. Unter diesem Wert gilt die WP als 'Standby'. Wird auch als Einschaltschwelle genutzt: Der Shelly schaltet das Relais erst EIN wenn der PV-Überschuss diesen Wert übersteigt. Beispiel: 1000 W für eine Standard-SWCV WP.",
     "shelly_3em_wp_max_w"    => "Nennleistung der Wärmepumpe in Watt (Typenschild). Wird für die Energie-Budget-Berechnung genutzt — der Storage Manager kann damit planen, wieviel PV-Überschuss die WP 'kostet'. Beispiel: 3000 W.",
     "shelly_3em_enable"      => "PV-Überschuss-Steuerung: 1 = Relais wird bei ausreichend Überschuss automatisch ein/ausgeschaltet (PV-Auto). 0 = Nur Messung, kein Schalten (Monitoring-Modus für native WP mit eigenem Regelkreis).",
@@ -4805,7 +4882,7 @@ $groups = [
         "grid_wallbox_reserve_amps", "grid_wallbox_reserve_amps_l1", "grid_wallbox_reserve_amps_l2", "grid_wallbox_reserve_amps_l3",
         "wb1_grid_phase", "wb2_grid_phase", "wb1_openwb_pro_1p_max_amp", "wb2_openwb_pro_1p_max_amp",
         "wb1_openwb_pro_unplug_offer", "wb2_openwb_pro_unplug_offer",
-        "wb_pcc_phase_basis", "wb_pcc_power_factor_margin", "grid_pcc_imbalance_max_a",
+        "wb_pcc_phase_basis", "grid_pcc_imbalance_max_a",
         "wb_surplus_target_grid_w", "wb_surplus_noise_w", "phase_transition_safety_margin_w", "heatpump_start_settle_s",
         "wb_curve_pv_only_house_reserve_w",
         "storage_home_wp_split",
@@ -4848,6 +4925,7 @@ $groups = [
         "solcast_resource_id", "solcast_resource_id_2", "solcast_resource_id_3", "solcast_resource_id_4",
         "solcast_api_slot_fc1", "solcast_api_slot_fc2", "solcast_api_slot_fc3", "solcast_api_slot_fc4",
         "pv_forecast_coupling_fc1", "pv_forecast_coupling_fc2", "pv_forecast_coupling_fc3", "pv_forecast_coupling_fc4",
+        "pv_forecast_strings_fc1", "pv_forecast_strings_fc2", "pv_forecast_strings_fc3", "pv_forecast_strings_fc4",
         "pv_external_ac_inverter_limit_w", "pv_e3dc_dc_inverter_limit_w", "pv_forecast_topology_config",
         "pv_external_ac_observation_mode",
         "forecast_diagnostics_enable", "ml_home_cap_kw", "ml_home_daily_cap_kwh", "ml_training_legacy_source"
@@ -4872,7 +4950,7 @@ $groups = [
         "cheap_grid_battery_enable", "cheap_grid_wallbox_enable", "cheap_grid_heater_enable",
         "cheap_grid_battery_max_soc", "cheap_grid_battery_max_w", "cheap_grid_pv_buffer_pct", "cheap_grid_soc_hysteresis_pct",
         "ems_budget_runtime_enable",
-        "heat_heater_grid_boost_enable", "heat_heater_grid_boost_ack", "heat_heater_grid_boost_requires_deficit",
+        "heat_heater_grid_boost_enable", "heat_heater_grid_boost_ack",
         "heat_heater_grid_boost_price_limit_ct", "heat_heater_grid_boost_max_w",
         "heat_heater_min_temp_c", "heat_heater_max_temp_c", "heat_wp_daily_kwh",
         "market_charge_profile", "market_price_limit_ct",
@@ -4962,6 +5040,7 @@ $frontendHiddenKeys = [
     // Altlast ohne Wirkung; nach zwei Releases entfernbar.
     'peak_shaving_release_debounce_s',
     'tl_enable', 'storage_pv_floor_ratio', 'storage_pv_floor_threshold_w', 'storage_pv_floor_max_w',
+    'heat_heater_grid_boost_requires_deficit',
     'wb_phase_down_delay_s', 'wb1_phase_down_delay_s', 'wb2_phase_down_delay_s',
     'wb_phase_up_forecast_hold_s', 'wb1_phase_up_forecast_hold_s', 'wb2_phase_up_forecast_hold_s',
     'wb_phase_up_export_wh', 'wb1_phase_up_export_wh', 'wb2_phase_up_export_wh',
@@ -5281,7 +5360,7 @@ function renderHeatpumpPvReservationStatus($entry, $runtime = null): string {
     return (string)ob_get_clean();
 }
 
-$configValidationMarker = function($key) use ($configValidationByKey) {
+$configValidationMarker = function($key, $storedValue = null) use ($configValidationByKey) {
     $entry = $configValidationByKey[strtolower($key)] ?? null;
     if (strtolower($key) === 'grid_max_amps') {
         $system = e3dcHouseFuseSystem();
@@ -5319,7 +5398,23 @@ $configValidationMarker = function($key) use ($configValidationByKey) {
         return $html . '</div>';
     }
     if (strtolower($key) === 'wp_pv_energy_reservation') return renderHeatpumpPvReservationStatus($entry, readHeatpumpPvRuntime());
-    if (!is_array($entry) || (($entry['severity'] ?? '') !== 'warning')) return '';
+    if (!is_array($entry)) return '';
+    $severity = $entry['severity'] ?? '';
+    if ($key === 'ep_reserve_pct') {
+        $configured = $entry['configured'] ?? null;
+        $stored = str_replace(',', '.', trim((string)$storedValue));
+        if (!is_numeric($stored) || !is_numeric($configured) || (float)$stored !== (float)$configured) return '';
+
+        $deviceReserve = $entry['rscp'] ?? null;
+        if (is_numeric($deviceReserve) && (
+            ($severity === 'ok' && (float)$stored === 0.0)
+            || ($severity === 'info' && (float)$stored > (float)$deviceReserve)
+        )) {
+            return '<div class="small text-muted mt-1" data-config-validation-key="ep_reserve_pct">'
+                . htmlspecialchars((string)($entry['message'] ?? '')) . '</div>';
+        }
+    }
+    if ($severity !== 'warning') return '';
     $unit = (string)($entry['unit'] ?? '');
     $fmt = function($value) use ($unit): string {
         if (!is_numeric($value)) {
@@ -6810,7 +6905,7 @@ async function readConfirmedConfigJson(response) {
         </div>
 
         <div class="mb-3 px-1" id="configAdvancedHint">
-            <span class="text-muted small">Tippe Namen für Hilfe</span>
+            <span class="text-muted small">Feldnamen eingeben</span>
         </div>
 
         <div id="configAdvancedView">
@@ -7344,7 +7439,7 @@ async function readConfirmedConfigJson(response) {
                                 <div class="col-12 mt-2">
                                     <div class="alert alert-info border-0 py-2 px-3 mb-2" style="background:rgba(6,182,212,0.1);border-left:3px solid #06b6d4!important;">
                                         <strong><i class="fas fa-bolt me-1"></i>Shelly Pro3EM — Wärmepumpe ohne native Anbindung</strong><br>
-                                        <small class="text-muted">Der Shelly Pro3EM misst den Stromverbrauch deiner WP auf allen 3 Phasen (Echtzeit). Die Messung läuft auch ohne Steuerfreigabe. Das integrierte Relais kann die WP bei PV-Überschuss automatisch ein- und ausschalten und nutzt dabei die allgemeinen WP-Taktschutzwerte Mindestlaufzeit/Wiedereinschaltsperre. Für WPs mit eigenem Regelkreis (Luxtronik, IDM) reicht der Monitor-Modus (nur messen, nicht schalten).</small>
+                                        <small class="text-muted">Der Shelly Pro3EM misst den Stromverbrauch der Wärmepumpe auf allen 3 Phasen (Echtzeit). Die Messung läuft auch ohne Steuerfreigabe. Das integrierte Relais kann die WP bei PV-Überschuss automatisch ein- und ausschalten und nutzt dabei die allgemeinen WP-Taktschutzwerte Mindestlaufzeit/Wiedereinschaltsperre. Für WPs mit eigenem Regelkreis (Luxtronik, IDM) reicht der Monitor-Modus (nur messen, nicht schalten).</small>
                                     </div>
                                 </div>
                                 <div class="col-12 col-md-6">
@@ -7996,7 +8091,7 @@ async function readConfirmedConfigJson(response) {
                     </div>
                     <details class="mt-3" id="wpPvFineSettings">
                         <summary class="small fw-bold">Feinabstimmung: Start, Quellen und Verdichterschutz</summary>
-                        <p class="small text-muted mt-2">Die technischen Zeiten sind bereits voreingestellt. Passe sie nur an, wenn Dein Geräteprofil andere Zeiten benötigt. In der messwertgeführten Regelung ist der elektrische Profilwert kein ständig benötigtes Budget. Der Betrag der Start-Grenze wird als Startleistung verwendet, solange die optionale Startleistung auf 0 steht.</p>
+                        <p class="small text-muted mt-2">Die technischen Zeiten sind bereits voreingestellt. Anpassen nur, wenn das Geräteprofil andere Zeiten benötigt. In der messwertgeführten Regelung ist der elektrische Profilwert kein ständig benötigtes Budget. Der Betrag der Start-Grenze wird als Startleistung verwendet, solange die optionale Startleistung auf 0 steht.</p>
                 <div class="row g-2 mb-2">
                 <div class="col-12 col-md-4">
                         <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['grid_start_limit'] ?? '') ?>">Start-Grenze (Betrag in Watt)</label>
@@ -8960,8 +9055,8 @@ async function readConfirmedConfigJson(response) {
 
                     <?php
                         /* Einphasiger Stromdeckel der openWB Pro aus der Netzphasenmessung.
-                           Messbasis (Auswahl; unbekannte Altwerte bleiben als eigene, vorausgewählte Option sichtbar),
-                           Leistungsfaktor-Reserve auf den Fremdanteil und Schieflast-Wächter. Regeln identisch zu
+                           Messbasis (Auswahl; unbekannte Altwerte bleiben als eigene, vorausgewählte Option sichtbar)
+                           und Schieflast-Wächter. Regeln identisch zu
                            wallbox_manager._wb_pcc_phase_basis / config_validator (unbekannt wirkt wie off). */
                         $pccBasisRaw = trim($rawVal('wb_pcc_phase_basis'));
                         $pccBasisNorm = strtolower($pccBasisRaw);
@@ -8987,11 +9082,6 @@ async function readConfirmedConfigJson(response) {
                                     <option value="off" <?= ($pccBasisMode === 'off') ? 'selected' : '' ?>>Aus – fest 20 A</option>
                                 </select>
                                 <?= $configValidationMarker('wb_pcc_phase_basis') ?>
-                            </div>
-                            <div class="col-6 col-lg-4">
-                                <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb_pcc_power_factor_margin'] ?? '') ?>">Leistungsfaktor-Reserve Fremdlast</label>
-                                <input type="number" min="0.8" max="1.0" step="0.01" name="values[wb_pcc_power_factor_margin]" class="form-control config-input" value="<?= $val('wb_pcc_power_factor_margin') ?>" placeholder="0.9">
-                                <?= $configValidationMarker('wb_pcc_power_factor_margin') ?>
                             </div>
                             <div class="col-6 col-lg-4">
                                 <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['grid_pcc_imbalance_max_a'] ?? '') ?>">Schieflast-Wächter am Netzpunkt (A)</label>
@@ -9359,7 +9449,6 @@ async function readConfirmedConfigJson(response) {
                     'shadow' => 'Shadow read-only',
                 ][$haMode];
                 $haPeer = trim($raw('ha_peer_ip'));
-                $haAutoFailover = $isTrue('ha_auto_failover');
                 $haAutoRecover = $isTrue('ha_auto_recover');
         ?>
         <details class="card config-card config-group-el mb-2" id="group-ha-cluster" data-search-text="<?= $groupSearchText ?>">
@@ -9381,9 +9470,6 @@ async function readConfirmedConfigJson(response) {
                             </span>
                             <span class="badge rounded-pill <?= $haPeer !== '' ? 'text-bg-success' : 'text-bg-secondary' ?>">
                                 Peer <?= $haPeer !== '' ? htmlspecialchars($haPeer, ENT_QUOTES, 'UTF-8') : 'offen' ?>
-                            </span>
-                            <span class="badge rounded-pill <?= $haAutoFailover ? 'text-bg-success' : 'text-bg-secondary' ?>">
-                                Failover <?= $haAutoFailover ? 'aktiv' : 'aus' ?>
                             </span>
                         </div>
                     </div>
@@ -9424,19 +9510,14 @@ async function readConfirmedConfigJson(response) {
 
                         <div class="col-12 col-xl-7">
                             <div class="rounded-3 border border-secondary border-opacity-25 p-3 h-100">
-                                <div class="fw-bold mb-2"><i class="fas fa-shield-alt me-2 text-warning"></i>Failover & Sync</div>
+                                <div class="fw-bold mb-2"><i class="fas fa-shield-alt me-2 text-warning"></i>Standby & Sync</div>
                                 <div class="row g-2">
                                     <div class="col-6 col-md-4">
                                         <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['ha_sync_interval'] ?? '') ?>">Sync-Intervall (Min)</label>
                                         <input type="number" name="values[ha_sync_interval]" class="form-control config-input <?= $isPassive ? 'bg-secondary-subtle' : '' ?>" value="<?= $val('ha_sync_interval') ?>" <?= $isPassive ? 'readonly tabindex="-1"' : '' ?>>
                                     </div>
-                                    <div class="col-6 col-md-4">
-                                        <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['ha_fail_timeout'] ?? '') ?>">Failover Timeout (Min)</label>
-                                        <input type="number" name="values[ha_fail_timeout]" class="form-control config-input <?= $isPassive ? 'bg-secondary-subtle' : '' ?>" value="<?= $val('ha_fail_timeout') ?>" <?= $isPassive ? 'readonly tabindex="-1"' : '' ?>>
-                                    </div>
                                     <div class="col-12 col-md-4 d-flex flex-column justify-content-end">
                                         <div class="small text-muted">Auto-Recover <?= $haAutoRecover ? 'aktiv' : 'aus' ?></div>
-                                        <div class="small text-muted">Auto-Failover <?= $haAutoFailover ? 'aktiv' : 'aus' ?></div>
                                     </div>
                                     <div class="col-12 col-md-6">
                                         <div class="form-check form-switch mb-1 config-item border-0 p-0 ps-5 <?= $isPassive ? 'opacity-50' : '' ?>" <?= $isPassive ? 'style="pointer-events: none;"' : '' ?>>
@@ -9445,12 +9526,8 @@ async function readConfirmedConfigJson(response) {
                                             <label class="form-check-label ms-2 config-label" for="conf_ha_recover" data-tooltip="<?= htmlspecialchars($tooltipMap['ha_auto_recover'] ?? '') ?>">Auto-Recover</label>
                                         </div>
                                     </div>
-                                    <div class="col-12 col-md-6">
-                                        <div class="form-check form-switch mb-1 config-item border-0 p-0 ps-5 <?= $isPassive ? 'opacity-50' : '' ?>" <?= $isPassive ? 'style="pointer-events: none;"' : '' ?>>
-                                            <input type="hidden" name="values[ha_auto_failover]" value="0">
-                                            <input class="form-check-input" type="checkbox" name="values[ha_auto_failover]" value="1" id="conf_ha_failover" <?= $haAutoFailover ? 'checked' : '' ?> style="transform: scale(1.2); margin-left: -2.5em;" <?= $isPassive ? 'tabindex="-1"' : '' ?>>
-                                            <label class="form-check-label ms-2 config-label" for="conf_ha_failover" data-tooltip="<?= htmlspecialchars($tooltipMap['ha_auto_failover'] ?? '') ?>">Auto-Failover</label>
-                                        </div>
+                                    <div class="col-12 small text-muted">
+                                        Ersatzrechner im Warm Standby halten. Bei Kontaktverlust zum Hauptrechner warnen.
                                     </div>
                                 </div>
                             </div>
@@ -9582,7 +9659,7 @@ async function readConfirmedConfigJson(response) {
             </summary>
             <div class="p-3">
                 <div class="alert alert-info border-info-subtle small py-2 mb-3">
-                    <i class="fas fa-bolt me-1 text-warning"></i> E3DC-Control berücksichtigt Deinen Tarif bei Speicher-, Wallbox- und Wärmeplanung. Schutzgrenzen und Deine ausdrücklichen Freigaben haben immer Vorrang.
+                    <i class="fas fa-bolt me-1 text-warning"></i> E3DC-Control berücksichtigt den Tarif bei Speicher-, Wallbox- und Wärmeplanung. Schutzgrenzen und ausdrückliche Freigaben haben immer Vorrang.
                 </div>
 
                 <div class="mb-3">
@@ -9647,7 +9724,7 @@ async function readConfirmedConfigJson(response) {
                         <div class="small ms-1 mt-1" id="market_path_state" aria-live="polite"></div>
                     </div>
                     <div class="col-md-5" id="opt_tariff_provider" style="display: <?= $showDynamicPriceSettings ? 'block' : 'none' ?>;">
-                        <label class="config-label text-secondary" data-tooltip="<?= htmlspecialchars($tooltipMap['tariff_provider'] ?? '') ?>">Börsen-Datenquelle (für Eco-Score)</label>
+                        <label class="config-label text-secondary" data-tooltip="<?= htmlspecialchars($tooltipMap['tariff_provider'] ?? '') ?>">Börsen-Datenquelle</label>
                         <select class="form-select config-input border-secondary-subtle" name="values[tariff_provider]" onchange="updateEntsoeFallbackFields();">
                             <option value="smard" <?= ($val('tariff_provider') === 'smard') ? 'selected' : '' ?>>SMARD (Offiziell DE)</option>
                             <option value="entsoe" <?= ($val('tariff_provider') === 'entsoe') ? 'selected' : '' ?>>ENTSO-E API (15-Min)</option>
@@ -9949,7 +10026,7 @@ async function readConfirmedConfigJson(response) {
                     </div>
                     <div class="col-lg-8 col-xl-9">
                         <div class="market-path-preview" aria-label="Marktpfad-Entscheidungsvorschau">
-                            <div class="market-path-preview-title">
+                            <div class="market-path-preview-title" id="tarifvorschau" tabindex="-1">
                                 <strong>
                                     <i class="fas fa-chart-line me-1"></i>Entscheidungsvorschau
                                     <i class="fas fa-info-circle ms-1 market-path-info" tabindex="0" data-market-preview-info data-tooltip="Halten bedeutet: Batterieentladung sperren, damit späterer teurer Verbrauch nicht aus dem Netz kommen muss. Dabei entstehen praktisch keine Akku-Zyklus- oder Wandlungsverluste. Netzladen bedeutet: Energie aus dem Netz in den Akku laden; dafür werden Wirkungsgrad, Akku-Kosten, Sicherheitskorrektur und Mindestmarge berücksichtigt. Beide Aktionen starten nur, wenn ein freigegebener Verbraucher und ein prognostizierter späterer Bedarf vorhanden sind."></i>
@@ -10178,13 +10255,6 @@ async function readConfirmedConfigJson(response) {
                                 <input type="hidden" name="values[heat_heater_grid_boost_ack]" value="0">
                                 <input class="form-check-input" type="checkbox" name="values[heat_heater_grid_boost_ack]" value="1" id="conf_heat_heater_grid_boost_ack" <?= $isTrue('heat_heater_grid_boost_ack') ? 'checked' : '' ?>>
                                 <label class="form-check-label config-label text-warning fw-bold" for="conf_heat_heater_grid_boost_ack" data-tooltip="<?= htmlspecialchars($tooltipMap['heat_heater_grid_boost_ack'] ?? '') ?>">COP=1-Warnung verstanden</label>
-                            </div>
-                        </div>
-                        <div class="col-md-4">
-                            <div class="form-check form-switch">
-                                <input type="hidden" name="values[heat_heater_grid_boost_requires_deficit]" value="0">
-                                <input class="form-check-input" type="checkbox" name="values[heat_heater_grid_boost_requires_deficit]" value="1" id="conf_heat_heater_grid_boost_requires_deficit" <?= $isTrue('heat_heater_grid_boost_requires_deficit', $defaults['heat_heater_grid_boost_requires_deficit']) ? 'checked' : '' ?>>
-                                <label class="form-check-label config-label" for="conf_heat_heater_grid_boost_requires_deficit" data-tooltip="<?= htmlspecialchars($tooltipMap['heat_heater_grid_boost_requires_deficit'] ?? '') ?>">nur Prognose-Defizit</label>
                             </div>
                         </div>
 
@@ -11153,7 +11223,10 @@ async function readConfirmedConfigJson(response) {
                     }
                     return (string)$v;
                 };
-                $isTrue = function($k) use ($raw) {
+                $isTrue = function($k) use ($raw, $config) {
+                    if ($k === 'push_notify_warnings') {
+                        return e3dcPushSystemWarningsEnabled($config[$k]['value'] ?? null);
+                    }
                     return in_array(strtolower(trim($raw($k))), ['1','true','yes','on','ja'], true);
                 };
                 $val = function($k) use ($raw) {
@@ -11718,7 +11791,7 @@ async function readConfirmedConfigJson(response) {
                     <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
                         <div>
                             <div class="fw-bold text-info"><i class="fas fa-desktop me-2"></i>Oberfläche</div>
-                            <div class="small text-muted">Wähle den stabilen klassischen Pfad oder das neue Frontend als kontrollierten Testpfad.</div>
+                            <div class="small text-muted">Das klassische oder das experimentelle Frontend auswählen.</div>
                         </div>
                         <span class="badge rounded-pill <?= $frontendVariant === 'modern' ? 'text-bg-info' : 'text-bg-secondary' ?>">
                             <?= $frontendVariant === 'modern' ? 'Modern aktiv' : 'Klassisch aktiv' ?>
@@ -12093,7 +12166,7 @@ async function readConfirmedConfigJson(response) {
                         <i class="fas fa-battery-three-quarters me-2"></i>Batterie-Grunddaten
                     </div>
                     <div class="text-muted mb-3" style="font-size:0.78rem;">
-                        Einstellbare Fallbackwerte beschreiben die Hardware deines Speichers. Live-Werte aus dem E3DC werden darunter separat nur angezeigt.
+                        Einstellbare Fallbackwerte beschreiben die Hardware des Speichers. Live-Werte aus dem E3DC werden darunter separat nur angezeigt.
                     </div>
                     <div class="config-subsection-title fw-bold mb-2">
                         <i class="fas fa-pen-to-square me-1"></i>Einstellbare Fallback- und Grenzwerte
@@ -12125,7 +12198,7 @@ async function readConfirmedConfigJson(response) {
                         <div class="col-6 col-md-3">
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['ep_reserve_pct'] ?? '') ?>">Fallback-Reserve (%)</label>
                             <input type="number" min="0" max="80" step="0.5" name="values[ep_reserve_pct]" class="form-control config-input" value="<?= $sv('ep_reserve_pct') ?>" placeholder="8">
-                            <?= $configValidationMarker('ep_reserve_pct') ?>
+                            <?= $configValidationMarker('ep_reserve_pct', $svRaw('ep_reserve_pct')) ?>
                             <div class="text-muted" style="font-size:0.72rem;">Fallback/zusätzlicher Boden</div>
                         </div>
                     </div>
@@ -13041,7 +13114,7 @@ async function readConfirmedConfigJson(response) {
                         <div class="small text-body-secondary mt-2">
                             Aus ist der Standard. <strong>Ein</strong> liest ausschließlich bereits vorhandene E3/DC-DC-Punktprognosen und Messwerte aus und bewertet deren Abweichung insgesamt sowie nach Erfassungs-Vorlauf.
                             Die Punktprognose wird dabei nicht als P50 ausgegeben; Quellen ohne eigenes gültiges Forecast-/Ist-Paar bleiben sichtbar unbewertet.
-                            Die Diagnose ändert keine Speicherregelung, wählt kein Modell aus und schreibt keine erlernten Werte in Deine Konfiguration.
+                            Die Diagnose ändert keine Speicherregelung, wählt kein Modell aus und schreibt keine erlernten Werte in die Konfiguration.
                         </div>
                         <details class="mt-2">
                             <summary class="small text-info" style="cursor:pointer;">Technische Einordnung</summary>
@@ -13093,7 +13166,7 @@ async function readConfirmedConfigJson(response) {
                                     <li><strong>&bdquo;New Rooftop Site&ldquo;</strong> klicken &rarr; Name, Koordinaten, Neigung (<em>Tilt</em>), Ausrichtung (<em>Azimuth</em>) eingeben &rarr; Speichern.</li>
                                     <li>Die neue Site erscheint in der &Uuml;bersicht. Auf die Site klicken &rarr;
                                         <strong>Resource ID</strong> kopieren (Format: <code style="font-size:0.72rem;">xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx</code>).</li>
-                                    <li>Oben rechts auf deinen <strong>Namen</strong> klicken &rarr; im Dropdown:
+                                    <li>Oben rechts auf den <strong>Kontonamen</strong> klicken &rarr; im Dropdown:
                                         <strong>&bdquo;Your API Key&ldquo;</strong> &rarr; Key kopieren und unten eintragen.</li>
                                 </ol>
                                 <div class="rounded-3 p-2 mb-2" style="background:rgba(99,102,241,0.1); border:1px solid rgba(99,102,241,0.3); font-size:0.72rem;">
@@ -13112,15 +13185,14 @@ async function readConfirmedConfigJson(response) {
                                 <div class="text-muted" style="font-size:0.72rem;">
                                     <i class="fas fa-info-circle me-1 text-info"></i>
                                     <strong>Ein API-Key reicht für mehrere Dachflächen:</strong> FC1 bis FC4 können denselben
-                                    Solcast-API-Key nutzen. Trage für weitere Dachflächen einfach die zusätzliche
-                                    <strong>Resource ID</strong> ein und lasse <strong>API Key Konto 2</strong> leer, wenn beide Sites
-                                    im gleichen Solcast-Konto liegen.<br>
+                                    Solcast-API-Key nutzen. Für jede weitere Dachfläche die zugehörige
+                                    <strong>Resource ID</strong> eintragen. <strong>API Key Konto 2</strong> leer lassen,
+                                    wenn beide Standorte im selben Solcast-Konto liegen.<br>
                                     <strong>Limit:</strong> Solcast Home PV erlaubt nach offizieller Solcast-Angabe eine Wohnadresse mit bis zu
                                     <strong>zwei Tilt/Azimuth-Kombinationen</strong> und <strong>10 API-Abrufen/Tag</strong>.
-                                    Unser System summiert die Dachfl&auml;chen je API-Key und berechnet daraus automatisch das passende
-                                    Abrufintervall, damit das eingestellte Tageslimit nicht &uuml;berschritten wird.
-                                    Wenn derselbe API-Key auch in FHEM, Home Assistant oder anderen Tools l&auml;uft, trage unten nur
-                                    das f&uuml;r E3DC-Control verbleibende Tagesbudget ein.
+                                    E3DC-Control zählt die Dachflächen je API-Key und berechnet daraus das Abrufintervall
+                                    für das eingestellte Tageslimit. Wenn auch FHEM, Home Assistant oder andere Programme
+                                    denselben API-Key verwenden, nur das für E3DC-Control verbleibende Tagesbudget eintragen.
                                 </div>
                             </div>
 
@@ -13130,10 +13202,10 @@ async function readConfirmedConfigJson(response) {
                                 <ol class="mb-2 ps-3" style="color:var(--bs-body-color);">
                                     <li>Solcast nennt &ouml;ffentlich den kostenlosen <strong>Home PV</strong>-Zugang mit <strong>10 Requests/Tag</strong>.</li>
                                     <li>Ein klar benannter bezahlter Hobbyist-Plan ist auf der &ouml;ffentlichen Solcast-Seite derzeit nicht eindeutig sichtbar.</li>
-                                    <li>H&ouml;here Limits h&auml;ngen vom Konto, einer Subscription oder einem individuellen Angebot ab. Pr&uuml;fe dazu
+                                    <li>H&ouml;here Limits h&auml;ngen vom Konto, einer Subscription oder einem individuellen Angebot ab. Auskunft geben
                                         <a href="https://solcast.com/pricing" target="_blank" class="text-warning fw-bold">solcast.com/pricing</a>
-                                        oder Dein Solcast-Konto.</li>
-                                    <li>Trage unten pro API-Key ein, wie viele Requests pro Tag <strong>E3DC-Control</strong> nutzen darf.
+                                        und das eigene Solcast-Konto.</li>
+                                    <li>Pro API-Key die Zahl der täglichen Abrufe eintragen, die <strong>E3DC-Control</strong> nutzen darf.
                                         Bei mehreren Resource IDs mit demselben Key wird dieses Budget automatisch auf die Dachfl&auml;chen verteilt.</li>
                                 </ol>
                                 <div class="d-flex gap-2 mt-2 flex-wrap">
@@ -13208,6 +13280,13 @@ async function readConfirmedConfigJson(response) {
                                         <option value="E3DC_DC" <?= $pvFc1Coupling === 'E3DC_DC' ? 'selected' : '' ?>>E3DC DC</option>
                                         <option value="EXTERNAL_AC" <?= $pvFc1Coupling === 'EXTERNAL_AC' ? 'selected' : '' ?>>Externer AC-WR</option>
                                     </select>
+                                    <?php if ($pv_topology_has_explicit_ui): ?>
+                                    <input type="hidden" name="values[pv_forecast_strings_fc1]" value="<?= htmlspecialchars($config['pv_forecast_strings_fc1']['value'] ?? '') ?>">
+                                    <?php else: ?>
+                                    <select name="values[pv_forecast_strings_fc1]" class="form-select config-input" aria-label="Strings für FC1" data-tooltip="<?= htmlspecialchars($tooltipMap['pv_forecast_strings_fc1'] ?? '') ?>">
+                                        <?php e3dc_config_editor_pv_snow_fc_options($config['pv_forecast_strings_fc1']['value'] ?? ''); ?>
+                                    </select>
+                                    <?php endif; ?>
                                 </div>
                                 <?php $solcastFc2Slot = $solcastFc2Mapping['stored']; ?>
                                 <div class="input-group input-group-sm mb-2 solcast-resource-row" data-solcast-resource-row="FC2">
@@ -13225,6 +13304,13 @@ async function readConfirmedConfigJson(response) {
                                         <option value="E3DC_DC" <?= $pvFc2Coupling === 'E3DC_DC' ? 'selected' : '' ?>>E3DC DC</option>
                                         <option value="EXTERNAL_AC" <?= $pvFc2Coupling === 'EXTERNAL_AC' ? 'selected' : '' ?>>Externer AC-WR</option>
                                     </select>
+                                    <?php if ($pv_topology_has_explicit_ui): ?>
+                                    <input type="hidden" name="values[pv_forecast_strings_fc2]" value="<?= htmlspecialchars($config['pv_forecast_strings_fc2']['value'] ?? '') ?>">
+                                    <?php else: ?>
+                                    <select name="values[pv_forecast_strings_fc2]" class="form-select config-input" aria-label="Strings für FC2" data-tooltip="<?= htmlspecialchars($tooltipMap['pv_forecast_strings_fc2'] ?? '') ?>">
+                                        <?php e3dc_config_editor_pv_snow_fc_options($config['pv_forecast_strings_fc2']['value'] ?? ''); ?>
+                                    </select>
+                                    <?php endif; ?>
                                 </div>
                                 <?php $solcastFc3Slot = $solcastFc3Mapping['stored']; ?>
                                 <div class="input-group input-group-sm mb-2 solcast-resource-row" data-solcast-resource-row="FC3">
@@ -13242,6 +13328,13 @@ async function readConfirmedConfigJson(response) {
                                         <option value="E3DC_DC" <?= $pvFc3Coupling === 'E3DC_DC' ? 'selected' : '' ?>>E3DC DC</option>
                                         <option value="EXTERNAL_AC" <?= $pvFc3Coupling === 'EXTERNAL_AC' ? 'selected' : '' ?>>Externer AC-WR</option>
                                     </select>
+                                    <?php if ($pv_topology_has_explicit_ui): ?>
+                                    <input type="hidden" name="values[pv_forecast_strings_fc3]" value="<?= htmlspecialchars($config['pv_forecast_strings_fc3']['value'] ?? '') ?>">
+                                    <?php else: ?>
+                                    <select name="values[pv_forecast_strings_fc3]" class="form-select config-input" aria-label="Strings für FC3" data-tooltip="<?= htmlspecialchars($tooltipMap['pv_forecast_strings_fc3'] ?? '') ?>">
+                                        <?php e3dc_config_editor_pv_snow_fc_options($config['pv_forecast_strings_fc3']['value'] ?? ''); ?>
+                                    </select>
+                                    <?php endif; ?>
                                 </div>
                                 <?php $solcastFc4Slot = $solcastFc4Mapping['stored']; ?>
                                 <div class="input-group input-group-sm solcast-resource-row" data-solcast-resource-row="FC4">
@@ -13259,6 +13352,13 @@ async function readConfirmedConfigJson(response) {
                                         <option value="E3DC_DC" <?= $pvFc4Coupling === 'E3DC_DC' ? 'selected' : '' ?>>E3DC DC</option>
                                         <option value="EXTERNAL_AC" <?= $pvFc4Coupling === 'EXTERNAL_AC' ? 'selected' : '' ?>>Externer AC-WR</option>
                                     </select>
+                                    <?php if ($pv_topology_has_explicit_ui): ?>
+                                    <input type="hidden" name="values[pv_forecast_strings_fc4]" value="<?= htmlspecialchars($config['pv_forecast_strings_fc4']['value'] ?? '') ?>">
+                                    <?php else: ?>
+                                    <select name="values[pv_forecast_strings_fc4]" class="form-select config-input" aria-label="Strings für FC4" data-tooltip="<?= htmlspecialchars($tooltipMap['pv_forecast_strings_fc4'] ?? '') ?>">
+                                        <?php e3dc_config_editor_pv_snow_fc_options($config['pv_forecast_strings_fc4']['value'] ?? ''); ?>
+                                    </select>
+                                    <?php endif; ?>
                                 </div>
                             </div>
                             <div class="col-12 col-md-6">
@@ -13303,6 +13403,7 @@ async function readConfirmedConfigJson(response) {
                                 <div>
                                     <div class="fw-bold text-info"><i class="fas fa-diagram-project me-2"></i>PV-Flächen und Wechselrichtergruppen</div>
                                     <div class="small text-muted mt-1">Eine vierte oder weitere Dachfläche anlegen und eindeutig E3DC-DC oder einem externen AC-Wechselrichter zuordnen. Bestehende IDs bleiben unverändert.</div>
+                                    <div class="small text-muted mt-1">Strings an der jeweiligen Dachfläche auswählen. E3DC-Control zeigt für Flächen mit Zuordnung einen eigenen Schneeschalter mit Bezeichnung und kWp an. Flächen ohne Zuordnung teilen sich je Wechselrichter einen gemeinsamen Schalter. Bei alten Dachkonfigurationen die Strings in der jeweiligen FC-Zeile auswählen. Beim Umstellen auf Gruppen übernimmt E3DC-Control die Zuordnung aus den FC-Zeilen.</div>
                                 </div>
                                 <span class="badge rounded-pill bg-secondary-subtle text-secondary-emphasis">Topologie v1</span>
                             </div>
@@ -13498,6 +13599,14 @@ async function readConfirmedConfigJson(response) {
                 }
 
                 function pvTopologyNewId(prefix, used) {
+                    if (prefix === 'group') {
+                        let id;
+                        do {
+                            const words = crypto.getRandomValues(new Uint32Array(4));
+                            id = 'group-' + Array.from(words, word => word.toString(16).padStart(8, '0')).join('');
+                        } while (used.has(id));
+                        return id;
+                    }
                     let index = 1;
                     while (used.has(prefix + '-' + index)) index += 1;
                     return prefix + '-' + index;
@@ -13522,11 +13631,13 @@ async function readConfirmedConfigJson(response) {
                             surfaces: []
                         };
                         groupEl.querySelectorAll('[data-pv-surface]').forEach(surfaceEl => {
+                            const strings = surfaceEl.querySelector('[data-pv-surface-strings]')?.value;
                             group.surfaces.push({
                                 id: surfaceEl.querySelector('[data-pv-surface-id]')?.value.trim() || '',
                                 tilt: Number(surfaceEl.querySelector('[data-pv-tilt]')?.value),
                                 azimuth: Number(surfaceEl.querySelector('[data-pv-azimuth]')?.value),
-                                kwp: Number(surfaceEl.querySelector('[data-pv-kwp]')?.value)
+                                kwp: Number(surfaceEl.querySelector('[data-pv-kwp]')?.value),
+                                ...(strings ? {strings} : {})
                             });
                         });
                         if (!group.inverter_group) delete group.inverter_group;
@@ -13539,11 +13650,10 @@ async function readConfirmedConfigJson(response) {
                             resource_id: bindingEl.querySelector('[data-pv-resource]')?.value.trim() || '',
                             account_slot: bindingEl.querySelector('[data-pv-account]')?.value || '1'
                         };
-                        const groupId = bindingEl.querySelector('[data-pv-binding-group]')?.value || '';
+                        const target = bindingEl.querySelector('[data-pv-binding-target]')?.value || '';
                         const allocationsRaw = bindingEl.querySelector('[data-pv-allocations]')?.value.trim() || '';
-                        if (groupId) {
-                            binding.generator_group_id = groupId;
-                        }
+                        if (target.startsWith('surface:')) binding.surface_id = target.slice('surface:'.length);
+                        if (target.startsWith('group:')) binding.generator_group_id = target.slice('group:'.length);
                         if (allocationsRaw) {
                             try { binding.allocations = JSON.parse(allocationsRaw); } catch (_) { binding.allocations = allocationsRaw; }
                         }
@@ -13557,7 +13667,7 @@ async function readConfirmedConfigJson(response) {
                     const groups = Array.isArray(model.generator_groups) ? model.generator_groups : [];
                     const bindings = Array.isArray(model.provider_resources) ? model.provider_resources : [];
                     const groupIds = new Set();
-                    const surfaceIds = new Set();
+                    const surfaceIds = new Map();
                     groups.forEach(group => {
                         if (!group.id || groupIds.has(group.id)) errors.push('Gruppen-IDs müssen eindeutig sein.');
                         groupIds.add(group.id);
@@ -13565,12 +13675,18 @@ async function readConfirmedConfigJson(response) {
                         if (!Array.isArray(group.surfaces) || !group.surfaces.length) errors.push('Jede Gruppe braucht mindestens eine PV-Fläche.');
                         (group.surfaces || []).forEach(surface => {
                             if (!surface.id || surfaceIds.has(surface.id)) errors.push('Flächen-IDs müssen eindeutig sein.');
-                            surfaceIds.add(surface.id);
+                            surfaceIds.set(surface.id, group.id);
                             if (!(surface.tilt >= 0 && surface.tilt <= 90)) errors.push('Neigung muss zwischen 0 und 90° liegen.');
                             if (!(surface.azimuth >= -180 && surface.azimuth <= 180)) errors.push('Ausrichtung muss zwischen -180 und 180° liegen.');
                             if (!(surface.kwp > 0)) errors.push('kWp muss größer als 0 sein.');
                         });
                     });
+                    const validTarget = target => {
+                        const group = String(target?.generator_group_id || '');
+                        const surface = String(target?.surface_id || '');
+                        return surface ? surfaceIds.has(surface) && (!group || surfaceIds.get(surface) === group)
+                            : groupIds.has(group);
+                    };
                     const bindingIds = new Set();
                     const resources = new Set();
                     bindings.forEach(binding => {
@@ -13580,23 +13696,29 @@ async function readConfirmedConfigJson(response) {
                         if (!resource || resources.has(resource)) errors.push('Jede Solcast-Resource darf nur einmal vorkommen.');
                         resources.add(resource);
                         if (!['1', '2'].includes(String(binding.account_slot))) errors.push('Solcast-Konto muss 1 oder 2 sein.');
-                        const directGroup = String(binding.generator_group_id || '');
-                        const hasAllocations = Array.isArray(binding.allocations)
-                            ? binding.allocations.length > 0
-                            : typeof binding.allocations === 'string' && binding.allocations.trim() !== '';
-                        if (directGroup && hasAllocations) {
-                            errors.push('Pro Solcast-Zuordnung ist entweder eine Zielgruppe oder eine Allokation zulässig.');
+                        const hasTarget = Boolean(binding.generator_group_id || binding.surface_id);
+                        const allocations = binding.surface_allocations ?? binding.allocations;
+                        const hasAllocations = Array.isArray(allocations)
+                            ? allocations.length > 0
+                            : typeof allocations === 'string' && allocations.trim() !== '';
+                        if (hasTarget && hasAllocations) {
+                            errors.push('Pro Solcast-Zuordnung entweder ein Ziel oder Allokationen wählen.');
                         }
-                        if (Array.isArray(binding.allocations)) {
-                            const sum = binding.allocations.reduce((acc, item) => acc + Number(item.share || 0), 0);
-                            if (!binding.allocations.length || Math.abs(sum - 1) > 0.0001) errors.push('Allokationen müssen zusammen 1,0 ergeben.');
-                            binding.allocations.forEach(item => {
-                                if (!groupIds.has(String(item.generator_group_id || ''))) errors.push('Eine Allokation verweist auf eine unbekannte Gruppe.');
+                        if (Array.isArray(allocations) && (hasAllocations || !hasTarget)) {
+                            const sum = allocations.reduce((acc, item) => acc + Number(item?.share || 0), 0);
+                            if (!(Math.abs(sum - 1) <= 0.0001)) errors.push('Für die Allokationen zusammen 1,0 angeben.');
+                            const targets = new Set();
+                            allocations.forEach(item => {
+                                const target = item?.surface_id ? 'surface:' + item.surface_id : 'group:' + item?.generator_group_id;
+                                if (!validTarget(item) || targets.has(target) || !(Number(item?.share) > 0)) {
+                                    errors.push('Je Allokation ein eindeutiges Ziel und einen positiven Anteil angeben.');
+                                }
+                                targets.add(target);
                             });
-                        } else if (typeof binding.allocations === 'string') {
+                        } else if (typeof allocations === 'string') {
                             errors.push('Allokationen sind kein gültiges JSON.');
-                        } else if (!groupIds.has(directGroup)) {
-                            errors.push('Jede Providerbindung braucht eine gültige Zielgruppe.');
+                        } else if (!validTarget(binding)) {
+                            errors.push('Je Solcast-Zuordnung eine vorhandene Gruppe oder Fläche wählen.');
                         }
                     });
                     if (groups.some(group => group.coupling === 'EXTERNAL_AC')) {
@@ -13606,42 +13728,77 @@ async function readConfirmedConfigJson(response) {
                     return [...new Set(errors)];
                 }
 
+                function pvTopologyStringOptions(coupling, selected) {
+                    const inputs = coupling === 'EXTERNAL_AC' ? [1, 2, 3] : [1, 2, 3, 4];
+                    const combinations = inputs.reduce((rows, input) => rows.concat(rows.map(row => [...row, input])), [[]]);
+                    return combinations.map(numbers => {
+                        const value = numbers.join(',');
+                        const kind = numbers.length === 1 ? 'String' : 'Strings';
+                        const label = value ? kind + ' ' + numbers.join(', ') : 'Keine Zuordnung';
+                        return `<option value="${value}" ${value === String(selected ?? '').replace(/ /g, '') ? 'selected' : ''}>${label}</option>`;
+                    }).join('');
+                }
+
                 function pvTopologyGroupHtml(group, groupIndex) {
                     const groupId = group.id || 'group-' + (groupIndex + 1);
                     const surfaces = Array.isArray(group.surfaces) ? group.surfaces : [];
+                    const chooseStrings = group.strings && surfaces.length > 1
+                        ? '<div class="col-12 small text-warning">Strings bitte je Fläche wählen.</div>' : '';
                     const surfaceHtml = surfaces.map((surface, surfaceIndex) => `
                         <div class="row g-2 align-items-end border-top pt-2 mt-2" data-pv-surface>
                             <div class="col-12 col-md-3"><label class="small text-muted">Flächen-ID</label><input class="form-control form-control-sm" data-pv-surface-id value="${pvTopologyEscape(surface.id || 'surface-' + (surfaceIndex + 1))}" readonly></div>
                             <div class="col-4 col-md-2"><label class="small text-muted">Neigung °</label><input type="number" min="0" max="90" step="0.1" class="form-control form-control-sm" data-pv-tilt value="${pvTopologyEscape(surface.tilt ?? 35)}"></div>
                             <div class="col-4 col-md-2"><label class="small text-muted">Ausrichtung °</label><input type="number" min="-180" max="180" step="0.1" class="form-control form-control-sm" data-pv-azimuth value="${pvTopologyEscape(surface.azimuth ?? 0)}"></div>
                             <div class="col-4 col-md-2"><label class="small text-muted">kWp</label><input type="number" min="0.01" step="0.01" class="form-control form-control-sm" data-pv-kwp value="${pvTopologyEscape(surface.kwp ?? 1)}"></div>
-                            <div class="col-12 col-md-3 d-flex gap-2"><button type="button" class="btn btn-sm btn-outline-danger" data-pv-remove-surface>Fläche entfernen</button></div>
+                            <div class="col-12 col-md-3"><label class="small text-muted d-block" data-tooltip="<?= htmlspecialchars($tooltipMap['pv_forecast_topology_strings'] ?? '') ?>">Strings für Schnee (optional)<select class="form-select form-select-sm" data-pv-surface-strings>${pvTopologyStringOptions(group.coupling, surface.strings ?? (surfaces.length === 1 ? group.strings : ''))}</select></label></div>
+                            <div class="col-12 d-flex gap-2"><button type="button" class="btn btn-sm btn-outline-danger" data-pv-remove-surface>Fläche entfernen</button></div>
                         </div>`).join('');
                     return `<section class="p-2 rounded border border-info-subtle" data-pv-group>
                         <div class="row g-2 align-items-end">
                             <div class="col-12 col-md-3"><label class="small text-muted">Stabile Gruppen-ID</label><input class="form-control form-control-sm" data-pv-group-id value="${pvTopologyEscape(groupId)}" readonly></div>
                             <div class="col-12 col-md-3"><label class="small text-muted">Kopplung</label><select class="form-select form-select-sm" data-pv-coupling><option value="E3DC_DC" ${group.coupling === 'E3DC_DC' ? 'selected' : ''}>E3DC-DC</option><option value="EXTERNAL_AC" ${group.coupling === 'EXTERNAL_AC' ? 'selected' : ''}>Externer AC-WR</option></select></div>
                             <div class="col-12 col-md-3"><label class="small text-muted">Bezeichnung (optional)</label><input class="form-control form-control-sm" data-pv-inverter value="${pvTopologyEscape(group.inverter_group || '')}" placeholder="z. B. Hausdach"></div>
-                            <div class="col-12 col-md-3 d-flex gap-2"><button type="button" class="btn btn-sm btn-outline-info" data-pv-add-surface>Fläche hinzufügen</button><button type="button" class="btn btn-sm btn-outline-danger" data-pv-remove-group>Gruppe entfernen</button></div>
+                            ${chooseStrings}
+                            <div class="col-12 d-flex gap-2"><button type="button" class="btn btn-sm btn-outline-info" data-pv-add-surface>Fläche hinzufügen</button><button type="button" class="btn btn-sm btn-outline-danger" data-pv-remove-group>Gruppe entfernen</button></div>
                         </div>${surfaceHtml}</section>`;
                 }
 
+                function pvTopologyTargetOptions(groups, selected) {
+                    const directions = {
+                        '-180': 'Nord', '-135': 'Nordost', '-90': 'Ost', '-45': 'Südost',
+                        0: 'Süd', 45: 'Südwest', 90: 'West', 135: 'Nordwest', 180: 'Nord'
+                    };
+                    const option = (value, label) => `<option value="${pvTopologyEscape(value)}" ${value === selected ? 'selected' : ''}>${pvTopologyEscape(label)}</option>`;
+                    const options = groups.flatMap((group, index) => {
+                        const source = group.coupling === 'EXTERNAL_AC' ? 'Zusatzwechselrichter' : 'E3DC';
+                        const label = group.inverter_group || `${source} · Gruppe ${index + 1}`;
+                        return [option('group:' + group.id, label), ...(group.surfaces || []).map(surface => {
+                            const azimuth = Number(surface.azimuth);
+                            const direction = directions[azimuth] || `${surface.tilt}° Neigung, ${azimuth}° Ausrichtung`;
+                            return option('surface:' + surface.id, `${label} · ${direction} ${String(surface.kwp).replace('.', ',')} kWp`);
+                        })];
+                    });
+                    return '<option value="">Allokationen verwenden</option>' + options.join('');
+                }
+
                 function pvTopologyBindingHtml(binding, groups, bindingIndex) {
-                    const hasAllocations = Array.isArray(binding.allocations) && binding.allocations.length > 0;
-                    // Einen bereits gespeicherten Rohkonflikt nicht still
-                    // "heilen": Zielgruppe und Allokationen bleiben sichtbar,
-                    // bis der Nutzer eine der beiden Varianten entfernt.
-                    const directGroup = String(binding.generator_group_id || '');
-                    const options = groups.map(group => `<option value="${pvTopologyEscape(group.id)}" ${group.id === directGroup ? 'selected' : ''}>${pvTopologyEscape(group.id)}</option>`).join('');
-                    const allocations = hasAllocations ? JSON.stringify(binding.allocations) : '';
+                    const selected = binding.surface_id ? 'surface:' + binding.surface_id
+                        : (binding.generator_group_id ? 'group:' + binding.generator_group_id : '');
+                    const options = pvTopologyTargetOptions(groups, selected);
+                    const targets = binding.surface_allocations ?? binding.allocations;
+                    const allocations = Array.isArray(targets) && targets.length ? JSON.stringify(targets) : '';
+                    const firstSurface = groups[0]?.surfaces?.[0]?.id;
+                    const example = firstSurface
+                        ? {surface_id:firstSurface, share:1.0} : {generator_group_id:groups[0]?.id || '', share:1.0};
                     return `<section class="p-2 rounded border border-warning-subtle" data-pv-binding>
                         <div class="row g-2 align-items-end">
                             <div class="col-12 col-md-2"><label class="small text-muted">Binding-ID</label><input class="form-control form-control-sm" data-pv-binding-id value="${pvTopologyEscape(binding.id || 'binding-' + (bindingIndex + 1))}" readonly></div>
                             <div class="col-12 col-md-3"><label class="small text-muted">Solcast Resource ID</label><input class="form-control form-control-sm" data-pv-resource value="${pvTopologyEscape(binding.resource_id || '')}"></div>
                             <div class="col-6 col-md-2"><label class="small text-muted">Konto</label><select class="form-select form-select-sm" data-pv-account><option value="1" ${String(binding.account_slot) !== '2' ? 'selected' : ''}>Konto 1</option><option value="2" ${String(binding.account_slot) === '2' ? 'selected' : ''}>Konto 2</option></select></div>
-                            <div class="col-6 col-md-3"><label class="small text-muted">Zielgruppe</label><select class="form-select form-select-sm" data-pv-binding-group><option value="">Allokationen verwenden</option>${options}</select></div>
+                            <div class="col-6 col-md-3"><label class="small text-muted">Zielgruppe oder Fläche wählen</label><select class="form-select form-select-sm" data-pv-binding-target>${options}</select></div>
                             <div class="col-12 col-md-2"><button type="button" class="btn btn-sm btn-outline-danger" data-pv-remove-binding>Entfernen</button></div>
-                            <div class="col-12"><label class="small text-muted">Oder Allokationen als JSON (Anteile zusammen 1,0; Zielgruppe muss leer sein)</label><textarea class="form-control form-control-sm" data-pv-allocations rows="2" placeholder='[{"generator_group_id":"group-1","share":1.0}]'>${pvTopologyEscape(allocations)}</textarea></div>
+                            <div class="col-12"><label class="small text-muted">Oder Allokationen als JSON angeben (Anteile zusammen 1,0)</label><textarea class="form-control form-control-sm" data-pv-allocations rows="2">${pvTopologyEscape(allocations)}</textarea>
+                                ${groups.length ? `<details class="small mt-1"><summary>JSON-Beispiel anzeigen</summary><code>${pvTopologyEscape(JSON.stringify([example]))}</code></details>` : ''}</div>
                         </div></section>`;
                 }
 
@@ -13770,17 +13927,18 @@ async function readConfirmedConfigJson(response) {
                         entries.push({
                             index,
                             coupling,
+                            strings: document.querySelector(`[name="values[pv_forecast_strings_fc${index}]"]`)?.value || '',
                             surface: {id:'surface-' + index, tilt:parts[0], azimuth:parts[1], kwp:parts[2]},
                             resource,
                             account_slot: String(account)
                         });
                     }
                     entries.forEach(entry => {
-                        const groupId = 'group-' + entry.index;
+                        const groupId = 'legacy-fc' + entry.index;
                         model.generator_groups.push({
                             id: groupId,
                             coupling: entry.coupling,
-                            surfaces: [entry.surface]
+                            surfaces: [{...entry.surface, ...(entry.strings ? {strings: entry.strings} : {})}]
                         });
                         if (!entry.resource) return;
                         model.provider_resources.push({
@@ -13819,7 +13977,9 @@ async function readConfirmedConfigJson(response) {
                             automaticProposal = {model: proposal.model, errors: [...new Set(proposalErrors)]};
                         }
                     }
-                    pvTopologyRender(initial, automaticProposal !== null && automaticProposal.errors.length === 0);
+                    const moveStrings = window.E3DC_PV_TOPOLOGY_STORED_VALID === true
+                        && initial.generator_groups.some(group => Object.hasOwn(group, 'strings'));
+                    pvTopologyRender(initial, moveStrings || (automaticProposal !== null && automaticProposal.errors.length === 0));
                     if (
                         window.E3DC_PV_TOPOLOGY_HAS_EXPLICIT === true
                         && window.E3DC_PV_TOPOLOGY_STORED_VALID !== true
@@ -13849,15 +14009,25 @@ async function readConfirmedConfigJson(response) {
                         pvTopologyLegacyAutofillActive = false;
                         const allocations = event.target.closest('[data-pv-allocations]');
                         if (allocations && allocations.value.trim()) {
-                            const target = allocations.closest('[data-pv-binding]')?.querySelector('[data-pv-binding-group]');
+                            const target = allocations.closest('[data-pv-binding]')?.querySelector('[data-pv-binding-target]');
                             if (target) target.value = '';
                         }
                         pvTopologyMarkDirty();
-                        pvTopologyRenderSummary(pvTopologyModelFromDom());
+                        const model = pvTopologyModelFromDom();
+                        if (event.target.closest('[data-pv-group]')) {
+                            editor.querySelectorAll('[data-pv-binding-target]').forEach(target => {
+                                target.innerHTML = pvTopologyTargetOptions(model.generator_groups, target.value);
+                            });
+                        }
+                        pvTopologyRenderSummary(model);
                     });
                     editor.addEventListener('change', event => {
                         pvTopologyLegacyAutofillActive = false;
-                        const target = event.target.closest('[data-pv-binding-group]');
+                        const coupling = event.target.closest('[data-pv-coupling]');
+                        coupling?.closest('[data-pv-group]')?.querySelectorAll('[data-pv-surface-strings]').forEach(strings => {
+                            strings.innerHTML = pvTopologyStringOptions(coupling.value, strings.value);
+                        });
+                        const target = event.target.closest('[data-pv-binding-target]');
                         if (target && target.value) {
                             const allocations = target.closest('[data-pv-binding]')?.querySelector('[data-pv-allocations]');
                             if (allocations) allocations.value = '';
@@ -13964,7 +14134,7 @@ async function readConfirmedConfigJson(response) {
                         <div class="col-12">
                             <div class="fw-bold mb-1 text-success"><i class="fas fa-graduation-cap me-1"></i>EWMA-Bias — Selbstlernendes Kalibrierungssystem (aktiv, v4.4.4+)</div>
                             <div class="text-muted">Das System vergleicht täglich Prognose vs. Ist-Ertrag aus der Datenbank und berechnet einen saisonalen Korrekturfaktor (Q1–Q4) via Exponentially Weighted Moving Average (α=0.15). Bewölkte Tage fließen nicht ein. Aktiv ab 7 Trainingstagen. Sicherheitsgrenze: ±40%.<br>
-                            <strong>Tipp:</strong> Die Modell-Basisgewichte (M1/M2) kannst du in der Config unter <code>pv_score_m1</code> / <code>pv_score_m2</code> anpassen — die Horizont- &amp; Wetterklassen-Gewichtung skaliert automatisch darauf auf.</div>
+                            <strong>Tipp:</strong> Die Basisgewichte der Modelle M1 und M2 lassen sich über <code>pv_score_m1</code> und <code>pv_score_m2</code> einstellen. E3DC-Control passt die Gewichtung nach Prognosehorizont und Wetterklasse daran an.</div>
                         </div>
                     </div>
                 </div>
@@ -14261,13 +14431,13 @@ async function readConfirmedConfigJson(response) {
                     <div class="form-check mt-3">
                         <input class="form-check-input" type="checkbox" name="ha_partner_off_confirmed" value="1" id="configUploadHaPartnerOff">
                         <label class="form-check-label small" for="configUploadHaPartnerOff" data-tooltip="<?= htmlspecialchars($tooltipMap['ui_ha_partner_off'] ?? '') ?>"><strong>Für Einzelbetrieb ohne HA importieren</strong><br>Ich bestätige: Der andere Knoten des früheren HA-Paars ist dauerhaft außer Betrieb und kann diesen Speicher nicht mehr regeln – auch nicht nach einem Neustart. Gemeint ist nicht das alte Gerät, das ich gerade ersetze. Ich will diese Sicherung für den Einzelbetrieb ohne HA importieren.</label>
-                    <p class="small mt-2">Ist der andere Knoten noch aktiv, nur vorübergehend ausgeschaltet oder lediglich nicht erreichbar, darfst du dieses Kästchen nicht verwenden. Auch das ersetzte Altgerät darf nicht gleichzeitig weiterregeln. Die Bestätigung schaltet kein anderes Gerät ab und repariert keinen Rollenanker.</p>
+                    <p class="small mt-2">Das Kästchen nur auswählen, wenn der andere Knoten dauerhaft außer Betrieb ist. Eine vorübergehende Abschaltung oder fehlende Erreichbarkeit reicht dafür nicht. Auch das ersetzte Altgerät darf nicht gleichzeitig weiterregeln. Die Bestätigung schaltet kein anderes Gerät ab und repariert keinen Rollenanker.</p>
 </div>
                     <?php endif; ?>
                 </div>
                 <div class="modal-footer border-secondary">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Abbrechen</button>
-                    <button type="submit" class="btn btn-info text-dark fw-bold" onclick="return confirm('Möchtest du diese Konfiguration wirklich importieren?');">Importieren</button>
+                    <button type="submit" class="btn btn-info text-dark fw-bold" onclick="return confirm('Diese Konfiguration importieren?');">Importieren</button>
                 </div>
             </form>
         </div>
@@ -14285,7 +14455,7 @@ async function readConfirmedConfigJson(response) {
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body p-4">
-                    <p class="small text-muted mb-3">Wähle einen vorherigen Stand aus, um ihn wiederherzustellen. Dein aktueller Stand wird vor dem Überschreiben automatisch als "prerestore" gesichert.</p>
+                    <p class="small text-muted mb-3">Einen vorherigen Stand auswählen, um ihn wiederherzustellen. Der aktuelle Stand wird vor dem Überschreiben automatisch als "prerestore" gesichert.</p>
                     <?php if (empty($available_backups)): ?>
                         <div class="alert alert-secondary py-2 text-center border-0 small">Keine Backups vorhanden.</div>
                     <?php else: ?>
@@ -14312,14 +14482,14 @@ async function readConfirmedConfigJson(response) {
                         <div class="form-check">
                             <input class="form-check-input" type="checkbox" name="ha_partner_off_confirmed" value="1" id="configRollbackHaPartnerOff">
                             <label class="form-check-label small" for="configRollbackHaPartnerOff" data-tooltip="<?= htmlspecialchars($tooltipMap['ui_ha_partner_off'] ?? '') ?>"><strong>Für Einzelbetrieb ohne HA wiederherstellen</strong><br>Ich bestätige: Der andere Knoten des früheren HA-Paars ist dauerhaft außer Betrieb und kann diesen Speicher nicht mehr regeln – auch nicht nach einem Neustart. Gemeint ist nicht das alte Gerät, das ich gerade ersetze. Ich will diese Sicherung für den Einzelbetrieb ohne HA wiederherstellen.</label>
-                        <p class="small mt-2">Ist der andere Knoten noch aktiv, nur vorübergehend ausgeschaltet oder lediglich nicht erreichbar, darfst du dieses Kästchen nicht verwenden. Auch das ersetzte Altgerät darf nicht gleichzeitig weiterregeln. Die Bestätigung schaltet kein anderes Gerät ab und repariert keinen Rollenanker.</p>
+                        <p class="small mt-2">Das Kästchen nur auswählen, wenn der andere Knoten dauerhaft außer Betrieb ist. Eine vorübergehende Abschaltung oder fehlende Erreichbarkeit reicht dafür nicht. Auch das ersetzte Altgerät darf nicht gleichzeitig weiterregeln. Die Bestätigung schaltet kein anderes Gerät ab und repariert keinen Rollenanker.</p>
 </div>
                         <?php endif; ?>
                     <?php endif; ?>
                 </div>
                 <div class="modal-footer border-secondary">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Abbrechen</button>
-                    <button type="submit" name="restore_backup" value="1" class="btn btn-danger" <?= empty($available_backups) ? 'disabled' : '' ?> onclick="return confirm('Möchtest du diese Konfiguration wirklich wiederherstellen?');">Wiederherstellen</button>
+                    <button type="submit" name="restore_backup" value="1" class="btn btn-danger" <?= empty($available_backups) ? 'disabled' : '' ?> onclick="return confirm('Diese Konfiguration wiederherstellen?');">Wiederherstellen</button>
                 </div>
             </form>
         </div>
@@ -15135,7 +15305,7 @@ function activeConfigEditorView() {
     return document.body.getAttribute('data-config-editor-view') || 'simple';
 }
 
-function setConfigEditorView(view) {
+function setConfigEditorView(view, persist = true) {
     const nextView = view === 'advanced' ? 'advanced' : 'simple';
     const simpleView = document.getElementById('configSimpleView');
     const advancedView = document.getElementById('configAdvancedView');
@@ -15162,14 +15332,16 @@ function setConfigEditorView(view) {
         btn.classList.toggle('active', active);
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
-    try {
-        localStorage.setItem('e3dc.configEditorView', nextView);
-    } catch (_e) {}
+    if (persist) {
+        try {
+            localStorage.setItem('e3dc.configEditorView', nextView);
+        } catch (_e) {}
+    }
     updateConfigSettingRequirements();
 }
 
-function openAdvancedConfigGroup(groupId, focusId) {
-    setConfigEditorView('advanced');
+function openAdvancedConfigGroup(groupId, focusId, persistView = true) {
+    setConfigEditorView('advanced', persistView);
     const group = document.getElementById(groupId);
     if (!group) return;
 
@@ -18821,7 +18993,9 @@ document.addEventListener('DOMContentLoaded', function() {
             return;
         }
     }
-    if (urlParams.get('expand') === 'luxtronik') {
+    if (urlParams.get('expand') === 'tarifvorschau') {
+        openAdvancedConfigGroup('group-tarif-preise', 'tarifvorschau', false);
+    } else if (urlParams.get('expand') === 'luxtronik') {
         const el = document.getElementById('group-luxtronik');
         if (el) {
             el.open = true;

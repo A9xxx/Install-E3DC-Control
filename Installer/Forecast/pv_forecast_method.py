@@ -6,7 +6,7 @@ gebundenem Wertevergleich; neue Revisionen benötigen einen neuen Wertebeleg.
 Bestehende Producer-Contracts werden dabei niemals umgeschrieben.
 """
 
-FORECAST_METHOD_REVISION = 'sha256:6f358d94ecd3f9cf0b10d0ee651e2091cf63c38c723153c5f39dedeccef9a8f5'
+FORECAST_METHOD_REVISION = 'sha256:0c2fc77fb34ebadcdd6c556af0d42959f8685ba8e26b082378f36358a0702983'
 EQUIVALENCE_PROOF_REVISION = 'sha256:9c97e2b938bc605f299e4093ed97183b70c65115b8e11351e3cca65588ccca3f'
 # Belegt: c3059c2/fdeb8c0/5d69956/92c839d, 6bf7d65, 0cd4b3e.
 # Gegenproben: test_pv287_historical_values und test_pv287_real_control_chain.

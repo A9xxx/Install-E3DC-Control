@@ -124,16 +124,16 @@ if (!is_array($pairingNamed) && $pairingRaw === null) {
                             <div class="text-success mb-4 mt-3">
                                 <i class="fas fa-check-circle fa-4x mb-3"></i>
                                 <h4>Bridge erfolgreich gekoppelt!</h4>
-                                <p class="text-muted">Das System ist bereits aktiv in Ihrem Matter-Netzwerk eingebunden.</p>
+                                <p class="text-muted">Die Bridge ist bereits in das Matter-Netzwerk eingebunden.</p>
                             </div>
                         <?php else: ?>
                             <div class="text-muted mb-3">
-                                Verwende den lokalen manuellen Code in Apple Home, Google Home oder einem anderen Matter-Controller, um das "E3DC Hauskraftwerk" hinzuzufügen.
+                                Das „E3DC Hauskraftwerk“ in Apple Home, Google Home oder einem anderen Matter-Controller mit dem manuellen Code hinzufügen.
                             </div>
 
                             <?php if (!empty($pairingData['manual'])): ?>
                                 <div class="alert alert-info mb-3 text-start">
-                                    <i class="fas fa-shield-halved me-2"></i>Der Pairing-Code wird aus Datenschutzgründen nicht an einen externen QR-Dienst übertragen. Bitte verwenden Sie den manuellen Code in Ihrer Home-App.
+                                    <i class="fas fa-shield-halved me-2"></i>Der Pairing-Code wird aus Datenschutzgründen nicht an einen externen QR-Dienst übertragen. Den manuellen Code in der Home-App eingeben.
                                 </div>
 
                                 <div class="mt-2 p-2 bg-body-tertiary rounded">
@@ -147,7 +147,7 @@ if (!is_array($pairingNamed) && $pairingRaw === null) {
                             <?php endif; ?>
                         <?php endif; ?>
 
-                        <form method="POST" action="index.php?seite=matter" class="mt-4 border-top pt-4" onsubmit="return confirm('Möchten Sie die Matter Bridge wirklich auf den Werkszustand zurücksetzen? Dieser Vorgang löscht alle vorhandenen Kopplungen zu Apple Home, Google Home usw.');">
+                        <form method="POST" action="index.php?seite=matter" class="mt-4 border-top pt-4" onsubmit="return confirm('Matter Bridge auf den Werkszustand zurücksetzen? E3DC-Control löscht dabei alle vorhandenen Kopplungen, etwa zu Apple Home und Google Home.');">
                             <?= e3dcCsrfInput() ?>
                             <button type="submit" name="reset_pairing" class="btn btn-outline-danger w-100">
                                 <i class="fas fa-rotate-left me-2"></i>Auf Kopplung zurücksetzen
@@ -197,11 +197,10 @@ if (!is_array($pairingNamed) && $pairingRaw === null) {
 
                         <div class="alert alert-secondary mt-3 small">
                             <strong><i class="fas fa-network-wired me-1"></i> Mehrere Plattformen (Multi-Admin)</strong><br>
-                            Möchten Sie das System mit Apple Home <strong>und</strong> Google Home verwenden?
-                            Du musst die Kopplung dafür <strong>nicht</strong> zurücksetzen.
-                            Kopple die Bridge zuerst mit System A (z.B. Apple).
-                            Öffne dann dort die Bridge-Einstellungen und wähle "Kopplungsmodus aktivieren" (Share Device).
-                            Damit erhältst du einen neuen Code, um System B (Google) hinzuzufügen.
+                            Die bestehende Kopplung bleibt erhalten, wenn eine weitere Plattform hinzukommt.
+                            Die Bridge zuerst mit einer Plattform koppeln, etwa Apple Home.
+                            Dort die Bridge-Einstellungen öffnen und „Kopplungsmodus aktivieren“ (Share Device) wählen.
+                            Mit dem neuen Code die Bridge auf der zweiten Plattform hinzufügen, etwa in Google Home.
                         </div>
                     </div>
                 </div>

@@ -155,7 +155,8 @@ def projizieren(stellgroesse, vorherige_projektion, jetzt):
         and (abs(z.grenzen.max_charge_w - target.max_charge_w) < 50
              if charge != 0 else z.grenzen.max_charge_w == 0
              or 0 < z.grenzen.max_charge_w <= target.bounded_zero_readback_max_w)
-        and abs(z.grenzen.max_discharge_w - discharge) < 50
+        and (z.grenzen.max_discharge_w == 0 if discharge == 0
+             else abs(z.grenzen.max_discharge_w - discharge) < 50)
         and abs(z.grenzen.discharge_start_w - target.discharge_start_w) < 50)
     steps = [Teilvorgabe("power_settings", target, not match)]
     if not frei and z.modus in (MODE_IDLE, MODE_DISCH, MODE_CHRG, MODE_GRID):

@@ -702,16 +702,10 @@ def _slot_forecast_power(slot, assume_total_pv_is_e3dc_dc=False, cut_external_ac
 
 
 def _price_score(slot, min_market_ct, max_market_ct):
-    if not _slot_has_direct_market_price(slot):
-        for key in ("optimization_score", "pure_eco_score", "eco_score"):
-            raw = slot.get(key)
-            if raw is not None and str(raw).strip() != "":
-                return _clamp(safe_float(raw, 50.0), 0.0, 100.0)
-
     span = max_market_ct - min_market_ct
     if span <= 0.001:
         return 50.0
-    # Existing EcoScore convention: high score means cheap/net-friendly.
+    # 100 = niedrigster, 0 = höchster Marktpreis im Planungszeitraum.
     return _clamp(100.0 - (((_market_ct(slot) - min_market_ct) / span) * 100.0), 0.0, 100.0)
 
 

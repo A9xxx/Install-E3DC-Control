@@ -262,6 +262,6 @@ Die Diagnosekarte zeigt den Stand des Vergleichs, die letzte Klasse mit Moduspaa
 heutige Anteile mit den häufigsten Ursachen unvergleichbarer Zyklen,
 Schrankenkonflikte (auch verdeckte) und Schreibwege, die Funktionsabdeckung sowie
 die Laufzeit p95. E3DC-Control vergleicht Vorschläge; die neue Regelung steuert
-keine Geräte. „Forum kompakt“ enthält `speicherkern_schatten.json`.
-Für Rückmeldungen zusätzlich `speicherkern_schatten_aggregate.json` im
-Diagnosepaket auswählen und beide Dateien gemeinsam weitergeben.
+keine Geräte. Das Diagnosepaket „Forum kompakt“ enthält den Vergleichsstand
+(`speicherkern_schatten.json`) und, sobald sie vorliegt, die bereinigte
+Stundentabelle (`speicherkern_schatten_aggregate.json`) mit bis zu 336 Stunden.

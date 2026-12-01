@@ -34,7 +34,7 @@ Die Schlüssel werden automatisch erzeugt. Das Skript `Installer/generate_vapid.
 - automatischer Lade- oder Speicherstart
 - Update verfügbar
 - Notstrom oder Systemwarnung
-- Watchdog-/HA-Failover
+- Kontaktwarnung des HA-Ersatzrechners bei unerreichbarem Hauptrechner
 
 ## Fehlerbehebung
 

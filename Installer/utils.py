@@ -1096,7 +1096,7 @@ def prepare_system_packages_for_snapshot(use_venv=True):
             return False
 
     print("\n✓ Systempakete und Python-Abhängigkeiten vorbereitet.")
-    print("  Du kannst jetzt einen Container-/VM-Snapshot erstellen und den Installer beenden.\n")
+    print("  Jetzt ist ein guter Zeitpunkt für einen Container-/VM-Snapshot; danach den Installer beenden.\n")
     system_logger.info("Snapshot-Paketbasis vorbereitet.")
     log_task_completed("Systempakete für Snapshot vorbereiten")
     return True

@@ -1329,7 +1329,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                 <div title="Wallbox"><i class="fas fa-charging-station text-secondary" id="head-icon-wb"></i> <span id="head-wb" class="fw-bold">--</span></div>
                 <?php endif; ?>
                 <div title="Strompreis"><i class="fas fa-tag text-secondary" id="head-icon-price"></i> <span id="head-price" class="fw-bold">--</span></div>
-                <div title="Eco-Score (Intelligenz)" id="head-eco-container" style="display:none;"><i class="fas fa-brain text-success"></i> <span id="head-eco-score" class="fw-bold text-success">--</span></div>
+                <div title="Börsenpreis-Index: 100 = niedrigster, 0 = höchster Börsenpreis der nächsten 48 Stunden" id="head-eco-container" style="display:none;"><i class="fas fa-brain text-success"></i> <span id="head-eco-score" class="fw-bold text-success">--</span></div>
                 <?php if($wpEnabled): ?>
                 <div title="Wärmepumpe"><i class="fas fa-fire text-danger" id="head-icon-wp"></i> <span id="head-wp" class="fw-bold">--</span></div>
                 <?php endif; ?>
@@ -1371,6 +1371,9 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                     <i class="fas fa-atom fa-lg text-primary"></i>
                 </a>
                 <?php endif; ?>
+                <a href="index.php?seite=config&amp;expand=tarifvorschau" title="Tarifvorschau" aria-label="Tarifvorschau">
+                    <i class="fas fa-chart-line fa-lg text-secondary" aria-hidden="true"></i>
+                </a>
                 <a href="index.php?seite=config" class="position-relative" title="Konfiguration">
                     <i class="fas fa-cog fa-lg text-secondary"></i>
                 </a>
@@ -1658,8 +1661,8 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                                     <div id="val-price" class="fw-bold" style="font-size: 1.05rem; line-height: 1;">--</div>
                                     <div id="price-trend" class="text-body-secondary d-flex align-items-center" style="font-size: 0.85rem;"><i class="fas fa-minus"></i></div>
                                 </div>
-                                <div id="val-eco-container" class="badge bg-success bg-opacity-10 text-success border border-success border-opacity-50 px-2 py-1 align-items-center gap-1" style="display:none; cursor: pointer;" onclick="event.stopPropagation(); window.location.href='index.php?seite=config';" title="Eco-Score (0-100: Gibt an, wie stark die Wärmepumpe/Wallbox das Laden priorisiert)">
-                                    <i class="fas fa-brain"></i> Score: <span id="val-eco-score">--</span>
+                                <div id="val-eco-container" class="badge bg-success bg-opacity-10 text-success border border-success border-opacity-50 px-2 py-1 align-items-center gap-1" style="display:none; cursor: pointer;" onclick="event.stopPropagation(); window.location.href='index.php?seite=config';" title="Börsenpreis-Index: 100 = niedrigster, 0 = höchster Börsenpreis der nächsten 48 Stunden">
+                                    <i class="fas fa-brain"></i> Index: <span id="val-eco-score">--</span>
                                 </div>
 
                                 <!-- Verborgen, aber für JS-Kompatibilität erhalten -->
@@ -1765,6 +1768,14 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                             <span id="ext-inverter-source">–</span>
                             <span>Nur Anzeige – die Regelung nutzt weiterhin den E3DC-Messwert des Zusatzwechselrichters.</span>
                         </div>
+                    </div>
+                    <?php /* Schneeschalter je Dachfläche, nur in der Ansicht „Nur Prognose“; Schalten per POST (pv_snow_switch.php) */ ?>
+                    <div id="pv-snow-switch-card" class="mx-3 mb-2 rounded border border-secondary-subtle bg-body-tertiary px-3 py-2 small" hidden>
+                        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+                            <span class="fw-bold" title="Bei Schnee rechnet die Prognose für die gewählten Dachflächen mit 0. Der Schalter endet von selbst, sobald die Strings 15 Minuten lang mindestens die Hälfte der Prognose bringen, spätestens nach 72 Stunden."><i class="fas fa-snowflake text-info me-1"></i>Schnee auf den Modulen</span>
+                            <span id="pv-snow-switch-msg" class="text-muted"></span>
+                        </div>
+                        <div id="pv-snow-switch-list" class="d-flex flex-column gap-1 mt-1"></div>
                     </div>
                     <div id="primaryChartSurface" class="card-body p-0 chart-container position-relative">
                         <!-- Live JS Chart Overlay -->
@@ -4729,7 +4740,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                         2: 'Lädt entlang der Speicher-Ladekurve mit Hysterese und ruhiger Regelung.',
                         3: 'Hält eine stabile Grundladung gegen Schütz-Flattern, solange das Speicherziel erreichbar bleibt.',
                         4: 'Auto darf PV und Hausakku bis zur Hausakku-Reserve nutzen. Netz bleibt aus; darunter stützt der Akku nur Hausverbrauch und Wärmepumpe.',
-                        5: 'Sofortladen mit Netzstrom nur bis zum eingestellten Preislimit.',
+                        5: 'Laden mit PV und Hausakku bis zur Hausakku-Reserve. Das Preislimit gilt für spontanen Netzstrom. Geplante Ladefenster haben eine eigene Netzfreigabe.',
                         6: 'Legacy-Alias für Grundladung stabil.',
                         7: 'Legacy-Alias für PV-Kurve ruhig.',
                         8: 'Legacy-Alias für PV-Kurve ruhig.',

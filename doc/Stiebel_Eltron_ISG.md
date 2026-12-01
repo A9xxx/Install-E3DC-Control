@@ -51,7 +51,10 @@ Wärmepumpen-Manager. Er schreibt ausschließlich Register `4002`
 ## Voraussetzungen
 
 - Stiebel Eltron ISG im lokalen Netz.
-- Modbus TCP im ISG/WPM aktiviert.
+- Modbus TCP im ISG/WPM aktiviert. Bei der Einrichtung am konkreten ISG
+  prüfen, ob Modell und Firmware Modbus TCP unterstützen und die Schnittstelle
+  freigeschaltet ist. Für SG-Ready-Schreibzugriffe muss der WPM zusätzlich
+  Modbus als SG-Ready-Eingang anbieten.
 - Der E3DC-Control Host erreicht das ISG auf Port `502`.
 - Für die optionale Verdichter-Hz-Erkennung muss die ISG-Webseite erreichbar
   sein. Falls die Webseite ein Login verlangt, können Benutzer und Passwort
@@ -217,7 +220,7 @@ und erlaubt keinen neuen Start. Fehlende Tagesenergie-Summanden ergeben `null`.
 
 Der Betriebsstatus `2501` ist ein Bitfeld mit der Zählung ab `B0`. Der
 Live-Dienst wertet daraus laut Herstellerdoku `B4` Heizen, `B5` Warmwasser,
-`B6` Verdichter läuft, `B7` Sommerbetrieb und `B8` Kühlbetrieb aus; `B3`
+`B6` Verdichter läuft, `B7` Sommerbetrieb (Wert 128) und `B8` Kühlbetrieb aus; `B3`
 meldet dort NHZ-Stufen und wird nicht als Heizen gelesen. Zusätzlich wird das
 optionale Statusregister `2520` als Kühlhinweis genutzt. Damit wird ein reiner
 Kühlstatus als `Kühlen` angezeigt und nicht pauschal als `Heizen` oder

@@ -54,9 +54,9 @@ def _reject_privileged_web_invocation() -> None:
 _reject_privileged_web_invocation()
 
 try:
-    from .shelly_relay_owner import shelly_relay_conflict, SHELLY_OWNER_WARNING
+    from .shelly_relay_owner import shelly_relay_warnings
 except ImportError:
-    from shelly_relay_owner import shelly_relay_conflict, SHELLY_OWNER_WARNING
+    from shelly_relay_owner import shelly_relay_warnings
 
 try:
     from .backup_retention import (
@@ -3890,6 +3890,9 @@ def service_unit_path(service_unit: str | None) -> str | None:
 def validate_config(module_key: str | None = None) -> dict[str, Any]:
     cfg = load_config()
     modules = [get_module(module_key)] if module_key else list(iter_modules())
+    thermal_modules = {"heizstab", "heatpump"}
+    relay_warnings = (list(shelly_relay_warnings(cfg).values())
+                      if module_key is None or module_key in thermal_modules else [])
     result = {}
     for module in modules:
         if module is None:
@@ -3901,8 +3904,7 @@ def validate_config(module_key: str | None = None) -> dict[str, Any]:
             "display_name": module.display_name,
             "ok": not missing,
             "missing_keys": missing,
-            "warnings": ([SHELLY_OWNER_WARNING] if module.key in {"heizstab", "heatpump"}
-                         and shelly_relay_conflict(cfg) else []),
+            "warnings": relay_warnings if module.key in thermal_modules else [],
             "missing_labels": config_field_labels(missing),
             "config_keys": module.config_keys,
             "config_key_labels": config_field_labels(module.config_keys),

@@ -38,41 +38,57 @@ def measured_phase_currents(box):
            and (sum(local) > 0 or watts is None or watts <= 0))
 
 
-def reservation_scale(box, power_factor_margin, target_phases=None):
-    """Ziele mit derselben oberen Schätzung belegen, die nach dem Start gilt."""
-    unknown = (normalize_rotation(box.get('rotation')) is None
-               and not box.get('autonomous_can_switch')
-               and (box.get('phases') in (1, 2) or target_phases in (1, 2)))
+def reservation_scale(box, target_phases=None):
+    """Ziele mit derselben Schätzung belegen, die nach dem Start gilt (ohne Marge)."""
     if not measured_phase_currents(box):
         # Das vorhandene gemessene W/A-Verhältnis umfasst die Ist-Phasen.
         # Ohne Messung bleibt die bisherige nominale Schätzung erhalten.
         measured = core.number(box.get('measured_watts_per_amp'))
         phases = box.get('phases')
         ratio = measured/(230*phases) if measured is not None and phases in (1, 2, 3) else 1.0
-        return max(1.0, ratio)/power_factor_margin
-    return 1.0/power_factor_margin if unknown else 1.0
+        return max(1.0, ratio)
+    return 1.0
+
+
+def pending_raise(box):
+    """Ein Start oder eine Erhöhung ist gesendet und von der Box noch nicht quittiert."""
+    state = box.get('core_state') or {}
+    mark = state.get('current_ack') or {}
+    if mark.get('acknowledged') is not False:
+        return False
+    previous = max((core.number(value) or 0.0 for value in (mark.get('previous_local_a') or ())), default=0.0)
+    return (core.number(state.get('output_amp')) or 0.0) > previous + 1e-6
+
+
+def pending_decrease(box):
+    """Eine Absenkung ist gesendet, die Messung der Box ist noch nicht gesunken."""
+    state = box.get('core_state') or {}
+    mark = state.get('current_ack') or {}
+    if mark.get('acknowledged') is not False:
+        return False
+    previous = max((core.number(value) or 0.0 for value in (mark.get('previous_local_a') or ())), default=0.0)
+    return (core.number(state.get('output_amp')) or 0.0) < previous - 1e-6
 
 
 def occupied_amp(box, scale=1.0, target_phases=None):
-    """Gemessene Belegung vor der Zielskalierung; Schätzung enthält f bereits."""
+    """Belegung nach Messung; der gesendete Strom zählt nur bis zur Quittung
+    eines Starts oder einer Erhöhung (wie der Haltewert der Hauslast)."""
     measured = core.number(box.get('measured_amp')) or 0.0
-    sent = core.number(box.get('sent_amp')) or 0.0
+    sent = (core.number(box.get('sent_amp')) or 0.0) if pending_raise(box) else 0.0
     unknown = (normalize_rotation(box.get('rotation')) is None
                and not box.get('autonomous_can_switch')
                and (box.get('phases') in (1, 2) or target_phases in (1, 2)))
-    if measured_phase_currents(box) and unknown:
-        measured *= scale
     if unknown:
         sent *= scale
-    # Bekannte Rücklesung bleibt max(Schätzung, Rücklesung), ohne weitere Marge.
     return max(measured, sent)/scale
 
 
-def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0, power_factor_margin=0.9):
+def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0):
     """Aktuelle Kombination und höchstens ein neues Ziel je Kombination.
 
     Veraltete Boxen stecken bereits im Phasenrahmen. Frische Boxen ohne
-    Auftrag bleiben mit gemessenem bzw. gesendetem Strom elektrisch belegt.
+    Auftrag bleiben mit ihrem gemessenen Strom elektrisch belegt, bis zur
+    Quittung eines Starts oder einer Erhöhung mit dem gesendeten Strom.
     """
     boxes = sorted(boxes, key=lambda box: order_key(box, distribution))
     by_id = {box['id']: box for box in boxes}
@@ -118,7 +134,7 @@ def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0, power
             rotations[cid] = box.get('rotation')
             # Ohne Lage belegt eine ein-/zweiphasige Box alle möglichen
             # Phasen einschließlich des vorhandenen Sicherheitsabstands.
-            scales[cid] = reservation_scale(box, power_factor_margin, target)
+            scales[cid] = reservation_scale(box, target)
             occupied = occupied_amp(box, scales[cid], target)
             is_fresh = fresh(box)
             if (not box.get('eligible') or core.energy_source(box) is None) and is_fresh and not box.get('unplug_offer'):
@@ -158,6 +174,12 @@ def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0, power
             externally_reserved_ids=set(by_id))
         useful, lost = 0.0, 0
         result = {}
+        # Boxen, die in diesem Takt sinken: Sollstrom über ihrer Zuteilung oder
+        # eine gesendete, noch nicht gemessene Absenkung. Nur solange eine
+        # andere Box sinkt, hält eine Box ihren Sollstrom bis zur Zuteilung.
+        sinking = {box['id']: bool(box.get('eligible') and fresh(box) and (
+            pending_decrease(box) or (core.number((box.get('core_state') or {}).get('output_amp')) or 0.0)
+            > (allocation.get(box['id']) or {}).get('target_amp', 0.0) + 1e-6)) for box in boxes}
         for row in energy:
             cid, target = row['id'], row['phases']
             box = by_id[cid]
@@ -216,6 +238,7 @@ def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0, power
                     max(minima[cid] if box.get('charging') else 0.0, (share or 0.0)/(230*actual))), steps[cid])
             result[cid] = dict(shares[cid], target_phases=target, cap_amp=amp,
                 house_fuse_cap_amp=physical, reservation_scale=scales[cid],
+                others_sinking=any(sinking[other['id']] for other in boxes if other['id'] != cid),
                 phase_grant=bool(amp >= minima[cid] and watts+1e-6 >= need),
                 sentence='Gemeinsame Verteilung: %dp, Anteil %.0f W, Zuteilung %g A' % (target or 0, share or 0.0, amp),
                 allocation=dict(slot, target_amp=command_amp, target_amp_per_phase=command_amp,
@@ -244,7 +267,7 @@ def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0, power
         row = best[2][box['id']]
         vector = (row.get('allocation') or {}).get('reserved_phase_vector_a')
         if not box.get('eligible') or core.energy_source(box) is None:
-            scale = reservation_scale(box, power_factor_margin)
+            scale = reservation_scale(box)
             vector = phase_vector(occupied_amp(box, scale)*scale,
                 3 if box.get('autonomous_can_switch') else box.get('phases'), box.get('rotation'))
         occupied = [a+b for a,b in zip(occupied, vector or (0.0,0.0,0.0))]
@@ -267,7 +290,7 @@ def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0, power
                 for other in boxes if other.get('eligible') and shares[other['id']].get('source') != 'grid'))
         phases = box.get('offer_phases')
         count = 3 if box.get('autonomous_can_switch') else phases
-        scale = reservation_scale(dict(box,phases=phases),power_factor_margin)
+        scale = reservation_scale(dict(box,phases=phases))
         indexes = [p for p,value in enumerate(phase_vector(1.0,count,box.get('rotation'))) if value]
         cap = max(0.0,min(phase_limits[p]-occupied[p] for p in indexes))/scale
         minimum = box.get('offer_min',6.0)
@@ -287,7 +310,8 @@ def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0, power
         if any(rotation is None for rotation in rotations) or len({r[0] for r in rotations if r is not None}) < len(rotations):
             warning = ('Netzphase der Ladepunkte im Config-Editor eintragen; die Leistung wird geteilt.'
                        if any(rotation is None for rotation in rotations) else
-                       'WB1 und WB2 laden einphasig auf derselben Netzphase; die Leistung wird aufgeteilt.')
+                       'WB1 und WB2 laden einphasig auf derselben Netzphase; die Leistung wird aufgeteilt. '
+                       'Für volle Leistung eine Box auf eine andere Netzphase drehen lassen.')
     for box in boxes:
         hint = warning
         if (fresh(box) and box.get('charging') and box.get('phases') in (1, 2)

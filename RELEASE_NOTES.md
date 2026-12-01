@@ -1,3 +1,53 @@
+# E3DC-Control v5.6.0
+
+E3DC-Control 5.6.0 ist ein Funktions- und Korrekturupdate zu 5.5.9. Die wichtigsten Änderungen betreffen die Wallbox-Regelung am Hausanschluss, den neuen Schneeschalter je Dachfläche, das nächtliche Training der Verbrauchsprognose, das Netzladen bei Börsentarifen und den Börsenpreis-Index.
+
+## Vor dem Update und geändertes Verhalten
+
+- **Während des Updates kein Fahrzeug anstecken.** Solange die Dienste neu starten, regelt E3DC-Control keine Wallbox.
+- **Hausanschluss ohne Leistungsfaktor-Zuschlag:** Gemessene Hauslast und Wallboxströme gehen ohne den bisherigen Faktor 0,9 in den Rahmen je Phase ein. Die Einstellung „Leistungsfaktor-Reserve Fremdlast“ entfällt; ein gespeicherter Wert bleibt ohne Wirkung. Der unter „Hausabsicherung“ eingetragene Anschlussstrom gilt damit ohne Abschlag.
+- **Wallboxen sinken statt zu stoppen:** Wird der Rahmen je Phase kleiner, etwa durch einen Lastsprung im Haus oder eine weitere angesteckte Box, sinken die Wallboxen auf den Mindeststrom. Eine dabei verbleibende Überschreitung bis 30 Sekunden und bis zum 1,3-fachen Anschlussstrom ist zulässig; länger oder höher stoppt der Phasenschutz wie bisher.
+- **Börsenpreis-Index statt Eco-Score:** Der Wert heißt jetzt Börsenpreis-Index und erscheint nur noch bei Festpreis, Octopus Heat und Spezialtarif. Der Schalter „Eco“ im Ladeplan heißt „Niedrigen Börsenpreis bevorzugen“ und steht nur bei diesen Tarifen zur Wahl; bei dynamischem Tarif bestimmt allein der Tarifpreis die geplanten Stunden. Wer die Linie im Preis-Diagramm ausgeblendet hatte, blendet sie einmal neu aus.
+- **Netzladen bei Börsentarifen:** Unterscheiden sich die Preise im günstigen Fenster, lädt der Speicher den Auftrag als einen Block zum günstigsten Preis im Fenster statt zuerst ein Drittel am Fensteranfang. Bei gleichem Preis im Fenster (Octopus Heat, Spezialtarif) bleibt der bisherige Ablauf.
+- **Verbrauchsprognose:** Das Training ist jede Nacht ab 03:00 Uhr fällig statt einmal je Woche am Sonntag.
+- **HA-Zweitsystem:** Der Ersatzrechner übernimmt die Regelung nicht automatisch, auch nicht bei eingeschaltetem „Auto-Failover“. Er meldet einen erkannten Kontaktverlust zum Hauptrechner einmal je Unterbrechung über die eingerichteten Kanäle für Systemwarnungen und bleibt auch nach einem Neustart im Warm Standby. Die Voraussetzungen für einen Rollenwechsel beschreibt die HA-Dokumentation.
+- **Heizstab-Netzboost:** Die Einstellung „nur Prognose-Defizit“ entfällt; der Netzboost war schon bisher auf den vorhergesagten fehlenden Wärmebedarf begrenzt.
+- **Eigene Auswertungen:** `storage_plan.json` enthält die Felder `optimization_score`, `pure_eco_score` und `eco_score_available` nicht mehr, `wallbox_native.json` das Feld `eco_score` nicht mehr.
+
+## Änderungen
+
+- **Wallbox:** Ein gestecktes Auto, das keinen Strom zieht, etwa weil es voll ist, behandelt E3DC-Control wie eine Box ohne Auto; eine zweite Wallbox am selben Hausanschluss bekommt den Rest. Eine Wallboxmessung gilt erst über 110 % des Höchststroms als Störung, etwa 32,4 A an einer openWB Pro mit 32 A zählt jetzt als gültige Messung. Steckt das Auto und lädt nicht, rechnet der Ladeplan mit dem letzten Cloud-Ladestand dieser Stecksitzung weiter, statt auf 0 % zurückzufallen. Eine Planung „Frühestens ab: Jetzt“ mit einer schon vergangenen Fertig-Uhrzeit gilt für den nächsten Tag. Laden zwei Wallboxen einphasig auf derselben Netzphase, nennt der Hinweis die Abhilfe.
+- **Wallbox-Seite:** kurze Meldungen bei Fehlern, elektrischen Grenzen oder wenn ein Fahrzeug trotz Freigabe nicht lädt; Pause, Ladepunktsperre und Not-Aus sind in beiden Ansichten erkennbar.
+- **Neu: Schneeschalter.** Liegt Schnee auf den Modulen, rechnet die PV-Prognose nach „Schnee melden“ (Dashboard-Ansicht „Nur Prognose“, mobil auf der Seite „Prognose“) für die betroffenen Dachflächen mit 0; Speicherplan, Netzladen, Ladekurve, Pre-Dump und Wallbox-Planung sehen denselben Wert. Die Strings je Dachfläche werden im Config-Editor unter „Standort & PV-Prognose“ zugeordnet; Flächen ohne Zuordnung teilen sich einen Schalter je Wechselrichter. Solcast-Anlagen lassen sich einer Gruppe oder einer einzelnen Fläche zuordnen. Die Meldung endet bei ausreichend Licht von selbst, spätestens nach 72 Stunden; „Schneemeldung beenden“ beendet sie jederzeit von Hand.
+- **Prognose:** Open-Meteo liefert Strahlungswerte für alle Dachflächen und gewichtet die Wettermodelle je Fläche. Die Zeitumstellung und die Stunden nach Mitternacht ordnet die Prognose richtig zu. Nach jedem Training rechnet E3DC-Control die Verbrauchsprognose sofort mit dem neuen Modell. Die SoC-Prognose erklärt den Anlauf des Akkus an den Netzladepunkten.
+- **Speicher:** Rückt der PV-Beginn nach der ersten Tagesplanung nach vorn, endet das Pre-Dump-Fenster früher. Der Marktpfad stuft Viertelstunden bei dynamischem Tarif allein nach dem Abrechnungspreis ein. Fehlende RSCP-Werte für Akkugrenzen, Reserveenergie, Abregelung und Heizstableistung gelten als unbekannt; gemessene 0 W bleiben gültig.
+- **Direktvermarktung:** Den Preis-Score berechnet E3DC-Control immer selbst aus den Marktpreisen des Planungszeitraums.
+- **Heizstab:** Der schaltende Dienst prüft einen separaten Shelly-EVU-Kontakt im selben Zyklus; bei bestätigtem Aus oder fehlender gültiger Rücklesung sperrt er den Start.
+- **Wärmepumpe:** Dimplex erkennt den Verdichterstatus bei eingestellter 0-basierter Adresse wieder richtig und liest die Betriebsstunden passend dazu. Bei einer Shelly-SG-Ready-Wärmepumpe mit separatem EVU-Pausekontakt bleibt ein EVU-Aus, das E3DC-Control nicht selbst gesetzt hat, bestehen; ein Boost startet dann nicht, ebenso ohne gültige Rücklesung des Kontakts.
+- **Anzeige:** „Tarifvorschau“ in der Desktop-Navigation und im Mobilmenü; neutrale Ansprache in Hinweisen, Hilfe und Installer.
+- **Diagnose:** „Forum kompakt“ enthält die bereinigte Stundentabelle des Vergleichsbetriebs; die Wärmediagnose zählt belegte nächtliche Verdichterläufe aus dem Netz.
+
+## Grenzen
+
+- Sinken die Wallboxen auf den Mindeststrom, kann der Hausanschluss bis 30 Sekunden und bis zum 1,3-fachen Anschlussstrom über dem eingetragenen Wert liegen.
+- Das automatische Ende einer Schneemeldung braucht für mindestens die Hälfte einer Prognose-Viertelstunde gültige Messwerte; eine automatische Schnee- oder Nebelerkennung gibt es nicht.
+- Wärmepumpe über das Relais eines Shelly Pro3EM: Startet der Dienst neu, während E3DC-Control das Relais eingeschaltet hat, und liegt die Systemuhr dabei hinter der gespeicherten Startzeit (etwa auf einem Raspberry Pi ohne Echtzeituhr vor der Zeitsynchronisation), nimmt E3DC-Control das Relais bei „Automatik an“ nicht von selbst zurück. „Aus“ in der Oberfläche schaltet es weiterhin ab.
+- Bei der E3DC-Wallbox gilt für die ausgelesene Phasenleistung weiter die Grenze von 8 320 W je Phase; echte Messwerte bei 32 A liegen darunter.
+- Im Feld geprüft auf einer Bare-Metal-Anlage mit E3DC-Speicher, E3DC-Wallbox, openWB Pro und Luxtronik; weitere Wallbox- und Wärmepumpentypen sowie Docker in Tests bzw. einer Testumgebung.
+- Die in den Release Notes zu 5.5.9 genannten Grenzen gelten weiter, soweit die Änderungen oben sie nicht ausdrücklich betreffen.
+
+## Updatehinweise
+
+- **Bare Metal:** Über „System Update“ aktualisieren und anschließend die Seite neu laden.
+- **Docker:** Den bestehenden Updateweg verwenden. Einen festen Versionsstand bei Veröffentlichung bewusst auf 5.6.0 ändern; eine reine Image-Aktualisierung ohne Neuerstellen des Containers aktiviert die neue Version nicht.
+- **Von älteren Versionen:** Die Updatehinweise der übersprungenen Versionen gelten weiter.
+
+## Rückfall
+
+Auf Bare Metal das beim Update angelegte verifizierte Backup verwenden. Bei Docker den bestehenden Updateweg mit der vorherigen Version 5.5.9 nutzen und den Container neu erstellen. Den Schneeschalter kennt 5.5.9 nicht; eine laufende Schneemeldung endet mit dem Rückfall. Anschließend Hausabsicherung, Wallbox-Modus, Ladeplan und die Solcast-Zuordnung prüfen. Einzelheiten stehen in [doc/Rollback.md](doc/Rollback.md).
+
+---
+
 # E3DC-Control v5.5.9
 
 E3DC-Control 5.5.9 ist ein Funktions- und Korrekturupdate zu 5.5.8. Die wichtigsten Änderungen betreffen den Zugriff von außen ohne Web-PIN, das Dashboard im Heimnetz mit Web-PIN, den einfacheren Wallbox-Start, die Netzladeplanung auf langsameren Geräten, die Suche in Einstellungen und Dokumentation sowie den Einrichtungsstand in der Installationszentrale.

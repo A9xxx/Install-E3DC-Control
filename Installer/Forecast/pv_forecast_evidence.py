@@ -888,6 +888,9 @@ def _normalized_forecast_slot(slot: dict[str, Any]) -> dict[str, Any] | None:
         return None
     if str(slot.get("pv_topology_status") or "") != "bound":
         return None
+    # Ein Slot mit Schneeschalter trägt keine Modellprognose und lehrt nichts.
+    if slot.get("pv_snow_switch_active") is True:
+        return None
     source_contract = str(slot.get("pv_topology_source") or "")
     if source_contract != FORECAST_SOURCE_CONTRACT:
         return None

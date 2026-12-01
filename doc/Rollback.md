@@ -16,6 +16,45 @@ export E3DC_INSTALL_PATH="/absoluter/pfad/zur/installation"
 test -f "$E3DC_INSTALL_PATH/e3dc-setup"
 ```
 
+## Rückfall von 5.6.0 auf 5.5.9
+
+**Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.5.9` setzen und
+`sudo docker compose up -d` ausführen; die vorhandenen Daten-Volumes bleiben
+erhalten.
+
+**Bare Metal:** Der Rückweg ist das beim Update angelegte verifizierte Backup
+(siehe „Betriebsdaten wiederherstellen“). Nach dem Update geänderte
+Einstellungen und hinzugekommene Statistik- und Diagnosedaten sind darin nicht
+enthalten und vorher gesondert zu sichern.
+
+**Wallbox:** Unter 5.5.9 rechnet der Rahmen je Phase wieder mit der
+Leistungsfaktor-Reserve (Standard 0,9). Bei einem kleineren Rahmen endet die
+Ladung wieder, statt auf den Mindeststrom zu sinken, und eine Wallboxmessung
+knapp über 32 A gilt wieder als Störung. Ein volles Auto begrenzt eine zweite
+Wallbox wieder. Ist der Cloud-Ladestand abgelaufen, rechnet der Ladeplan
+wieder mit 0 %.
+
+**Schneeschalter und Prognose:** Den Schneeschalter gibt es unter 5.5.9 nicht;
+eine laufende Schneemeldung endet mit dem Rückfall, und die gespeicherten
+Schalter bleiben ohne Wirkung. Solcast-Anlagen, die einer einzelnen Dachfläche
+zugeordnet sind, rechnet 5.5.9 für die ganze Gruppe. Nach einer erneuten
+Aktualisierung kann die Stringzuordnung je Dachfläche fehlen; dann im
+Config-Editor neu zuordnen. Das Training der Verbrauchsprognose läuft wieder
+einmal je Woche am Sonntag.
+
+**Speicher und Einstellungen:** Beim Netzladen mit Börsentarif lädt der
+Speicher wieder zuerst ein Drittel am Fensteranfang. Der Börsenpreis-Index
+trägt wieder seinen früheren Namen, und der Schalter „Eco“ im Ladeplan wirkt
+wieder bei jedem Tarif. „nur Prognose-Defizit“ beim Heizstab-Netzboost
+erscheint wieder; ein gespeicherter Wert gilt wieder.
+
+**HA-Zweitsystem:** Unter 5.5.9 gelten wieder die dortigen Einstellungen
+„Auto-Failover“ und Ausfall-Timeout.
+
+**Daten und Dienste:** 5.6.0 ändert keine Datenbankstruktur und führt keine
+neuen Dienste ein. Die Dateien des Schneeschalters unter `data/` wertet 5.5.9
+nicht aus.
+
 ## Rückfall von 5.5.9 auf 5.5.8
 
 **Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.5.8` setzen und
@@ -614,7 +653,7 @@ oder einen Prozessabbruch außerhalb des erkannten Fehlerpfads.
 
 ## Programmstand zurücksetzen
 
-Der aktuelle Stable-Stand ist `v5.5.9`.
+Der aktuelle Stable-Stand ist `v5.6.0`.
 
 Beim Rücklauf wird der tatsächliche Dateisystemzustand einer Unit weiterhin
 streng gegen reguläre Unit-Datei, kanonische `/dev/null`-Maske, unerwarteten

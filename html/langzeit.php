@@ -807,7 +807,7 @@ foreach ([$dailyData, $monthlyData, $yearlyData] as $rows) {
         <div class="col-md-2 text-center d-flex flex-column justify-content-center bg-body-tertiary rounded-3 p-3 shadow-sm border border-secondary-subtle mx-1" style="min-width: 150px;">
                         <h6 class="text-muted small text-uppercase fw-bold mb-2">Energiebilanz</h6>
             <div class="d-flex flex-column align-items-center justify-content-center flex-grow-1">
-                <div id="co2-tree" class="text-success" style="font-size: 2.5rem; line-height: 1; transition: all 0.5s ease;" title="Der Baum wächst mit deiner Autarkie!"><i class="fas fa-seedling"></i></div>
+                <div id="co2-tree" class="text-success" style="font-size: 2.5rem; line-height: 1; transition: all 0.5s ease;" title="Der Baum wächst mit dem Autarkiegrad."><i class="fas fa-seedling"></i></div>
                 <div class="mt-1">
                     <span id="stat-co2-value" class="fw-bold text-success" style="font-size: 1.2rem;">--</span>
                     <span class="text-muted" style="font-size: 0.7rem;"> kg</span>

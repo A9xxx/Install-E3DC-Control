@@ -22,6 +22,11 @@ from pathlib import Path
 import stat
 from typing import Callable, Dict, Optional
 
+try:
+    from .shelly_relay_owner import SHELLY_LOCK_PREFIX, shelly_lock_key
+except ImportError:
+    from shelly_relay_owner import SHELLY_LOCK_PREFIX, shelly_lock_key
+
 
 @dataclass(frozen=True)
 class ContextVerdict:
@@ -198,18 +203,14 @@ class PrecreatedFileLeaseBackend:
                 if not 1 <= port <= 65535:
                     return "transport:unknown"
                 return f"transport:tcp:{host}:{port}"
-        shelly_prefix = "transport:http-shelly:"
-        if value.startswith(shelly_prefix):
-            endpoint = value[len(shelly_prefix):]
+        if value.startswith(SHELLY_LOCK_PREFIX):
+            endpoint = value[len(SHELLY_LOCK_PREFIX):]
             host, separator, relay_text = endpoint.partition(":switch:")
             try:
-                host = str(ipaddress.ip_address(host))
                 relay = int(relay_text) if separator else -1
-            except (ValueError, TypeError):
+            except ValueError:
                 return "transport:unknown"
-            if relay < 0:
-                return "transport:unknown"
-            return f"transport:http-shelly:{host}:switch:{relay}"
+            return shelly_lock_key(host, relay)
         # Unbekannte Transportformen teilen bewusst einen Sperrbereich. Das
         # kann Verfügbarkeit kosten, aber niemals Doppelsteuerung erlauben.
         return "transport:unknown"

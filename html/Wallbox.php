@@ -228,13 +228,20 @@ function wallboxEmitConfigJsonResponse($result, $operation) {
     exit;
 }
 
-function wallboxRenderSimpleCoreControl($wbId, $config, $twoBoxes, $simple = false) {
+function wallboxRenderSimpleCoreControl($wbId, $config) {
+    $locked = wallboxTruthy($config["wb{$wbId}_locked"] ?? '0');
+    $paused = wallboxTruthy($config["wb{$wbId}_manual_pause"] ?? '0');
+    $emergency = !empty($GLOBALS['wallboxEmergencyActive']);
     ?>
+    <div class="small text-body-secondary mb-3" data-wallbox-lock-notice data-wb-id="<?= (int)$wbId ?>" data-wallbox-locked="<?= $locked ? '1' : '0' ?>" <?= $locked && !$emergency ? '' : 'hidden' ?>>
+        Ladepunkt gesperrt – zum Freigeben den Schalter mit dem Power-Symbol einschalten.
+    </div>
+    <span class="badge bg-warning-subtle text-warning border border-warning-subtle rounded-pill mb-2 <?= $paused ? '' : 'd-none' ?>" data-wallbox-pause-badge data-wb-id="<?= (int)$wbId ?>">Manuell pausiert</span>
     <div data-wallbox-phase-mapping="<?= (int)$wbId ?>" class="small text-warning text-wrap" role="status" hidden></div>
     <div data-wallbox-core-status="<?= (int)$wbId ?>" class="small text-body bg-body-tertiary border rounded p-2 my-2" role="status" hidden>
-        <span data-wallbox-core-sentence></span> <small data-wallbox-core-state class="badge text-bg-secondary"></small>
+        <span data-wallbox-core-sentence></span> <small data-wallbox-core-state class="badge bg-body-secondary text-body"></small>
     </div>
-    <div data-wallbox-emergency-notice class="small text-body bg-body-tertiary border rounded p-2 my-2" <?= !empty($GLOBALS['wallboxEmergencyActive']) ? '' : 'hidden' ?>><?= htmlspecialchars(e3dcWallboxEmergencyHint(), ENT_QUOTES, 'UTF-8') ?></div>
+    <div data-wallbox-emergency-notice class="small text-body bg-body-tertiary border rounded p-2 my-2" <?= $emergency ? '' : 'hidden' ?>><?= htmlspecialchars(e3dcWallboxEmergencyHint(), ENT_QUOTES, 'UTF-8') ?></div>
     <?php
 }
 
@@ -2334,6 +2341,10 @@ function parseWallboxConfigValues($filePath) {
         }
     }
 
+    // Der gespeicherte Pausenzustand stammt aus der JSON-Konfiguration.
+    $result['wb1_manual_pause'] = '0';
+    $result['wb2_manual_pause'] = '0';
+
     if (file_exists('/var/www/html/data/e3dc_v4.json')) {
         $jsonContent = file_get_contents('/var/www/html/data/e3dc_v4.json');
         $jsonData = json_decode($jsonContent, true);
@@ -3188,7 +3199,7 @@ $simpleRuleText = function($mode, $energy, $intent, $ready, $price, $reserve, $p
     }
     if ($intent === 'instant') {
         if ($energy === 'grid_price') {
-            return 'Betriebsart: Sofort · Netz bis ' . str_replace('.', ',', (string)$price) . ' ct/kWh';
+            return 'Betriebsart: Sofort · PV + Akku bis ' . $reserve . '% Hausakku-Reserve · Netz bis ' . str_replace('.', ',', (string)$price) . ' ct/kWh';
         }
         if ($energy === 'pv_battery') {
             return 'Betriebsart: Sofort · PV + Akku bis ' . $reserve . '% Hausakku-Reserve, Netz bleibt aus';
@@ -3506,10 +3517,7 @@ if ($hasWb2) {
                             </div>
                         </div>
 
-                        <div class="small text-body-secondary mb-3" data-wallbox-lock-notice data-wallbox-locked="<?= wallboxTruthy($wallboxConfig["wb{$simpleWb}_locked"] ?? '0') ? '1' : '0' ?>" <?= (wallboxTruthy($wallboxConfig["wb{$simpleWb}_locked"] ?? '0') && !e3dcWallboxEmergencyFlagActive()) ? '' : 'hidden' ?>>
-                            Ladepunkt gesperrt – zum Freigeben den Schalter mit dem Power-Symbol einschalten.
-                        </div>
-                        <?php wallboxRenderSimpleCoreControl($simpleWb, $wallboxConfig, count($simpleWallboxPanels) > 1, true); ?>
+                        <?php wallboxRenderSimpleCoreControl($simpleWb, $wallboxConfig); ?>
                         <label class="form-label small fw-bold text-muted mb-1">Energie</label>
                         <div class="btn-group w-100 mb-3" role="group" aria-label="Energiequelle Wallbox <?= (int)$simpleWb ?>">
                             <input type="radio" class="btn-check" name="simple_energy_mode" id="simpleEnergy<?= (int)$simpleWb ?>Pv" value="pv" autocomplete="off" <?= $simplePanel['energy'] === 'pv' ? 'checked' : '' ?>>
@@ -3635,7 +3643,6 @@ if ($hasWb2) {
                                 <span class="d-block fw-semibold text-body" data-simple-rule-text><?= htmlspecialchars($simplePanel['rule_text']) ?></span>
                                 <span class="d-block <?= $simplePanel['values_text'] === '' ? 'd-none' : '' ?>" data-simple-values-text><?= htmlspecialchars($simplePanel['values_text']) ?></span>
                                 <span class="d-block mt-1">
-                                    <span class="badge bg-warning-subtle text-warning border border-warning-subtle rounded-pill <?= !empty($simplePanel['manual_pause']) ? '' : 'd-none' ?>" data-wallbox-pause-badge>Manuell pausiert</span>
                                     <span class="badge bg-success-subtle text-success border border-success-subtle rounded-pill" data-simple-mode-state>Betriebsart gespeichert</span>
                                 </span>
                             </span>
@@ -3882,7 +3889,7 @@ if ($hasWb2) {
         '2'  => ['label' => 'PV-Kurve ruhig', 'help' => 'Lädt entlang der Speicher-Ladekurve mit Hysterese. Kurze Lastwechsel werden geglättet, damit das Schütz nicht flattert.'],
         '3'  => ['label' => 'Grundladung stabil', 'help' => 'Hält eine ruhige Mindestladung gegen Takten. Gestoppt wird erst, wenn wbminSoC bzw. das Speicherziel sonst nicht erreichbar bleibt.'],
         '4'  => ['label' => 'PV + Akku bis Untergrenze', 'help' => 'Das Auto darf PV und Hausakku bis zur Hausakku-Reserve nutzen. Bis zu dieser Untergrenze lädt das Auto normal. Netz bleibt aus; wenn die Wallbox mehr Leistung will, stützt der Akku nur Hausverbrauch und Wärmepumpe.'],
-        '5'  => ['label' => 'Sofort bis Preislimit', 'help' => 'Startet sofort mit PV und Speicher. Netzstrom wird nur bis zur eingestellten Preisgrenze genutzt. Geplante Ladefenster bleiben davon unberührt.'],
+        '5'  => ['label' => 'Sofort bis Preislimit', 'help' => 'Startet bei ausreichender Leistung mit PV und Hausakku bis zur Hausakku-Reserve. Das Preislimit gilt für spontanen Netzstrom. Geplante Ladefenster haben eine eigene Netzfreigabe.'],
         '12' => ['label' => 'Akku bis Abfahrt', 'help' => 'Startet im Freigabefenster bis zur Abfahrtszeit mit PV und Hausakku. Netzladen bleibt gesperrt; gestoppt wird bei Abfahrt, vollem Fahrzeug oder wbminSoC.'],
     ];
     $wb1ModeOptions = $wbModeOptionsBase;
@@ -3973,7 +3980,7 @@ if ($hasWb2) {
                             </span>
                         <?php endif; ?>
                     </div>
-                    <?php wallboxRenderSimpleCoreControl(1, $wallboxConfig, count($simpleWallboxPanels) > 1); ?>
+                    <?php wallboxRenderSimpleCoreControl(1, $wallboxConfig); ?>
                     <select class="form-select border-secondary shadow-sm" id="wb1ModeSelect" data-saved-mode="<?= htmlspecialchars($wb1m) ?>" onchange="toggleWbMode(1)">
                         <?php
                         foreach ($wb1ModeOptions as $val => $entry):
@@ -4078,7 +4085,7 @@ if ($hasWb2) {
                             </span>
                         <?php endif; ?>
                     </div>
-                    <?php wallboxRenderSimpleCoreControl(2, $wallboxConfig, count($simpleWallboxPanels) > 1); ?>
+                    <?php wallboxRenderSimpleCoreControl(2, $wallboxConfig); ?>
                     <select class="form-select border-secondary shadow-sm" id="wb2ModeSelect" data-saved-mode="<?= htmlspecialchars($wb2m) ?>" onchange="toggleWbMode(2)">
                         <?php
                         foreach ($wb2ModeOptions as $val => $entry):
@@ -4427,7 +4434,7 @@ if ($hasWb2) {
                 <i class="fas fa-pause-circle fs-5 text-warning flex-shrink-0"></i>
                 <div>
                     <strong>Automatik pausiert</strong> seit <?= $abortFlagTime ?> Uhr &mdash; kein automatischer Netz-Ladeplan. PV-Laden läuft weiter.
-                    <br><small class="text-muted">Klicke "Automatik starten" um einen <strong>neuen</strong> Plan basierend auf aktuellem SoC und Abfahrtszeit zu erstellen.</small>
+                    <br><small class="text-muted">Mit „Automatik starten“ einen <strong>neuen</strong> Plan aus aktuellem Ladestand und Abfahrtszeit erstellen.</small>
                 </div>
             </div>
             <form action="<?= htmlspecialchars($formAction) ?>" method="post" class="mb-3">
@@ -4841,13 +4848,15 @@ if ($hasWb2) {
                                            id="smartWbhourEnableWb<?= $planWb ?>" data-plan-smart-wb="<?= $planWb ?>" <?= $planPanel['smart'] ? 'checked' : '' ?>>
                                     <label class="form-check-label small fw-bold" for="smartWbhourEnableWb<?= $planWb ?>" data-bs-toggle="tooltip" title="Nutzt den bekannten Fahrzeug-SoC. Wenn kein frischer SoC vorliegt, bleibt die manuelle Ladezeit maßgeblich.">Ziel-SoC berechnet Dauer</label>
                                 </div>
+                                <?php if (!e3dcDynamicTariff($confData['config'] ?? [])): ?>
                                 <div class="form-check form-switch">
                                     <input type="hidden" name="wb_native_eco_wb<?= $planWb ?>" value="0">
                                     <input class="form-check-input" type="checkbox" role="switch"
                                            id="nativeEcoToggleWb<?= $planWb ?>" name="wb_native_eco_wb<?= $planWb ?>" value="1"
                                            <?= $planPanel['eco'] ? 'checked' : '' ?>>
-                                    <label class="form-check-label small fw-bold text-success" for="nativeEcoToggleWb<?= $planWb ?>" data-bs-toggle="tooltip" title="Berücksichtigt zusätzlich den Eco-/Netzdienlichkeits-Score. Der echte Tarifpreis bleibt die Hauptsortierung.">Eco</label>
+                                    <label class="form-check-label small fw-bold text-success" for="nativeEcoToggleWb<?= $planWb ?>" data-bs-toggle="tooltip" title="Bevorzugt Stunden mit niedrigem Börsenpreis. Der Tarifpreis bleibt die Hauptsortierung; ein hoher Börsenpreis zählt mit höchstens 5 ct/kWh Aufschlag.">Niedrigen Börsenpreis bevorzugen</label>
                                 </div>
+                                <?php endif; ?>
                                 <div class="form-check form-switch">
                                     <input type="hidden" name="plan_repeat_wb<?= $planWb ?>" value="0">
                                     <input class="form-check-input" type="checkbox" role="switch"
@@ -5166,7 +5175,7 @@ if ($hasWb2) {
             <div class="card shadow-sm h-100" style="border-radius: 16px;">
                 <div class="card-body p-3">
                     <h6 class="card-title text-success fw-bold mb-3"><i class="fas fa-car me-2"></i>Eigene Fahrzeug-Vorlagen</h6>
-                    <p class="small text-muted mb-3">Speichere eigene Fahrzeuge ohne Cloud-Anbindung als feste Vorlage für die Dropdowns ab.</p>
+                    <p class="small text-muted mb-3">Eigene Fahrzeuge ohne Cloud-Anbindung als Vorlage für die Fahrzeugauswahl speichern.</p>
 
                     <form action="<?= htmlspecialchars($formAction) ?>" method="post" class="mb-4">
                         <?= e3dcCsrfInput() ?>
@@ -6787,13 +6796,10 @@ function setWallboxPauseUi(wbIdx, paused, pending = false, reason = "") {
             icon.className = 'fas ' + (pending ? 'fa-spinner fa-spin' : (paused ? 'fa-play' : 'fa-pause'));
         }
     });
-    document.querySelectorAll('.wallbox-simple-card input[name="simple_wb_id"][value="' + wbIdx + '"]').forEach(input => {
-        const form = input.closest('.wallbox-simple-card');
-        const badge = form ? form.querySelector('[data-wallbox-pause-badge]') : null;
-        if (badge) {
-            badge.classList.toggle('d-none', !paused);
-            badge.textContent = reason === 'Stop an der openWB' ? reason : 'Manuell pausiert';
-        }
+    document.querySelectorAll('[data-wallbox-pause-badge][data-wb-id="' + wbIdx + '"]').forEach(badge => {
+        badge.classList.toggle('d-none', !paused);
+        const label = reason === 'Stop an der openWB' ? reason : 'Manuell pausiert';
+        if (badge.textContent !== label) badge.textContent = label;
     });
 }
 
@@ -6866,13 +6872,9 @@ function toggleWbMode(wbIdx, lockAction = false, targetFree = null, surface = ''
                 input.checked = free;
                 input.dataset.savedFree = free ? '1' : '0';
             });
-            document.querySelectorAll('.wallbox-simple-card').forEach(form => {
-                if (String(form.querySelector('[name="simple_wb_id"]')?.value) !== String(wbIdx)) return;
-                const notice = form.querySelector('[data-wallbox-lock-notice]');
-                if (notice) {
-                    notice.dataset.wallboxLocked = isLocked;
-                    notice.hidden = isLocked === '0' || window.E3DC_WALLBOX_EMERGENCY_STOP === true;
-                }
+            document.querySelectorAll('[data-wallbox-lock-notice][data-wb-id="' + wbIdx + '"]').forEach(notice => {
+                notice.dataset.wallboxLocked = isLocked;
+                notice.hidden = free || window.E3DC_WALLBOX_EMERGENCY_STOP === true;
             });
         }
         if (!lockAction && previousMode !== String(mode)) setWallboxPauseUi(wbIdx, false, false);

@@ -14,7 +14,7 @@ import time
 import zipfile
 import xml.etree.ElementTree as ET
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 INSTALLER_DIR = os.path.dirname(SCRIPT_DIR)
@@ -28,6 +28,7 @@ from location_defaults import DEFAULT_LATITUDE, DEFAULT_LONGITUDE
 
 from Forecast.pv_forecast_diagnostic_details import build_stage_metadata, provider_resource_samples
 from Forecast import pv_entity_archive as entity_archive
+from Forecast import pv_snow_switch as snow_switch
 
 from pv_forecast_topology import (
     RESOURCE_PROJECTION_ABS_TOLERANCE_W,
@@ -175,6 +176,63 @@ def _weighted_resource_contribution(*, resource_models, resource_key, timestamp,
         total += float(resource_models[model_id][resource_key][timestamp]) * weight
     return total
 
+def _snow_surface_shares(surface_groups, surface_models, resource_models, model_inputs, parameters):
+    """Viertelstundenanteile am belegten Gruppenwert vor Bias und Begrenzung."""
+    shares = {}
+    fraction = parameters["interpolation_adjacent_weight"]
+    hours = ((parameters["current_hour"], parameters["current_weights"], 1 - fraction),
+             (parameters["adjacent_hour"], parameters["adjacent_weights"], fraction))
+    for group, surfaces in surface_groups.items():
+        if len(surfaces) < 2:
+            continue
+        local = dict.fromkeys(surfaces, 0.0)
+        direct = {roof: 0.0 for roof in surfaces if roof in surface_models["m3"]}
+        solcast_group = 0.0
+        complete = True
+        for ts, weights, interpolation in hours:
+            for model, weight in weights.items():
+                if weight <= 0 or (model_inputs[model].get(ts) or 0) <= 0.005:
+                    continue
+                scale = weight * interpolation
+                group_value = resource_models[model].get(group, {}).get(ts, 0.0)
+                data = surface_models[model]
+                if model == "m3":
+                    solcast_group += group_value * scale
+                    for roof in direct:
+                        if data[roof] is None:
+                            if group_value > 0.0 and scale > 0.0:
+                                complete = False
+                        else:
+                            direct[roof] += data[roof].get(ts, 0.0) * scale
+                elif group_value > 0.0:
+                    if not all(roof in data for roof in surfaces):
+                        complete = False
+                        continue
+                    parts = {roof: data[roof].get(ts, 0.0) for roof in surfaces}
+                    if not math.isclose(sum(parts.values()), group_value, rel_tol=1e-9, abs_tol=1e-9):
+                        complete = False
+                        continue
+                    for roof, part in parts.items():
+                        local[roof] += part * scale
+        if not complete:
+            continue
+        # Eigene Solcast-Ziele behalten ihren Beitrag. Nur die Gruppensumme
+        # ohne direkt zugeordnete Beiträge wird auf freie Flächen verteilt.
+        undirected = max(0.0, solcast_group - sum(direct.values()))
+        free = [roof for roof in surfaces if roof not in direct] or list(surfaces)
+        reference = local if sum(local[roof] for roof in free) > 0.0 else surfaces
+        denominator = sum(reference[roof] for roof in free)
+        if undirected > 0.0 and denominator <= 0.0:
+            continue
+        parts = {roof: local[roof] + direct.get(roof, 0.0) for roof in surfaces}
+        if undirected > 0.0:
+            for roof in free:
+                parts[roof] += undirected * reference[roof] / denominator
+        total = sum(parts.values())
+        shares[group] = {roof: part / total if total else 0.0 for roof, part in parts.items()}
+    return shares
+
+
 def _legacy_config_files():
     """Nutzt nur die modullokale und kanonische Webkonfiguration; Home-Pfade werden nie geraten."""
     result = []
@@ -201,6 +259,7 @@ WEATHER_ALERTS_OUTPUT = os.path.join(RAMDISK_DIR, "weather_alerts.json")
 ML_PREDICTION_OUTPUT = os.path.join(RAMDISK_DIR, "ml_prediction.json")
 LEGACY_ML_MODEL_FILE = "/var/www/html/data/ml_model.pkl"  # Nur ein Signal; wird weder gelesen noch geladen.
 MODEL_CACHE_FILE = "/var/www/html/logs/forecast_model_cache.json"
+V4_CONFIG_FILE = "/var/www/html/data/e3dc_v4.json"
 FORECAST_EVAL_FILE = "/var/www/html/logs/pv_forecast_eval.json"
 DAILY_STATS_DB_PATH = "/var/www/html/data/e3dc_stats.db"
 DWD_CAP_WARNINGS_URL = (
@@ -224,6 +283,8 @@ SOLCAST_MIN_TTL_S = 60 * 60
 SOLCAST_CACHE_SCHEMA_VERSION = 4
 SOLCAST_SIGNATURE_SCHEMA = "solcast_sites_v3"
 MODEL_RESOURCE_SCHEMA = "neutral_fc_contributions_v2"
+# M2 speichert nur von allen Dächern belegte Stunden mit normierten Modellgewichten.
+M2_RESOURCE_SCHEMA = MODEL_RESOURCE_SCHEMA + ":complete_roof_hours_v1"
 PV_PHYSICAL_PEAK_MARGIN = 1.03
 PV_CLOUD_EDGE_PEAK_MARGIN = 1.15
 PV_DAILY_SANITY_HISTORY_DAYS = 730
@@ -251,6 +312,10 @@ PV_ZERO_SOLAR_WINDOW_SCHEMA = "pv_forecast_solar_window_v1"
 PV_ZERO_SOLAR_GUARD_S = 90 * 60
 
 logger = logging.getLogger("EnsemblePVForecaster")
+
+def _model_resource_schema(model_id):
+    return M2_RESOURCE_SCHEMA if model_id == "m2" else MODEL_RESOURCE_SCHEMA
+
 
 def _roof_float(value):
     return float(str(value).strip().replace(',', '.'))
@@ -1155,6 +1220,7 @@ class EnsemblePVForecaster:
                     "legacy_slot": legacy_secondary_slot,
                     "resource_keys": list(binding.get("group_ids") or []),
                     "allocations": list(binding.get("allocations") or []),
+                    "surface_allocations": binding.get("surface_allocations", []),
                     "mapping_source": "explicit_binding",
                     "binding_invalid": provider_binding_error(binding),
                 }
@@ -1198,6 +1264,8 @@ class EnsemblePVForecaster:
                 "resource_keys": [str(item) for item in spec.get("resource_keys", []) if str(item)],
                 "allocations": [dict(item) for item in spec.get("allocations", []) if isinstance(item, dict)],
             }
+            if spec.get("surface_allocations"):
+                site["surface_allocations"] = spec["surface_allocations"]
             self.solcast_configured_sites.append(site)
             if reason:
                 self.solcast_mapping_blocked = True
@@ -1645,7 +1713,7 @@ class EnsemblePVForecaster:
             return False, f"{model_id}_topology_revision_missing"
         if cached.get("topology_revision") != current_revision:
             return False, f"{model_id}_topology_revision_mismatch"
-        if cached.get("resource_schema") != MODEL_RESOURCE_SCHEMA:
+        if cached.get("resource_schema") != _model_resource_schema(model_id):
             return False, f"{model_id}_resource_schema_mismatch"
         compatible, reason = self._model_resource_payload_state(
             cached.get("resource_data"),
@@ -1666,7 +1734,7 @@ class EnsemblePVForecaster:
             return False
         current_revision = (getattr(self, "solcast_signature", "") if model_id == "m3"
                             else self._pv_topology_contract_or_unbound().get("revision"))
-        attempt_schema = SOLCAST_CACHE_SCHEMA_VERSION if model_id == "m3" else MODEL_RESOURCE_SCHEMA
+        attempt_schema = SOLCAST_CACHE_SCHEMA_VERSION if model_id == "m3" else _model_resource_schema(model_id)
         if cached.get("resource_refresh_attempt_revision") != current_revision:
             return False
         if cached.get("resource_refresh_attempt_schema") != attempt_schema:
@@ -1699,7 +1767,7 @@ class EnsemblePVForecaster:
             else self._pv_topology_contract_or_unbound().get("revision")
         )
         entry["resource_refresh_attempt_schema"] = (
-            SOLCAST_CACHE_SCHEMA_VERSION if model_id == "m3" else MODEL_RESOURCE_SCHEMA
+            SOLCAST_CACHE_SCHEMA_VERSION if model_id == "m3" else _model_resource_schema(model_id)
         )
         entry["resource_refresh_attempt_result"] = str(reason or "fetch_failed")
         self._model_cache[model_id] = entry
@@ -1820,7 +1888,7 @@ class EnsemblePVForecaster:
             cached = self._trusted_solcast_cache_entry()
             return dict(cached.get("data", {})) if cached else {}
         cached = self._model_cache.get(model_id, {})
-        if cached.get("resource_schema") != MODEL_RESOURCE_SCHEMA:
+        if not isinstance(cached, dict) or cached.get("resource_schema") != _model_resource_schema(model_id):
             return {}
         return cached.get('data', {})
 
@@ -1859,10 +1927,124 @@ class EnsemblePVForecaster:
                           'entities': [], 'source_at_utc_s': None}
         self._diagnostic_entity_data[model_id] = diagnostic
 
-    def _record_model_resource_data(self, model_id, resource_data):
+    def _record_model_resource_data(self, model_id, resource_data, surface_data=None):
         if not isinstance(getattr(self, "_model_resource_data", None), dict):
             self._model_resource_data = {}
+        if not isinstance(getattr(self, "_model_surface_data", None), dict):
+            self._model_surface_data = {}
         self._model_resource_data[str(model_id)] = dict(resource_data or {})
+        self._model_surface_data[str(model_id)] = dict(surface_data or {})
+
+    def _get_solcast_surface_data(self, cached):
+        """Verteilt belegte Site-Rohstunden mit der aktuellen Flächenzuordnung."""
+        sites = getattr(self, "solcast_sites", [])
+        targets = {
+            item["surface_id"]
+            for site in sites for item in site.get("surface_allocations", [])
+            if "surface_id" in item
+        }
+        if not targets:
+            return {}
+        incomplete = dict.fromkeys(targets)
+        raw = cached.get("site_data")
+        if raw is None:
+            # Ältere Caches führen die Rohstunden im Diagnoseanhang. Der
+            # geprüfte Gesamtdigest bindet Site und Kontoslot an diesen Abruf.
+            diagnostic = cached.get("diagnostic_entities")
+            if not isinstance(diagnostic, dict):
+                return incomplete
+            captured_at = entity_archive.number(diagnostic.get("source_at_utc_s"))
+            cached_at = entity_archive.number(cached.get("ts"))
+            if (
+                diagnostic.get("schema_version") == entity_archive.SCHEMA
+                and diagnostic.get("binding") == entity_archive.source_binding(self, "m3")
+                and diagnostic.get("source_time_basis") == "response_capture"
+                and isinstance(diagnostic.get("entities"), list)
+                and captured_at is not None and cached_at is not None
+                and captured_at <= cached_at
+            ):
+                entities = {}
+                for item in diagnostic["entities"]:
+                    descriptor = item.get("descriptor") if isinstance(item, dict) else None
+                    if not isinstance(descriptor, dict):
+                        continue
+                    resource = descriptor.get("resource")
+                    if (
+                        descriptor.get("kind") != "provider_resource" or descriptor.get("model") != "m3"
+                        or not isinstance(resource, str) or not resource
+                        or not 0 < (entity_archive.number(item.get("source_at_utc_s")) or 0) <= captured_at
+                    ):
+                        continue
+                    if resource in entities:
+                        return incomplete
+                    entities[resource] = item.get("series")
+                raw = {site["label"]: entities.get(site["resource_id"]) for site in sites}
+
+        if not isinstance(raw, dict) or set(raw) != {site["label"] for site in sites}:
+            return incomplete
+        total = {}
+        for site in sites:
+            series = raw[site["label"]]
+            if not isinstance(series, dict) or not series:
+                return incomplete
+            for stamp, value in series.items():
+                if not str(stamp).isdigit() or type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                    return incomplete
+                stamp = int(stamp)
+                total[stamp] = total.get(stamp, 0.0) + value
+        expected = {int(stamp): value for stamp, value in cached["data"].items() if str(stamp).isdigit()}
+        if total.keys() != expected.keys() or any(
+            type(expected[stamp]) not in (int, float)
+            or not math.isclose(value, expected[stamp], rel_tol=1e-9, abs_tol=1e-9)
+            for stamp, value in total.items()
+        ):
+            return incomplete
+
+        data = {surface: {} for surface in targets}
+        for site in sites:
+            for allocation in site.get("surface_allocations", []):
+                if "surface_id" in allocation:
+                    series = data[allocation["surface_id"]]
+                    for stamp, value in raw[site["label"]].items():
+                        stamp = int(stamp)
+                        series[stamp] = series.get(stamp, 0.0) + value * allocation["share"]
+        return data
+
+    def _get_model_surface_data(self, model_id):
+        cached = self._trusted_solcast_cache_entry() if model_id == "m3" else self._model_cache.get(model_id, {})
+        compatible, _ = self._model_resource_cache_state(model_id, cached)
+        if not compatible:
+            return {}
+        if model_id == "m3":
+            return {
+                snow_switch.surface_key(roof): series
+                for roof, series in self._get_solcast_surface_data(cached).items()
+            }
+        data = cached.get("surface_data")
+        if data is None:
+            # Ältere Caches enthalten dieselben Anbieterwerte im Diagnoseanhang.
+            diagnostic = cached.get("diagnostic_entities")
+            if (
+                isinstance(diagnostic, dict)
+                and diagnostic.get("schema_version") == entity_archive.SCHEMA
+                and isinstance(diagnostic.get("entities"), list)
+                and diagnostic.get("binding") == entity_archive.source_binding(self, model_id)
+            ):
+                data = {
+                    item["descriptor"]["surface"]: item["series"]
+                    for item in diagnostic.get("entities", [])
+                    if isinstance(item, dict) and isinstance(item.get("descriptor"), dict)
+                    and item["descriptor"].get("surface") and isinstance(item.get("series"), dict)
+                }
+        if not isinstance(data, dict):
+            return {}
+        return {
+            snow_switch.surface_key(roof): {
+                int(ts): value for ts, value in series.items()
+                if str(ts).isdigit() and type(value) in (int, float) and math.isfinite(value) and value >= 0
+            }
+            for roof, series in data.items() if isinstance(series, dict)
+        }
 
     def _get_model_resource_data(self, model_id: str):
         """Liefert neutrale FC-Beiträge; alte Caches bleiben ohne Splitwirkung."""
@@ -1881,7 +2063,8 @@ class EnsemblePVForecaster:
         """Speichert Modell-Daten in den Cache."""
         import time as _t
         if data:  # Nur bei echten Daten cachen, nicht bei leeren Ergebnissen
-            entry = {'ts': _t.time(), 'data': data, 'resource_schema': MODEL_RESOURCE_SCHEMA}
+            schema = _model_resource_schema(model_id)
+            entry = {'ts': _t.time(), 'data': data, 'resource_schema': schema}
             diagnostic = getattr(self, '_diagnostic_entity_data', {}).get(model_id)
             if diagnostic is not None:
                 entry['diagnostic_entities'] = diagnostic
@@ -1891,13 +2074,16 @@ class EnsemblePVForecaster:
             )
             if resource_compatible:
                 entry["resource_data"] = resource_data
+                surface_data = getattr(self, "_model_surface_data", {}).get(model_id)
+                if surface_data:
+                    entry["surface_data"] = surface_data
                 entry["topology_revision"] = self._pv_topology_contract_or_unbound().get("revision")
             elif model_id in {"m1", "m2"}:
                 entry["resource_refresh_attempt_ts"] = _t.time()
                 entry["resource_refresh_attempt_revision"] = (
                     self._pv_topology_contract_or_unbound().get("revision")
                 )
-                entry["resource_refresh_attempt_schema"] = MODEL_RESOURCE_SCHEMA
+                entry["resource_refresh_attempt_schema"] = schema
                 entry["resource_refresh_attempt_result"] = resource_reason
             if model_id == "m3":
                 if self.solcast_status.get("state") != "complete_fresh":
@@ -1909,11 +2095,14 @@ class EnsemblePVForecaster:
                 entry["sig"] = getattr(self, "solcast_signature", "")
                 entry["configured_sites"] = len(self.solcast_configured_sites)
                 entry["successful_sites"] = len(self.solcast_configured_sites)
+                site_data = getattr(self, "_solcast_site_data", None)
+                if site_data:
+                    entry["site_data"] = site_data
             self._model_cache[model_id] = entry
             self._save_model_cache()
 
     def _load_v4_config(self):
-        v4_path = "/var/www/html/data/e3dc_v4.json"
+        v4_path = V4_CONFIG_FILE
         if os.path.exists(v4_path):
             try:
                 with open(v4_path, 'r') as f:
@@ -2332,6 +2521,7 @@ class EnsemblePVForecaster:
         """Holt Prognose von Forecast.Solar (Standard in der PV Community)"""
         parsed_model_total = {}
         parsed_resource_total = {}
+        parsed_surface_total = {}
         diagnostic_entities = []
         if not isinstance(getattr(self, '_diagnostic_errors', None), dict):
             self._diagnostic_errors = {}
@@ -2376,6 +2566,8 @@ class EnsemblePVForecaster:
                         for unix_h in range(start // 3600 * 3600, end, 3600):
                             seconds = min(end, unix_h + 3600) - max(start, unix_h)
                             surface_hours[unix_h] = surface_hours.get(unix_h, 0.0) + values[i] * seconds / (end - start)
+                    if roof.get("surface_id"):
+                        parsed_surface_total[roof["surface_id"]] = surface_hours
                     for unix_h, kwh in surface_hours.items():
                         self._diagnostic_operation("m1", entity_archive.capture_value, entity, unix_h, kwh)
                         parsed_resource[unix_h] = parsed_resource.get(unix_h, 0.0) + kwh
@@ -2388,7 +2580,7 @@ class EnsemblePVForecaster:
         if successful_fetches == len(self.roofs) and parsed_model_total:
             self._local_model_failure_classes.pop("m1", None)
             self._record_diagnostic_entities("m1", diagnostic_entities)
-            self._record_model_resource_data("m1", parsed_resource_total)
+            self._record_model_resource_data("m1", parsed_resource_total, parsed_surface_total)
             return parsed_model_total
         self._local_model_failure_classes["m1"] = self._dominant_failure_class(
             failure_classes
@@ -2409,11 +2601,13 @@ class EnsemblePVForecaster:
 
         parsed_model_total = {}
         parsed_resource_total = {}
+        parsed_surface_total = {}
         diagnostic_entities = []
         if not isinstance(getattr(self, '_diagnostic_errors', None), dict):
             self._diagnostic_errors = {}
         self._diagnostic_errors.pop("m2", None)
         weather_by_ts = {}
+        hour_roof_counts = {}
         successful_fetches = 0
         failure_classes = []
 
@@ -2422,19 +2616,21 @@ class EnsemblePVForecaster:
             diagnostic_entities.append(entity)
             resource_key = str(roof.get("resource_key") or f"FC{idx + 1}")
             parsed_resource = parsed_resource_total.setdefault(resource_key, {})
+            surface_hours = {}
+            if roof.get("surface_id"):
+                parsed_surface_total[roof["surface_id"]] = surface_hours
             # Open-Meteo nutzt dieselbe Solar-Konvention wie Forecast.Solar:
             # Sued=0, West=90, Ost=-90
             om_azimuth = roof['azimuth']
 
-            # Open-Meteo stempelt das Stundenende. Die letzte Planstunde (Tag 3,
-            # 23-24 Uhr) trägt den Stempel 00:00 des Folgetags, deshalb fünf
-            # Kalendertage; den Horizont begrenzt der 96-h-Schnitt im Ensemble.
+            # Open-Meteo stempelt das Stundenende. Die letzte Stunde des Plans
+            # von morgen trägt den Stempel 00:00 des sechsten Kalendertags.
             url = (
                 f"https://api.open-meteo.com/v1/forecast"
                 f"?latitude={self.lat}&longitude={self.lon}"
                 f"&hourly=global_tilted_irradiance,temperature_2m,shortwave_radiation"
                 f"&tilt={roof['tilt']}&azimuth={om_azimuth}"
-                f"&timezone=Europe%2FBerlin&models=best_match,icon_d2,ecmwf_ifs025&forecast_days=5"
+                f"&timezone=Europe%2FBerlin&models=best_match,icon_d2,ecmwf_ifs025&forecast_days=6"
             )
             logger.info(f"Hole Model 2 Dach {idx+1} (Open-Meteo Ensemble)")
 
@@ -2444,57 +2640,72 @@ class EnsemblePVForecaster:
 
                     times = data['hourly']['time']
 
-                    # Modelle abrufen (Falls ein Modell fehlt, z.B. icon_d2 ausserhalb Europas, Fallback)
-                    rad_best  = data['hourly'].get('global_tilted_irradiance_best_match', [])
-                    rad_icon  = data['hourly'].get('global_tilted_irradiance_icon_d2', [])
-                    rad_ecmwf = data['hourly'].get('global_tilted_irradiance_ecmwf_ifs025', [])
-
-                    if not rad_best:
-                        rad_best = data['hourly'].get('global_tilted_irradiance', [])
-
-                    if not rad_icon: rad_icon = rad_best
-                    if not rad_ecmwf: rad_ecmwf = rad_best
+                    hourly = data['hourly']
+                    rad_best = (hourly.get('global_tilted_irradiance_best_match')
+                                or hourly.get('global_tilted_irradiance', []))
+                    rad_icon = hourly.get('global_tilted_irradiance_icon_d2')
+                    rad_ecmwf = hourly.get('global_tilted_irradiance_ecmwf_ifs025')
 
                     # Temp fuer ML (nur 1x pro Zeitslot noetig, egal welches Dach)
                     temp_2m = data['hourly'].get('temperature_2m_best_match', data['hourly'].get('temperature_2m', []))
 
-                    epochs = self._provider_local_timestamps(times, "%Y-%m-%dT%H:%M")
+                    # Die Antwort nutzt durchgehend ihren festen UTC-Versatz.
+                    # Erst die Epochensekunden lassen sich eindeutig in Ortszeit anzeigen.
+                    offset = data.get("utc_offset_seconds")
+                    if type(offset) is not int:
+                        raise ValueError("forecast_timestamp_invalid")
+                    fixed_zone = timezone(timedelta(seconds=offset))
+                    epochs = [
+                        int(datetime.strptime(stamp, "%Y-%m-%dT%H:%M").replace(tzinfo=fixed_zone).timestamp())
+                        for stamp in times
+                    ]
+                    if not epochs or any(t % 3600 for t in epochs) or any(
+                        previous >= current for previous, current in zip(epochs, epochs[1:])
+                    ):
+                        raise ValueError("forecast_timestamp_invalid")
                     for i, stamp in enumerate(epochs):
                         unix_h = stamp - 3600
 
-                        # Kombiniere die Modelle zu einem internen Ensemble (50% ICON, 30% ECMWF, 20% Best)
-                        # ICON-D2 reicht nur 48h weit
-                        v_icon = rad_icon[i] if i < len(rad_icon) and rad_icon[i] is not None else None
-                        v_ecmwf = rad_ecmwf[i] if i < len(rad_ecmwf) and rad_ecmwf[i] is not None else None
-                        v_best = rad_best[i] if i < len(rad_best) and rad_best[i] is not None else 0.0
+                        v_icon = entity_archive.number(rad_icon[i]) if rad_icon and i < len(rad_icon) else None
+                        v_ecmwf = entity_archive.number(rad_ecmwf[i]) if rad_ecmwf and i < len(rad_ecmwf) else None
+                        v_best = entity_archive.number(rad_best[i]) if rad_best and i < len(rad_best) else None
 
-                        if v_icon is not None and v_ecmwf is not None:
-                            blended_rad = (v_icon * 0.5) + (v_ecmwf * 0.3) + (v_best * 0.2)
-                        elif v_ecmwf is not None:
-                            blended_rad = (v_ecmwf * 0.6) + (v_best * 0.4)
+                        # ICON-D2 geht nur zusammen mit ECMWF in die Mischung ein.
+                        if v_ecmwf is None:
+                            mix = (("best_match", v_best, 1.0),)
+                        elif v_icon is None:
+                            mix = (("ecmwf_ifs025", v_ecmwf, 0.6), ("best_match", v_best, 0.4))
                         else:
-                            blended_rad = v_best
-
-                        # kWp * (GlobalTiltedIrradiance / 1000) * Performance Ratio (0.85 für geneigte Flächen realistischer)
-                        est_kwh = (blended_rad / 1000.0) * roof['kwp'] * 0.85
-
-                        self._diagnostic_operation("m2", entity_archive.capture_radiation,
-                            entity, unix_h, est_kwh, rad_best, i, v_icon, v_ecmwf, v_best)
-                        self._diagnostic_operation("m2", entity_archive.capture_ghi,
-                            entity, data["hourly"], i, unix_h)
-                        if unix_h in parsed_model_total:
-                            parsed_model_total[unix_h] += est_kwh
+                            mix = (("icon_d2", v_icon, 0.5), ("ecmwf_ifs025", v_ecmwf, 0.3),
+                                   ("best_match", v_best, 0.2))
+                        used = [(model, value, weight) for model, value, weight in mix if value is not None]
+                        if len(used) == 1:
+                            blended_rad = used[0][1]
+                        elif used:
+                            blended_rad = (sum(value * weight for _, value, weight in used)
+                                           / sum(weight for _, _, weight in used))
                         else:
-                            parsed_model_total[unix_h] = est_kwh
-                        parsed_resource[unix_h] = parsed_resource.get(unix_h, 0.0) + est_kwh
+                            blended_rad = None
 
-                        # Wettervertrag unverändert bei t: Temperatur am Stempel,
+                        # Wettervertrag bei t: Temperatur am Stempel,
                         # radiation_wm2 als Mittel der Stunde bis t.
                         if idx == 0 and i < len(temp_2m) and temp_2m[i] is not None:
                             weather_by_ts[stamp] = {
                                 "temp_c": round(float(temp_2m[i]), 1),
-                                "radiation_wm2": round(float(blended_rad), 1)
+                                "radiation_wm2": round(float(blended_rad), 1) if blended_rad is not None else None,
                             }
+                        # kWp * (GlobalTiltedIrradiance / 1000) * Performance Ratio (0.85 für geneigte Flächen realistischer)
+                        est_kwh = None if blended_rad is None else (blended_rad / 1000.0) * roof['kwp'] * 0.85
+                        self._diagnostic_operation("m2", entity_archive.capture_radiation,
+                            entity, unix_h, est_kwh, [model for model, _, _ in used])
+                        self._diagnostic_operation("m2", entity_archive.capture_ghi,
+                            entity, hourly, i, unix_h)
+                        if est_kwh is None:
+                            continue
+                        surface_hours[unix_h] = est_kwh
+                        hour_roof_counts[unix_h] = hour_roof_counts.get(unix_h, 0) + 1
+                        parsed_model_total[unix_h] = parsed_model_total.get(unix_h, 0.0) + est_kwh
+                        parsed_resource[unix_h] = parsed_resource.get(unix_h, 0.0) + est_kwh
 
                     successful_fetches += 1
 
@@ -2517,10 +2728,17 @@ class EnsemblePVForecaster:
                 logger.info(f"Wetter-Prognose (Temp) gespeichert: {len(weather_by_ts)} Stunden-Slots.")
             except Exception: pass
 
+        # Nur gemeinsam belegte UTC-Stunden gehen in Anlagen- und Gruppensummen ein.
+        for unix_h, count in hour_roof_counts.items():
+            if count != len(self.roofs):
+                parsed_model_total.pop(unix_h, None)
+                for series in (*parsed_resource_total.values(), *parsed_surface_total.values()):
+                    series.pop(unix_h, None)
+
         if successful_fetches == len(self.roofs) and parsed_model_total:
             self._local_model_failure_classes.pop("m2", None)
             self._record_diagnostic_entities("m2", diagnostic_entities)
-            self._record_model_resource_data("m2", parsed_resource_total)
+            self._record_model_resource_data("m2", parsed_resource_total, parsed_surface_total)
             return parsed_model_total
         self._local_model_failure_classes["m2"] = self._dominant_failure_class(
             failure_classes
@@ -2554,6 +2772,7 @@ class EnsemblePVForecaster:
 
         parsed_model_total = {}
         parsed_resource_total = {}
+        parsed_sites = {}
         diagnostic_entities = []
         if not isinstance(getattr(self, '_diagnostic_errors', None), dict):
             self._diagnostic_errors = {}
@@ -2598,6 +2817,7 @@ class EnsemblePVForecaster:
                         parsed_site[unix_h] = parsed_site.get(unix_h, 0.0) + est_kw * 0.5
                     if not parsed_site:
                         raise ValueError("forecast_empty")
+                    parsed_sites[label] = parsed_site
                     entity = self._diagnostic_operation("m3", entity_archive.site_entity, site)
                     self._diagnostic_operation("m3", entity_archive.capture_series, entity, parsed_site)
                     diagnostic_entities.append(entity)
@@ -2636,6 +2856,7 @@ class EnsemblePVForecaster:
         if successful_fetches == len(self.solcast_configured_sites):
             self._record_diagnostic_entities("m3", diagnostic_entities)
             self._record_model_resource_data("m3", parsed_resource_total)
+            self._solcast_site_data = parsed_sites
             self.solcast_status = self._solcast_status("complete_fresh", successful=successful_fetches)
             logger.info(
                 f"Model 3 (Solcast): {successful_fetches}/{len(self.solcast_sites)} "
@@ -2683,6 +2904,25 @@ class EnsemblePVForecaster:
             return stale_complete
         return {}
 
+    def _solcast_cache_only(self):
+        """M3 wie _resolve_solcast_model, aber ohne Abruf (Neuberechnung nach dem Schneeschalter).
+
+        Den Solcast-Status bestimmt dieselbe Prüfung des vertrauenswürdigen Caches wie im regulären Lauf:
+        innerhalb der TTL ``complete_cached``, danach ``stale_complete_fallback`` wie nach einem gescheiterten
+        Abruf; die Frische folgt daraus unverändert über ``_model_split_freshness``.
+        """
+        if not self.solcast_configured_sites:
+            self.solcast_status = self._solcast_status("disabled_no_sites")
+            return {}
+        if self.solcast_mapping_blocked:
+            return {}
+        if not self._model_is_stale("m3"):
+            return self._get_model_data("m3")
+        stale_complete = self._get_model_data("m3")
+        if stale_complete:
+            self.solcast_status = self._solcast_status("stale_complete_fallback")
+        return stale_complete
+
     def _resolve_local_model(self, model_id: str, fetch_model):
         """Aktualisiert M1/M2, ohne einen brauchbaren Totalcache zu verlieren."""
 
@@ -2728,14 +2968,35 @@ class EnsemblePVForecaster:
         except Exception:
             return False
 
-    def generate_ensemble(self):
-        # Konnektivitaet pruefen bevor alle APIs einzeln scheitern
+    def _has_incompatible_m2_publication(self):
+        cache = self._model_cache.get("m2")
+        if not isinstance(cache, dict) or not cache.get("data") or self._get_model_data("m2"):
+            return False
+        slots = snow_switch.read_json_file(FORECAST_OUTPUT)
+        return isinstance(slots, list) and any(
+            isinstance(slot, dict) and slot.get("m2_raw") is not None for slot in slots
+        )
+
+    def generate_ensemble(self, *, nur_cache=False):
+        # Auch nach einer Änderung des Schneeschalters reicht der vorhandene Modell-Cache.
+        replace_m2_publication = self._has_incompatible_m2_publication()
+        if nur_cache:
+            self._generate_ensemble(nur_cache=True, replace_empty=replace_m2_publication)
+            return
+
+        # Der Speicherplan liest parallel. Ersetze die Altausgabe vor der ersten Netzanfrage.
+        if replace_m2_publication and not self._generate_ensemble(nur_cache=True, replace_empty=True):
+            return
         if not self._check_connectivity():
-            logger.warning("Kein Internetzugang (DNS-Fehler). Behalte bestehende Prognose.")
-            return  # Alte pv_forecast.json bleibt unangetastet!
+            logger.warning("Kein Internetzugang (DNS-Fehler). Bewerte die Modell-Caches neu.")
+            if not replace_m2_publication:
+                self._generate_ensemble(nur_cache=True)
+            return
 
         self.update_weather_alerts()
+        self._generate_ensemble(nur_cache=False)
 
+    def _generate_ensemble(self, *, nur_cache, replace_empty=False):
         # Config-Flags: Modelle koennen per v4.json (Web-UI) deaktiviert werden.
         # WICHTIG: 'openmeteo' aus der ALTEN e3dc.config.txt wird hier IGNORIERT!
         # Der Key dort ist fuer den C++ Kern (verhindert Eba-M Fallback) und hat
@@ -2747,25 +3008,31 @@ class EnsemblePVForecaster:
         use_forecastsolar = use_forecastsolar and len(self.roofs) > 0
 
         # --- Per-Modell TTL Cache: nur abfragen wenn TTL abgelaufen ---
-        if use_forecastsolar:
-            m1 = self._resolve_local_model(
-                "m1",
-                self.fetch_model_1_forecast_solar,
-            )
-        else:
+        if nur_cache:
+            # Die Frische folgt wie beim Anbieterabruf aus dem letzten belegten Erfolg.
             m1 = self._get_model_data('m1')
-            logger.info("Model 1 (Forecast.Solar): Deaktiviert via Config.")
-
-        if use_openmeteo:
-            m2 = self._resolve_local_model(
-                "m2",
-                self.fetch_model_2_open_meteo,
-            )
-        else:
             m2 = self._get_model_data('m2')
-            logger.info("Model 2 (Open-Meteo): Deaktiviert via Config.")
+            m3 = self._solcast_cache_only()
+        else:
+            if use_forecastsolar:
+                m1 = self._resolve_local_model(
+                    "m1",
+                    self.fetch_model_1_forecast_solar,
+                )
+            else:
+                m1 = self._get_model_data('m1')
+                logger.info("Model 1 (Forecast.Solar): Deaktiviert via Config.")
 
-        m3 = self._resolve_solcast_model()
+            if use_openmeteo:
+                m2 = self._resolve_local_model(
+                    "m2",
+                    self.fetch_model_2_open_meteo,
+                )
+            else:
+                m2 = self._get_model_data('m2')
+                logger.info("Model 2 (Open-Meteo): Deaktiviert via Config.")
+
+            m3 = self._resolve_solcast_model()
 
         ensemble_forecast = []
         diagnostic_slots = {}
@@ -2795,11 +3062,14 @@ class EnsemblePVForecaster:
         pv_topology_contract = self._pv_topology_contract_or_unbound()
         resource_keys = tuple(topology_resource_keys(pv_topology_contract))
 
-        # Nur Zeitstempel der naechsten 72h behalten (Prognose-Horizont)
-        import time as _t2
-        now_h = int(_t2.time())
-        horizon_96h = now_h + 96 * 3600
-        all_timestamps = {ts for ts in all_timestamps if ts <= horizon_96h}
+        # Ende des Speicherplans von morgen, in Ortszeit wie im Speicherplaner.
+        # Der letzte Stundenanfang liegt vor dem exklusiven Planende.
+        now_h = int(time.time())
+        next_midnight = (datetime.fromtimestamp(now_h) + timedelta(days=1)).replace(
+            hour=0, minute=0, second=0, microsecond=0,
+        )
+        horizon_end = (next_midnight + timedelta(hours=96)).timestamp()
+        all_timestamps = {ts for ts in all_timestamps if ts < horizon_end}
 
         # Zwischenspeicher fuer stuendliche Werte
         hourly_values = []
@@ -3049,6 +3319,7 @@ class EnsemblePVForecaster:
                             for key, value in model_freshness.items()
                         },
                     },
+                    "pv_snow_hours": (hr["ts"], adjacent_hr["ts"]),
                     "pv_resource_raw_w": slotted_resources_w,
                     "pv_resource_reference_w": max(0.0, slotted_kw * 1000.0),
                     "pv_resource_projection_status": slot_projection_state["status"],
@@ -3095,6 +3366,44 @@ class EnsemblePVForecaster:
             site_signature=site_signature,
             config=self.v4_config,
         )
+        # Schneeschalter: eine Stelle für alle Leser der Prognose. Die
+        # verschneiten Dachflächen rechnen vor der Topologieprojektion mit 0.
+        snow_kwp = {}
+        for roof in self.roofs:
+            roof_key = str(roof.get("resource_key") or "")
+            if roof_key:
+                snow_kwp[roof_key] = snow_kwp.get(roof_key, 0.0) + max(0.0, float(roof.get("kwp") or 0.0))
+        for item in pv_topology_contract.get("resources", []) or []:
+            if isinstance(item, dict) and item.get("resource_key") and item.get("kwp"):
+                snow_kwp.setdefault(str(item["resource_key"]), item["kwp"])
+        snow_now = time.time()
+        snow_wishes = snow_switch.load_switches(snow_switch.SWITCH_FILE)
+        snow_ends = snow_switch.load_ends(snow_switch.END_FILE)
+        snow_layout = snow_switch.switch_layout(self.v4_config, pv_topology_contract, snow_kwp)
+        effective_layout, bound_wishes = snow_switch.switch_context(snow_layout, snow_wishes, snow_ends, snow_now)
+        snow_inputs = (effective_layout, bound_wishes, snow_ends, snow_now)
+        # Zustand je Schalter für Wirkung und Anzeige: nur hier gerechnet, in den Metadaten veröffentlicht.
+        snow_state = snow_switch.published_state(*snow_inputs)
+        snow_active = snow_switch.active_switches(*snow_inputs)
+        snow_roofs_active = [
+            ", ".join(effective_layout[key].get("roof_labels", state["roofs"]))
+            for key, state in sorted(snow_active.items()) if state["roofs"]
+        ]
+        if snow_roofs_active:
+            logger.info("Schneeschalter aktiv: %s; diese Dachflächen rechnen mit 0." % ", ".join(snow_roofs_active))
+        surface_groups = {
+            group["resource_key"]: {
+                snow_switch.surface_key(surface["surface_id"]): surface["kwp"]
+                for surface in group["surfaces"]
+            }
+            for group in pv_topology_contract.get("resources", []) if group.get("surfaces")
+        }
+        scoped_keys = [roof for group in resource_keys for roof in surface_groups.get(group, (group,))]
+        surface_models = (
+            {model: self._get_model_surface_data(model) for model in resource_models}
+            if snow_active and any(len(surfaces) > 1 for surfaces in surface_groups.values())
+            else {}
+        )
         topology_status_counts = {}
         topology_slots = []
         for slot in ensemble_forecast:
@@ -3136,6 +3445,18 @@ class EnsemblePVForecaster:
                 elif slot_total_w > reference_tolerance_w:
                     projection_status = "unbound"
                     projection_reason = "RESOURCE_PROJECTION_TOTAL_MISMATCH"
+            snow_info = None
+            snow_hours = slot.pop("pv_snow_hours")
+            unswitched_total_w, unswitched_resource_w = slot_total_w, resource_raw_w
+            if snow_active and not surface_groups:
+                slot_total_w, resource_raw_w, snow_info = snow_switch.apply_to_slot(
+                    slot.get("start_timestamp"),
+                    slot_total_w,
+                    resource_raw_w,
+                    projection_status,
+                    snow_active,
+                    resource_keys,
+                )
             topology_slot = project_slot_topology(
                 slot_total_w,
                 resource_raw_w,
@@ -3143,6 +3464,38 @@ class EnsemblePVForecaster:
                 projection_status=projection_status,
                 projection_reason=projection_reason,
             )
+            unswitched = None
+            surface_shares = {}
+            if snow_active and surface_groups:
+                # Dieselben Begrenzungen gelten für die sichtbare Gruppenprognose
+                # und für jeden daraus entnommenen Anteil.
+                unswitched = topology_slot
+                group_w = {item["resource_key"]: item["forecast_w"] for item in unswitched["resources"]}
+                if surface_models and projection_status == "complete":
+                    surface_shares = _snow_surface_shares(
+                        surface_groups, surface_models, resource_models, {"m1": m1, "m2": m2, "m3": m3},
+                        {**diagnostic_parameters, "current_hour": snow_hours[0], "adjacent_hour": snow_hours[1]},
+                    )
+                scope_w = snow_switch.scoped_forecast(group_w, surface_groups, surface_shares)
+                slot_total_w, switched_w, snow_info = snow_switch.apply_to_slot(
+                    slot.get("start_timestamp"), unswitched["total_pv_w"], scope_w,
+                    projection_status, snow_active, scoped_keys,
+                )
+                if snow_info:
+                    affected = set(snow_info["pv_snow_roofs"])
+                    resource_raw_w = {
+                        group: (
+                            sum(switched_w.get(roof, 0.0) for roof in surface_groups.get(group, (group,)))
+                            if affected.intersection(surface_groups.get(group, (group,))) else value
+                        )
+                        for group, value in group_w.items()
+                    }
+                    if snow_info["pv_snow_reason"] != "ROOFS_ZEROED":
+                        resource_raw_w = {group: 0.0 for group in diagnostic_raw_resources}
+                    topology_slot = project_slot_topology(
+                        slot_total_w, resource_raw_w, pv_topology_contract,
+                        projection_status=projection_status, projection_reason=projection_reason,
+                    )
             if topology_slot.get("status") != "bound" and not (
                 topology_slot.get("reason") == "RESOURCE_COUPLING_MISSING"
                 and projection_status == "complete"
@@ -3168,6 +3521,16 @@ class EnsemblePVForecaster:
                 if topology_slot.get("status") == "bound"
                 else "missing_or_incoherent_resource_projection"
             )
+            if snow_info:
+                slot.update(snow_info)
+                unswitched = unswitched or project_slot_topology(
+                    unswitched_total_w, unswitched_resource_w, pv_topology_contract,
+                    projection_status=projection_status, projection_reason=projection_reason,
+                )
+                slot["pv_snow_end_forecast_w"] = snow_switch.end_forecasts(
+                    effective_layout, snow_info["pv_snow_switches"], unswitched,
+                    scoped_keys, projection_reason, surface_groups, surface_shares,
+                )
             try:
                 slot["pv_diagnostic_stages"] = build_stage_metadata(
                     slot, pv_topology_contract, diagnostic_raw_resources,
@@ -3195,7 +3558,10 @@ class EnsemblePVForecaster:
         import time as _t
         now_ms = int(_t.time() * 1000)
         cutoff_24h_ms = now_ms - (24 * 3600 * 1000)
-        past_slots = [s for s in ensemble_forecast if s['end_timestamp'] <= now_ms]
+        # Ein laufender Slot mit Schneeschalter geht schon jetzt gekennzeichnet in die Historie; die Kennzeichnung
+        # bleibt beim späteren Zusammenführen erhalten (Lernsperre auch bei kurzer Einschaltung).
+        past_slots = [s for s in ensemble_forecast if s['end_timestamp'] <= now_ms
+                      or (s.get(snow_switch.SLOT_ACTIVE_KEY) is True and s['start_timestamp'] <= now_ms)]
         _save_forecast_history(past_slots, cutoff_24h_ms)
 
         # Im Live-Forecast behalten wir alle Slots des aktuellen Kalendertags (ab 00:00 Uhr)
@@ -3210,8 +3576,8 @@ class EnsemblePVForecaster:
         ensemble_forecast = future_forecast
         remaining_forecast_totals = _daily_forecast_totals(ensemble_forecast)
 
-        # KRITISCH: Niemals eine leere Prognose speichern (wuerde gueltige Daten loeschen!)
-        if len(ensemble_forecast) == 0:
+        # Beim Ersetzen einer Altausgabe ist auch eine leere Reihe eine gültige Veröffentlichung.
+        if not ensemble_forecast and not replace_empty:
             logger.warning(
                 f"Alle APIs haben leere Antworten geliefert (M1={len(m1)} M2={len(m2)} M3={len(m3)} Slots). "
                 f"Bestehende pv_forecast.json wird NICHT ueberschrieben."
@@ -3254,7 +3620,7 @@ class EnsemblePVForecaster:
             for index, slot in enumerate(ensemble_forecast)
         ]
 
-        # Speichern in die Ramdisk (nur bei echten Daten)
+        # Prognose und Quellenbelege in der Ramdisk veröffentlichen.
         try:
             fetched_at = datetime.now().isoformat(timespec='seconds')  # datetime = Klasse
             output = {
@@ -3278,8 +3644,15 @@ class EnsemblePVForecaster:
                 site_signature=site_signature,
                 site_descriptor=site_descriptor,
             )
+            snow_meta = (
+                {"pv_snow_switches": snow_switch.status_block(
+                    snow_layout, snow_active, snow_state,
+                    assignments=snow_switch.configured_string_assignments(self.v4_config),
+                )}
+                if effective_layout else {}
+            )
             with open(meta_path, 'w') as f:
-                json.dump({"fetched_at": output["fetched_at"], "slots": output["slots"],
+                json.dump({**snow_meta, "fetched_at": output["fetched_at"], "slots": output["slots"],
                            "models_ok": output["models_ok"],
                            "models_omitted": {
                                model_id: model_freshness[model_id]["source"]
@@ -3298,23 +3671,25 @@ class EnsemblePVForecaster:
                            },
                            "site_signature": site_signature}, f)
 
-            # Log: effektive Gewichte fuer ersten SONNIGEN Slot und letzten sonnigen Slot
-            sunny_hrs = [h for h in hourly_values if (h.get("kwh") or 0) > 0.3]
-            first_hr = sunny_hrs[0] if sunny_hrs else hourly_values[0] if hourly_values else {}
-            last_hr  = sunny_hrs[-1] if sunny_hrs else hourly_values[-1] if hourly_values else {}
             logger.info(
                 f"Ensemble-Prognose: {len(ensemble_forecast)} Slots gespeichert. "
                 f"Modelle: M1={'OK' if len(m1)>0 else 'FEHLER'} "
                 f"M2={'OK' if len(m2)>0 else 'FEHLER'} "
                 f"M3={'OK' if len(m3)>0 else 'Uebersprungen'}"
             )
-            logger.info(
-                f"Gewichtung (Phase A+B): "
-                f"Kurzfrist (0h): M1={first_hr.get('w1_eff','?'):.2f} M2={first_hr.get('w2_eff','?'):.2f} | "
-                f"Langfrist ({last_hr.get('hours_ahead','?')}h): M1={last_hr.get('w1_eff','?'):.2f} M2={last_hr.get('w2_eff','?'):.2f}"
-            )
+            if ensemble_forecast:
+                # Effektive Gewichte der ersten und letzten sonnigen Stunde.
+                tracked_hours = [h for h in hourly_values if (h.get("kwh") or 0) > 0.3] or hourly_values
+                first_hr, last_hr = tracked_hours[0], tracked_hours[-1]
+                logger.info(
+                    f"Gewichtung (Phase A+B): "
+                    f"Kurzfrist (0h): M1={first_hr['w1_eff']:.2f} M2={first_hr['w2_eff']:.2f} | "
+                    f"Langfrist ({last_hr['hours_ahead']}h): M1={last_hr['w1_eff']:.2f} M2={last_hr['w2_eff']:.2f}"
+                )
         except Exception as e:
             logger.error(f"Konnte Prognose nicht speichern: {e}")
+            return False
+        return True
 
 
 
@@ -3459,6 +3834,10 @@ def _update_daily_bias_from_db(
         ]
         if not yest_slots:
             return  # Noch keine gestrigen Slots im 24h-Buffer
+        if any(s.get(snow_switch.SLOT_ACTIVE_KEY) is True for s in yest_slots):
+            # Ein Tag mit Schneeschalter lehrt nichts über die Modelle.
+            logger.info(f"EWMA-Bias: {yesterday_str} mit Schneeschalter - kein Update.")
+            return
         raw_forecast_kwh = sum(
             _slot_kw(s, "raw_predicted_kwh", "predicted_kwh") * 0.25
             for s in yest_slots
@@ -4104,142 +4483,6 @@ def _cap_daily_forecast_totals(
     return corrected, summaries
 
 
-def _update_model_weights(accuracy_info: dict):
-    """
-    ML Weight Evaluator: Speichert taeglich die Prognose-Abweichung pro Modell
-    in pv_forecast_eval.json (Disk-persistent).
-    Nach 7+ Tagen mit genuegend Tagesertrag (>= 5 kWh) werden die Gewichte
-    (pv_score_m1/m2/m3) in e3dc_v4.json proportional zur inversen MAE angepasst.
-    """
-    if not accuracy_info or accuracy_info.get('error_pct') is None:
-        return
-
-    import time as _t
-    EVAL_FILE = "/var/www/html/logs/pv_forecast_eval.json"
-    V4_CONFIG = "/var/www/html/data/e3dc_v4.json"
-
-    try:
-        # Evaluations-History laden
-        if os.path.exists(EVAL_FILE):
-            with open(EVAL_FILE, 'r') as f:
-                eval_data = json.load(f)
-        else:
-            eval_data = {"daily_errors": [], "last_weight_update": 0, "current_weights": {}}
-
-        # Nur bei relevantem Tagesertrag (nicht um Mitternacht mit 0 kWh)
-        today_kwh = accuracy_info.get('today_actual_total_kwh', 0)
-        if today_kwh < 2.0:  # Kein Ertrag / Nacht -> ueberspringe
-            return
-
-        today_str = datetime.now().strftime('%Y-%m-%d')
-        error_pct = accuracy_info.get('error_pct', 0)
-        slot_pred = accuracy_info.get('slot_predicted_kwh', 0)
-        slot_actual = accuracy_info.get('slot_actual_kwh_est', 0)
-
-        # Tages-Eintrag (nur einmal pro Tag, letzten Eintrag ggf. ueberschreiben)
-        daily = eval_data.get('daily_errors', [])
-        if daily and daily[-1].get('date') == today_str:
-            daily[-1].update({'error_pct': error_pct, 'today_kwh': today_kwh,
-                              'pred_kwh': slot_pred, 'actual_kwh': slot_actual})
-        else:
-            daily.append({'date': today_str, 'error_pct': error_pct,
-                          'today_kwh': today_kwh, 'pred_kwh': slot_pred,
-                          'actual_kwh': slot_actual, 'ts': int(_t.time())})
-        # Nur letzten 90 Tage behalten
-        eval_data['daily_errors'] = daily[-90:]
-
-        # Prüfe, ob genügend Daten für eine Gewichtsanpassung vorhanden sind
-        eligible_days = [d for d in daily if d.get('today_kwh', 0) >= 5.0]
-        days_since_update = (_t.time() - eval_data.get('last_weight_update', 0)) / 86400
-
-        if len(eligible_days) >= 7 and days_since_update >= 7:
-            # -------------------------------------------------------------------
-            # Einfaches MAE-basiertes Gewichts-Update:
-            # Wir haben pro Slot nur den Ensemble-Fehler, nicht pro Modell.
-            # Da wir m1_raw, m2_raw einzeln gespeichert haben, berechnen wir
-            # die MAE pro Modell aus der History (pv_forecast_history.json).
-            # -------------------------------------------------------------------
-            history_path = os.path.join(RAMDISK_DIR, "pv_forecast_history.json")
-            live_path = os.path.join(RAMDISK_DIR, "live_data_py.json")
-
-            if os.path.exists(history_path) and os.path.exists(live_path):
-                with open(history_path, 'r') as f:
-                    hist = json.load(f)
-
-                # Pro Modell: absolute Fehler aufsammeln
-                m1_errs, m2_errs, m3_errs = [], [], []
-                for slot in hist:
-                    actual = slot.get('actual_kwh')  # Wird erst unten geschrieben
-                    pred_m1 = slot.get('m1_raw')
-                    pred_m2 = slot.get('m2_raw')
-                    pred_m3 = slot.get('m3_raw')
-                    ens = slot.get('predicted_kwh', 0)
-                    if actual is None or ens == 0:
-                        continue
-                    # Skaliere Modell-Rohwerte auf Ensemble-Ebene
-                    if pred_m1 is not None: m1_errs.append(abs(pred_m1 - actual))
-                    if pred_m2 is not None: m2_errs.append(abs(pred_m2 - actual))
-                    if pred_m3 is not None: m3_errs.append(abs(pred_m3 - actual))
-
-                if m1_errs and m2_errs:
-                    mae_m1 = sum(m1_errs) / len(m1_errs)
-                    mae_m2 = sum(m2_errs) / len(m2_errs)
-                    mae_m3 = sum(m3_errs) / len(m3_errs) if m3_errs else mae_m2
-
-                    # Inverser Fehler -> besseres Modell bekommt hoehere Gewichtung
-                    # Epsilon vermeidet Division durch Null bei perfektem Modell
-                    inv_m1 = 1.0 / (mae_m1 + 0.001)
-                    inv_m2 = 1.0 / (mae_m2 + 0.001)
-                    inv_m3 = 1.0 / (mae_m3 + 0.001)
-                    total_inv = inv_m1 + inv_m2 + inv_m3
-
-                    # Neue Gewichte (auf 2 Dezimalen gerundet, Summe = 1.0)
-                    new_w1 = round(inv_m1 / total_inv, 2)
-                    new_w2 = round(inv_m2 / total_inv, 2)
-                    new_w3 = round(1.0 - new_w1 - new_w2, 2)  # Rest-Gewicht (Summe = 1.0)
-
-                    # Plausibilitätsprüfung: kein Modell unter 5 % oder über 70 %
-                    new_w1 = max(0.05, min(0.70, new_w1))
-                    new_w2 = max(0.05, min(0.70, new_w2))
-                    new_w3 = max(0.05, min(0.70, new_w3))
-                    total_new = new_w1 + new_w2 + new_w3
-                    new_w1 /= total_new; new_w2 /= total_new; new_w3 /= total_new
-
-                    # In e3dc_v4.json schreiben (nur wenn Datei schreibbar)
-                    if os.path.exists(V4_CONFIG):
-                        with open(V4_CONFIG, 'r') as f:
-                            v4 = json.load(f)
-                        old_w = (v4.get('pv_score_m1', '?'), v4.get('pv_score_m2', '?'), v4.get('pv_score_m3', '?'))
-                        v4['pv_score_m1'] = round(new_w1, 4)
-                        v4['pv_score_m2'] = round(new_w2, 4)
-                        v4['pv_score_m3'] = round(new_w3, 4)
-                        with open(V4_CONFIG, 'w') as f:
-                            json.dump(v4, f, indent=2)
-                        logger.info(
-                            f"ML Weight-Update: M1 {old_w[0]}->{new_w1:.3f} "
-                            f"(MAE {mae_m1:.4f}), "
-                            f"M2 {old_w[1]}->{new_w2:.3f} (MAE {mae_m2:.4f}), "
-                            f"M3 {old_w[2]}->{new_w3:.3f} (MAE {mae_m3:.4f}). "
-                            f"Basis: {len(m1_errs)} Vergleichsslots."
-                        )
-                        eval_data['last_weight_update'] = int(_t.time())
-                        eval_data['current_weights'] = {
-                            'pv_score_m1': round(new_w1, 4),
-                            'pv_score_m2': round(new_w2, 4),
-                            'pv_score_m3': round(new_w3, 4),
-                            'mae_m1': round(mae_m1, 4),
-                            'mae_m2': round(mae_m2, 4),
-                            'mae_m3': round(mae_m3, 4),
-                            'sample_count': len(m1_errs),
-                            'updated_at': datetime.now().isoformat(timespec='seconds')
-                        }
-
-        with open(EVAL_FILE, 'w') as f:
-            json.dump(eval_data, f, indent=2)
-
-    except Exception as e:
-        logger.warning(f"Weight-Evaluator Fehler (unkritisch): {e}")
-
 def _compute_forecast_accuracy(current_forecast):
     """
     Vergleicht den heutigen Ist-Ertrag (aus live_data_py.json) gegen die Prognose
@@ -4437,6 +4680,38 @@ def _run_ml_predict_if_ready(force=False):
     return False
 
 
+def _snow_switch_step(monitor, now_s=None):
+    """Prüfschritt des Schneeschalters im Schlaftakt.
+
+    Ändert sich der Zustand (Ein, Aus, Ende), die Fläche oder die Stringzuordnung, rechnet der Dienst die Ausgabe aus den vorhandenen
+    Modell-Caches neu, ohne Abruf und auch ohne Internet; der reguläre Abruftakt bleibt unverändert.
+    """
+    try:
+        changed = snow_switch.service_check(
+            monitor,
+            time.time() if now_s is None else now_s,
+            meta_path=FORECAST_OUTPUT.replace('.json', '_meta.json'),
+            forecast_path=FORECAST_OUTPUT,
+            live_path=os.path.join(RAMDISK_DIR, "live_data_py.json"),
+            switch_path=snow_switch.SWITCH_FILE,
+            end_path=snow_switch.END_FILE,
+            config_path=V4_CONFIG_FILE,
+        )
+    except Exception as exc:
+        logger.warning("Schneeschalter konnte nicht geprüft werden: %s", exc)
+        return False
+    if not changed:
+        return False
+    logger.info("Schneeschalter geändert - rechne die Prognose aus den vorhandenen Modelldaten neu.")
+    try:
+        EnsemblePVForecaster().generate_ensemble(nur_cache=True)
+    except ForecastLocationUnreadable:
+        logger.warning("Standort nicht lesbar")
+    except Exception as exc:
+        logger.error("Neuberechnung nach Änderung des Schneeschalters fehlgeschlagen: %s", exc)
+    return True
+
+
 def _refresh_weather_alerts_only():
     try:
         app = EnsemblePVForecaster()
@@ -4461,6 +4736,7 @@ if __name__ == "__main__":
         " [FORCE-RESOURCE-REFRESH]" if _force_resource_refresh else "",
     )
     logger.info(f"Log-Datei: {_log_file}")
+    _snow_monitor = snow_switch.SnowEndMonitor()
 
     while True:
         try:
@@ -4487,6 +4763,7 @@ if __name__ == "__main__":
         while slept < sleep_secs:
             time.sleep(60)
             slept += 60
+            _snow_switch_step(_snow_monitor)
             if _weather_alerts_are_stale():
                 logger.info("Wetterwarnungen veraltet - aktualisiere DWD/ICON ohne PV-Forecast.")
                 _refresh_weather_alerts_only()

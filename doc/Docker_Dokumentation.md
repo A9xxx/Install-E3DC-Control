@@ -2,8 +2,8 @@
 
 Veröffentlichte Images entstehen ausschließlich aus einem versionierten stabilen Release-Tag. `latest` verweist damit auf die zuletzt veröffentlichte stabile Version.
 
-Der aktuelle Stable-Stand ist `v5.5.9`. Die Tags `latest`, `v5.5.9` und
-`5.5.9` bezeichnen denselben Stable-Stand.
+Der aktuelle Stable-Stand ist `v5.6.0`. Die Tags `latest`, `v5.6.0` und
+`5.6.0` bezeichnen denselben Stable-Stand.
 
 **Updates im Überblick:** Der Knopf **System Update** in der Weboberfläche und
 das **Auto-Update** im Config-Editor geben dem optionalen Watchtower-Dienst das
@@ -131,14 +131,14 @@ installieren, anschließend das Ziel ausdrücklich wählen:
 
 ```bash
 curl -q -fsS --proto '=https' --tlsv1.2 \
-  -o ./docker_compose_update-5.5.9.py \
-  https://raw.githubusercontent.com/A9xxx/Install-E3DC-Control/v5.5.9/Installer/docker_compose_update.py
+  -o ./docker_compose_update-5.6.0.py \
+  https://raw.githubusercontent.com/A9xxx/Install-E3DC-Control/v5.6.0/Installer/docker_compose_update.py
 if [ ! -d ./Installer ]; then
   sudo install -d -m 0755 ./Installer
 fi
-sudo install -m 0644 ./docker_compose_update-5.5.9.py ./Installer/docker_compose_update.py
+sudo install -m 0644 ./docker_compose_update-5.6.0.py ./Installer/docker_compose_update.py
 sudo python3 ./Installer/docker_compose_update.py \
-  --compose-dir . --sudo --image-tag v5.5.9
+  --compose-dir . --sudo --image-tag v5.6.0
 ```
 
 Der aktuelle Helfer akzeptiert die gebundene gestoppte Altinstanz, ergänzt bei
@@ -693,7 +693,7 @@ Ohne ausdrücklichen Tag verwendet der Helfer das Image des ausgewählten Dienst
 Die mitgelieferte variable Zeile folgt ohne `E3DC_IMAGE_TAG` dem geprüften Stable-Tag
 `latest`. Ein vorhandener fester Tag bleibt absichtlich bestehen.
 
-`--image-tag v5.5.9` funktioniert auch bei einer fest eingetragenen OMV-Imagezeile.
+`--image-tag v5.6.0` funktioniert auch bei einer fest eingetragenen OMV-Imagezeile.
 Der Helfer schreibt diese Auswahl dauerhaft nur in das `image:`-Feld des
 Zieldienstes. Die `.env` und das Image anderer E3DC-Dienste bleiben unverändert.
 Bei einem gescheiterten Update wird die vorherige Zeile im Rahmen des verifizierten
@@ -715,7 +715,7 @@ sudo docker compose config --images e3dc-control
 
 Gezielte Rückfallversion:
 
-Den Stable-Container `v5.5.9` auf den veröffentlichten Rollback-Root
+Den Stable-Container `v5.6.0` auf den veröffentlichten Rollback-Root
 `v5.3.2b` zurücksetzen:
 
 ```bash
@@ -1000,7 +1000,7 @@ Port, etwa `E3DC_PUBLISH_BIND=192.0.2.20` und `E3DC_PUBLISH_PORT=8085`.
 Verwende denselben Compose-Ordner und Projektnamen. Sichere vorher die
 funktionierende `docker-compose.yml` als `docker-compose.host.bak`, die
 vorhandene `.env` und die persistenten Daten. Halte den aktuell eingesetzten
-versionierten Runtime-Image-Tag für den Rückweg fest, beispielsweise `v5.5.9`.
+versionierten Runtime-Image-Tag für den Rückweg fest, beispielsweise `v5.6.0`.
 Ein älterer Root-Tag eignet sich nicht für diesen ersten Netzwerk-Rückweg.
 Prüfe eine administrativ zugängliche Kopie der aktuellen
 Konfiguration, ohne ihren Inhalt auszugeben:
@@ -1074,6 +1074,27 @@ Wenn E3DC-Control in Docker läuft, verhält es sich intern etwas anders als bei
 * **Fail-fast-Supervision:** PID 1 überwacht Apache als echten Vordergrundprozess sowie alle gestarteten Python-/Node-Worker. Endet einer dieser Dauerprozesse nach der Readiness, beendet sich der Container ungleich null; die Docker-Restart-Policy startet anschließend den vollständigen, konsistenten Dienstsatz neu.
 * **Web-Neustart:** Der Web-Endpunkt erzeugt ausschließlich ein inhaltlich und per Inode gebundenes Neustartflag. Der Notifier konsumiert genau dieses Flag und beendet sich ungleich null; `wait -n` in PID 1 beendet daraufhin den vollständigen Dienstsatz. Es gibt keinen wirkungslosen Prozessnamen- oder `systemctl`-Neustart im Container.
 * **Imagegebundener Healthcheck:** Das Image prüft Apache, alle Pflichtprozesse und exakt die beim Boot aus der Konfiguration projizierten Zusatzdienste. Es liest dafür nur den PID-Namensraum, die root-gebundene Boot-Projektion und die Apache-Konfiguration; RSCP, Geräte und Aktoren werden nicht angesprochen. Die Hostbefehle verlangen anschließend zwei identische Snapshots derselben Container-, Image- und Startgeneration mit unverändert grünem Healthstatus.
+
+### Web-Neustart überprüfen
+
+E3DC-Control bestätigt in der Oberfläche die Annahme der Neustartanforderung.
+Den Abschluss zeigt der Zustand des Containers auf dem Docker-Host.
+Die folgende Abfrage vor der Anforderung und danach erneut ausführen:
+
+```bash
+sudo docker inspect --type container --format '{{.Id}} {{.Image}} {{.State.StartedAt}} {{.State.Pid}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}}' e3dc-control
+```
+
+Der Neustart ist bestätigt, wenn Container- und Image-ID gleich bleiben,
+`StartedAt` neuer ist und der Container mit einer Prozess-ID größer als 0
+`running healthy` meldet. Die Abfrage nach einigen Sekunden wiederholen.
+Startzeit, Prozess-ID und Gesundheitsstatus müssen dann stabil sein.
+Die Weboberfläche anschließend neu laden.
+
+Bei unveränderter Startzeit ist die Ausführung noch unbestätigt. Meldet Docker
+`starting`, den Start abwarten. Bei `unhealthy`, `exited` oder wiederholtem
+`restarting` den Zustand mit `sudo docker compose ps -a` und den Start mit
+`sudo docker compose logs --tail=100 e3dc-control` prüfen.
 
 ### Aktive Hintergrunddienste im Container
 
@@ -1346,7 +1367,7 @@ ihre Weboberfläche nennt höchstens die Host-Befehle.
    beschrieben: die unveränderte mitgelieferte Datei ersetzen; eine vom
    Installer erzeugte Datei mit `./data`- und `./logs`-Ordnern sowie OMV- und
    eigene Dateien nicht ersetzen, sondern die Änderungen übertragen.
-2. Einen festen Pin in `.env` gegebenenfalls bewusst auf `v5.5.9` ändern.
+2. Einen festen Pin in `.env` gegebenenfalls bewusst auf `v5.6.0` ändern.
    Wer noch kein Watchtower-Token hat (`grep -c '^E3DC_WATCHTOWER_API_TOKEN=.' .env`
    zählt nicht leere Einträge, ohne das Token auszugeben; `0` bedeutet kein Eintrag), trägt es jetzt mit dem zweiten Befehl aus
    „Watchtower einmalig freischalten“ in `.env` ein. Dann erstellt der

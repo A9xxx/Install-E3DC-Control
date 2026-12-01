@@ -5,15 +5,15 @@
 
 ## Ziel
 
-Der Direktvermarktungszweig soll Marktpreise, EcoScore, Speicherreserve und
+Der Direktvermarktungszweig soll Marktpreise, Speicherreserve und
 PV-Prognose auswerten, ohne Standardnutzer zu beeinflussen. In `Aus` und `Safe`
 bleibt der Zweig ein Shadow-Plan. In `Eco`, `Eco+` und `Arbitrage` darf der Storage
 Manager nur dann aktiv werden, wenn der Planblock einen gültigen Owner-Vertrag
 trägt, `commands_allowed = true` ist und alle Nutzerfreigaben sowie
 Wirtschaftlichkeitsprüfungen passen.
 
-Der Storage Manager bleibt Chef. EcoScore, EPEX-Daten und Direktvermarktungs-
-Konfiguration sind Entscheidungshilfen, aber kein zweiter Regler.
+Der Storage Manager bleibt Chef. EPEX-Daten und Direktvermarktungs-Konfiguration
+sind Entscheidungshilfen, aber kein zweiter Regler.
 
 ## Plan, Prognose und tatsächliche Ausführung
 
@@ -161,7 +161,7 @@ Für ein großes Heimspeichersystem ohne aktive Direktvermarktung:
 | `direct_marketing_degradation_ct_per_kwh` | `4.0` | Batteriekosten konservativ rechnen |
 | `direct_marketing_roundtrip_efficiency_pct` | `85.0` | Speicherverluste berücksichtigen |
 | `direct_marketing_safety_margin_ct_per_kwh` | `1.0` | Prognose-/Messrisiko puffern |
-| `direct_marketing_max_cycles_per_day` | `0.5` | Degeneration im Test konservativ halten |
+| `direct_marketing_max_cycles_per_day` | `0.5` | Vorsichtiger Testwert, ab Werk 1,0 |
 
 ## Modi
 
@@ -199,8 +199,10 @@ Planaktionen:
 - `eco_plus_store_pv_candidate`: PV-Überschuss in niedrigen
   Nettoerlösfenstern speichern. Harte Trigger sind Negativpreis und ein
   Nettoerlös unter `direct_marketing_pv_store_threshold_ct` beziehungsweise
-  unter einer aus EEG-Stufen ableitbaren Schwelle. Der EcoScore ist nur
-  Fallback, wenn keine solche Schwelle konfiguriert oder ableitbar ist. Der aktive Owner nutzt nie `MODE_GRID`. In normalen PV-Speicherfenstern
+  unter einer aus EEG-Stufen ableitbaren Schwelle. Der Preis-Score ist nur
+  Fallback, wenn keine solche Schwelle konfiguriert oder ableitbar ist. E3DC-Control
+  berechnet ihn aus den Marktpreisen des Planungszeitraums (100 = niedrigster,
+  0 = höchster Marktpreis). Der aktive Owner nutzt nie `MODE_GRID`. In normalen PV-Speicherfenstern
   darf er aktiv `MODE_CHRG` nutzen; in externen Abregel-/Exportlimit-Fenstern nutzt
   er E3DC-`AUTO` mit EMS-Laderahmen, damit eine externe Einspeisebegrenzung
   weiter vom E3DC/Direktvermarkter geführt werden kann.
@@ -609,7 +611,7 @@ Architekturregel für E3DC-Control:
 | `direct_marketing_grid_charge_enable` | 0/1 | Derzeit ohne Hardwarewirkung; Netzstrom-Arbitrage ist nicht freigegeben. |
 | `direct_marketing_arbitrage_enable` / `direct_marketing_arbitrage_experimental_enable` | 0/1 | Kompatible Altwerte; werden erhalten, bleiben derzeit aber wirkungslos. |
 | `direct_marketing_pv_store_enable` | 0/1 | Erlaubt Eco+, PV-Überschuss in niedrigen Nettoerlösfenstern aktiv zu speichern. Standard `1`, aber ohne Hauptschalter wirkungslos. |
-| `direct_marketing_pv_store_threshold_ct` | ct/kWh | Optionale Nettoerlös-Schwelle für PV-Speichern. Leer = EEG-/Tarifwert, wenn berechenbar, sonst EcoScore. |
+| `direct_marketing_pv_store_threshold_ct` | ct/kWh | Optionale Nettoerlös-Schwelle für PV-Speichern. Leer = EEG-/Tarifwert, wenn berechenbar, sonst Preis-Score. |
 | `direct_marketing_pv_store_max_w` | W | Maximale PV-Speicherladeleistung. `0` bedeutet System-Ladelimit und realen PV-Überschuss nutzen. |
 | `direct_marketing_pv_store_min_surplus_w` | W | Mindest-PV-Überschuss für aktiven CHRG-Owner. Standard `300 W`. |
 | `direct_marketing_pv_store_import_guard_w` | W | Netzimport-Wächter. Bei höherem Netzbezug wird PV-Speichern nicht aktiv. |
@@ -624,7 +626,7 @@ Architekturregel für E3DC-Control:
 | `direct_marketing_max_export_w` | W | Harte Obergrenze der Batterieentladung im Verkaufsfenster. Lokale Wächter dürfen nur drosseln, niemals über das Policy-Budget erhöhen. |
 | `direct_marketing_min_grid_export_w` | W | Mindest-Netzeinspeisung im aktiven Verkaufsfenster. Standard `100 W`; `0` deaktiviert den Netzpunkt-Puffer. |
 | `direct_marketing_max_grid_charge_w` | W | Maximale Netzladeleistung im Arbitrage-Zweig. |
-| `direct_marketing_max_cycles_per_day` | Zyklen/Tag | Tageslimit für zusätzliche Direktvermarktungs-Zyklen. |
+| `direct_marketing_max_cycles_per_day` | Zyklen/Tag | Tageslimit für zusätzliche Direktvermarktungs-Zyklen. Standard 1,0, Einstellbereich 0 bis 3. |
 | `direct_marketing_home_reserve_soc_pct` | % SoC | Mindestreserve für Hausversorgung. Leer bedeutet: aus vorhandenen Reserven ableiten. |
 | `direct_marketing_night_reserve_soc_pct` | % SoC | Mindestreserve für die Nacht. Sie wird mit Haus- und Notstromreserve zur harten Untergrenze zusammengeführt. |
 | `direct_marketing_morning_export_target_soc_pct` | % SoC | Tiefster gewünschter Morgen-SoC für geplanten Eco+-Export. Leer bedeutet: kein aktiver Morgenexport. |
@@ -718,11 +720,11 @@ Für PV-Speichern gilt:
 ```text
 pv_store_threshold_ct = direct_marketing_pv_store_threshold_ct
                       oder gewichteter EEG-/Tarifwert
-                      oder EcoScore-Tiefpreisfenster
+                      oder Tiefpreisfenster nach Preis-Score
 
 pv_store_allowed = net_sell_ct <= pv_store_threshold_ct
                 oder market_price_ct < 0
-                oder EcoScore im günstigen Bereich
+                oder Preis-Score im günstigen Bereich
 ```
 
 Die Planmenge ist zusätzlich energiebegrenzt. Der Schattenplan zählt also nicht
@@ -833,7 +835,7 @@ reservebegrenzt markiert.
 
 Nach neuen EPEX-Werten prüfen:
 
-1. Gibt es nur Fenster mit echten Preis-/EcoScore-Daten?
+1. Gibt es nur Fenster mit echten Preisen?
 2. Sind mittägliche günstige Fenster als `keep_headroom` sichtbar?
 3. Sind teure Abendfenster als `safe_house_supply` sichtbar?
 4. Bleibt `commands_allowed = false` im Safe-Modus?

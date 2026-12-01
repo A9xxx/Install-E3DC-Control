@@ -158,6 +158,19 @@ except ModuleNotFoundError:
         tariff_type as configured_tariff_type,
     )
 
+try:
+    from ..shelly_relay_owner import (
+        EVU_OFF, EVU_UNKNOWN, bind_shelly_address, bind_shelly_relay_config, read_shelly_relay,
+        same_shelly_address, shelly_configured, shelly_evu_reason, shelly_http_authority,
+        shelly_lock_key, shelly_relay_warnings,
+    )
+except ImportError:
+    from shelly_relay_owner import (
+        EVU_OFF, EVU_UNKNOWN, bind_shelly_address, bind_shelly_relay_config, read_shelly_relay,
+        same_shelly_address, shelly_configured, shelly_evu_reason, shelly_http_authority,
+        shelly_lock_key, shelly_relay_warnings,
+    )
+
 logger = logging.getLogger("EnergyManager")
 _SESSION_WRITE_WARNED = set()
 UPDATE_DISPATCHER = "/usr/local/sbin/e3dc-web-update-launcher"
@@ -666,13 +679,17 @@ def manual_direct_boost_gap_action(state, *, e3dc_valid, gap_elapsed_s, safety_s
 
 class ShellyHeatpump:
     """Wrapper für Wärmepumpen via Shelly (SG-Ready Boost und/oder EVU Pause)."""
-    def __init__(self, sg_ip, pause_ip, state_path="", safety_gate=None):
-        self.sg_ip = sg_ip
-        self.pause_ip = pause_ip
+    def __init__(self, sg_ip, pause_ip, state_path="", safety_gate=None, *, bound=False):
+        self.sg_ip = sg_ip if bound else bind_shelly_address(sg_ip)
+        self.pause_ip = pause_ip if bound else bind_shelly_address(pause_ip)
+        self.separate_pause = self._relay_configured(self.pause_ip) and not same_shelly_address(
+            self.sg_ip, self.pause_ip, resolve=False
+        )
         self.state_path = state_path
         self._connected = True
         self.sg_state = None
         self.pause_state = None
+        self.pause_owned = False
         self.last_sync_reason = ""
         self.last_live_sg_state = None
         self.last_live_pause_state = None
@@ -680,7 +697,7 @@ class ShellyHeatpump:
         self.last_live_pause_ts = 0.0
         self.last_sg_readback_attempt_ts = 0.0
         self._actuator_gate = safety_gate or _new_energy_actuator_gate()
-        self._actuator_driver_key = f"heatpump:shelly-controller:{self.sg_ip}:{self.pause_ip}"
+        self._actuator_driver_key = shelly_lock_key(self.sg_ip or self.pause_ip, 0)
         self.actor_writes_blocked = False
         self.actor_write_block_reason = ""
         self._checkpoint_runtime = {}
@@ -709,10 +726,11 @@ class ShellyHeatpump:
                 state = json.load(f)
             if not isinstance(state, dict):
                 return
-            if state.get("sg_ip") == self.sg_ip:
+            if same_shelly_address(state.get("sg_ip"), self.sg_ip):
                 self.sg_state = self._bool_or_none(state.get("sg_state"))
-            if state.get("pause_ip") == self.pause_ip:
+            if same_shelly_address(state.get("pause_ip"), self.pause_ip):
                 self.pause_state = self._bool_or_none(state.get("pause_state"))
+                self.pause_owned = self.pause_state is False and state.get("pause_owned") is True
         except Exception as exc:
             logger.debug("Shelly WP: gespeicherter Relaisstatus nicht lesbar: %s", exc)
 
@@ -725,6 +743,7 @@ class ShellyHeatpump:
             "pause_ip": self.pause_ip,
             "sg_state": self.sg_state,
             "pause_state": self.pause_state,
+            "pause_owned": self.pause_owned,
             "live_sg_state": self.last_live_sg_state,
             "live_pause_state": self.last_live_pause_state,
             "live_sg_ts": self.last_live_sg_ts,
@@ -740,6 +759,7 @@ class ShellyHeatpump:
                 "pause_ip",
                 "sg_state",
                 "pause_state",
+                "pause_owned",
                 "live_sg_state",
                 "live_pause_state",
             ),
@@ -763,23 +783,20 @@ class ShellyHeatpump:
         return {}
 
     def _read_relay_state(self, ip):
-        if not ip or ip == '0.0.0.0':
+        return read_shelly_relay(ip, lambda url: self._response_json(requests.get(url, timeout=2)))
+
+    def _refresh_pause_readback(self):
+        if not self._relay_configured(self.pause_ip):
             return None
-        # Gen1: /relay/0, Gen2/Plus/Pro: /rpc/Switch.GetStatus?id=0
-        for url in (
-            f"http://{ip}/relay/0",
-            f"http://{ip}/rpc/Switch.GetStatus?id=0",
-        ):
-            try:
-                data = self._response_json(requests.get(url, timeout=2))
-                state = self._bool_or_none(data.get("ison"))
-                if state is None:
-                    state = self._bool_or_none(data.get("output"))
-                if state is not None:
-                    return state
-            except Exception:
-                continue
-        return None
+        readback_ts = time.time()
+        pause_live = self._read_relay_state(self.pause_ip)
+        self.last_live_pause_state = pause_live
+        self.last_live_pause_ts = readback_ts if pause_live is not None else 0.0
+        if shelly_evu_reason(pause_live, self.last_live_pause_ts, time.time()) != EVU_UNKNOWN:
+            self.pause_state = pause_live
+            if pause_live is True:
+                self.pause_owned = False
+        return pause_live
 
     def _record_live_relay_state(self, ip, state, now_ts=None):
         """Materialisiert ausschließlich einen tatsächlich gelesenen Relaiszustand."""
@@ -800,55 +817,28 @@ class ShellyHeatpump:
             recorded = True
         return recorded
 
-    def refresh_relay_states(self):
+    def refresh_relay_states(self, *, changed_only=False):
+        previous = (self.sg_state, self.pause_state, self.pause_owned)
         self.last_sg_readback_attempt_ts = time.time()
         sg_live = self._read_relay_state(self.sg_ip)
-        pause_live = self._read_relay_state(self.pause_ip)
-        readback_ts = time.time()
         if sg_live is not None:
             self.sg_state = sg_live
-            self._record_live_relay_state(self.sg_ip, sg_live, readback_ts)
-        if pause_live is not None:
-            self.pause_state = pause_live
-            self._record_live_relay_state(self.pause_ip, pause_live, readback_ts)
-        if sg_live is not None or pause_live is not None:
-            self._persist_state("refresh")
+            self._record_live_relay_state(self.sg_ip, sg_live)
+        pause_live = self._refresh_pause_readback()
+        changed = previous != (self.sg_state, self.pause_state, self.pause_owned)
+        if (sg_live is not None or pause_live is not None) and (changed or not changed_only):
+            self._persist_state("relay_readback_reconciled" if changed_only else "refresh")
         return {"sg": sg_live, "pause": pause_live}
 
     def refresh_sg_readback_if_due(self, now_ts=None, min_interval_s=30.0):
-        """Bindet frische Relais-Istwerte, ohne selbst eine Schaltkante auszulösen."""
-
-        if not self._relay_configured(self.sg_ip):
-            return None
+        """Bindet beide eingerichteten Istwerte ohne Schaltkante."""
         current_ts = time.time() if now_ts is None else _safe_float(now_ts, 0.0)
-        if current_ts <= 0.0:
-            return None
         interval_s = max(5.0, _safe_float(min_interval_s, 30.0))
-        if (current_ts - self.last_sg_readback_attempt_ts) < interval_s:
+        if current_ts <= 0.0 or (current_ts - self.last_sg_readback_attempt_ts) < interval_s:
             return self.last_live_sg_state
-        self.last_sg_readback_attempt_ts = current_ts
-        sg_live = self._read_relay_state(self.sg_ip)
-        pause_live = self._read_relay_state(self.pause_ip)
-        readback_ts = time.time()
-        cache_changed = False
-        if isinstance(sg_live, bool):
-            cache_changed = self.sg_state != sg_live
-            self.sg_state = sg_live
-            self._record_live_relay_state(self.sg_ip, sg_live, readback_ts)
-        if isinstance(pause_live, bool):
-            cache_changed = cache_changed or self.pause_state != pause_live
-            self.pause_state = pause_live
-            self._record_live_relay_state(self.pause_ip, pause_live, readback_ts)
-        if cache_changed:
-            # Nur eine bestätigte Soll/Ist-Abweichung ist eine semantische
-            # Statuskante. Gleichbleibende 30-s-Readbacks erzeugen keinen
-            # zusätzlichen SD-Schreibverkehr.
-            self._persist_state("relay_readback_reconciled")
-        return sg_live
+        return self.refresh_relay_states(changed_only=True)["sg"]
 
-    @staticmethod
-    def _relay_configured(ip):
-        return bool(str(ip or "").strip() not in ("", "0.0.0.0"))
+    _relay_configured = staticmethod(shelly_configured)
 
     def relay_readback_contract(self, relay_states):
         """Bewertet nur frische Aktorzustände, keine Wärmepumpen-Telemetrie."""
@@ -870,12 +860,14 @@ class ShellyHeatpump:
         }
 
     def _write_relay_state(self, ip, target_on):
-        if not ip or ip == '0.0.0.0':
-            return True
+        ip = shelly_http_authority(ip)
+        if ip is None:
+            return False
+        driver_key = shelly_lock_key(ip, 0)
         if not _authorize_heatpump_output(
             self,
             f"shelly:relay:{ip}:{'on' if target_on else 'off'}",
-            driver_key=f"transport:http-shelly:{ip}:switch:0",
+            driver_key=driver_key,
         ):
             return False
         state_str = "on" if target_on else "off"
@@ -890,7 +882,7 @@ class ShellyHeatpump:
                 if not _authorize_heatpump_output(
                     self,
                     f"shelly:relay:{ip}:{'on' if target_on else 'off'}:gen2",
-                    driver_key=f"transport:http-shelly:{ip}:switch:0",
+                    driver_key=driver_key,
                 ):
                     return False
                 response = requests.post(
@@ -918,19 +910,10 @@ class ShellyHeatpump:
         return True
 
     def _rollback_safe_state(self):
-        """Bestätigt nach einem Teilschreibvorgang: kein externer Boost und keine EVU-Pause."""
-        results = []
-        if self.sg_ip and self.sg_ip != '0.0.0.0':
-            sg_ok = self._write_relay_state(self.sg_ip, False)
-            results.append(sg_ok)
-            if sg_ok:
-                self.sg_state = False
-        if self.pause_ip and self.pause_ip != '0.0.0.0':
-            pause_ok = self._write_relay_state(self.pause_ip, True)
-            results.append(pause_ok)
-            if pause_ok:
-                self.pause_state = True
-        rollback_ok = bool(results and all(results)) if results else True
+        """Bestätigt nach einem Teilschreibvorgang die Rücknahme von SG."""
+        rollback_ok = not self._relay_configured(self.sg_ip) or self._write_relay_state(self.sg_ip, False)
+        if rollback_ok and self._relay_configured(self.sg_ip):
+            self.sg_state = False
         self.last_sync_reason = (
             "partial_write_safe_rollback_confirmed"
             if rollback_ok
@@ -939,49 +922,72 @@ class ShellyHeatpump:
         self._persist_state(self.last_sync_reason, force=True)
         return rollback_ok
 
+    def _write_pause(self, target_on):
+        if not self._write_relay_state(self.pause_ip, target_on):
+            return False
+        self.pause_state = target_on
+        self.pause_owned = not target_on
+        return True
+
     def connect(self): return True
     def close(self): pass
     def keep_alive(self, force_open=True): pass
 
     def set_boost(self, hz_mode, hz_temp, ww_mode, ww_temp, kuehl_mode=0, kuehl_soll=None, wp_data=None, force=False, reason=""):
-        if not _authorize_heatpump_output(self, "shelly:set_boost_preflight"):
-            return False
         # Luxtronik-Pause (Aushungern) erkennen: hz_mode=1, hz_temp<=20.0
-        is_pause = (hz_mode == 1 and hz_temp is not None and hz_temp <= 20.0)
-        is_boost = False if is_pause else (hz_mode == 1 or ww_mode == 1)
+        is_pause = hz_mode == 1 and hz_temp is not None and hz_temp <= 20.0
+        is_boost = not is_pause and (hz_mode == 1 or ww_mode == 1)
+        has_sg = self._relay_configured(self.sg_ip)
+        has_pause = self._relay_configured(self.pause_ip)
+        self.last_sync_reason = reason or ("pause" if is_pause else "boost" if is_boost else "normal")
+
+        if is_boost and not has_sg:
+            return False
 
         success = True
         write_attempted = False
-        self.last_sync_reason = reason or ("pause" if is_pause else ("boost" if is_boost else "normal"))
-
-        # 1. EVU / Pause Kontakt (Normally Closed -> On = Heizen, Off = Pause/Gesperrt)
-        if self.pause_ip and self.pause_ip != '0.0.0.0':
-            target_pause = False if is_pause else True
+        release_pause = False
+        if self.separate_pause:
+            pause_live = self._refresh_pause_readback()
+            pause_block = shelly_evu_reason(pause_live, self.last_live_pause_ts, time.time())
+            release_pause = not is_pause and pause_block == EVU_OFF and self.pause_owned
+            if is_boost and pause_block and not release_pause:
+                self.last_sync_reason = pause_block
+                return False
+            if is_pause and not pause_block:
+                write_attempted = True
+                success = self._write_pause(False)
+            elif is_pause and pause_block and pause_block != EVU_OFF:
+                success = False
+            elif is_boost and release_pause:
+                write_attempted = True
+                success = self._write_pause(True)
+        elif has_pause:
+            # Ungeklärte Doppelbelegung behält die bisherige Befehlsfolge.
+            target_pause = not is_pause
             if force or target_pause != self.pause_state:
                 write_attempted = True
-                if self._write_relay_state(self.pause_ip, target_pause):
-                    self.pause_state = target_pause
-                else:
-                    success = False
+                success = self._write_pause(target_pause)
 
-        # 2. SG-Ready Boost Kontakt
-        if success and self.sg_ip and self.sg_ip != '0.0.0.0':
-            if force or is_boost != self.sg_state:
-                write_attempted = True
-                if self._write_relay_state(self.sg_ip, is_boost):
-                    self.sg_state = is_boost
-                else:
-                    success = False
+        if has_sg and (success or not is_boost) and (force or is_boost != self.sg_state):
+            write_attempted = True
+            if self._write_relay_state(self.sg_ip, is_boost):
+                self.sg_state = is_boost
+            else:
+                success = False
+
+        if success and not is_boost and release_pause:
+            write_attempted = True
+            success = self._write_pause(True)
 
         if not success and write_attempted:
-            rollback_ok = self._rollback_safe_state()
-            if not rollback_ok:
+            if not self._rollback_safe_state():
                 logger.error("Shelly WP: bestätigter Safe-State-Rollback unvollständig")
             return False
 
         self._persist_state(self.last_sync_reason, force=write_attempted)
-
-        return success
+        # Die Rücknahme bleibt offen, solange das eigene EVU-Aus besteht.
+        return success and (is_pause or not self.separate_pause or not self.pause_owned)
 
     def write_hz_boost(self, mode, temp=None):
         return self.set_boost(mode, temp, 0, None)
@@ -4576,16 +4582,11 @@ def heatpump_foreign_start_lock(wp, wp_type, wp_data, wp_status, *,
                                 own_pause=False, automatic=False, now_ts=None):
     """Eine fremde Sperre bleibt zu; automatische Starts brauchen frische Rücklesung."""
     now_value = time.time() if now_ts is None else _safe_float(now_ts, 0.0)
-    if isinstance(wp, ShellyHeatpump) and ShellyHeatpump._relay_configured(wp.pause_ip):
-        # Ohne SG-Kontakt gibt es bisher keine zyklische Pause-Rücklesung.
-        if automatic and not ShellyHeatpump._relay_configured(wp.sg_ip):
+    if isinstance(wp, ShellyHeatpump) and wp.separate_pause:
+        reason = shelly_evu_reason(wp.last_live_pause_state, wp.last_live_pause_ts, now_value)
+        if reason == EVU_OFF and wp.pause_owned:
             return ""
-        age_s = now_value - _safe_float(wp.last_live_pause_ts, 0.0)
-        fresh = bool(0.0 <= age_s <= 90.0)
-        if automatic and (type(wp.last_live_pause_state) is not bool or not fresh):
-            return "shelly_pause_readback_unknown_or_stale"
-        if not own_pause and wp.last_live_pause_state is False and fresh:
-            return "shelly_pause_contact_off"
+        return reason
     elif wp_type == 5 and isinstance(wp, DimplexHeatpump):
         if automatic:
             source_ts = _strict_storage_budget_ts((wp_status or {}).get("source_ts"))
@@ -4932,10 +4933,7 @@ def heatpump_positive_actuator_readback(ctx, now_ts=None):
                 )
             if pause_state is False:
                 return result(
-                    state_confirmed=True,
-                    positive=False,
                     provider="shelly",
-                    timestamp=pause_ts,
                     state=state,
                     reason="shelly_pause_confirmed",
                 )
@@ -10542,6 +10540,7 @@ def cleanup_legacy_energy_state_file(path=LEGACY_ENERGY_STATE_FILE):
 
 
 ENERGY_RESTART_CHECKPOINT_KEYS = (
+    "automatic_heat_foreign_sg_endpoint",
     "automatic_heat_foreign_sg_release_pending",
     "automatic_heat_foreign_restart_not_before_ts",
     "wp_compressor_observation_valid",
@@ -10587,6 +10586,7 @@ ENERGY_RESTART_CHECKPOINT_KEYS = (
 # und im erzwungenen Neustartcheckpoint. Nur die gemessenen Start-/Stoppanker
 # erzeugen eine Laufwechselkante; Messlücken allein schreiben nicht erneut.
 ENERGY_RESTART_SEMANTIC_KEYS = (
+    "automatic_heat_foreign_sg_endpoint",
     "automatic_heat_foreign_sg_release_pending",
     "automatic_heat_foreign_restart_not_before_ts",
     "wp_compressor_last_start_ts",
@@ -11472,8 +11472,10 @@ def main():
     # Initiales Lesen (einmalig beim Start)
     luxtronik_enabled = read_e3dc_config_value('luxtronik', 0) == 1
     wp_ip = read_e3dc_config_value('luxtronik_ip')
-    shelly_sg_ip = read_e3dc_config_value('shelly_sg_ip', '')
-    shelly_pause_ip = read_e3dc_config_value('shelly_pause_ip', '')
+    startup_config = load_e3dc_config_dict()
+    relay_config = bind_shelly_relay_config(startup_config)
+    shelly_sg_ip = relay_config["shelly_sg_ip"]
+    shelly_pause_ip = relay_config["shelly_pause_ip"]
 
     logger.info("Dienst wird gestartet...")
     wp = None
@@ -11483,13 +11485,11 @@ def main():
     # Kein fruehzeitiger Handler noetig — systemd wartet auf TimeoutStopSec.
 
     # WP-Steuerung initialisieren (Prio: 1. IDM, 2. Luxtronik, 3. Shelly)
-    wp_type = int(read_e3dc_config_value('wp_type', -1))
+    wp_type = get_cfg_int(startup_config, 'wp_type', -1)
+    relay_config["wp_type"] = wp_type
     idm_ip = read_e3dc_config_value('idm_ip', '')
     dimplex_ip = read_e3dc_config_value('dimplex_ip', '')
-    has_shelly_heatpump = (
-        (shelly_sg_ip and shelly_sg_ip != '0.0.0.0')
-        or (shelly_pause_ip and shelly_pause_ip != '0.0.0.0')
-    )
+    has_shelly_heatpump = shelly_configured(shelly_sg_ip) or shelly_configured(shelly_pause_ip)
     # Experimenteller SG-Ready-Ausgang über das Stiebel-ISG (Opt-in, Standard aus).
     stiebel_sg_ready_startup_contract = stiebel_sg_ready_output_contract({
         "wp_type": wp_type,
@@ -11511,6 +11511,9 @@ def main():
         config={"pv_boost_delay": read_e3dc_config_value("pv_boost_delay", 30),
                 "consumer_start_lease_duration_s": read_e3dc_config_value("consumer_start_lease_duration_s", 25)},
     )
+
+    for warning in shelly_relay_warnings(dict(relay_config, wp_type=wp_type), bound=True).values():
+        logger.warning("%s", warning)
 
     if wp_type == 1 and idm_ip and luxtronik_enabled:
         try:
@@ -11553,7 +11556,7 @@ def main():
         except Exception as e:
             logger.error(f"Fehler bei Stiebel-ISG-SG-Ready-Initialisierung: {e}")
     elif has_shelly_heatpump:
-        wp = ShellyHeatpump(shelly_sg_ip, shelly_pause_ip, SHELLY_HEATPUMP_STATE_FILE)
+        wp = ShellyHeatpump(shelly_sg_ip, shelly_pause_ip, SHELLY_HEATPUMP_STATE_FILE, bound=True)
         logger.info(f"Shelly SG-Ready WP-Steuerung aktiv (SG-Ready: {shelly_sg_ip}, EVU-Pause: {shelly_pause_ip}).")
     elif wp_type < 0 or wp_type == 7:
         logger.info("Keine native Wärmepumpe aktiv; Energy Manager läuft nur für Smart Charging/Heizstab.")
@@ -11755,7 +11758,7 @@ def main():
 
     # Restore Status: Docker nutzt /var/www/html/ramdisk als tmpfs. Nach Watchtower
     # Recreate ist luxtronik.json weg; energy_manager_state.json im data-Volume bleibt.
-    startup_config = load_e3dc_config_dict()
+    startup_config.update(relay_config)
     startup_auto_mode_enabled = get_cfg_int(startup_config, 'auto_mode', 1) != 0
     restart_revalidation = restored_heatpump_state_contract(
         {},
@@ -11786,6 +11789,8 @@ def main():
         wp.user_stop_persist = persist_user_stop
     saved_foreign_sg = (previous_state or {}).get("data") or {}
     if (automatic_heat_foreign_sg_configured
+            and ("automatic_heat_foreign_sg_endpoint" not in saved_foreign_sg
+                 or same_shelly_address(saved_foreign_sg["automatic_heat_foreign_sg_endpoint"], wp.sg_ip))
             and saved_foreign_sg.get("schema_version") in (None, "energy_manager_restart_checkpoint_v1")):
         saved_foreign_restart_floor = (
             _luxtronik_pv_number(saved_foreign_sg.get("automatic_heat_foreign_restart_not_before_ts"))
@@ -12213,7 +12218,7 @@ def main():
         except Exception as e:
             logger.error(f"Fehler beim Konfigurations-Check: {e}")
 
-        current_config = config_cache
+        current_config = dict(config_cache, **relay_config)
 
         try:
             # Dynamisches Nachladen wichtiger Parameter sicher im Try-Block
@@ -12669,8 +12674,8 @@ def main():
                     auto_mode_enabled=bool(AUTO_MODE),
                 )
             if isinstance(wp, ShellyHeatpump):
-                # Reine Anzeigeevidenz: Der zyklische Readback verändert weder
-                # den Sollcache noch die Policy und löst niemals einen Write aus.
+                # Regelmäßige Istwerte für Planung und Anzeige. Positive
+                # Befehle lesen den separaten EVU-Kontakt selbst erneut.
                 wp.refresh_sg_readback_if_due()
             if isinstance(wp, StiebelIsgSgReady):
                 # Opt-in und Nutzerfreigabe je Zyklus binden; die Leserunde nimmt
@@ -18597,6 +18602,8 @@ def main():
                 "heatpump_pv_hold_decision": copy.deepcopy(heatpump_pv_hold_decision),
                 "heatpump_pv_last_signal_release": copy.deepcopy(heatpump_pv_last_signal_release),
                 "ts": now.isoformat(), "data": wp_data, "status": wp_status,
+                "wp_type": wp_type,
+                "automatic_heat_foreign_sg_endpoint": wp.sg_ip if automatic_heat_foreign_sg_configured else None,
                 "automatic_heat_foreign_sg_release_pending": not automatic_heat_foreign_sg_release_confirmed,
                 "automatic_heat_foreign_restart_not_before_ts": automatic_heat_foreign_restart_not_before_ts,
                 "boost_active": boost_active, "auto_mode": AUTO_MODE,

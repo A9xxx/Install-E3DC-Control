@@ -7,16 +7,21 @@ header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 header('Content-Disposition: attachment; filename="heat_tariff_shift_day.json"');
 $path = __DIR__ . '/ramdisk/heat_tariff_shift_day.json';
-if (!is_file($path) || is_link($path) || filesize($path) > 2097152) {
-    http_response_code(404);
-    echo json_encode(['error' => 'diagnostic_unavailable']);
-    return;
-}
-$data = json_decode((string)file_get_contents($path), true);
+$available = is_file($path) && !is_link($path) && filesize($path) <= 2097152;
+$data = $available ? json_decode((string)file_get_contents($path), true) : null;
+$dailyPath = __DIR__ . '/ramdisk/daily_stats.json';
+$daily = is_file($dailyPath) && !is_link($dailyPath) && filesize($dailyPath) <= 2097152
+    ? json_decode((string)file_get_contents($dailyPath), true) : null;
+$winter = $daily['wp_winter_night'] ?? null;
+$day = date('Y-m-d');
+$hasWinter = is_array($winter) && ($winter['day'] ?? null) === $day;
 if (!is_array($data) || !preg_match('/^\d{4}-\d{2}-\d{2}$/D', (string)($data['day'] ?? '')) || !is_array($data['records'] ?? null)) {
-    http_response_code(503);
-    echo json_encode(['error' => 'diagnostic_invalid']);
-    return;
+    if (!$hasWinter) {
+        http_response_code($available ? 503 : 404);
+        echo json_encode(['error' => $available ? 'diagnostic_invalid' : 'diagnostic_unavailable']);
+        return;
+    }
+    $data = ['day' => $day, 'records' => []];
 }
 $numeric = static function($value) {
     return (is_int($value) || is_float($value)) && is_finite((float)$value) ? $value : null;
@@ -41,4 +46,17 @@ foreach (array_slice($data['records'], -1440) as $row) {
     $out['forecast']['load_method'] = in_array($forecast['load_method'] ?? null, ['p50', 'point', 'p50 + point'], true) ? $forecast['load_method'] : null;
     $records[] = $out;
 }
-echo json_encode(['day' => $data['day'], 'records' => $records], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+$result = ['day' => $data['day'], 'records' => $records];
+if ($hasWinter) {
+    $count = $winter['count'] ?? null;
+    $curveBelow = $winter['curve_below'] ?? null;
+    $reason = $winter['reason'] ?? null;
+    $result['wp_winter_night'] = [
+        'day' => $day, 'count' => is_int($count) && $count >= 0 ? $count : null,
+        'complete' => ($winter['complete'] ?? null) === true,
+        'curve_below' => is_bool($curveBelow) ? $curveBelow : null,
+        'reason' => in_array($reason, [null, 'daylight_unknown', 'night_in_progress',
+            'prior_day_incomplete', 'night_data_incomplete'], true) ? $reason : 'night_data_incomplete',
+    ];
+}
+echo json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);

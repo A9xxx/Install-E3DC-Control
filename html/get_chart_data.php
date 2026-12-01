@@ -8,6 +8,7 @@ $hours = isset($_GET['hours']) ? (float)$_GET['hours'] : 6.0;
 $historyFile = '/var/www/html/ramdisk/live_history.txt';
 $isArchive = false;
 $wpTypeCfg = 0;
+$cfg = null;
 $cfgFile = '/var/www/html/data/e3dc_v4.json';
 if (file_exists($cfgFile)) {
     $cfg = @json_decode(@file_get_contents($cfgFile), true);
@@ -225,7 +226,7 @@ foreach ($lines as $line) {
             'wp_kaelte_soll' => 0, 'wp_freq' => 0,
             'wp_vl_cnt' => 0, 'wp_rl_cnt' => 0, 'wp_ww_cnt' => 0, 'wp_at_cnt' => 0, 'wp_freq_cnt' => 0,
             'b1_cnt' => 0, 'wp_cnt' => 0, 'wp_power_cnt' => 0, 'wp_kaelte_cnt' => 0, 'wp_kaelte_soll_cnt' => 0,
-            'eco_score' => 0, 'eco_cnt' => 0,
+            'eco_score' => 0, 'eco_cnt' => 0, 'index' => 0, 'index_cnt' => 0,
             // Lücken (null) sind keine Proben: je Messgröße nur Zeilen mit Wert mitteln.
             'pv_cnt' => 0, 'home_cnt' => 0, 'bat_cnt' => 0, 'grid_cnt' => 0, 'soc_cnt' => 0
         ];
@@ -309,6 +310,8 @@ foreach ($lines as $line) {
     if ($soc !== null) { $b['soc'] += $soc; $b['soc_cnt']++; }
     
     if (isset($d['optimization_score'])) { $b['eco_score'] += $d['optimization_score']; $b['eco_cnt']++; }
+    $index = e3dcBoersenpreisIndex($cfg, $d['pure_eco_score'] ?? null);
+    if ($index !== null) { $b['index'] += $index; $b['index_cnt']++; }
     
     $b['dc0_w'] += isset($d['dc0_w']) ? $d['dc0_w'] : 0;
     $b['dc1_w'] += isset($d['dc1_w']) ? $d['dc1_w'] : 0;
@@ -403,6 +406,7 @@ foreach ($lines as $line) {
 unset($b);
 ksort($buckets);
 
+$indexSeries = [];
 $climateDualHistory = false;
 foreach ($buckets as $b) if (!empty($b['climate_dual'])) $climateDualHistory = true;
 if ($climateDualHistory) $data['climate_meters'] = [];
@@ -441,6 +445,7 @@ foreach ($buckets as $ts => $b) {
     $periodPrices = $pricePeriods[$pricePeriod] ?? null;
     $data['price'][] = $slotPrice !== null ? $slotPrice : ($periodPrices !== null ? round($periodPrices['sum'] / $periodPrices['count'], 2) : null);
     $data['eco_score'][] = $b['eco_cnt'] > 0 ? round($b['eco_score'] / $b['eco_cnt']) : null;
+    $indexSeries[] = $b['index_cnt'] > 0 ? round($b['index'] / $b['index_cnt']) : null;
     
     $data['dc0_w'][] = round($b['dc0_w'] / $c);
     $data['dc1_w'][] = round($b['dc1_w'] / $c);
@@ -491,5 +496,8 @@ if (!empty($ecoScores) && is_array($ecoScores)) {
         }
     }
 }
+
+// Börsenpreis-Index nur, wenn die Verlaufszeilen ihn tragen; Zeilen ohne Wert bleiben leer.
+if (array_filter($indexSeries, 'is_numeric')) $data['boersenpreis_index'] = $indexSeries;
 
 echo json_encode($data);

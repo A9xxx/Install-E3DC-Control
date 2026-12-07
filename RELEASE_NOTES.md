@@ -1,3 +1,47 @@
+# E3DC-Control v5.6.1
+
+E3DC-Control 5.6.1 ist ein Korrektur- und Funktionsupdate zu 5.6.0. Die wichtigsten Änderungen betreffen die Wallboxmessung, den Phasenschutz am Hausanschluss, die native E3DC-Wallbox, das Tariffenster-Heizen der Wärmepumpe und die SoC-Prognose.
+
+## Vor dem Update und geändertes Verhalten
+
+- **Während des Updates kein Fahrzeug anstecken.** Solange die Dienste neu starten, regelt E3DC-Control keine Wallbox.
+- **Wallboxleistung nur aus der Box selbst:** Jede Wallboxleistung zählt nur mit einer frischen Messung der Box (zehn Sekunden gültig). Fehlt sie, gilt die Leistung als unbekannt statt 0 W, und der Hausverbrauch heißt dann „Haus inkl. Wallbox (unbekannt)“. Die Wallboxleistung aus einem Shelly-Zähler und aus Home Assistant (`e3dc/in/wallbox/power_w`) zählt nicht mehr. Eine reine Messwallbox bleibt über „Wallbox-Leistung per MQTT“ mit dem Wallbox-Typ „Keine“ möglich; Doku und MQTT-Assistent nennen diesen Weg.
+- **Messlückenregel entfällt:** Fehlt die Messung einer Wallbox, regelt der Hausakku wie ohne diese Wallbox; die Notstromreserve bleibt geschützt. Lädt das Auto in der Lücke weiter, kann es den Hausakku bis zur Notstromreserve nutzen.
+- **Phasenschutz am Hausanschluss:** Folgt eine Wallbox einer Absenkung nicht, stoppt E3DC-Control sie genau einmal, 30 Sekunden nach der Absenkung über dem Anschluss oder 20 Sekunden danach über dem 1,3-fachen Anschlussstrom. Eine Box, die der Absenkung folgt, stoppt weiterhin nicht. Eine abweichende Einstellung in der Hersteller-App (openWB Pro, go-e) stellt E3DC-Control zurück, statt zu stoppen.
+- **Fehlende Phasenwerte:** Fehlen bei laufender Ladung die Phasenwerte des E3DC-Leistungsmessers, hält die Box den Mindeststrom, und die Ladung endet nach 60 Sekunden statt nach fünf Minuten.
+- **Tariffenster-Heizen (experimentell):** Im Tariffenster nutzt der Netzbezug-Stopp der Wärmepumpe den eingetragenen elektrischen Profilwert der Wärmepumpe als Grenze, mindestens 2,5 kW, solange Tarifaufträge sie führen oder noch kein Auftrag sie führt. Außerhalb des Fensters und für die übrigen Boost-Arten bleibt die Grenze bei 2,5 kW; der Hausanschluss wirkt als Summe und je Phase unverändert sofort.
+- **Gelernte Ladeleistung:** Beim Update auf 5.6.1 beginnt die gelernte Ladeleistung je Ladezustand noch einmal mit Startwerten; danach bleibt sie über Updates und Dienstneustarts erhalten.
+
+## Änderungen
+
+- **Wallbox:** Dashboard und Wallbox-Seite zeigen eine Wallboxmessung nur, solange sie frisch ist; danach „Wallboxmessung unbekannt“ mit Ursache oder Prüftipp. Die Frist gilt nach der Uhr der Anlage. Ohne angeschlossenes Fahrzeug, in „Beobachten“ und während „Akku bis Abfahrt“ fragt E3DC-Control die Wallbox mit höchstens vier Sekunden Pause ab, damit die Messung dort zwischen zwei Abfragen nicht abläuft. Je Ladepunkt zählt genau ein Leistungswert; eine Abweichung zwischen E3DC-Gesamtsumme und Einzelmessung ist nur ein Hinweis in der Diagnose. Die Wallbox-Karte unterscheidet eine Absenkung am Hausanschluss, den Vorrang des Akku-Netzladens und den Höchststrom der Ladestation. Bei der E3/DC Multi Connect rechnet die Hausanzeige wie bei allen E3DC-Wallboxen. Scheitert das Speichern auf der Wallbox-Seite an einem gleichzeitigen Speichervorgang, wiederholt die Seite es einmal und nennt sonst den Grund statt eines Fehlercodes.
+- **Native E3DC-Wallbox:** Eine Stoppflanke geht nur bei frisch bestätigtem „nicht abgebrochen“ hinaus, eine Startflanke nur bei frisch bestätigtem „abgebrochen“. Fehlt das eindeutige Bit, bleibt der Wunsch erhalten, bis die Box ihren Zustand meldet; ein Stopp kann eine gesperrte Box so nicht versehentlich freigeben. Phasenmessungen bis 9 152 W gelten als gültig; fehlende Kanäle ergeben keine gemessene Nullleistung.
+- **Wärmepumpe:** Das Tariffenster-Heizen startet auch, wenn der Akku im Fenster aus dem Netz lädt, ruht oder nach dem Netzladen mit gesperrter Entladung gehalten wird, auch an der Notstromreserve; bei Inselbetrieb stoppt die Wärmepumpe weiter. Belegt die Speicherregelung, dass der Akku die Wärmepumpe nicht speist, gilt der Mindest-Ladestand für Boosts im Fenster nicht. Ist nur Warmwasser zu bereiten, findet die Planung wieder einen Start im Fenster. Ein Shelly-Pro3EM-Relais der Wärmepumpe nimmt E3DC-Control auch nach einem Neustart vor dem Stellen der Uhr im normalen Ablauf wieder zurück.
+- **Speicher:** Die SoC-Prognose zeigt ein geplantes späteres Halten mit dem voraussichtlichen Beginn und rechnet in einer Halteviertelstunde mit späterem Netzladen wie ohne Halten. Eine Schneemeldung beendet den PV-Tag nicht mehr; tatsächlicher PV-Überschuss lädt den Akku. Die gelernte Netzladeleistung bleibt über Updates und Dienstneustarts erhalten. Der Hausverbrauch ohne Auto behält sein Vorzeichen; wo ein Recht entsteht, rechnet E3DC-Control mit einer Hauslast nicht unter 0.
+- **Prognose:** Eine leer gespeicherte Liste „PV-Flächen und Wechselrichtergruppen“ schaltet die PV-Prognose nicht mehr ab. Eine Schneemeldung lässt sich verlängern; bis zur Übernahme zeigt die Karte „Schnee neu gemeldet, wird übernommen“.
+- **Anzeige und Diagnose:** Die Tagesstatistik überbrückt Lücken bis fünf Minuten; bei längeren Lücken nennt die Kachel die Minuten. Das Diagnosepaket enthält die bereinigte Liste der PV-Flächen. Hilfe und Hinweis zur Fallback-Reserve sagen, dass sie nur die Entladung sperrt.
+- **Laufzeitdaten:** Bei einem gleichzeitigen Austausch der Live-Datei liest E3DC-Control sie sofort erneut.
+
+## Grenzen
+
+- Eine Wallbox ohne Messwerte lässt sich nicht regeln. Lädt das Auto während einer Messlücke weiter, kann es den Hausakku bis zur Notstromreserve nutzen.
+- Tariffenster-Heizen bleibt experimentell. Im Fenster kann die Wärmepumpe mit ihrer eingetragenen Höchstleistung aus dem Netz laufen; der Hausanschluss je Phase begrenzt weiterhin sofort.
+- Im Feld geprüft auf einer Bare-Metal-Anlage mit E3DC-Speicher, E3DC-Wallbox, openWB Pro und Luxtronik; weitere Wallbox- und Wärmepumpentypen sowie Docker in Tests bzw. einer Testumgebung. Pause, Not-Aus und Ladepunktsperre an der nativen E3DC-Wallbox sind für diese Version in Tests geprüft, bei laufender Ladung im Feld noch nicht.
+- Tariffenster-Heizen: Ist Warmwasser zu bereiten, wartet ein Heizauftrag bis nach dem Warmwasser; die Zeit vom Fensterbeginn bis zum geplanten Warmwasserstart bleibt ungenutzt.
+- Die in den Release Notes zu 5.6.0 genannten Grenzen gelten weiter, soweit die Änderungen oben sie nicht ausdrücklich betreffen. Die dort genannten Grenzen zum Shelly-Pro3EM-Relais nach einem Neustart und zur Phasenleistung der E3DC-Wallbox entfallen.
+
+## Updatehinweise
+
+- **Bare Metal:** Über „System Update“ aktualisieren und anschließend die Seite neu laden.
+- **Docker:** Den bestehenden Updateweg verwenden. Einen festen Versionsstand bei Veröffentlichung bewusst auf 5.6.1 ändern; eine reine Image-Aktualisierung ohne Neuerstellen des Containers aktiviert die neue Version nicht.
+- **Von älteren Versionen:** Die Updatehinweise der übersprungenen Versionen gelten weiter.
+
+## Rückfall
+
+Auf Bare Metal das beim Update angelegte verifizierte Backup verwenden. Bei Docker den bestehenden Updateweg mit der vorherigen Version 5.6.0 nutzen und den Container neu erstellen. Anschließend Wallbox-Modus, Hausabsicherung und die Einstellungen des Tariffenster-Heizens prüfen. Einzelheiten stehen in [doc/Rollback.md](doc/Rollback.md).
+
+---
+
 # E3DC-Control v5.6.0
 
 E3DC-Control 5.6.0 ist ein Funktions- und Korrekturupdate zu 5.5.9. Die wichtigsten Änderungen betreffen die Wallbox-Regelung am Hausanschluss, den neuen Schneeschalter je Dachfläche, das nächtliche Training der Verbrauchsprognose, das Netzladen bei Börsentarifen und den Börsenpreis-Index.

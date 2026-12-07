@@ -5864,6 +5864,17 @@ def read_wallbox_grid_hold(now_s, path="/var/www/html/ramdisk/wallbox_native.jso
         stage = str(counter.get("stage") or "")
         pending = stage in ("phase_down_pending", "stop_pending")
         details = [d for d in native.get("wb_details", []) if isinstance(d, dict)]
+        try:
+            from Installer.data_models import wallbox_slot_measurement
+        except ModuleNotFoundError:
+            from data_models import wallbox_slot_measurement
+        measurements = {}
+        for detail in details:
+            cid = detail.get("id")
+            if type(cid) is not int:
+                continue
+            kind = (config or {}).get("wb_native_type" if cid == 1 else "wb_native_type2")
+            measurements[cid] = wallbox_slot_measurement(detail, now_s, kind=kind, cfg=config)
         def fresh_detail(detail):
             sample = _luxtronik_pv_number(detail.get("driver_status_last_sample_ts"))
             return bool(sample is not None and 0 <= now_s - sample <= 10.0
@@ -5873,7 +5884,8 @@ def read_wallbox_grid_hold(now_s, path="/var/www/html/ramdisk/wallbox_native.jso
         # Auch wenn das Netzkonto nach dem Stop schon verschwunden ist, enthält
         # die Statusdatei noch den frischen physischen Abschluss je Ladepunkt.
         for detail in details:
-            power = _luxtronik_pv_number(detail.get("power_w"))
+            measurement = measurements.get(detail.get("id")) or {}
+            power = (measurement.get("values") or {}).get("power_w")
             transition = bool((detail.get("phase_transition_reservation") or {}).get("active") is True
                 or any(detail.get(key) is True for key in (
                     "cp_interrupt_isactive", "phase_switch_in_progress", "phase_switching", "phase_change_active"))
@@ -5882,16 +5894,20 @@ def read_wallbox_grid_hold(now_s, path="/var/www/html/ramdisk/wallbox_native.jso
                 or detail.get("id") == owner and stage == "phase_down_pending")
             stopped = bool(detail.get("plug") is False or (
                 detail.get("charging") is False and detail.get("charge_truth") == "not_charging"
-                and power is not None and power <= band and not transition))
+                and measurement.get("freshness") == "fresh" and power is not None and power <= band and not transition))
             if fresh_detail(detail) and stopped:
                 result["ended_owners"].append({"owner_wb_id": detail.get("id"),
                     "sample_ts": detail.get("driver_status_last_sample_ts")})
+        # Der WP-Nachlauf zählt ab der Lesung (wie vor dem Messbeleg); die Gültigkeit
+        # der Wallbox-Evidenz hängt allein am Messbeleg (fresh_measurement).
         result["sample_ts"] = now_s
         selected = [d for d in details if d.get("id") == owner]
         if len(selected) != 1 or stamp is None or not 0 <= now_s - stamp <= 10.0:
             return result
         detail = selected[0]
-        power = _luxtronik_pv_number(detail.get("power_w"))
+        measurement = measurements.get(owner) or {}
+        power = (measurement.get("values") or {}).get("power_w")
+        fresh_measurement = measurement.get("valid") is True and measurement.get("freshness") == "fresh"
         excluded = counter.get("excluded_reasons") or {}
         eligible = bool(counter.get("schema_version") == "wallbox_deficit_counter_display_v1"
             and counter.get("valid") is True and counter.get("binding_ready") is True
@@ -5901,14 +5917,14 @@ def read_wallbox_grid_hold(now_s, path="/var/www/html/ramdisk/wallbox_native.jso
         # Eine kurze fehlende Bindung ist noch kein frischer Ausschluss.
         explicit_exclusion = bool(excluded.get(str(owner)) or excluded.get(owner)
             or stage in ("three_phase_current", "one_phase_current"))
-        active = bool(eligible and fresh_detail(detail)
+        active = bool(eligible and fresh_measurement and fresh_detail(detail)
             and not any(item["owner_wb_id"] == owner for item in result["ended_owners"]) and (
             pending or counter.get("component") == "grid" and counter.get("accumulating") is True
             and power is not None and power > band))
-        onset_ready = bool(eligible and fresh_detail(detail) and power is not None and power > band
+        onset_ready = bool(eligible and fresh_measurement and fresh_detail(detail) and power is not None and power > band
             and not any(item["owner_wb_id"] == owner for item in result["ended_owners"]))
         result.update(active=active, onset_ready=onset_ready, owner_wb_id=owner, stage=stage, power_w=power,
-            source_sample_ts=stamp, used_wh=_luxtronik_pv_number(counter.get("used_wh")),
+            source_sample_ts=measurement.get("sample_ts"), counter_sample_ts=stamp, used_wh=_luxtronik_pv_number(counter.get("used_wh")),
             deficit_w=_luxtronik_pv_number(counter.get("deficit_w")),
             eligible=False if explicit_exclusion else True if eligible else None,
             reason="Wallbox im Netzhalt" if active else "wallbox_not_in_grid_hold")
@@ -11466,6 +11482,42 @@ except ImportError:
     from house_fuse import resolve_house_fuse, house_fuse_config, system_house_fuse
 
 
+def _wallbox_live_power_or_none(live, key):
+    """Wallboxleistung je Ladepunkt aus der Live-Projektion: Messbeleg oder None.
+
+    ``None`` (kein gültiger Beleg) bleibt unbekannt und wird nie als 0 W gelesen.
+    """
+    value = (live or {}).get(key) if isinstance(live, dict) else None
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number and number not in (float("inf"), float("-inf")) else None
+
+
+def _car_priority_blocks(live, locked, grid, car_soc, car_needs_energy):
+    """Vorrang eines angesteckten Autos vor PV-Pause und PV-Boost der WP.
+
+    Rückgabe: (PV-Pause blockiert, PV-Boost blockiert). Maßgeblich ist die gemessene
+    Gesamtleistung aller Ladepunkte aus der Live-Projektion; jeder Messbeleg zählt
+    genau einmal, ein nicht vorhandener zweiter Ladepunkt macht sie nicht unbekannt.
+    Unter 200 W wartet das Auto auf Überschuss. Unbekannte Leistung zählt wie ein
+    wartendes Auto, denn Unbekanntes gibt den PV-Boost nicht frei. Starker
+    Überschuss oder ein Auto am Ziel heben den Vorrang auf.
+    """
+    if not locked:
+        return False, False
+    total_w = (_wallbox_live_power_or_none(live, 'wallbox_total_w')
+               if isinstance(live, dict) and live.get('wallbox_total_valid') is True else None)
+    if total_w is not None and abs(total_w) >= 200:
+        return True, False
+    if grid <= -4150 or (car_soc is not None and not car_needs_energy):
+        return False, False
+    return True, True
+
+
 def main():
     setup_logging()
 
@@ -14186,9 +14238,12 @@ def main():
                     car_limit = float(target_v['target_soc'])
                     if car_limit > 0: target_soc = min(target_soc, car_limit)
                 sess['target_soc'] = target_soc
-                sess['charging'] = bool(wb_power_w > 500)
+                # Unbekannte Wallboxleistung (kein gültiger Messbeleg) ändert den
+                # bisherigen Ladezustand der Sitzung nicht und ist keine 0 W.
+                if wb_power_w is not None:
+                    sess['charging'] = bool(wb_power_w > 500)
 
-                if wb_power_w > 500:
+                if wb_power_w is not None and wb_power_w > 500:
                     needed_kwh = max(0, (target_soc - current_soc) * cap / 100.0)
                     kw = wb_power_w / 1000.0
                     sess['time_to_target_mins'] = int((needed_kwh / kw) * 60) if kw > 0.5 else None
@@ -14205,8 +14260,13 @@ def main():
                 latest_car_sessions[int(wb_idx)] = dict(sess)
                 return sess
 
-            processed_wb1 = process_car_session(1, wb1_car_id, wb1_session_kwh, wb1_locked, abs(e3dc.get('wb', 0)))
-            processed_wb2 = process_car_session(2, wb2_car_id, wb2_session_kwh, wb2_locked, abs(e3dc.get('wb2', 0)))
+            # Live-Leistung je Ladepunkt ist der Messbeleg oder None (unbekannt).
+            wb1_measured_w = _wallbox_live_power_or_none(e3dc, 'wb')
+            wb2_measured_w = _wallbox_live_power_or_none(e3dc, 'wb2')
+            processed_wb1 = process_car_session(1, wb1_car_id, wb1_session_kwh, wb1_locked,
+                                                abs(wb1_measured_w) if wb1_measured_w is not None else None)
+            processed_wb2 = process_car_session(2, wb2_car_id, wb2_session_kwh, wb2_locked,
+                                                abs(wb2_measured_w) if wb2_measured_w is not None else None)
 
             primary_sess = processed_wb1 or processed_wb2
             primary_sess_usable = bool(
@@ -14281,7 +14341,7 @@ def main():
                 elif car_soc <= V2H_MIN_SOC:
                     v2h_allowed = False
                     v2h_reason = "Autoakku am Limit"
-                if not v2h_allowed and e3dc.get('wb', 0) < -50:
+                if not v2h_allowed and wb1_measured_w is not None and wb1_measured_w < -50:
                     # V2H/V2G bleibt beobachtend. Das Ergebnis wird als Telemetrie
                     # exportiert, aber dieser Dienst darf nie zweiter Wallbox-Schreiber
                     # werden oder CP, Phasen beziehungsweise Leistung ändern.
@@ -14290,19 +14350,9 @@ def main():
                         "no wallbox command is issued."
                     )
 
-            car_blocks_pause = False
-            car_blocks_boost = False
-            if wb1_locked or wb2_locked:
-                pwr = abs(e3dc.get('wb', 0)) + abs(e3dc.get('wb2', 0))
-                if pwr < 200:
-                    car_blocks_pause = True
-                    car_blocks_boost = True
-                    if grid <= -4150 or (car_soc is not None and not car_needs_energy):
-                        car_blocks_pause = False
-                        car_blocks_boost = False
-                else:
-                    car_blocks_pause = True
-                    car_blocks_boost = False
+            # Autovorrang aus der gemessenen Gesamtleistung der Ladepunkte.
+            car_blocks_pause, car_blocks_boost = _car_priority_blocks(
+                e3dc, wb1_locked or wb2_locked, grid, car_soc, car_needs_energy)
             car_blocks_boost_applied = bool(car_blocks_boost and energy_autonomy_allowed)
 
             if SMART_WBHOUR_ENABLE == 1 and car_soc is not None:
@@ -14405,11 +14455,34 @@ def main():
 
             _grid_live = e3dc if e3dc_valid and isinstance(e3dc, dict) else {}
             grid_stop_config = house_fuse_config(current_config, resolve_house_fuse(current_config, system_house_fuse(_grid_live)))
+            # Wirksame Besitzer des WP-Ausgangs in diesem Zyklus (Kanal-Checkpoint mit dem Stand des
+            # letzten Befehls). Sie bestimmen die Grenze des Netzbezug-Stopps und die Tarifausnahme
+            # der SoC-Vorsperre unten.
+            soc_owned_channels = (heatpump_channel_controller.checkpoint.get("channels", {})
+                if luxtronik_pv_direct and heatpump_channel_controller is not None else {})
+            soc_effect_owners = [channel.get("owner") for channel in soc_owned_channels.values()
+                                 if channel.get("possible_effect")]
+            # Tariffenster in diesem Zyklus offen: Tarifmodus „active“ (wie in der Tarifentscheidung)
+            # und gültiges Fenster. Ohne Besitzer gilt dann die Tarifgrenze des Netzbezug-Stopps
+            # auch für den Tarifstart bei schon laufender WP.
+            grid_stop_tariff_window = False
+            if luxtronik_pv_direct:
+                try:
+                    try:
+                        from Heat.tariff_shift import migrate as _tariff_migrate, tariff_window as _tariff_window_now
+                    except ImportError:
+                        from Installer.Heat.tariff_shift import migrate as _tariff_migrate, tariff_window as _tariff_window_now
+                    _tariff_cfg = _tariff_migrate(current_config)
+                    grid_stop_tariff_window = bool(_tariff_cfg.get("heat_tariff_shift_mode") == "active"
+                        and _tariff_window_now(_tariff_cfg, time.time()).get("valid") is True)
+                except (ImportError, TypeError, ValueError, AttributeError):
+                    grid_stop_tariff_window = False
             heatpump_grid_stop_state = heatpump_grid_stop(
                 heatpump_grid_stop_state,
                 dict(fresh=wp_status.get("valid") is True and wp_status.get("source_fresh") is True,
                      sample_ts=wp_status.get("source_ts"),
-                     power_w=heatpump_power_observation(wp_data, wp_status)[0]),
+                     power_w=heatpump_power_observation(wp_data, wp_status)[0],
+                     owners=soc_effect_owners, tariff_window=grid_stop_tariff_window),
                 dict(fresh=e3dc_valid, sample_ts=_grid_live.get("_ts"),
                      grid_w=_grid_live.get("grid"),
                      **{key: _grid_live.get(key) for key in ("grid_p1", "grid_p2", "grid_p3")}),
@@ -14417,8 +14490,6 @@ def main():
             heatpump_grid_safety_stop = heatpump_grid_stop_state["stop"]
 
             # Direkte Kanäle (insbesondere Tarif) haben ihren eigenen Signalbeleg.
-            soc_owned_channels = (heatpump_channel_controller.checkpoint.get("channels", {})
-                if luxtronik_pv_direct and heatpump_channel_controller is not None else {})
             soc_signal_window = heatpump_positive_signal_window
             soc_channel_sent = max((_safe_float(channel.get("sent_ts"), 0.0)
                 for channel in soc_owned_channels.values() if channel.get("possible_effect")), default=0.0)
@@ -14449,10 +14520,21 @@ def main():
                 last_start_ts=soc_compressor_start,
                 min_runtime_min=soc_episode.get("min_runtime_min", WP_MIN_RUNTIME_MIN),
                 signal_window=soc_signal_window, now_ts=time.time())
+            # Laufender Tarifauftrag: Der Beleg „Akku speist die WP nicht“ der Tarifentscheidung
+            # (voriger Zyklus) ersetzt die Akkuschwelle. Der Grund bleibt für das Tarif-Tor sichtbar,
+            # endet der Beleg, nimmt der Kanalregler den Auftrag nach der Mindestlaufzeit zurück.
+            soc_tariff_previous = locals().get("heat_tariff_shift")
+            if (heatpump_soc_state["below_stop_threshold"] and soc_effect_owners
+                    and all(owner == "tariff" for owner in soc_effect_owners)
+                    and isinstance(soc_tariff_previous, dict)
+                    and soc_tariff_previous.get("battery_not_feeding") is True):
+                heatpump_soc_state.update(hold_active=False, stop=False,
+                                          overridden_by="tariff_battery_not_feeding")
             heatpump_soc_stop = heatpump_soc_state["stop"]
             if heatpump_soc_state["below_stop_threshold"]:
                 heatpump_positive_output_block_reasons.append(heatpump_soc_state["reason"])
-                if heatpump_soc_stop or not soc_signal_window.get("active"):
+                if ((heatpump_soc_stop or not soc_signal_window.get("active"))
+                        and not heatpump_soc_state.get("overridden_by")):
                     heatpump_positive_output_blocked_this_cycle = True
             if heatpump_grid_safety_stop:
                 heatpump_positive_output_blocked_this_cycle = True
@@ -18848,7 +18930,7 @@ def main():
                     "monitoring": V2H_ENABLE == 1,
                     "read_only": True,
                     "allowed": v2h_allowed,
-                    "detected_discharge": bool(e3dc.get('wb', 0) < -50),
+                    "detected_discharge": bool(wb1_measured_w is not None and wb1_measured_w < -50),
                     "reason": v2h_reason,
                 }
             }

@@ -150,6 +150,32 @@ def _observation_channels(*, power=None, powers=None, currents=None, phases=None
     return values
 
 
+def _measurement_apparent_channels(power, currents, voltages):
+    """Optionale Anzeigekanäle ausschließlich aus Messpaaren derselben Antwort."""
+    if not isinstance(currents, (list, tuple)) or len(currents) < 3:
+        return {}
+    voltages = voltages if isinstance(voltages, (list, tuple)) else []
+    apparent = []
+    for phase in range(3):
+        current = _observation_number(currents[phase])
+        voltage = _observation_number(voltages[phase]) if phase < len(voltages) else None
+        if current is None or current < 0:
+            return {}
+        if voltage is None or voltage <= 0:
+            if current != 0:
+                return {}
+            apparent.append(0.0)
+        else:
+            apparent.append(current * voltage)
+    va = sum(apparent)
+    if not math.isfinite(va):
+        return {}
+    watts = _observation_number(power)
+    factor = watts / va if watts is not None and watts >= 0 and va > 0 else None
+    return {"apparent_power_va": va,
+            "power_factor": factor if factor is not None and factor <= 1.0 else None}
+
+
 def _observation_status(status, values, source):
     # Metadaten gehören zur Rückgabe, nicht zum persistenten Reglerzustand.
     result = dict(status)
@@ -311,6 +337,7 @@ MAX_PHASE_CURRENT_A = 32.0
 MAX_PHASE_POWER_W = MAX_PHASE_CURRENT_A * 260.0
 # Eine Messung gilt erst über 110 % des Höchststroms als Störung; darunter geht sie unverändert ein.
 MEASUREMENT_FAULT_FACTOR = 1.1
+MEASUREMENT_FAULT_POWER_W = MAX_PHASE_POWER_W * MEASUREMENT_FAULT_FACTOR
 ZERO_SAMPLE_GLITCH_HOLD_S = 3.0
 
 
@@ -327,7 +354,7 @@ def _validated_e3dc_phase_power(sub, tag_name, validator):
     value, valid = validator(sub, tag_name)
     if not valid or type(value) is not float:
         return None, False
-    if not math.isfinite(value) or abs(value) > MAX_PHASE_POWER_W:
+    if not math.isfinite(value) or abs(value) > MEASUREMENT_FAULT_POWER_W:
         return None, False
     return float(value), True
 
@@ -389,6 +416,58 @@ class WallboxDriver:
         self._last_plausible_status = None
         self._last_plausible_status_ts = 0.0
 
+    def measurement_binding(self):
+        """Physischer Messpunkt aus der bereits gebundenen Geräteadresse bzw. WB-Index."""
+        kind = self.__class__.__name__
+        if isinstance(self, E3DCCharger):
+            index = getattr(self, "wb_index", None)
+            identity = f"e3dc:wb:{index}" if type(index) is int and index >= 0 else None
+            family = getattr(self, "device_family", "unknown")
+            wb_type = ("e3dc_" + family if family in E3DC_DEVICE_FAMILIES - {"unknown"}
+                       else "e3dc_native")
+            role = "native_separate"
+        elif isinstance(self, OpenWBCharger):
+            try:
+                contract = self.physical_output_identity_contract()
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                contract = {}
+            identity = contract.get("identity") if contract.get("valid") is True else None
+            wb_type, role = "openwb", "external_in_home"
+        elif isinstance(self, (OpenWBProCharger, GoECharger)):
+            wb_type = "openwb_pro" if isinstance(self, OpenWBProCharger) else "goe"
+            endpoint = str(getattr(self, "ip", "") or "").strip().lower()
+            identity = "sha256:" + hashlib.sha256(f"{wb_type}|{endpoint}".encode()).hexdigest() if endpoint else None
+            role = "external_in_home"
+        else:
+            identity, wb_type, role = None, kind, "unknown"
+        return {"id": getattr(self, "wb_id", None), "identity": identity, "type": wb_type, "role": role if identity else "unknown"}
+
+    def _measurement_probe(self, status, values, source, sample_ts, *, time_basis="receive_time", reason="fresh"):
+        """Rohprobe neben den historischen Reglerfeldern; noch kein Messhalt."""
+        status["_measurement_probe"] = {
+            **self.measurement_binding(), "values": dict(values), "source": source,
+            "sample_ts": sample_ts, "time_basis": time_basis, "reason": reason,
+        }
+        return status
+
+    def _measurement_source_time(self, data, receive_ts, source):
+        """Lokale Empfangszeit eines wirklich fortgeschrittenen Quellenstempels."""
+        if "timestamp" not in data:
+            self._measurement_source_clock = None
+            return receive_ts, "receive_time", "fresh"
+        stamp = data.get("timestamp")
+        previous = getattr(self, "_measurement_source_clock", None)
+        if type(stamp) not in (int, float) or not math.isfinite(stamp) or stamp <= 0:
+            self._measurement_source_clock = None
+            return None, "source_progress", "source_timestamp_implausible"
+        if previous is None or previous[0] != source or stamp < previous[1]:
+            self._measurement_source_clock = (source, stamp, None)
+            return None, "source_progress", "source_timestamp_backwards" if previous and previous[0] == source else "source_timestamp_unconfirmed"
+        if stamp == previous[1]:
+            return previous[2], "source_progress", "source_timestamp_unchanged"
+        self._measurement_source_clock = (source, stamp, receive_ts)
+        return receive_ts, "source_progress", "fresh"
+
     def _remember_plausible_status(self, status, now_ts=None):
         if isinstance(status, dict):
             now_value = time.time() if now_ts is None else float(now_ts)
@@ -423,7 +502,7 @@ class WallboxDriver:
         status["driver_status_last_good_ts"] = int(float(self._last_plausible_status_ts or 0.0))
         return status
 
-    def _sanitize_measurement_status(self, status, now_ts=None):
+    def _sanitize_measurement_status(self, status, now_ts=None, *, phase_power_decoded=False):
         if not isinstance(status, dict):
             return status
         now_value = time.time() if now_ts is None else float(now_ts)
@@ -446,9 +525,9 @@ class WallboxDriver:
             "phase_current_l1_a", "phase_current_l2_a", "phase_current_l3_a",
         )
         fault_current_a = MAX_PHASE_CURRENT_A * MEASUREMENT_FAULT_FACTOR
-        fault_power_w = MAX_PHASE_POWER_W * MEASUREMENT_FAULT_FACTOR
+        fault_power_w = MEASUREMENT_FAULT_POWER_W
         current_over_limit = any(_driver_float(status.get(key), 0.0) > fault_current_a for key in current_fields)
-        phase_power_over_limit = any(
+        phase_power_over_limit = not phase_power_decoded and any(
             abs(_driver_float(status.get(key), 0.0)) > fault_power_w
             for key in ("phase_power_l1_w", "phase_power_l2_w", "phase_power_l3_w")
         )
@@ -530,6 +609,7 @@ class GoECharger(WallboxDriver):
                 response = _requests.get(url_fallback, timeout=5)
             response.raise_for_status()
             data = response.json()
+            measurement_received_ts = time.time()
 
             # Echte Leistung aus nrg-Array (Index 11 = Total Watts)
             nrg        = data.get('nrg', [])
@@ -614,7 +694,39 @@ class GoECharger(WallboxDriver):
                 plug=(car_status != 1) if car_known else None,
                 charging=(car_status == 2) if car_known else None,
             )
-            return _observation_status(self._sanitize_measurement_status(status), values, "goe_api_status")
+            result = _observation_status(self._sanitize_measurement_status(status), values, "goe_api_status")
+            # Die V2/V3-API meldet nrg[11] in der Einheit der drei Wattkanäle
+            # nrg[7:10]. Ohne belegte Einheit keine Sollstrom-Schätzung.
+            raw_total = _observation_number(nrg[11]) if len(nrg) > 11 else None
+            raw_powers = [_observation_number(v) for v in nrg[7:10]]
+            powers_match = bool(
+                raw_total is not None and len(raw_powers) == 3
+                and all(v is not None and v >= 0 for v in raw_powers)
+                and abs(sum(raw_powers) - raw_total) <= max(5.0, raw_total * 0.02)
+                and sum(raw_powers) > 0)
+            # Melden die Phasenleistungen 0, belegen Spannung mal Strom derselben
+            # Antwort die Einheit W (Leistungsfaktor: 15 % Spielraum). Ein
+            # Zehnerfaktor alter Firmware fällt dabei heraus und bleibt unbekannt.
+            raw_voltages = [_observation_number(v) for v in nrg[0:3]] if len(nrg) > 6 else []
+            raw_amps = [_observation_number(v) for v in nrg[4:7]] if len(nrg) > 6 else []
+            ui_w = (sum(u * i for u, i in zip(raw_voltages, raw_amps))
+                    if len(raw_voltages) == 3 and len(raw_amps) == 3
+                    and all(v is not None and v >= 0 for v in raw_voltages + raw_amps) else None)
+            ui_match = bool(
+                not powers_match and raw_total is not None and raw_total > 0
+                and ui_w is not None and ui_w > 0
+                and not any(v is not None and v != 0 for v in raw_powers)
+                and abs(ui_w - raw_total) <= raw_total * 0.15)
+            unit_known = (raw_total == 0 and not any(v is not None and v != 0 for v in raw_powers)) or (
+                powers_match or ui_match)
+            raw_values = _observation_channels(
+                power=raw_total if unit_known else None, currents=raw_currents,
+                powers=raw_powers if powers_match or raw_total == 0 else None,
+            )
+            if not unit_known:
+                raw_values["power_w"] = None
+            return self._measurement_probe(result, raw_values, "goe_api_status", measurement_received_ts,
+                                           reason="fresh" if unit_known else "goe_power_unit_unproven")
         except Exception as e:
             logger.error(f"[WB{self.wb_id}] Fehler beim Lesen des go-eChargers ({self.ip}): {e}")
             return None
@@ -1158,6 +1270,8 @@ class OpenWBCharger(WallboxDriver):
                 reasons[field] = reason
                 received[field] = self._openwb_mqtt_status_received_ts.get(topic)
             connected = self.state.get("mqtt_connected") is True
+        self._measurement_mqtt_received = {f: received[f] for f in (
+            *self._MQTT_STATUS_REQUIRED, "currents") if values[f] is not None}
         self.state["openwb_mqtt_field_age_s"] = {f: ages[f] for f in self._MQTT_STATUS_REQUIRED}
         self.state["openwb_mqtt_field_received_ts"] = {f: received[f] for f in self._MQTT_STATUS_REQUIRED}
         self.state["openwb_mqtt_field_reason"] = reasons
@@ -1211,6 +1325,11 @@ class OpenWBCharger(WallboxDriver):
         self._observation_values = _observation_channels(
             power=power, currents=currents, phases=phases, plug=plug, charging=charging)
         self._observation_source = "openwb_mqtt"
+        times = getattr(self, "_measurement_mqtt_received", {})
+        self._measurement_sample_time = (
+            min(times.values()) if times and all(type(v) in (int, float) for v in times.values()) else None,
+            "mqtt_oldest_required", "fresh",
+        )
         self._observe_openwb_display_episode(data)
 
     def _primary_readback_needed(self):
@@ -1326,6 +1445,11 @@ class OpenWBCharger(WallboxDriver):
         })
         result = _observation_status(self._sanitize_measurement_status(self.state),
                                      self._observation_values, self._observation_source)
+        sample_ts, basis, reason = getattr(self, "_measurement_sample_time", (None, "receive_time", "measurement_time_missing"))
+        measured_values = (self._observation_values if self._observation_source == "openwb_mqtt" else
+                           getattr(self, "_measurement_observation_values", {}))
+        self._measurement_probe(result, measured_values, self._observation_source, sample_ts,
+                                time_basis=basis, reason=reason)
         self.write_openwb_status()
         return result
 
@@ -2901,6 +3025,7 @@ class OpenWBCharger(WallboxDriver):
             data = json.loads(raw)
             if isinstance(data, dict):
                 data["_backend_ip"] = ip
+                data["_measurement_received_ts"] = time.time()
                 return data
         except Exception as e:
             logger.debug(f"[WB{self.wb_id}] openWB-Pro Backend nicht lesbar ({ip}): {e}")
@@ -3497,6 +3622,7 @@ class OpenWBCharger(WallboxDriver):
             for field in ("phases_in_use", "fault_state"):
                 cp_data[field] = self._mqtt_status_value(field, cp_data.get(field))
         self.state["openwb_simpleapi_status_ts"] = time.time()
+        measurement_received_ts = self.state["openwb_simpleapi_status_ts"]
         self._apply_role_detection(cp_data)
         self.physical_output_identity_contract()
 
@@ -3602,6 +3728,17 @@ class OpenWBCharger(WallboxDriver):
             locked=observation_data.get("locked", observation_data.get("lock_state", observation_data.get("plug_locked"))),
         )
         self._observation_source = "openwb_pro_backend" if pro_backend is not None else "openwb_simpleapi"
+        raw_power = (observation_data.get("power_all") if pro_backend is not None else
+                     observation_data.get("power", observation_data.get("charging_power")))
+        self._measurement_observation_values = dict(self._observation_values, power_w=_observation_number(raw_power))
+        self._measurement_observation_values.update(_measurement_apparent_channels(
+            raw_power, observation_data.get("currents"), observation_data.get("voltages")))
+        if pro_backend is None:
+            self._measurement_source_clock = None
+            self._measurement_sample_time = (measurement_received_ts, "receive_time", "fresh")
+        else:
+            self._measurement_sample_time = self._measurement_source_time(
+                pro_backend, pro_backend.get("_measurement_received_ts"), self._observation_source)
 
         stable_vehicle_identity_current = bool(
             str(live_vehicle_id or "").strip()
@@ -4594,14 +4731,8 @@ class E3DCCharger(WallboxDriver):
 
     def _native_stop_bit_allowed(self):
         sample = self.native_abort_status()
-        if sample.get('abort_fresh') is not True:
-            return False
-        value = sample.get('abort_active')
-        if value is not None:
-            return value is False
-        # Nur der ausdrücklich freigegebene Rückfall; Wiederholungen besitzt
-        # das gemeinsame Flankentor im Manager, niemals der Heartbeat.
-        return self.real_charging is True
+        return bool(sample.get('abort_fresh') is True
+                    and sample.get('abort_active') is False)
 
     def _observe_wbchar6_status(self, decoded):
         if not isinstance(decoded, dict) or not decoded.get("valid"):
@@ -4636,10 +4767,8 @@ class E3DCCharger(WallboxDriver):
     def _wbchar6_start_toggle_allowed(self, force_state, *, is_heartbeat=False):
         sample = self.native_abort_status()
         value = sample.get('abort_active')
-        fallback = bool(sample.get('abort_fresh') and value is None
-                        and self._wbchar6_stop_confirmed and not self.real_charging)
         if (force_state != 2 or is_heartbeat or sample.get('abort_fresh') is not True
-                or not (value is True or fallback)):
+                or value is not True):
             return False
         max_age_s = 15.0
         try:
@@ -4744,17 +4873,17 @@ class E3DCCharger(WallboxDriver):
             'alg_charging': None,
             'alg_connected': None,
             'device_working': None,
-            'real_power_w': 0.0,
+            'real_power_w': None,
             'car_connected_rscp': None,
             'wb_status_valid': False,
             'wb_status_source': 'rscp_wb_extern_data_alg',
             'wb_status_reason': 'rscp_status_unavailable',
             'driver_variant': driver_variant,
             'rscp_wb_index': self.wb_index,
-            'phase_power_l1_w': 0.0,
-            'phase_power_l2_w': 0.0,
-            'phase_power_l3_w': 0.0,
-            'phase_power_sum_w': 0.0,
+            'phase_power_l1_w': None,
+            'phase_power_l2_w': None,
+            'phase_power_l3_w': None,
+            'phase_power_sum_w': None,
             'phase_power_verified': False,
             'phase_power_sample_valid': False,
             'native_fixed_phases': 0,
@@ -4806,42 +4935,16 @@ class E3DCCharger(WallboxDriver):
         phase_values,
         fixed_phases,
         observed_phase_power,
+        measurement_received_ts=None,
+        measurement_identity_valid=True,
     ):
         """Versiegelt PM-Werte und feste Phase nur aus derselben RSCP-Probe."""
 
-        sanitized = self._sanitize_measurement_status(status)
+        sanitized = self._sanitize_measurement_status(status, phase_power_decoded=True)
         sanitized = sanitized if isinstance(sanitized, dict) else {}
-        raw_values = (
-            tuple(phase_values)
-            if isinstance(phase_values, (tuple, list))
-            else ()
-        )
-        raw_complete = bool(
-            len(raw_values) == 3
-            and all(
-                type(value) in (int, float)
-                and math.isfinite(float(value))
-                and abs(float(value)) <= MAX_PHASE_POWER_W
-                for value in raw_values
-            )
-        )
-        sanitized_values = tuple(
-            sanitized.get(key)
-            for key in (
-                'phase_power_l1_w',
-                'phase_power_l2_w',
-                'phase_power_l3_w',
-            )
-        )
-        sanitized_complete = bool(
-            len(sanitized_values) == 3
-            and all(
-                type(value) in (int, float)
-                and math.isfinite(float(value))
-                and abs(float(value)) <= MAX_PHASE_POWER_W
-                for value in sanitized_values
-            )
-        )
+        # Die PM-Kanäle sind bereits im Decoder typisiert und begrenzt.
+        # Je Ladepunkt zählt genau die vollständige Messprobe einer Antwort.
+        raw_complete = len(phase_values) == 3
         try:
             fixed_value = int(fixed_phases)
         except (TypeError, ValueError, OverflowError):
@@ -4856,7 +4959,6 @@ class E3DCCharger(WallboxDriver):
         )
         sample_valid = bool(
             raw_complete
-            and sanitized_complete
             and fixed_value in (1, 3)
             and sample_fresh
         )
@@ -4912,6 +5014,13 @@ class E3DCCharger(WallboxDriver):
             phase_power_sample_valid=sample_valid,
         )
         powers = [observed_phase_power.get(key) for key in ("l1", "l2", "l3")]
+        for phase, value in enumerate(powers, 1):
+            sanitized[f'phase_power_l{phase}_w'] = value
+        sanitized['phase_power_sum_w'] = sum(phase_values) if raw_complete else None
+        if not raw_complete:
+            sanitized.update(real_power_w=None, phase_power_sum_w=None, phase_power_verified=False)
+        elif not sample_fresh:
+            sanitized.update(real_power_w=None, phase_power_verified=False)
         # Anschlussphasen belegen keine lastführenden Phasen; nur die vollständige Istprobe zählt.
         phases = sum(value > 10 for value in powers) if all(value is not None for value in powers) else None
         values = _observation_channels(
@@ -4919,7 +5028,10 @@ class E3DCCharger(WallboxDriver):
             plug=status.get("car_connected_rscp"), locked=status.get("plug_locked"),
             charging=status.get("alg_charging"),
         )
-        return _observation_status(sanitized, values, "rscp_same_response")
+        result = _observation_status(sanitized, values, "rscp_same_response")
+        return self._measurement_probe(
+            result, values if measurement_identity_valid else {}, "rscp_same_response", measurement_received_ts,
+            reason="fresh" if measurement_identity_valid else "measurement_identity_mismatch")
 
     def _heartbeat_loop(self):
         # Feldverifizierter Legacy-Pfad: Der externe RSCP-Rahmen muss zyklisch
@@ -5036,6 +5148,7 @@ class E3DCCharger(WallboxDriver):
                     return self._minimal_rscp_status()
                 abort_request = self._native_status_request()
                 response = self.conn.request(req_frame)
+                measurement_received_ts = time.time()
             if not response:
                 self._record_rscp_error("status", "empty response")
                 return self._minimal_rscp_status()
@@ -5071,15 +5184,20 @@ class E3DCCharger(WallboxDriver):
                 'api_surface': '',
             }
             status.update(abort_request)
-            p1 = p2 = p3 = 0.0
             phase_probe_values = ()
             fixed_phase_probe = 0
             observed_phase_power = {}
+            measurement_identity_valid = True
 
             for item in response:
                 if item['tag'] == RscpTag.WB_DATA:
                     sub_list = item.get('value', [])
+                    if any(sub.get("tag") == RscpTag.WB_INDEX and
+                           (sub.get("type") != RscpType.UChar8 or sub.get("value") != self.wb_index)
+                           for sub in sub_list):
+                        measurement_identity_valid = False
                     container_phase_values = {}
+                    container_type_codes = {}
                     container_fixed_phases = 0
                     for sub in sub_list:
                         phase_name = {
@@ -5089,7 +5207,7 @@ class E3DCCharger(WallboxDriver):
                         }.get(sub.get('tag'))
                         if phase_name is not None:
                             key, tag_name = phase_name
-                            status['phase_power_rscp_type_codes'][key] = sub.get('type')
+                            container_type_codes[key] = sub.get('type')
                             value, valid = _validated_e3dc_phase_power(
                                 sub,
                                 tag_name,
@@ -5097,13 +5215,6 @@ class E3DCCharger(WallboxDriver):
                             )
                             if valid:
                                 container_phase_values[key] = value
-                                observed_phase_power[key] = value
-                                if key == 'l1':
-                                    p1 = value
-                                elif key == 'l2':
-                                    p2 = value
-                                else:
-                                    p3 = value
                         elif sub['tag'] == RscpTag.WB_NUMBER_PHASES and sub.get('value') is not None:
                             number_phases, valid = validate_mirror_read_item(sub, 'WB_NUMBER_PHASES')
                             if valid and number_phases in (1, 3):
@@ -5136,21 +5247,21 @@ class E3DCCharger(WallboxDriver):
                             if decoded['plugged'] is True:
                                 status['car'] = 2
 
-                    if (
-                        not phase_probe_values
-                        and container_fixed_phases in (1, 3)
-                        and set(container_phase_values) == {'l1', 'l2', 'l3'}
+                    if len(container_phase_values) > len(observed_phase_power):
+                        observed_phase_power = container_phase_values
+                        status['phase_power_rscp_type_codes'] = container_type_codes
+                    if len(container_phase_values) == 3 and (
+                        not phase_probe_values or (not fixed_phase_probe and container_fixed_phases)
                     ):
-                        phase_probe_values = (
-                            container_phase_values['l1'],
-                            container_phase_values['l2'],
-                            container_phase_values['l3'],
-                        )
+                        observed_phase_power = container_phase_values
+                        status['phase_power_rscp_type_codes'] = container_type_codes
+                        phase_probe_values = tuple(container_phase_values[key] for key in ('l1', 'l2', 'l3'))
                         fixed_phase_probe = container_fixed_phases
 
-                    status['phase_power_rscp_type_complete'] = bool(
-                        set(container_phase_values) == {'l1', 'l2', 'l3'}
-                    )
+                    # Der bestehende Sitzungsbeleg verlangt auch im letzten
+                    # Container vollständige Typkanäle. Er ist nicht die
+                    # Einzelmessung aus dem zuvor gewählten PM-Container.
+                    status['phase_power_rscp_type_complete'] = len(container_phase_values) == 3
 
                     # Session-Daten aus dem zweiten WB_DATA Container lesen
                     for sub in sub_list:
@@ -5169,21 +5280,17 @@ class E3DCCharger(WallboxDriver):
                                         if valid:
                                             status['session_start_ts'] = value
 
-            raw_power_w = p1 + p2 + p3
-            status['real_power_w'] = raw_power_w
-            status['phase_power_l1_w'] = round(p1, 1)
-            status['phase_power_l2_w'] = round(p2, 1)
-            status['phase_power_l3_w'] = round(p3, 1)
-            status['phase_power_sum_w'] = round(raw_power_w, 1)
-            # E3DC/Multi Connect can report small residual or stale PM values
-            # after an abort. Treat only meaningful load as charging; the
-            # authoritative state still comes from WB_EXTERN_DATA_ALG.
-            if status['charging'] is not True:
-                status['real_power_w'] = 0.0
+            raw_power_w = sum(phase_probe_values) if phase_probe_values else None
+            status['real_power_w'] = (raw_power_w if status['charging'] is True
+                or (raw_power_w is not None and raw_power_w <= 500) else None)
+            for phase in (1, 2, 3):
+                value = observed_phase_power.get(f'l{phase}')
+                status[f'phase_power_l{phase}_w'] = round(value, 1) if value is not None else None
+            status['phase_power_sum_w'] = round(raw_power_w, 1) if raw_power_w is not None else None
             self.real_charging = bool(status['charging'])
-            active_phases = sum(1 for p in [p1, p2, p3] if p > 10)
+            active_phases = sum(p > 10 for p in phase_probe_values)
             status['phases_in_use'] = int(active_phases)
-            status['phase_power_verified'] = bool(status['charging'] and raw_power_w > 500 and active_phases >= 1)
+            status['phase_power_verified'] = bool(status['charging'] and raw_power_w is not None and raw_power_w > 500 and active_phases >= 1)
             if active_phases == 1:
                 status['pha'] = 8
             elif active_phases == 2:
@@ -5200,6 +5307,8 @@ class E3DCCharger(WallboxDriver):
                 phase_values=phase_probe_values,
                 fixed_phases=fixed_phase_probe,
                 observed_phase_power=observed_phase_power,
+                measurement_received_ts=measurement_received_ts,
+                measurement_identity_valid=measurement_identity_valid,
             )
         except Exception as e:
             self._record_rscp_error("status", e)
@@ -5267,9 +5376,8 @@ class E3DCCharger(WallboxDriver):
             if force_state == 1 or target_amp == 0:
                 # Wir wollen STOPPEN.
                 # E3DC nutzt hier einen Toggle, keinen absoluten Stop-Befehl.
-                # Deshalb nie dauerhaft force_state=1 feuern. Bei unbekanntem
-                # Zustand ist ein erzwungener Stop erlaubt, danach erst wieder
-                # wenn der Status/die Leistung wirklich weiter Laden zeigt.
+                # Bei unbekanntem Zustand bleibt die Flanke aus. Nur eine
+                # frische Probe mit „nicht abgebrochen“ erlaubt den Umschaltimpuls.
                 amp = 6
                 if self._native_stop_bit_allowed() and not is_heartbeat:
                     abort_flag = 1
@@ -5392,6 +5500,7 @@ class E3DCCharger(WallboxDriver):
         from .config import get_config
         mode = 2 if get_config().get("wb_e3dc_observe_mode") == "mixed" else 1
         payload = dict(mode=mode, toggle=0, force_state=None, heartbeat=False)
+        binding = getattr(self, '_command_gate_release_binding', None) or {}
         if not command_gate.native_default_handoff_allowed(self, "e3dc_set_extern", payload):
             return True
         if self.control_backend != E3DC_BACKEND_WBCHAR6:
@@ -5399,6 +5508,8 @@ class E3DCCharger(WallboxDriver):
         self.external_suspended = False
         self.sonnenmodus = mode == 1
         ok = self._send_command_internal(max_amp, None, is_heartbeat=False)
+        if binding.get('schema') == 'native_owned_pause_release_v1':
+            binding['default_frame_ok'] = bool(ok)
         logger.info(
             f"[WB{self.wb_id}] Beobachten: letzter {'Sonnenmodus' if mode == 1 else 'Mischmodus'}-Rahmen "
             f"Mode={mode} Amp={int(max_amp)} Toggle=0 "
@@ -6457,6 +6568,7 @@ class E3DCMultiConnectCharger(E3DCCharger):
             {'tag': RscpTag.WB_REQ_WALLBOX_TYPE,      'type': RscpType.Nil, 'value': None},
             {'tag': RscpTag.WB_REQ_SESSION,           'type': RscpType.UChar8, 'value': self.wb_index},
         ])
+            measurement_received_ts = time.time()
         if not response:
             self._record_rscp_error("status", "empty response")
             return self._minimal_rscp_status()
@@ -6523,18 +6635,23 @@ class E3DCMultiConnectCharger(E3DCCharger):
             'api_surface': '',
         }
         status.update(self._rscp_diag_status())
-        p1 = p2 = p3 = 0.0
         alg = None
         param_current = None
         phase_probe_values = ()
         fixed_phase_probe = 0
         observed_phase_power = {}
+        measurement_identity_valid = True
 
         for item in response:
             if item.get('tag') != RscpTag.WB_DATA:
                 continue
             container_phase_values = {}
+            container_type_codes = {}
             container_fixed_phases = 0
+            if any(sub.get("tag") == RscpTag.WB_INDEX and
+                   (sub.get("type") != RscpType.UChar8 or sub.get("value") != self.wb_index)
+                   for sub in item.get("value", []) or []):
+                measurement_identity_valid = False
             for sub in item.get('value', []) or []:
                 tag = sub.get('tag')
                 value = sub.get('value')
@@ -6545,7 +6662,7 @@ class E3DCMultiConnectCharger(E3DCCharger):
                 }.get(tag)
                 if phase_key is not None:
                     tag_name = 'WB_PM_POWER_L%s' % phase_key[-1]
-                    status['phase_power_rscp_type_codes'][phase_key] = sub.get('type')
+                    container_type_codes[phase_key] = sub.get('type')
                     phase_value, valid = _validated_e3dc_phase_power(
                         sub,
                         tag_name,
@@ -6560,16 +6677,15 @@ class E3DCMultiConnectCharger(E3DCCharger):
                     )
                     if valid and number_phases in (1, 3):
                         container_fixed_phases = int(number_phases)
-            if (
-                not phase_probe_values
-                and container_fixed_phases in (1, 3)
-                and set(container_phase_values) == {'l1', 'l2', 'l3'}
+            if len(container_phase_values) > len(observed_phase_power):
+                observed_phase_power = container_phase_values
+                status['phase_power_rscp_type_codes'] = container_type_codes
+            if len(container_phase_values) == 3 and (
+                not phase_probe_values or (not fixed_phase_probe and container_fixed_phases)
             ):
-                phase_probe_values = (
-                    container_phase_values['l1'],
-                    container_phase_values['l2'],
-                    container_phase_values['l3'],
-                )
+                observed_phase_power = container_phase_values
+                status['phase_power_rscp_type_codes'] = container_type_codes
+                phase_probe_values = tuple(container_phase_values[key] for key in ('l1', 'l2', 'l3'))
                 fixed_phase_probe = container_fixed_phases
                 status['phase_power_rscp_type_complete'] = True
 
@@ -6581,31 +6697,7 @@ class E3DCMultiConnectCharger(E3DCCharger):
         for sub in self._iter_wb_items(response):
             tag = sub.get('tag')
             val = sub.get('value')
-            if tag in {
-                RscpTag.WB_PM_POWER_L1,
-                RscpTag.WB_PM_POWER_L2,
-                RscpTag.WB_PM_POWER_L3,
-            }:
-                phase_name = {
-                    RscpTag.WB_PM_POWER_L1: ('l1', 'WB_PM_POWER_L1'),
-                    RscpTag.WB_PM_POWER_L2: ('l2', 'WB_PM_POWER_L2'),
-                    RscpTag.WB_PM_POWER_L3: ('l3', 'WB_PM_POWER_L3'),
-                }[tag]
-                phase_key, tag_name = phase_name
-                phase_value, valid = _validated_e3dc_phase_power(
-                    sub,
-                    tag_name,
-                    validate_mirror_read_item,
-                )
-                if valid:
-                    observed_phase_power[phase_key] = phase_value
-                    if phase_key == 'l1':
-                        p1 = phase_value
-                    elif phase_key == 'l2':
-                        p2 = phase_value
-                    else:
-                        p3 = phase_value
-            elif tag == RscpTag.WB_DEVICE_NAME:
+            if tag == RscpTag.WB_DEVICE_NAME:
                 value, valid = validate_mirror_read_item(sub, 'WB_DEVICE_NAME')
                 if valid:
                     self.device_name = value
@@ -6716,18 +6808,18 @@ class E3DCMultiConnectCharger(E3DCCharger):
 
         if status['car_connected_rscp']:
             status['car'] = 2
-        raw_power_w = p1 + p2 + p3
-        active_phases = sum(1 for p in (p1, p2, p3) if p > 250)
-        status['phase_power_l1_w'] = round(p1, 1)
-        status['phase_power_l2_w'] = round(p2, 1)
-        status['phase_power_l3_w'] = round(p3, 1)
-        status['phase_power_sum_w'] = round(raw_power_w, 1)
+        raw_power_w = sum(phase_probe_values) if phase_probe_values else None
+        active_phases = sum(p > 250 for p in phase_probe_values)
+        for phase in (1, 2, 3):
+            value = observed_phase_power.get(f'l{phase}')
+            status[f'phase_power_l{phase}_w'] = round(value, 1) if value is not None else None
+        status['phase_power_sum_w'] = round(raw_power_w, 1) if raw_power_w is not None else None
         status['phases_in_use'] = int(active_phases)
         status['phase_power_verified'] = bool(
             status.get('enabled') is True
             and status.get('car_connected_rscp')
             and status.get('charging')
-            and raw_power_w > 500
+            and raw_power_w is not None and raw_power_w > 500
             and active_phases >= 1
         )
         alg_seen = bool(decoded['valid'])
@@ -6739,7 +6831,8 @@ class E3DCMultiConnectCharger(E3DCCharger):
         # Multi Connect kann kurz Phantomwerte aus dem internen PM liefern,
         # ohne dass WB_EXTERN_DATA_ALG/DEVICE_WORKING echte Ladung melden.
         # Für die Regelung bleibt deshalb der E3DC-Status führend.
-        status['real_power_w'] = raw_power_w if status['charging'] else 0.0
+        status['real_power_w'] = (raw_power_w if status['charging'] is True
+            or (raw_power_w is not None and raw_power_w <= 500) else None)
         if status['charging']:
             if active_phases == 1:
                 status['pha'] = 8
@@ -6800,6 +6893,8 @@ class E3DCMultiConnectCharger(E3DCCharger):
             phase_values=phase_probe_values,
             fixed_phases=fixed_phase_probe,
             observed_phase_power=observed_phase_power,
+            measurement_received_ts=measurement_received_ts,
+            measurement_identity_valid=measurement_identity_valid,
         )
 
     def release_to_e3dc(self, max_amp=16, *, send_default_frame=True):
@@ -9072,6 +9167,7 @@ class OpenWBProCharger(WallboxDriver):
         self._write_openwb_pro_status()
 
     def _secc_observation_status(self, data, source):
+        measurement_received_ts = time.time()
         # Die SECC-Diagnosefläche ist kein connect.php-Readback.
         self._record_connect_readback_freshness(False)
         self._connect_source_timestamp = None
@@ -9097,7 +9193,9 @@ class OpenWBProCharger(WallboxDriver):
             # EVSE-Phasen sind Anschluss-/Zielstatus, keine lastführende Istmessung.
             plug=plug, locked=locked, charging=port.get("charging"),
         )
-        return _observation_status(self._sanitize_measurement_status(self.state), values, source)
+        result = _observation_status(self._sanitize_measurement_status(self.state), values, source)
+        sample_ts, basis, reason = self._measurement_source_time(data, measurement_received_ts, source)
+        return self._measurement_probe(result, values, source, sample_ts, time_basis=basis, reason=reason)
 
     def get_observation_status(self):
         """Beobachtet die vorhandene SECC-Diagnosefläche ohne connect.php-Lease-Refresh.
@@ -9169,6 +9267,7 @@ class OpenWBProCharger(WallboxDriver):
         # Erst ein vollständig übernommener gültiger GET belegt neue Frische.
         self._record_connect_readback_freshness(False)
         data = self._get_json(self.status_url)
+        measurement_received_ts = time.time()
         connect_valid, connect_error = self._valid_connect_status_payload(data)
         timestamp = data.get("timestamp") if isinstance(data, dict) else None
         if (connect_valid and getattr(self, "_connect_source_timestamp", None) is None
@@ -9178,8 +9277,10 @@ class OpenWBProCharger(WallboxDriver):
             self._connect_source_timestamp = timestamp
             self._connect_source_progress_ts = time.time()
             self._connect_source_confirmed = False
+            self._measurement_source_time(data, measurement_received_ts, "openwb_pro_connect_php")
             time.sleep(1.0)
             data = self._get_json(self.status_url)
+            measurement_received_ts = time.time()
             connect_valid, connect_error = self._valid_connect_status_payload(data)
         if connect_valid:
             if self._heartbeat_enabled_assumed:
@@ -9194,7 +9295,15 @@ class OpenWBProCharger(WallboxDriver):
                 plug=data.get("plug_state"), charging=data.get("charge_state"),
                 locked=data.get("locked", data.get("plug_locked")),
             )
-            return _observation_status(self.state, values, "openwb_pro_connect_php")
+            result = _observation_status(self.state, values, "openwb_pro_connect_php")
+            raw_values = _observation_channels(power=data.get("power_all"), powers=data.get("powers"),
+                                               currents=data.get("currents"))
+            raw_values["power_w"] = _observation_number(data.get("power_all"))
+            raw_values.update(_measurement_apparent_channels(
+                data.get("power_all"), data.get("currents"), data.get("voltages")))
+            sample_ts, basis, reason = self._measurement_source_time(data, measurement_received_ts, "openwb_pro_connect_php")
+            return self._measurement_probe(result, raw_values, "openwb_pro_connect_php", sample_ts,
+                                           time_basis=basis, reason=reason)
         self._connect_source_timestamp = None
         self._connect_source_confirmed = False
         if isinstance(data, dict):

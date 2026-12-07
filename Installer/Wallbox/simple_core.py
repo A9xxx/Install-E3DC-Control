@@ -37,14 +37,25 @@ def _since(state, key, now, active):
 # dem Mindeststrom stehen (Schranke 3).
 TOLERATED_OVERLOAD_S = 30.0
 TOLERATED_OVERLOAD_FACTOR = 1.3
+# Trägt der Rahmen den Mindeststrom, stoppt eine Box nur, wenn sie der Absenkung
+# am elektrischen Rahmen nicht folgt: mäßig nach 30 s, über dem 1,3-Fachen nach
+# 20 s ab dem Absenkbefehl, jeweils mit einer danach gemessenen Zählerprobe.
+STRONG_OVERLOAD_S = 20.0
 # Totband am Hausanschlussdeckel: Eine Erhöhung braucht diesen Abstand zum
 # Deckel, damit kleine Schwankungen des Hauswerts den Sollstrom nicht pendeln lassen.
 RAISE_MARGIN_AMP = 0.5
 CURRENT_ACK_SETTLE_S = 30.0
+# Die Messung vor einem Befehl ist Bezug der Folgeprüfung nur, solange sie frisch
+# ist (dieselbe Frist wie für einen Live-Wert).
+MEASURED_BEFORE_MAX_AGE_S = 10.0
 # „Lädt wirklich“ endet erst nach 45 s unter 300 W (vorhandene Regel für Planer
 # und Speicher); ein Wechsel um 0,5 kW macht aus einem ladenden Auto kein ruhendes.
 REAL_CHARGE_END_W = 300.0
 REAL_CHARGE_END_S = 45.0
+# Gemeinsame Datenfrist der laufenden Ladung: Fehlen Kerneingänge (Phasenwerte
+# des E3DC-Leistungsmessers, Boxstatus nach dem 10-s-Halt, Budget), hält die Box
+# den Mindeststrom höchstens so lange und stoppt dann.
+DATA_TIMEOUT_S = 60.0
 
 
 def offer_idle(snapshot, state, now, active=None, budget=False):
@@ -232,7 +243,7 @@ def stop_display(reason):
         "user_off": ("Nutzer-Aus: Ladung angehalten", "protection"),
         "manual_pause": ("Ladung manuell pausiert", "protection"),
         "emergency_stop": ("Not-Aus: Ladung bleibt gesperrt", "protection"),
-        "electrical_limit": ("Hausanschluss oder Gerätegrenze: Ladung beenden", "protection"),
+        "electrical_limit": ("Hausanschluss je Phase: Ladung beenden", "protection"),
         "data_timeout": ("Messdaten oder Ladebudget fehlen: Ladung beenden", "protection"),
         "budget_timeout": ("Gültiges Ladebudget fehlt: Ladung beenden", "protection"),
         "soc_unknown": ("Ladezustand nicht lesbar: Ladung beenden", "protection"),
@@ -250,6 +261,15 @@ def stop_display(reason):
         "simple_core_stop": ("Zu wenig Ladeleistung: Ladung beenden", "stopped"),
     }
     return labels.get(reason, ("Ladung beendet", "idle"))
+
+
+def limit_display_reason(decision):
+    """Auskunftsgrund, getrennt vom unveränderten Verhaltensgrund des Kerns."""
+    reason = decision.get("reason")
+    cause = decision.get("limit_cause")
+    if reason == "electrical_limit" and cause in ("battery_grid_priority", "device_limit"):
+        return cause
+    return reason
 
 
 def decide(snapshot, state, now, previous_snapshot=None):
@@ -285,8 +305,8 @@ def decide(snapshot, state, now, previous_snapshot=None):
         # Das beendete Fenster bleibt beim beobachteten Fremdstart beendet,
         # auch wenn die physische Netzsitzung inzwischen abgeschlossen ist.
         s = dict(s, window_ended=True)
-    # Nicht-native Ausgänge sind idempotent. Native Flanken und ihr Rückfall
-    # teilen das vom Gerätezustand geführte Tor, unabhängig von der Leistung.
+    # Nicht-native Ausgänge sind idempotent. Native Flanken folgen allein
+    # dem vom Gerätezustand geführten Tor, unabhängig von der Leistung.
     last_stop = number(state.get("last_stop_ts"))
     proof_ts = number(s.get("charge_proof_ts"))
     retry_gap = number(s.get("stop_retry_gap_s"))
@@ -336,6 +356,14 @@ def decide(snapshot, state, now, previous_snapshot=None):
                     and frame is not None and minimum is not None and frame >= minimum - 1e-6)
     resting = offer_idle(s, state, now, active)
     idle = bool(resting and frame_ok)
+    edges = state.setdefault("native_edges", {}) if s.get("native") is True else {}
+    measured_frame = bool(s.get("live_valid") is True and s.get("status_valid") is True
+        and s.get("phase_overload") is not None and house is not None
+        and minimum is not None and step is not None and step > 0)
+    if measured_frame and _floor(house, step) >= minimum:
+        # Nur ein wieder tragender Messrahmen verwirft den fälligen Stopp,
+        # nicht die durch die eigene Absenkung wieder greifende R2-Toleranz.
+        edges.pop("electrical_stop_pending", None)
 
     def result(action="none", target=None, reason="budget", sentence=None, status="idle", target_phases=None):
         if (s.get('native') is True and s.get('abort_start_retry_allowed') is True
@@ -358,9 +386,12 @@ def decide(snapshot, state, now, previous_snapshot=None):
             sentence = state.get("last_real_sentence") or sentence
         else:
             state["last_real_sentence"] = sentence or reason
-        return {"action": action, "target_amp": target,
-                "target_phases": target_phases if target_phases is not None else phases,
-                "reason": reason, "sentence": sentence or reason, "state": status}
+        decision = {"action": action, "target_amp": target,
+                    "target_phases": target_phases if target_phases is not None else phases,
+                    "reason": reason, "sentence": sentence or reason, "state": status}
+        if reason == "electrical_limit" and action != "set_current":
+            decision["limit_cause"] = "house_connection"
+        return decision
 
     def stop(reason, protection=True):
         text, display_state = stop_display(reason)
@@ -371,6 +402,19 @@ def decide(snapshot, state, now, previous_snapshot=None):
         if s.get('native') is True:
             if s.get('abort_stop_confirmed'):
                 return result('stop_confirmed', 0, reason, text, display_state)
+            if (reason == "electrical_limit" and edges.get("electrical_stop_pending")
+                    and s.get("abort_active") is None):
+                sentence = ("Hausanschluss je Phase: Stopp unbestätigt – Zustand der Box "
+                            "nicht lesbar; Grenze nicht vollständig eingehalten")
+                # Der vorhandene typisierte Mindeststrompfad senkt nur eine
+                # frisch belegte laufende Ladung, ohne eine Flanke zu senden.
+                if (measured_frame and s.get("charging") is True
+                        and s.get("connected") is True and power is not None and power > 250
+                        and phases and minimum >= 6 and base is not None and base > minimum
+                        and (offered if offered is not None else power / (230 * phases)) > minimum):
+                    return dict(result("set_current", minimum, reason, sentence, "protection"),
+                                limit_cause="house_connection")
+                return result(reason=reason, sentence=sentence, status="protection")
             if (state.get('external_takeover') and not protection and active
                     and (_since(state, 'under_since', now, True) < 180
                          or now - state.get('last_start_ts', now) < 300)):
@@ -427,6 +471,10 @@ def decide(snapshot, state, now, previous_snapshot=None):
             state.pop(key, None)
         return result(reason="no_vehicle", sentence="Kein Fahrzeug verbunden")
     # Bekannte elektrische Grenzen haben Vorrang vor der Datenfrist.
+    # Ein im nativen Flankentor ausstehender Hausanschluss-Stopp bleibt
+    # fällig, auch wenn die Absenkung den Zähler unter 1,3 × gebracht hat.
+    if edges.get("electrical_stop_pending"):
+        return stop("electrical_limit")
     # Slot 0 ist Unterdeckung, kein elektrischer Schutzstopp.
     if not limits_unknown:
         # Vom Hausanschluss belegt jede andere Box ihre Messung, bis zur Quittung
@@ -440,6 +488,18 @@ def decide(snapshot, state, now, previous_snapshot=None):
             room = max(room, min(maximum, cap, base))
         hard_ceiling = _floor(room, step)
         ceiling = min(hard_ceiling, _floor(max(minimum, cap) if active else cap, step))
+        # Trägt der Rahmen den Mindeststrom, regelt die Box auf den Rahmen. Ein
+        # Stopp nach Zeit folgt nur, wenn sie einer Absenkung nicht gefolgt ist
+        # und eine danach gemessene Zählerprobe ihre Phase weiter über dem
+        # Anschluss zeigt (R-WB-21). Meldet die Box selbst einen
+        # anderen Sollstrom (Eingriff in der Hersteller-App), stellt der
+        # vorhandene Wiederholungsweg die Vorgabe zurück, ohne Stopp (R-WB-41).
+        # Der Merker wird zuerst ausgewertet, damit eine Probe am Anschluss ihn
+        # auch dann beendet, wenn die übrigen Bedingungen gerade nicht gelten.
+        if (_lowering_not_followed(s, state)
+                and hard_ceiling >= minimum and active and not resting and not data_invalid
+                and s.get("setpoint_deviation") is not True):
+            return stop("electrical_limit")
         # Eine Box, die nichts zieht (ruhendes Auto oder keine Ladung), stoppt
         # hier nur, wenn schon der Anschlussrahmen ihren Mindeststrom nicht trägt;
         # dass die anderen Boxen den Rest belegen, nimmt ihr Angebot nicht weg.
@@ -454,10 +514,13 @@ def decide(snapshot, state, now, previous_snapshot=None):
                 # ohne gültige Gruppenzuteilung (R-WB-26).
                 hard_ceiling = ceiling = minimum
             else:
+                if (s.get("native") is True and s.get("abort_active") is None
+                        and s.get("connected") is True and measured_frame and _floor(house, step) < minimum):
+                    edges["electrical_stop_pending"] = True
                 return stop("electrical_limit")
     # Gültige Eingänge erholen sich im vorhandenen Datenhalt. Bei einem
     # erneuten Fehler gilt sofort wieder die unveränderte alte Frist.
-    if (data_invalid and invalid_age >= 300 and not idle
+    if (data_invalid and invalid_age >= DATA_TIMEOUT_S and not idle
             and number(state.get("data_valid_since")) is None):
         return stop("data_timeout")
     if limits_unknown:
@@ -467,10 +530,29 @@ def decide(snapshot, state, now, previous_snapshot=None):
         state.pop("reserve_phases", None)
         return result(reason="limits_unknown", sentence="Gerätegrenzen oder Phasen unbekannt", status="protection")
     if active and base is not None and base > hard_ceiling + 1e-6 and not idle:
-        return result("set_current", ceiling, "electrical_limit", "Hausanschluss oder Gerätegrenze: Strom absenken", "protection")
+        # Nur Auskunft: derselbe Sollstrom und derselbe technische Grund.
+        # Den Messrahmen ohne Akku-Vorhalt auf demselben Geräteraster prüfen.
+        measured_house = number(s.get("house_cap_without_grid_charge_amp"))
+        device = number(s.get("device_max_amp", maximum))
+        independent_max = number(s.get("max_amp_without_grid_charge", maximum))
+        cause, sentence, display = "unknown", "Elektrischer Rahmen: Strom absenken", "protection"
+        if (device is not None and _floor(device, step) < base - 1e-6
+                and _floor(device, step) == hard_ceiling and device <= room + 1e-6
+                and (measured_house is None or _floor(device, step) < _floor(measured_house, step))):
+            cause, sentence, display = "device_limit", "Gerätegrenze der Box: Strom begrenzen", "limited"
+        elif measured_house is not None:
+            if _floor(measured_house, step) < base - 1e-6:
+                cause, sentence = "house_connection", "Hausanschluss je Phase: Strom absenken"
+            elif (_floor(house, step) < base - 1e-6 and independent_max is not None
+                    and _floor(independent_max, step) >= base - 1e-6
+                    and measured_house > house + 1e-6):
+                cause, sentence, display = "battery_grid_priority", "Vorrang Akku-Netzladen: Strom absenken", "limited"
+        return dict(result("set_current", ceiling, "electrical_limit", sentence, display), limit_cause=cause)
     if soc_invalid_age >= 10 and s.get("mode") == 4 and s.get("soc_valid") is not True and not idle:
         return stop("soc_unknown")
-    if s.get("connected") is not True:
+    # Unbekannter Steckzustand ist keine Trennung: Eine laufende Sitzung geht
+    # in den vorhandenen Datenhalt unten (Mindeststrom, nach 60 s Datenstopp).
+    if s.get("connected") is False or (s.get("connected") is not True and not (active and data_invalid)):
         state.pop("start_since", None)
         state["session_active"] = False
         for key in ("reserve_phases", "phase_target", "phase_since"):
@@ -516,6 +598,13 @@ def decide(snapshot, state, now, previous_snapshot=None):
         if offered is not None:
             base = offered
             state["output_amp"] = offered
+    # Kurze Fahrzeugpausen gehören zur selben Ladeepisode.
+    # Ein ausstehender Stopp eröffnet keine neue Mindestladezeit.
+    # Die Episode beginnt mit der ersten beobachteten Ladung, vor der Taktbremse
+    # (W6, Bericht 834): Die Mindestladezeit zählt ab der echten Ladeflanke.
+    if (s.get("charging") is True and not state.get("stop_acknowledged")
+            and not state.get("stop_reason")):
+        state.setdefault("charge_seen_ts", now)
 
     # Optimierung genau im 10-s-Takt; Schutzstopps und Deckel stehen davor.
     last_tick = number(state.get("last_tick"))
@@ -541,11 +630,6 @@ def decide(snapshot, state, now, previous_snapshot=None):
             state.pop("under_since", None)
         # Ein neuer Start benötigt die vorhandenen 60 s Budgetqualifizierung;
         # eine zusätzliche Wiederanlaufsperre entfällt.
-    # Kurze Fahrzeugpausen gehören zur selben Ladeepisode.
-    # Ein ausstehender Stopp eröffnet keine neue Mindestladezeit.
-    if (s.get("charging") is True and not state.get("stop_acknowledged")
-            and not state.get("stop_reason")):
-        state.setdefault("charge_seen_ts", now)
     if idle:
         # Wie eine Box ohne Auto: Das Angebot bleibt stehen; die Unterdeckung
         # zählt erst wieder, wenn das Auto zieht (keine hängende Uhr). Eine kurze
@@ -685,8 +769,24 @@ def acknowledge(state, decision, now, executed_amp=None):
             previous_local = (_current_vector(0.0 if action == "start" else previous, old_phases)
                 if action == "start" or prior_ack.get("acknowledged") is not False
                 else prior_ack.get("previous_local_a"))
+            # Bezug für Boxen, deren Messung mit 230 V rechnet: die frische Messung
+            # vor dem Befehl in derselben Umrechnung wie die Messung danach.
+            before = state.get("measured_local_a") or {}
+            before_ts = number(before.get("ts"))
+            if action == "start":
+                measured_before = None
+            elif prior_ack.get("acknowledged") is False:
+                measured_before = prior_ack.get("measured_before_a")
+            else:
+                measured_before = (list(before["a"]) if before.get("a") is not None and before_ts is not None
+                    and 0 <= float(now)-before_ts <= MEASURED_BEFORE_MAX_AGE_S else None)
             state["current_ack"] = dict(sent_ts=float(now), phases=phases,
-                previous_local_a=previous_local, acknowledged=False)
+                previous_local_a=previous_local, measured_before_a=measured_before, acknowledged=False)
+            if (action == "set_current" and decision.get("reason") == "electrical_limit"
+                    and previous is not None and amp < previous):
+                # Absenkung am elektrischen Rahmen: Folgt die Box ihr nicht,
+                # stoppt der Phasenschutz nach der Frist (``_lowering_not_followed``).
+                state["current_ack"]["frame_lowering"] = True
         state["output_amp"] = amp
         if decision.get("reason") == "electrical_limit":
             # Der Schutz senkt sofort ab; die nächste Optimierung beginnt
@@ -724,6 +824,35 @@ def acknowledge(state, decision, now, executed_amp=None):
             acknowledged=False)
 
 
+def _lowering_not_followed(s, state):
+    """Absenkung am Rahmen nicht befolgt und die Phase der Box weiter zu hoch.
+
+    Die Frist zählt ab dem Absenkbefehl, gemessen an der Originalzeit der
+    Zählerprobe (``meter_sample_ts``, Uhr des Kerns): Eine unveränderte
+    Zählerdatei ist keine neue Messung. Mäßig: 30 s und Phase über dem
+    Anschluss; stark: 20 s und Phase über dem 1,3-Fachen. Hat die Messquittung
+    gezeigt, dass die Box gefolgt ist, gibt es keinen Stopp nach Zeit. Zeigt
+    eine Zählerprobe nach dem Befehl die Phase am oder unter dem Anschluss,
+    ist die Überschreitung beendet und der Merker erlischt; eine neue
+    Überschreitung beginnt mit einer neuen Absenkung.
+    """
+    mark = state.get("current_ack")
+    if not isinstance(mark, dict) or mark.get("frame_lowering") is not True:
+        return False
+    if mark.get("measurement_followed") is True:
+        return False
+    sent = number(mark.get("sent_ts"))
+    meter = number(s.get("meter_sample_ts"))
+    if sent is None or meter is None:
+        return False
+    if meter > sent and s.get("phase_over_connection") is False:
+        mark["frame_lowering"] = False
+        return False
+    if s.get("phase_over_strong") is True and meter - sent >= STRONG_OVERLOAD_S:
+        return True
+    return bool(s.get("phase_over_connection") is True and meter - sent >= TOLERATED_OVERLOAD_S)
+
+
 def _current_vector(amp, phases):
     if amp == 0:
         return (0.0, 0.0, 0.0)
@@ -747,14 +876,24 @@ def acknowledge_measurement(state, measured_local_a, sample_ts, now):
         return False
     if now-sent >= CURRENT_ACK_SETTLE_S:
         mark["acknowledged"] = True
+        mark["measurement_followed"] = False
         mark["sample_ts"] = sample
         return True
     if target is None or previous is None:
         return False
     closer = (sum(abs(value-goal) for value, goal in zip(measured_local_a, target))
         < sum(abs(value-goal) for value, goal in zip(measured_local_a, previous)))
+    before = mark.get("measured_before_a")
+    if not closer and before is not None and len(before) == len(target):
+        # Rechnet die Messung mit 230 V statt der Netzspannung, liegt sie nach einem
+        # kleinen Schritt noch näher am alten Sollstrom. Gefolgt ist die Box auch, wenn
+        # sich ihre Messung um mehr als den halben Befehlsschritt in Befehlsrichtung bewegt hat.
+        expected = tuple(max(0.0, base-(old-new)) for base, old, new in zip(before, previous, target))
+        closer = (sum(abs(value-goal) for value, goal in zip(measured_local_a, expected))
+            < sum(abs(value-base) for value, base in zip(measured_local_a, before)))
     mark["acknowledged"] = bool(closer)
     if closer:
+        mark["measurement_followed"] = True
         mark["sample_ts"] = sample
     return mark["acknowledged"]
 

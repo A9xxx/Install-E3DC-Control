@@ -146,7 +146,7 @@ $climateConsumption = $row['climate_consumption'];
 $showClimate = telegramConfigTruthy($config['climate_enable'] ?? '0') || $climateConsumption > 0.05;
 
 $consumptionParts = [$row['home_consumption'], $row['wb_consumption'], $row['wb2_consumption'] ?? null, $row['wp_consumption'], $climateConsumption];
-$total_cons = in_array(null, $consumptionParts, true) ? null : array_sum($consumptionParts);
+$total_cons = in_array(null, $consumptionParts, true) || !empty($row['house_includes_unknown_wallbox']) ? null : array_sum($consumptionParts);
 $houseLabel = !empty($row['house_includes_unknown_wallbox'])
     ? 'Haus inkl. Wallbox (unbekannt' . (isset($row['house_unknown_wallbox_minutes']) ? ', ' . (int)$row['house_unknown_wallbox_minutes'] . ' Min. ohne Messwert' : '') . ')'
     : 'Hausverbrauch';

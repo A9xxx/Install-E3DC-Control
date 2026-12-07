@@ -6,6 +6,7 @@ from pathlib import Path
 
 from . import tariff_shift as policy
 from .tariff_shift import TARIFF_TIMEZONE, number
+from .tariff_storage import BATTERY_NOT_FEEDING_REASONS
 
 
 class TariffShiftRuntime:
@@ -131,6 +132,9 @@ class TariffShiftRuntime:
         grant = storage.get('heat_tariff_shift') or {}
         grant_ts = number(grant.get('ts'))
         fresh_grant = grant_ts is not None and 0 <= now - grant_ts <= 30
+        # Beleg „Akku speist die WP nicht“, einmal je Zyklus aus dem frischen Vertrag.
+        battery_not_feeding = bool(fresh_grant and grant.get('safety_free') is True
+                                   and grant.get('reason') in BATTERY_NOT_FEEDING_REASONS)
         evidence = {
             'forecast': forecast,
             'data_fresh': ctx.get('e3dc_valid') is True and status.get('valid') is True and status.get('source_fresh') is True,
@@ -159,8 +163,13 @@ class TariffShiftRuntime:
         decision = decide_tariff_shift(cfg, evidence, state, now=now)
         # Das zentrale SoC-Tor liefert die Schwellen und die Hysterese.
         # Die Befehlsfreigabe endet sofort, die Rücknahme behält ihre Haltfristen.
+        # Mit dem Beleg gilt die Akkuschwelle für den Tarifauftrag nicht (Start und Stopp);
+        # Kanalregler und SoC-Vorsperre lesen ihn aus dieser Entscheidung.
+        decision['battery_not_feeding'] = battery_not_feeding
         soc_blocks = set(ctx.get('heatpump_positive_output_block_reasons') or [])
-        if soc_blocks & {'soc_minimum_hold', 'soc_below_stop_threshold'}:
+        if battery_not_feeding:
+            pass
+        elif soc_blocks & {'soc_minimum_hold', 'soc_below_stop_threshold'}:
             decision['commands_allowed'] = False
             decision['blockers'].append('tariff_soc_stop_blocked')
         elif (not any(name == decision.get('target') for name, _ in owned)

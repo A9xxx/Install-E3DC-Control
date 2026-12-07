@@ -16,6 +16,42 @@ export E3DC_INSTALL_PATH="/absoluter/pfad/zur/installation"
 test -f "$E3DC_INSTALL_PATH/e3dc-setup"
 ```
 
+## Rückfall von 5.6.1 auf 5.6.0
+
+**Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.0` setzen und
+`sudo docker compose up -d` ausführen; die vorhandenen Daten-Volumes bleiben
+erhalten.
+
+**Bare Metal:** Der Rückweg ist das beim Update angelegte verifizierte Backup
+(siehe „Betriebsdaten wiederherstellen“). Nach dem Update geänderte
+Einstellungen und hinzugekommene Statistik- und Diagnosedaten sind darin nicht
+enthalten und vorher gesondert zu sichern.
+
+**Wallbox:** Unter 5.6.0 gilt eine fehlende Wallboxmessung wieder als 0 W, und
+die Leistung aus einem Shelly-Zähler oder aus Home Assistant zählt wieder. Fehlt
+die Messung, begrenzt die Messlückenregel die Entladung unterhalb der
+Hausakku-Untergrenze der Wallbox wieder auf eine feste Hausgrundlast plus
+Wärmepumpe. Folgt eine Wallbox einer Absenkung nicht, bleibt sie wieder in
+Betrieb, solange der Rahmen ihren Mindeststrom trägt. Fehlen die Phasenwerte des
+E3DC-Leistungsmessers, endet eine laufende Ladung wieder erst nach fünf
+Minuten. Bei der nativen E3DC-Wallbox gilt für die Phasenleistung wieder die
+Grenze von 8 320 W je Phase.
+
+**Wärmepumpe:** Das Tariffenster-Heizen startet wieder nicht, solange ein
+anderer Speicherauftrag läuft, und der Mindest-Ladestand für Boosts gilt wieder
+im Fenster. Der Netzbezug-Stopp gilt wieder ab 2,5 kW, auch im Tariffenster. Ist
+nur Warmwasser zu bereiten, findet die Planung wieder keinen Start im Fenster.
+
+**Speicher und Prognose:** Die gelernte Netzladeleistung geht bei Updates und
+Dienstneustarts wieder verloren. Eine leer gespeicherte Liste „PV-Flächen und
+Wechselrichtergruppen“ schaltet die PV-Prognose wieder ab; dann den Kasten
+einmal öffnen und die Flächen übernehmen. Eine Schneemeldung beendet den PV-Tag
+wieder; PV-Überschuss wird dann an der Ladekurve zurückgehalten.
+
+**Daten und Dienste:** 5.6.1 ändert keine Datenbankstruktur und führt keine
+neuen Dienste ein. Zusätzliche Felder in Status- und Zustandsdateien wertet
+5.6.0 nicht aus.
+
 ## Rückfall von 5.6.0 auf 5.5.9
 
 **Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.5.9` setzen und
@@ -653,7 +689,7 @@ oder einen Prozessabbruch außerhalb des erkannten Fehlerpfads.
 
 ## Programmstand zurücksetzen
 
-Der aktuelle Stable-Stand ist `v5.6.0`.
+Der aktuelle Stable-Stand ist `v5.6.1`.
 
 Beim Rücklauf wird der tatsächliche Dateisystemzustand einer Unit weiterhin
 streng gegen reguläre Unit-Datei, kanonische `/dev/null`-Maske, unerwarteten

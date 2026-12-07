@@ -320,6 +320,22 @@ function e3dc_config_editor_normalize_pv_topology($raw, &$error = '') {
     return $decoded;
 }
 
+function e3dc_config_editor_pv_topology_list_empty($value) {
+    if ($value === null) {
+        return true;
+    }
+    if (is_string($value)) {
+        if (trim($value) === '') {
+            return true;
+        }
+        $value = json_decode($value, true);
+        if (json_last_error() !== JSON_ERROR_NONE) {
+            return false;
+        }
+    }
+    return is_array($value) && count($value) === 0;
+}
+
 function e3dc_config_editor_pv_topology_ui_state($configData) {
     $state = [
         'has_explicit' => false,
@@ -333,6 +349,15 @@ function e3dc_config_editor_pv_topology_ui_state($configData) {
     // Exakt wie der Python-Laufzeitvertrag: Ein alter leerer String bedeutet
     // "kein expliziter Vertrag" und darf die Legacy-Vorbelegung nicht sperren.
     if (is_string($value) && trim($value) === '') {
+        return $state;
+    }
+    // Ebenso gilt eine leer gespeicherte Liste ohne Gruppen und ohne
+    // Solcast-Zuordnungen wie keine Liste: Der Editor schlägt dann die
+    // Dachflächen-Zeilen vor, und die Prognose rechnet mit ihnen.
+    $decoded = is_string($value) ? json_decode($value, true) : $value;
+    if (is_array($decoded) && (!array_is_list($decoded) || count($decoded) === 0)
+        && e3dc_config_editor_pv_topology_list_empty($decoded['generator_groups'] ?? null)
+        && e3dc_config_editor_pv_topology_list_empty($decoded['provider_resources'] ?? null)) {
         return $state;
     }
     $state['has_explicit'] = true;
@@ -750,7 +775,7 @@ $tooltips = [
     "speichergroesse"        => "Nutzbare Kapazität des Batteriespeichers in kWh (z.B. 15). Wird als Fallback genutzt wenn RSCP keinen Wert liefert.",
     "maximumladeleistung"    => "Maximale Ladeleistung in Watt. Liegt die Eingabe über der gültigen Gerätegrenze oder ist sie leer, 0 oder kleiner als 300 W, wird die Gerätegrenze mit Hinweis verwendet. Eine bewusste Drosselung ab 300 W bleibt erhalten; eine E3DC-Mindestempfehlung ist nur ein Hinweis.",
     "maximaleentladeleistung" => "Maximale Entladeleistung in Watt. Liegt die Eingabe über der gültigen Gerätegrenze oder ist sie leer, 0 oder kleiner als 300 W, wird die Gerätegrenze mit Hinweis verwendet. Eine bewusste Drosselung ab 300 W bleibt erhalten. Notstromsperre und dynamische Grenzen gelten weiterhin.",
-    "ep_reserve_pct"         => "Leer oder 0: Der E3DC hält seine eigene Reserve; E3DC-Control sperrt dann nur eigene Entladebefehle. Leer bedeutet Rückfall 8 %, falls die Gerätereserve fehlt oder niedriger liegt. Für den Freilauf das Feld leeren oder 0 eintragen. Eine eingetragene Reserve bleibt als zusätzlicher Boden wirksam; der höhere Wert gilt. Wh werden auf die Gesamtspeicherkapazität umgerechnet.",
+    "ep_reserve_pct"         => "Leer oder 0: Der E3DC hält seine eigene Reserve; E3DC-Control sperrt dann nur eigene Entladebefehle. Leer bedeutet Rückfall 8 %, falls die Gerätereserve fehlt oder niedriger liegt. Für den Freilauf das Feld leeren oder 0 eintragen. Eine eingetragene Reserve bleibt als zusätzlicher Boden wirksam; der höhere Wert gilt. Sie sperrt darunter nur die Entladung und lädt nicht nach: Ohne PV-Überschuss sinkt der Akku durch den Eigenverbrauch des Speichers langsam darunter. Für eine sichere Notstromreserve die Reserve im E3DC einstellen; diese lädt der E3DC selbst nach. Wh werden auf die Gesamtspeicherkapazität umgerechnet.",
     "einspeiselimit"         => "Einspeisebegrenzung in kW (z.B. 7.0). Der Abregelschutz nutzt diesen Wert als Ziel-Netzpunkt, sofern er unter dem per RSCP gemeldeten E3DC-Derating liegt. Mit 0 ist die eingetragene Grenze aus; ohne eingetragene und ohne gemeldete Grenze gilt Export als zulässige Einspeisung, und der Speicher lädt oberhalb der Ladekurve nur den Anteil oberhalb der Wechselrichterleistung.",
     "storage_curve_target_mode" => "Zielkurven-Modus. Ankerkurve nutzt Morgen-Puffer, Zwischenziele und Tagesziel wie bisher. Prognose auf 100% berechnet die Speicher-Zielkurve allein aus PV- und Verbrauchsprognose bis zum Tagesziel am Freilauf. Normal sind 100%; bei aktivem PV + Akku und unzureichender gemeinsamer PV-Deckung kann die heutige PV-Kurve bei wbminSoC enden. Bedarf 0 senkt nichts, unbekannter Bedarf zählt nach bestätigter Ladung weiter, nur am selben Kurventag und in derselben Steck-Episode; nach 60 Minuten unter 300 W bei ausreichendem PV- und Stromangebot endet dieser Beleg. Für alle Wallboxen gelten mögliche bzw. konfigurierte Phasen und mindestens der konfigurierte Mindeststrom (mindestens 6 A), bei gemeldetem Gerätewert der höhere. Der Ladebeleg schaltet ab 500 W ein, nach 45 s unter 300 W aus. Folgetage und Netzladeziele bleiben normal; Schutzpfade, Pre-Dump und Abregelreserve bleiben aktiv.",
     "storage_curve_sliding_horizon_enable" => "Optionaler erweiterter Modus: erlaubt dem 100%-Prognosepfad, die Ladung über einen gleitenden Prognosehorizont zu entspannen, wenn Vertrauen, Zielerreichbarkeit und Abregeldruck sicher sind. Nur bei Zielkurven-Modus 'Prognose auf 100%' aktivierbar.",
@@ -1104,7 +1129,7 @@ $tooltips = [
     "grid_start_limit"       => "Der Betrag legt das benötigte freie Verbraucherbudget nach Akkuladung fest, nicht die Einspeisung am Netzpunkt. Negativ eintragen: -4500 steht für 4500 W benötigtes Budget. Das Vorzeichen bleibt für die PV-Pause wichtig: Deren laufender Ende-Timer wird bei Netzleistung über Start-Grenze plus 500 W zurückgesetzt. Bei +4500 geschieht das erst über 5000 W Netzbezug, bei -4500 sobald die Einspeisung unter 4000 W fällt. Die Zuteilung benötigt mindestens 1500 W; mit kleinerem Betrag startet die WP nicht. Verbraucherprioritäten gelten weiterhin.",
     "pv_boost_delay"         => "Durchgehende Freigabe vor dem PV-Boost in Sekunden; schützt vor kurzen Wolkenlücken. Standard: 30 s. SG Ready reserviert mindestens 150 s, bei langen Verzögerungen mindestens Verzögerung plus 120 s. Bei SG Ready weist die Konfigurationsprüfung ab 150 s auf die lange Budgetbindung hin.",
     "stop_delay_minutes"     => "Minuten nach denen der Boost gestoppt wird wenn das Limit unterschritten bleibt. Standard: 10 Min.",
-    "wp_min_runtime_min"     => "Mindestlaufzeiten schützen vor kurzen Verdichtertakten; nur benannte Schutzfälle verkürzen sie. Bei Luxtronik im Messwertbetrieb gilt der Schutz auch beim Wh-Kontingentende und bei Unterstützung auf 0. Nutzer-Aus und Notstromreserve nehmen den PV-Auftrag zurück, die Mindestlaufzeit läuft für Heizung und Warmwasser zu Ende. Inselbetrieb, Hausanschlussgrenze, Gerätefehler und SoC-Sicherheitsabschaltung wirken sofort. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen WP-Netzanteil über 2.500 W, höchstens Netzbezug minus 200 W. Ohne frische WP-Einzelmessung (fehlend, ungültig oder älter als 45 Sekunden) zählt der gesamte Netzbezug abzüglich 200 W. Die Frist beträgt auch dann 30 Sekunden zusammenhängend mit frischen Netzwerten; ein Wechsel der Messgrundlage beginnt sie neu. Die Wärmepumpe darf selbst stoppen.",
+    "wp_min_runtime_min"     => "Mindestlaufzeiten schützen vor kurzen Verdichtertakten; nur benannte Schutzfälle verkürzen sie. Bei Luxtronik im Messwertbetrieb gilt der Schutz auch beim Wh-Kontingentende und bei Unterstützung auf 0. Nutzer-Aus und Notstromreserve nehmen den PV-Auftrag zurück, die Mindestlaufzeit läuft für Heizung und Warmwasser zu Ende. Inselbetrieb, Hausanschlussgrenze, Gerätefehler und SoC-Sicherheitsabschaltung wirken sofort. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen WP-Netzanteil über 2.500 W, höchstens Netzbezug minus 200 W. Im Tariffenster gilt für Tarifaufträge und den Tarifstart stattdessen der eingetragene elektrische Profilwert, mindestens 2.500 W. Ohne frische WP-Einzelmessung (fehlend, ungültig oder älter als 45 Sekunden) zählt der gesamte Netzbezug abzüglich 200 W. Die Frist beträgt auch dann 30 Sekunden zusammenhängend mit frischen Netzwerten; ein Wechsel der Messgrundlage beginnt sie neu. Die Wärmepumpe darf selbst stoppen.",
     "wp_restart_block_min"   => "Wiedereinschaltsperre nach einem PV-Boost-Stopp in Minuten. Glättet Wolkenwechsel und verhindert Start/Stop-Pendeln.",
     "wp_pv_control_mode"    => "Messwertgeführt: Der Startwert prüft die PV-Deckung, danach zählen Istaufnahme und Wh-Kontingente. Bei erreichter Zieltemperatur bleibt der PV-Sollwert bestehen; die Anlage stoppt selbst. Mindestlaufhalt gilt für das Kontingentende und Unterstützung auf 0, nicht pauschal für unabhängige Abschaltpfade. Vorreservierung behält ihr bisheriges Verhalten.",
     "wp_pv_start_power_w"   => "Typische elektrische Startaufnahme für die Überschussqualifikation. 0 übernimmt die bestehende Start-Grenze. Läuft bei Luxtronik bereits eine frisch bestätigte, PV-gedeckte Warmwasserbereitung, zählt Einspeisung plus gemessene WP-Leistung genau einmal; Startpuffer und Wiedereinschaltsperre entfallen für diese Übernahme. Nach dem Start entscheidet die Istaufnahme. Ein manueller Wert ist eine Betriebsschätzung, keine elektrische Geräteobergrenze.",
@@ -11945,17 +11970,16 @@ async function readConfirmedConfigJson(response) {
                                 <code class="d-block small mb-1" data-tooltip="Aktuelle elektrische Leistungsaufnahme der Wärmepumpe in W; kein Zählerstand und keine Heizleistung. Wird als WP-Messwert für Anzeige, Live-History und Prognose übernommen."><?= $mqttBaseTopic ?>/in/heatpump/power_w</code>
                                 <code class="d-block small mb-1" data-tooltip="Warmwasser-Isttemperatur in °C. Wird als gemessene Warmwassertemperatur übernommen."><?= $mqttBaseTopic ?>/in/heatpump/ww_temp</code>
                                 <code class="d-block small mb-1" data-tooltip="Leistung eines separat gemessenen Heizstabs in W. Wird als eigener Heizstab-Messwert übernommen. Nicht senden, wenn sie schon in der WP-Leistung steckt, sonst Doppelzählung."><?= $mqttBaseTopic ?>/in/heater/power_w</code>
-                                <code class="d-block small mb-1" data-tooltip="Wassertemperatur des Speichers, in dem der Heizstab sitzt, in °C. Wird als gemessene Heizstab-Speichertemperatur übernommen."><?= $mqttBaseTopic ?>/in/heater/water_temp</code>
-                                <code class="d-block small mb-1" data-tooltip="Leistung der externen Wallbox 1 in W. Wird als Wallbox-Messwert für Anzeige, Live-History und Prognose übernommen."><?= $mqttBaseTopic ?>/in/wallbox/power_w</code>
-                                <code class="d-block small" data-tooltip="Leistung der externen Wallbox 2 in W. Wird als Wallbox-Messwert für Anzeige, Live-History und Prognose übernommen."><?= $mqttBaseTopic ?>/in/wallbox2/power_w</code>
+                                <code class="d-block small" data-tooltip="Wassertemperatur des Speichers, in dem der Heizstab sitzt, in °C. Wird als gemessene Heizstab-Speichertemperatur übernommen."><?= $mqttBaseTopic ?>/in/heater/water_temp</code>
                                 <div class="small text-muted mt-2">Werte gelten 180 s. Unveränderte Werte regelmäßig erneut senden. „unavailable“ und „unknown“ werden ignoriert.</div>
+                                <div class="small text-muted mt-1">Eine Wallboxleistung nicht hier senden, sondern unter „Wallbox-Leistung per MQTT“ eintragen.</div>
                             </div>
                         </div>
                         <div class="col-12 col-lg-4">
                             <div class="h-100 rounded-3 p-3 config-wizard-card">
                                 <div class="fw-bold text-warning mb-2"><i class="fas fa-shield-alt me-2"></i>3. Wirkung</div>
                                 <div class="text-muted" style="font-size:0.78rem; line-height:1.55;">
-                                    Frische MQTT-Messwerte erscheinen im Frontend. Wenn History aktiv ist, werden WP, Heizstab und externe Wallboxen aus dem reinen Hausverbrauch herausgerechnet und damit auch für Prognose und Ladeplanung sauberer.
+                                    Frische MQTT-Messwerte erscheinen im Frontend. Wenn History aktiv ist, werden WP und Heizstab aus dem reinen Hausverbrauch herausgerechnet und damit auch für Prognose und Ladeplanung sauberer.
                                 </div>
                             </div>
                         </div>

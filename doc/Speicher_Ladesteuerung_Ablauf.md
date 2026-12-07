@@ -276,7 +276,7 @@ Sperre besteht. Rückweg: Ursache beheben und die Sperre als Root zurücksetzen
 neu starten. Ein Neustart des E3DC setzt die Akkugrenzen auf die
 Grundeinstellung.
 
-> **Stand:** v5.6.0
+> **Stand:** v5.6.1
 >
 > **Dateien:** `Installer/storage_simulator.py`,
 > `Installer/storage_manager.py`, `Installer/storage_parallel_regulator.py`
@@ -1071,7 +1071,7 @@ werden durch diese Prognoseeinstellungen nicht verändert.
 Die Netzphasen werden über die eindeutige ROOT-Rolle des E3DC-Leistungsmessers
 zugeordnet. Ein gültiger Wurzelzähler-Eintrag übersteuert diese Rolle.
 Fehlt eine Phase oder die eindeutige Rolle, startet keine neue Wallboxladung;
-eine laufende Ladung nutzt die vorhandene Datenfrist von 300 Sekunden.
+eine laufende Ladung nutzt die vorhandene Datenfrist von 60 Sekunden.
 Der Hinweis nennt die Quelle. Aus Netzsaldo oder Hausverbrauch werden keine
 Phasenwerte ersetzt. Der Speicher regelt weiterhin mit dem EMS-Netzwert.
 Die Wärmepumpenlage ist mit `storage_home_wp_split` festgelegt: `include`

@@ -1730,6 +1730,7 @@ function invalidateMobileLiveFetch() {
 }
 
 function updateDashboard() {
+    if (typeof refreshDashboardWallboxExpiry === 'function') refreshDashboardWallboxExpiry(processMobileData);
     if (new URLSearchParams(window.location.search).get('seite') === 'config') return Promise.resolve(null);
     if (typeof e3dcLiveAuthBlocked === 'function' && e3dcLiveAuthBlocked()) return Promise.resolve(null);
     if (mobileLiveFetchPromise) return mobileLiveFetchPromise;

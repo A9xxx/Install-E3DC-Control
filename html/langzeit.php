@@ -334,6 +334,12 @@ if (file_exists($dbPath)) {
         $realCostDayExpr = "(ABS(COALESCE(d.cost_total, 0)) > 0.0001 OR ABS(COALESCE(d.cost_home, 0)) > 0.0001 OR ABS(COALESCE(d.cost_wb, 0)) > 0.0001 OR ABS(COALESCE(d.cost_wb2, 0)) > 0.0001 OR ABS(COALESCE(d.cost_wp, 0)) > 0.0001 OR ABS(COALESCE(d.cost_climate, 0)) > 0.0001)";
         $realCostAggExpr = "(ABS(COALESCE(cost_total, 0)) > 0.0001 OR ABS(COALESCE(cost_home, 0)) > 0.0001 OR ABS(COALESCE(cost_wb, 0)) > 0.0001 OR ABS(COALESCE(cost_wb2, 0)) > 0.0001 OR ABS(COALESCE(cost_wp, 0)) > 0.0001 OR ABS(COALESCE(cost_climate, 0)) > 0.0001)";
 
+        $hasHistoryQuality = in_array('wallbox_history_quality', array_column($db->query('PRAGMA table_info(daily_stats)')->fetchAll(PDO::FETCH_ASSOC), 'name'), true);
+        $markedDay = $hasHistoryQuality ? '(d.wallbox_history_quality IS NOT NULL)' : '0';
+        $markedPeriod = $hasHistoryQuality ? 'MAX(wallbox_history_quality IS NOT NULL)' : '0';
+        $costClimateDay = $hasHistoryQuality
+            ? "CASE WHEN $markedDay THEN d.cost_climate ELSE COALESCE(d.cost_climate, 0) END as cost_climate"
+            : 'COALESCE(d.cost_climate, 0) as cost_climate';
         $dayDisplay = e3dcArchiveDisplaySelection($db, 'd');
         $display = e3dcArchiveDisplaySelection($db);
 
@@ -356,12 +362,13 @@ if (file_exists($dbPath)) {
             ({$dayDisplay['wb_consumption']} + {$dayDisplay['wb2_consumption']}) as wb,
             d.wp_consumption as wp,
             d.climate_consumption as climate,
-            COALESCE(d.cost_total, 0) as cost_total,
+            $markedDay as wallbox_history_marked,
+            CASE WHEN $markedDay THEN d.cost_total ELSE COALESCE(d.cost_total, 0) END as cost_total,
             {$dayDisplay['cost_home']} as cost_home,
             ({$dayDisplay['cost_wb']} + {$dayDisplay['cost_wb2']}) as cost_wb,
             {$dayDisplay['cost_wb2']} as cost_wb2,
-            COALESCE(d.cost_wp, 0) as cost_wp,
-            COALESCE(d.cost_climate, 0) as cost_climate,
+            CASE WHEN $markedDay THEN d.cost_wp ELSE COALESCE(d.cost_wp, 0) END as cost_wp,
+            $costClimateDay,
             COALESCE(d.pv_balance_rest, 0) as pv_balance_rest,
             COALESCE(d.bat_balance_rest, 0) as bat_balance_rest,
             COALESCE(d.balance_unknown_rest, 0) as balance_unknown_rest,
@@ -531,7 +538,8 @@ if (file_exists($dbPath)) {
             SUM({$display['wb_consumption']} + {$display['wb2_consumption']}) as wb,
             SUM(wp_consumption) as wp,
             SUM(COALESCE(climate_consumption, 0)) as climate,
-            COALESCE(SUM(cost_total), 0) as cost_total,
+            $markedPeriod as wallbox_history_marked,
+            CASE WHEN $markedPeriod AND COUNT(cost_total) < COUNT(*) THEN NULL ELSE COALESCE(SUM(cost_total), 0) END as cost_total,
             SUM({$display['cost_home']}) as cost_home,
             SUM({$display['cost_wb']} + {$display['cost_wb2']}) as cost_wb,
             SUM({$display['cost_wb2']}) as cost_wb2,
@@ -580,7 +588,8 @@ if (file_exists($dbPath)) {
             SUM({$display['wb_consumption']} + {$display['wb2_consumption']}) as wb,
             SUM(wp_consumption) as wp,
             SUM(COALESCE(climate_consumption, 0)) as climate,
-            COALESCE(SUM(cost_total), 0) as cost_total,
+            $markedPeriod as wallbox_history_marked,
+            CASE WHEN $markedPeriod AND COUNT(cost_total) < COUNT(*) THEN NULL ELSE COALESCE(SUM(cost_total), 0) END as cost_total,
             SUM({$display['cost_home']}) as cost_home,
             SUM({$display['cost_wb']} + {$display['cost_wb2']}) as cost_wb,
             SUM({$display['cost_wb2']}) as cost_wb2,
@@ -612,6 +621,7 @@ if (file_exists($dbPath)) {
 
         foreach (['dailyData' => ['day', 10], 'dailyDataDesc' => ['day', 10], 'monthlyData' => ['month', 7], 'yearlyData' => ['year', 4]] as $list => [$key, $length]) {
             foreach ($$list as &$row) {
+                if (empty($row['wallbox_history_marked'])) unset($row['wallbox_history_marked']);
                 $row['climate_meters'] = e3dcClimateStatsBreakdown($db, (string)$row[$key], $length);
                 if ($length === 10 && $row[$key] === date('Y-m-d')) {
                     $current = e3dcClimateDailyBreakdown($row[$key]);
@@ -1526,11 +1536,14 @@ document.addEventListener("DOMContentLoaded", function() {
         // Autarkie & Eigenverbrauch mit dem sichtbaren Gesamt-PV-Ertrag.
         // Autarkie   = (Gesamtverbrauch - Netzbezug) / Gesamtverbrauch
         // Eigenverbr = (PV gesamt - Einspeisung) / PV gesamt
+        const measuredConsumptionIncomplete = rawData.some(d => d.wallbox_history_marked &&
+            (d.incomplete || d.house_includes_unknown_wallbox || [d.home, d.wb, d.wp, d.climate].some(v => v == null)));
+        const measuredCostsIncomplete = rawData.some(d => d.wallbox_history_marked && d.cost_total == null);
         const sTotalProduction = sPV;
         const autarky = sHome > 0.1 ? Math.min(100, Math.max(0, (1 - sGridIn / sHome) * 100)) : 0;
         const selfcon = sTotalProduction > 0.1 ? Math.min(100, Math.max(0, (1 - sGridOut / sTotalProduction) * 100)) : 0;
 
-        document.getElementById('stat-lz-autarky').innerText = autarky.toFixed(1) + '%';
+        document.getElementById('stat-lz-autarky').innerText = measuredConsumptionIncomplete ? 'unbekannt' : autarky.toFixed(1) + '%';
         document.getElementById('stat-lz-selfcon').innerText = selfcon.toFixed(1) + '%';
 
         // Speicher-Wirkungsgrad (ETA)
@@ -1549,7 +1562,7 @@ document.addEventListener("DOMContentLoaded", function() {
         }
 
         if (chartAutarky) {
-            chartAutarky.data.datasets[0].data = [autarky, 100 - autarky];
+            chartAutarky.data.datasets[0].data = measuredConsumptionIncomplete ? [null, null] : [autarky, 100 - autarky];
             chartAutarky.update();
         }
         if (chartSelfcon) {
@@ -1559,7 +1572,7 @@ document.addEventListener("DOMContentLoaded", function() {
 
         // CO2-Ersparnis: (Home - Netzbezug) * 0.38 kg/kWh
         const co2Saved = Math.max(0, (sHome - sGridIn) * 0.38);
-        document.getElementById('stat-co2-value').innerText = co2Saved.toLocaleString('de-DE', {minimumFractionDigits: 1, maximumFractionDigits: 1});
+        document.getElementById('stat-co2-value').innerText = measuredConsumptionIncomplete ? 'unbekannt' : co2Saved.toLocaleString('de-DE', {minimumFractionDigits: 1, maximumFractionDigits: 1});
 
         // Baum-Icon waechst
         const treeEl = document.getElementById('co2-tree');
@@ -1589,9 +1602,9 @@ document.addEventListener("DOMContentLoaded", function() {
         const eegRevenue = lzEegRevenue(sGridOut);
         let finalResult = totalSave + eegRevenue - totalCost;
 
-        document.getElementById('stat-cost-total-lz').innerText = totalCost.toLocaleString('de-DE', {style: 'currency', currency: 'EUR'});
-        document.getElementById('stat-save-total-lz').innerText = totalSave.toLocaleString('de-DE', {style: 'currency', currency: 'EUR'});
-        document.getElementById('stat-result-total-lz').innerText = finalResult.toLocaleString('de-DE', {style: 'currency', currency: 'EUR'});
+        document.getElementById('stat-cost-total-lz').innerText = measuredCostsIncomplete ? 'unbekannt' : totalCost.toLocaleString('de-DE', {style: 'currency', currency: 'EUR'});
+        document.getElementById('stat-save-total-lz').innerText = measuredConsumptionIncomplete ? 'unbekannt' : totalSave.toLocaleString('de-DE', {style: 'currency', currency: 'EUR'});
+        document.getElementById('stat-result-total-lz').innerText = measuredConsumptionIncomplete || measuredCostsIncomplete ? 'unbekannt' : finalResult.toLocaleString('de-DE', {style: 'currency', currency: 'EUR'});
         const eegTotalEl = document.getElementById('stat-eeg-total-lz');
         const eegNoteEl = document.getElementById('stat-eeg-note-lz');
         if (eegTotalEl && eegNoteEl) {
@@ -1622,6 +1635,10 @@ document.addEventListener("DOMContentLoaded", function() {
             const elCost = document.getElementById(idCost);
             const elSave = document.getElementById(idSave);
             if (!elCost || !elSave) return;
+            if (measuredConsumptionIncomplete || measuredCostsIncomplete || rawData.some(d => d.wallbox_history_marked && d['cost_' + idCost.replace('lz-cost-', '')] == null)) {
+                elCost.innerText = elSave.innerText = 'unbekannt';
+                return;
+            }
 
             const ratio = sHome > 0 ? consumption / sHome : 0;
             const cost = realCost + (gridSim * ratio * priceEur);

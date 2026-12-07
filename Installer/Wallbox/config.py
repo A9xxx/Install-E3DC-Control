@@ -24,9 +24,9 @@ try:
 except ModuleNotFoundError:
     from Installer.quiet_logging import ensure_utf8_stdio, install_quiet_info_filter
 try:
-    from data_models import normalize_live_data_dict
+    from data_models import normalize_live_data_dict, read_wallbox_measurement
 except ModuleNotFoundError:
-    from Installer.data_models import normalize_live_data_dict
+    from Installer.data_models import normalize_live_data_dict, read_wallbox_measurement
 try:
     from json_cache import atomic_write_on_change, file_signature, read_json_cached
 except ModuleNotFoundError:
@@ -42,6 +42,7 @@ except ModuleNotFoundError:
         parse_special_tariff_schedule,
     )
 from Installer.utils import get_paths
+from .decision import measured_wallbox_total
 
 # ---------------------------------------------------------------------------
 # Pfade (dynamisch, funktioniert auf Bare-Metal und in Docker)
@@ -339,169 +340,43 @@ def read_live_data(max_age_s=None, *, with_meta=False):
 # ---------------------------------------------------------------------------
 # Status schreiben
 # ---------------------------------------------------------------------------
-def _native_wb_charging_like(state):
-    """True, wenn der Status nach aktivem Laden aussieht."""
-    try:
-        status_text = str(state.get("status_msg", "")).lower()
-        status_norm = status_text.replace("ä", "ae")
-        terminal_hint = str(state.get("operator_hint_code", "")).strip().lower() in (
-            "vehicle_charge_done",
-            "battery_departure_done",
-        )
-        terminal_status = any(token in status_norm for token in (
-            "ladung beendet",
-            "beendet",
-            "kein fahrzeug",
-            "wartet mindestleistung",
-            "warte auf sonne",
-            "idle",
-        ))
-        if terminal_hint or terminal_status:
-            return False
-        set_amp = float(state.get("set_amp", 0) or 0)
-        cap_amp = float(state.get("cap_amp", 0) or 0)
-        power_w = abs(float(state.get("total_power_w", 0) or 0))
-        offered_only_status = any(token in status_norm for token in (
-            "startfreigabe",
-            "freigegeben",
-            "start wartet",
-            "wartet mindestleistung",
-            "warte auf sonne",
-        ))
-        if offered_only_status:
-            return bool(state.get("charging_active")) or power_w > 500
-        active_status = any(token in status_norm for token in (
-            "laedt",
-            "laed",
-            "lädt",
-            "lade ",
-            "lade mit",
-            "lade parallel",
-        ))
-        return (
-            bool(state.get("charging_active"))
-            or power_w > 500
-            or (active_status and (set_amp > 0 or cap_amp > 0))
-        )
-    except Exception:
-        return False
-
-
 def _sanitize_native_wb_power(state_dict):
-    """Harmonisiert Gesamtleistung mit den pro-Wallbox-Messwerten."""
-    try:
-        details = state_dict.get("wb_details")
-        if not isinstance(details, list) or not details:
-            return state_dict
-
-        measured_total = 0.0
-        charging_any = False
-        connected_any = False
+    """Projiziert den Beleg ohne Änderung der Probe oder der Ladezustände."""
+    details = state_dict.get("wb_details")
+    now = time.time()
+    measured = []
+    if isinstance(details, list):
+        projected = []
         for detail in details:
             if not isinstance(detail, dict):
+                projected.append(detail)
+                measured.append({})
                 continue
-            connected_any = connected_any or bool(detail.get("plug", False))
-            charging = bool(detail.get("charging", False))
-            power_w = abs(float(detail.get("power_w", 0.0) or 0.0))
-            # Ein gesendeter Stop ist noch kein physischer Stillstand. Bis ein
-            # frischer Readback 0 W bestätigt, bleibt die gemessene Last Teil
-            # des Wallbox- und damit auch des Speicherbudgets.
-            phase_data_present = any(k in detail for k in (
-                "phase_power_l1_w",
-                "phase_power_l2_w",
-                "phase_power_l3_w",
-                "phase_power_sum_w",
-            ))
-            if phase_data_present:
-                phase_sum_w = abs(float(detail.get("phase_power_sum_w", 0.0) or 0.0))
-                if bool(detail.get("phase_power_verified", False)) and phase_sum_w > 50.0:
-                    power_w = phase_sum_w
-                    detail["power_w"] = round(power_w, 1)
-                else:
-                    power_w = 0.0
-                    detail["power_w"] = 0
-                    detail["charging"] = False
-                    charging = False
-            if charging:
-                charging_any = True
-                measured_total += power_w
-
-        state_dict["connected"] = bool(connected_any or state_dict.get("connected", False))
-        state_dict["charging_active"] = bool(charging_any)
-        if charging_any:
-            state_dict["total_power_w"] = round(measured_total, 1)
-        else:
-            state_dict["total_power_w"] = 0
-    except Exception:
-        pass
-    return state_dict
-
-
-def _smooth_native_wb_status(state_dict):
-    """Haelt kurze RSCP-/HTTP-Aussetzer aus dem UI heraus.
-
-    Die Regelung arbeitet weiterhin mit den Live-Werten. Nur die Anzeige-Datei
-    bekommt fuer wenige Sekunden den letzten plausiblen Ladezustand, wenn ein
-    einzelner Zyklus harte 0W-/Max-Spruenge oder fehlende A-Werte liefert.
-    """
-    try:
-        now = time.time()
-        if not os.path.exists(STATUS_OUTPUT_FILE):
-            return state_dict
-        if now - os.path.getmtime(STATUS_OUTPUT_FILE) > 20:
-            return state_dict
-        with open(STATUS_OUTPUT_FILE, "r", encoding="utf-8") as f:
-            prev = json.load(f)
-        if not isinstance(prev, dict):
-            return state_dict
-
-        prev_active = _native_wb_charging_like(prev)
-        cur_active = _native_wb_charging_like(state_dict)
-        if not prev_active:
-            return state_dict
-
-        prev_power = abs(float(prev.get("total_power_w", 0) or 0))
-        cur_power = abs(float(state_dict.get("total_power_w", 0) or 0))
-        prev_ts = int(prev.get("ts", 0) or 0)
-        if prev_power <= 500 or int(now) - prev_ts > 20:
-            return state_dict
-
-        held = False
-
-        # Kurzer Messausfall waehrend die Wallbox weiter als aktiv gemeldet wird.
-        if cur_active and cur_power <= 50:
-            state_dict["total_power_w"] = prev_power
-            held = True
-
-        # Fehlende A-/Cap-/Phasenwerte auffuellen, solange aktiv geladen wird.
-        if cur_active:
-            for key in ("set_amp", "cap_amp", "detected_phases", "fuzzy_factor"):
-                if (state_dict.get(key) in (None, "", 0, "0")) and prev.get(key) not in (None, "", 0, "0"):
-                    state_dict[key] = prev.get(key)
-                    held = True
-            status_now = str(state_dict.get("status_msg", "")).replace(" ", "").lower()
-            if (not state_dict.get("status_msg") or "0a" in status_now) and prev.get("status_msg"):
-                state_dict["status_msg"] = prev.get("status_msg")
-                held = True
-
-        # Phantom-Maxwerte gegen gesetzten Strom verifizieren.
-        phases = int(float(state_dict.get("detected_phases", prev.get("detected_phases", 3)) or 3))
-        phases = max(1, min(3, phases))
-        amp_limit = max(
-            float(state_dict.get("set_amp", 0) or 0),
-            float(state_dict.get("cap_amp", 0) or 0),
-        )
-        expected_w = amp_limit * 230.0 * phases
-        if cur_active and cur_power > 1000:
-            if (expected_w > 0 and cur_power > expected_w * 1.45) or (expected_w <= 0 and cur_power > 18000):
-                state_dict["total_power_w"] = prev_power
-                held = True
-
-        if held:
-            state_dict["ui_hold"] = True
-            state_dict["ui_hold_ts"] = int(now)
-    except Exception:
-        pass
+            row = dict(detail)
+            record = read_wallbox_measurement(detail, now)
+            measured.append(record)
+            values = record["values"]
+            row["power_w"] = values["power_w"]
+            for key, value in values.items():
+                if key != "power_w" and (key in row or value is not None):
+                    row[key] = value
+            for alias in ("power", "real_power_w", "charge_power_w"):
+                if alias in row:
+                    row[alias] = values["power_w"]
+            if "phase_power_sum_w" in row:
+                phases = [values[f"phase_power_l{i}_w"] for i in (1, 2, 3)]
+                row["phase_power_sum_w"] = sum(phases) if all(v is not None for v in phases) else None
+            row["power_valid"] = record["valid"]
+            row["power_reason"] = record["reason"]
+            projected.append(row)
+        state_dict["wb_details"] = projected
+    total = measured_wallbox_total(measured)
+    state_dict["total_power_w"] = total
+    state_dict["total_power_valid"] = total is not None
+    state_dict["total_power_source"] = "wallbox_measurement"
+    state_dict["total_power_reason"] = "known" if total is not None else "measurement_missing_or_ambiguous"
+    if "power_w" in state_dict:
+        state_dict["power_w"] = total
     return state_dict
 
 
@@ -509,10 +384,8 @@ def write_status(state_dict):
     """Schreibt den aktuellen Manager-Status in die Ramdisk."""
     try:
         state_dict = dict(state_dict)
-        # Der Not-Aus-Zweig liefert bereits Messwertgültigkeit und Nullsollwerte.
-        # Anzeigeharmonisierung und Glättung dürfen diese Aussage nicht ersetzen.
-        if state_dict.get("emergency_stop_active") is not True:
-            state_dict = _smooth_native_wb_status(_sanitize_native_wb_power(state_dict))
+        # Auch ein gesendeter Not-Aus ändert die tatsächliche Messung nicht.
+        state_dict = _sanitize_native_wb_power(state_dict)
         state_dict["ts"] = int(time.time())
         atomic_write_on_change(
             STATUS_OUTPUT_FILE,

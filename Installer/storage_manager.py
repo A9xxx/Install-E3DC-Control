@@ -14,9 +14,9 @@ parallel storage regulator.
 from __future__ import annotations
 
 try:
-    from Installer.Storage.ladepunkt_leser import (cfg_bool, runtime_input_age_s, live_with_managed_vehicle_phases, _wallbox_status_sample_fresh, wallbox_data_outage_context, storage_inputs_without_failed_wallboxes, _wallbox_detail_power_w, _wallbox_slot_types, _wallbox_detail_measurement, _external_wallbox_power_snapshot, wallbox_actual_power_snapshot as _wallbox_actual_power_snapshot)
+    from Installer.Storage.ladepunkt_leser import (belege_am_eingang, frische_absicht, cfg_bool, runtime_input_age_s, live_with_managed_vehicle_phases, _wallbox_status_sample_fresh, wallbox_data_outage_context, read_storage_wallbox_points, storage_inputs_without_failed_wallboxes, _wallbox_detail_power_w, _wallbox_slot_types, _wallbox_detail_measurement, _external_wallbox_power_snapshot, wallbox_actual_power_snapshot as _wallbox_actual_power_snapshot)
 except ModuleNotFoundError:
-    from Storage.ladepunkt_leser import (cfg_bool, runtime_input_age_s, live_with_managed_vehicle_phases, _wallbox_status_sample_fresh, wallbox_data_outage_context, storage_inputs_without_failed_wallboxes, _wallbox_detail_power_w, _wallbox_slot_types, _wallbox_detail_measurement, _external_wallbox_power_snapshot, wallbox_actual_power_snapshot as _wallbox_actual_power_snapshot)
+    from Storage.ladepunkt_leser import (belege_am_eingang, frische_absicht, cfg_bool, runtime_input_age_s, live_with_managed_vehicle_phases, _wallbox_status_sample_fresh, wallbox_data_outage_context, read_storage_wallbox_points, storage_inputs_without_failed_wallboxes, _wallbox_detail_power_w, _wallbox_slot_types, _wallbox_detail_measurement, _external_wallbox_power_snapshot, wallbox_actual_power_snapshot as _wallbox_actual_power_snapshot)
 
 
 try:
@@ -282,6 +282,7 @@ try:
         native_total_power_w,
         house_heatpump_discharge_cap_w,
         house_heatpump_load_w,
+        house_heatpump_rights_load_w,
         house_power_excluding_wallbox_w,
         hard_predump_grid_limit_w,
         predump_actual_consumer_load_w,
@@ -314,6 +315,7 @@ except ModuleNotFoundError:
         native_total_power_w,
         house_heatpump_discharge_cap_w,
         house_heatpump_load_w,
+        house_heatpump_rights_load_w,
         house_power_excluding_wallbox_w,
         hard_predump_grid_limit_w,
         predump_actual_consumer_load_w,
@@ -459,13 +461,11 @@ WALLBOX_CURVE_PV_ONLY_DISCHARGE_IDLE_MAX_W = 300.0
 WALLBOX_CURVE_PV_ONLY_DISCHARGE_IDLE_HOLD_S = 45.0
 # Frische der Leerlaufbelege (fünf E3DC-Livezyklen); ältere Proben belegen
 # keinen Leerlauf.
-# Wallbox-Statusproben gelten bis zu diesem Alter als frisch. 30 s statt 15 s: langsame openWB-SimpleAPI-Antworten
-# (≈3,5 s) ergeben Probenabstände bis etwa 16 s; mit 15 s galt die Wallbox kurz vor jeder neuen Probe als veraltet,
-# und die Entladesperre schaltete im Takt der Proben um (fehlende Daten dürfen nichts freigeben).
-WALLBOX_STATUS_SAMPLE_MAX_AGE_S = 30.0
+# Der Messbeleg trägt seine Originalzeit; die gemeinsame Messfrist beträgt zehn Sekunden.
+WALLBOX_STATUS_SAMPLE_MAX_AGE_S = 10.0
 WALLBOX_CURVE_PV_ONLY_DISCHARGE_EVIDENCE_MAX_AGE_S = WALLBOX_STATUS_SAMPLE_MAX_AGE_S
-# E3DC-Livedaten (live['_ts']) in denselben Wallbox-Belegen bleiben bei 15 s.
-WALLBOX_EVIDENCE_LIVE_MAX_AGE_S = 15.0
+# E3DC-Messdaten haben dieselbe Messfrist.
+WALLBOX_EVIDENCE_LIVE_MAX_AGE_S = 10.0
 # Größere Lücke zum Vorzyklus: keine durchgehende Beobachtung, neu bewerten.
 WALLBOX_CURVE_PV_ONLY_DISCHARGE_LATCH_MAX_GAP_S = 10.0
 WALLBOX_CURVE_PV_ONLY_DISCHARGE_LATCH_SCHEMA = "wallbox_pv_only_discharge_cap_latch_v1"
@@ -3156,15 +3156,18 @@ def configured_export_target_w(cfg: Dict[str, Any], live: Dict[str, Any]) -> int
 
 def direct_marketing_local_deficit_w(live: Dict[str, Any]) -> int:
     """PV-uncovered local load that must be covered before market export."""
-    wallbox_w = abs(safe_float(live.get("Wallbox_Power"), 0.0))
-    home_w = max(0, int(round(house_power_excluding_wallbox_w(live, wallbox_w))))
+    # Unbekannte externe Last bleibt im Hausmesspunkt; die separat gemessene
+    # native EMS-Last ist keine Hausmessung.
+    home_w = max(0, safe_int(live.get("Home_Power"), 0))
+    ems_w = live.get("Wallbox_Live_Power", live.get("Wallbox_Power"))
+    native_load_w = max(0, safe_int(ems_w, 0))
     wp_w = max(
         0,
         safe_int(live.get("WP_Power", live.get("Heatpump_Power")), 0),
     )
     heater_w = max(0, safe_int(live.get("heizstab_power", live.get("Heizstab_Power")), 0))
     pv_w = max(0, safe_int(live.get("PV_Power"), 0))
-    return max(0, home_w + wp_w + heater_w - pv_w)
+    return max(0, home_w + wp_w + heater_w + native_load_w - pv_w)
 
 
 def direct_marketing_export_import_guard(
@@ -3183,7 +3186,8 @@ def direct_marketing_export_import_guard(
     deficit_margin_w = max(0, safe_int(cfg.get("direct_marketing_local_load_guard_w"), 0))
     # Ein fehlender oder ungültiger Hauswert gibt keinen Export frei.
     local_deficit_w = (direct_marketing_local_deficit_w(live)
-        if LiveDataSnapshot.from_dict(live).home_valid else None)
+        if LiveDataSnapshot.from_dict(live).home_valid
+        and _finite_non_negative_or_none(live.get("Wallbox_Live_Power", live.get("Wallbox_Power"))) is not None else None)
     planned_w = max(0, int(planned_discharge_w or 0))
     # Der Netzbezug bleibt Diagnose: AUTO verändert ihn durch die eigene Entladung.
     # Der Abstand deckt den stationären Lagenunterschied bis etwa η = 0,81:
@@ -3782,8 +3786,9 @@ def direct_marketing_aux_inverter_shelly_control(
     live = live if isinstance(live, dict) else {}
     grid_w = safe_float(live.get("grid_w", live.get("Grid_Power")), 0.0)
     house_w = max(0.0, safe_float(live.get("house_w", live.get("home_w", live.get("House_Power"))), 0.0))
-    wallbox_w = max(0.0, abs(safe_float(live.get("wallbox_w", live.get("Wallbox_Power")), 0.0)))
-    load_w = max(house_w, wallbox_w)
+    native_w = _finite_non_negative_or_none(live.get("wallbox_live_w",
+        live.get("Wallbox_Live_Power", live.get("Wallbox_Power"))))
+    load_w = house_w + native_w if native_w is not None else None
     live_stale = bool(live.get("live_stale", False))
     live_sample_valid = bool(live.get("live_sample_valid", live.get("RSCP_Sample_Valid", True)))
     live_valid = bool(live and not live_stale and live_sample_valid)
@@ -3883,8 +3888,8 @@ def direct_marketing_aux_inverter_shelly_control(
         "unblock_threshold_w": int(unblock_threshold_w),
         "grid_w": round(grid_w, 1) if live else None,
         "house_w": round(house_w, 1) if live else None,
-        "wallbox_w": round(wallbox_w, 1) if live else None,
-        "load_w": round(load_w, 1) if live else None,
+        "wallbox_w": _finite_non_negative_or_none(live.get("wallbox_w", live.get("Wallbox_Power"))),
+        "load_w": round(load_w, 1) if load_w is not None else None,
         "live_valid": bool(live_valid),
         "live_stale": bool(live_stale),
         "manual_locked": bool(manual_locked),
@@ -4062,7 +4067,7 @@ def direct_marketing_aux_inverter_shelly_control(
         requested_status = "load_unblocked" if requested_wr_on else "wr_off"
         decision_reason = "negative_price_no_export" if requested_wr_on else "negative_price_export_detected"
     else:
-        requested_wr_on = bool(load_w > float(unblock_threshold_w) and grid_w >= -100.0)
+        requested_wr_on = bool(load_w is not None and load_w > float(unblock_threshold_w) and grid_w >= -100.0)
         requested_status = "load_unblocked" if requested_wr_on else "wr_off"
         decision_reason = "negative_price_load_unblocked" if requested_wr_on else "negative_price_load_below_threshold"
 
@@ -5013,6 +5018,7 @@ class WallboxBudgetContext:
     pv_after_fixed_w: int
     base_wb_budget_w: int
     wb_car_present: bool
+    point_budget_complete: bool = False
 
 
 def build_storage_input_snapshot(
@@ -5025,7 +5031,7 @@ def build_storage_input_snapshot(
     return StorageInputSnapshot(
         live=LiveDataSnapshot.from_dict(live, now_s=now_s),
         plan=plan if isinstance(plan, ValidatedCanonicalPlanSnapshot) else StoragePlanSnapshot.from_dict(plan),
-        wallbox=WallboxStatusSnapshot.from_dict(wb_native or {}),
+        wallbox=WallboxStatusSnapshot.from_dict(wb_native or {}, now_s=now_s),
     )
 
 
@@ -9156,8 +9162,11 @@ def direct_marketing_pv_source_breakdown(
     )
     home_present = _live_numeric_present(live, "Home_Power")
     home_w = max(0, safe_int(live.get("Home_Power"), 0)) if home_present else None
-    wallbox_w = max(0, int(abs(safe_float(live.get("Wallbox_Power"), 0.0))))
+    ems = live.get("Wallbox_Live_Power", live.get("Wallbox_Power"))
+    ems_known = type(ems) in (int, float) and math.isfinite(ems) and ems >= 0
+    wallbox_w = int(ems) if ems_known else None
     measurement_complete = bool(
+        ems_known and
         total_pv_w is not None
         and external_ac_w is not None
         and home_w is not None
@@ -15051,7 +15060,8 @@ def direct_marketing_storage_decision(
             return True, None
         if soc <= reserve_floor + 0.2:
             return True, None
-        if abs(safe_float(live.get("Wallbox_Power"), 0.0)) > 250.0:
+        wallbox = live.get("Wallbox_Power")
+        if type(wallbox) not in (int, float) or not math.isfinite(wallbox) or wallbox > 250.0:
             return True, None
         base_export_w = min(
             max(0, safe_int(policy_ctx.get("export_budget_w"), 0)),
@@ -18453,15 +18463,10 @@ def controlled_wallbox_floor_pv_wait_requested(
     wb_native = wb_native or {}
     if bool(wb_intent.get("charging_active") or wb_native.get("charging_active")):
         return False
-    native_w = native_total_power_w(wb_native)
-    if native_w is None:
+    wallbox_w = native_total_power_w(wb_native, now_s=now_s, cfg=cfg, intent=wb_intent)
+    if wallbox_w is None:
         return False
     cap_amp = safe_float(wb_intent.get("cap_amp", wb_intent.get("set_amp")), 0.0)
-    wallbox_w = max(
-        abs(safe_float(wb_intent.get("wb_power_w"), 0.0)),
-        abs(safe_float(live.get("Wallbox_Power"), 0.0)),
-        native_w,
-    )
     return bool(cap_amp <= 0.0 and wallbox_w <= 250.0)
 
 
@@ -18615,13 +18620,9 @@ def ep_reserve_wallbox_running_minimum_contract(
         else:
             seen_configured_ids.add(detail_id)
             configured_charger_ids.append(detail_id)
-        detail_w = _wallbox_detail_power_w(detail)
-        active_hint = bool(detail.get("charging") is True or detail_w > 250.0)
-        detail_fresh = _wallbox_status_sample_fresh(
-            detail,
-            now_s=now_s,
-            max_age_s=max_age_s,
-        )
+        detail_w = _wallbox_detail_power_w(detail, now_s=now_s, cfg=cfg)
+        detail_fresh = detail_w is not None
+        active_hint = bool(detail.get("charging") is True or (detail_fresh and detail_w > 250.0))
         if active_hint and not detail_fresh:
             invalid_active_detail = True
         elif active_hint and not (
@@ -19009,10 +19010,7 @@ def controlled_wallbox_predump_release_requested(
         and wb_intent.get("battery_departure_active") is not True
     ):
         return False
-    running = bool(
-        wb_intent.get("charging_active") is True
-        or abs(safe_float(wb_intent.get("wb_power_w"), 0.0)) > 500.0
-    )
+    running = wb_intent.get("charging_active") is True
     requested = bool(
         wb_intent.get("start_requested") is True
         and wb_intent.get("start_request_authorized") is True
@@ -19175,7 +19173,6 @@ def _observe_wallbox_storage_policy_value(
         or wb_intent.get("charging_active")
         or wb_intent.get("connected")
         or wb_intent.get("plugged")
-        or abs(safe_float(wb_intent.get("wb_power_w"), 0.0)) > 500.0
     )
     if not active and not allow_inactive:
         return ""
@@ -19324,7 +19321,7 @@ def observed_wallbox_controlled_intent(wb_intent, observed_ids):
     for key in ("active", "car_active", "charging_active", "grid_allowed", "price_opt_active",
                 "scheduled_slot_active", "price_boost_active", "predump_wallbox_active"):
         result[key] = any(p.get(key) for p in controlled)
-    result["wb_power_w"] = sum(max(0.0, safe_float(p.get("power_w"), 0.0)) for p in controlled)
+    result["wb_power_w"] = None
     return result
 
 
@@ -19335,46 +19332,22 @@ def _whole_discharge_limit_w(value):
     return value
 
 
-def wallbox_state_gap_house_heatpump(cfg, live, now_s, max_discharge_w, previous, intent=None):
-    """Eine Messlückenregel für beobachtete Punkte und den WB-Entladungsschutz."""
-    intent = intent or {}
-    baseline_w = max(max(300, safe_int(cfg.get("wb_curve_house_baseline_min_w"), 1500)),
-                     safe_int(intent.get("house_baseline_w", previous.get("house_baseline_w")), 0)+200)
-    wp_raw = live.get("WP_Power")
-    age = runtime_input_age_s(safe_float(live.get("_ts"), 0), now_s)
-    wp_valid = bool(age is not None and age <= 15 and type(wp_raw) in (int, float)
-                    and math.isfinite(wp_raw) and wp_raw >= 0 and live.get("WP_Power_Valid") is not False)
-    wp_ts = now_s if wp_valid else previous.get("wp_valid_ts")
-    wp_w = float(wp_raw) if wp_valid else (safe_float(previous.get("wp_w"), 0)
-        if wp_ts is not None and 0 <= now_s-wp_ts <= 600 else None)
-    last_ts = previous.get("last_valid_cap_ts")
-    last_cap = (safe_float(previous.get("last_valid_cap_w"), 0)
-                if last_ts is not None and 0 <= now_s-last_ts <= 600 else 0)
-    return dict(cap_w=_whole_discharge_limit_w(min(max_discharge_w,
-                    max(baseline_w+safe_float(wp_w, 0), last_cap))),
-                wp_w=wp_w, wp_valid_ts=wp_ts,
-                wp_reason="measured" if wp_valid else "last_valid" if wp_w is not None else "wp_power_unknown",
-                house_baseline_w=intent.get("house_baseline_w", previous.get("house_baseline_w")),
-                last_valid_cap_w=previous.get("last_valid_cap_w"),
-                last_valid_cap_ts=previous.get("last_valid_cap_ts"),
-                reason="wallbox_state_gap_house_heatpump")
+def gap_house_baseline_w(intent, previous, now_s):
+    """Haus ohne Wallbox für die Hausgrundlast unter dem Kurvenkorridor: aktueller Wert, sonst der letzte bis 600 s."""
+    value = intent.get("house_baseline_w")
+    if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+        return value, now_s
+    held, ts = previous.get("house_baseline_w"), previous.get("house_baseline_ts")
+    if (type(held) in (int, float) and math.isfinite(held) and held >= 0
+            and type(ts) in (int, float) and 0 <= now_s-ts <= 600):
+        return held, ts
+    return None, None
 
 
 def observed_wallbox_discharge_context(cfg, live, wb_intent, wb_native, now_s,
                                         max_discharge_w, previous_state):
-    """Bewertet verbleibende Ladepunkte; der E3DC-RSCP-Rückfall bleibt erhalten."""
-    outage = wallbox_data_outage_context(cfg, wb_intent, wb_native, now_s,
-                                         previous_state.get("wallbox_data_outage"))
-    cfg, wb_intent, wb_native = storage_inputs_without_failed_wallboxes(cfg, wb_intent, wb_native, outage)
-    failed = {str(p["id"]) for p in outage["points"]}
+    """Erhält den bisherigen Defizitvertrag bei fehlender Einzelmessung."""
     previous = previous_state.get("observed_wallbox_discharge") or {}
-    if failed:
-        previous = dict(previous)
-        for key in ("points", "gap_points"):
-            previous[key] = [p for p in previous.get(key, []) if str(p.get("id")) not in failed]
-        previous["latches"] = {k: v for k, v in (previous.get("latches") or {}).items() if k not in failed}
-        for key in ("cap_w", "last_valid_cap_w", "last_valid_cap_ts", "raise_pending_since"):
-            previous.pop(key, None)
     enabled = "wb_native_enable" not in cfg or cfg_bool(cfg, "wb_native_enable", False)
     fresh = bool(wb_intent) and ((_input_age_s := runtime_input_age_s(safe_float(wb_intent.get("ts"), 0), now_s)) is not None and _input_age_s <= 60)
     intent = wb_intent if fresh else {}
@@ -19396,37 +19369,20 @@ def observed_wallbox_discharge_context(cfg, live, wb_intent, wb_native, now_s,
         return result
     rows = {safe_int(row.get("wb_id"), 0): row for row in intent.get("car_energy_needs", []) if isinstance(row, dict)}
     details = {safe_int(d.get("id"), 0): d for d in wb_native.get("wb_details", []) if isinstance(d, dict)}
-    live_fresh = ((_input_age_s := runtime_input_age_s(safe_float(live.get("_ts"), 0), now_s)) is not None and _input_age_s <= 15)
+    measurements = read_storage_wallbox_points(wb_native, cfg, intent, now_s)
     def measurement(cid):
         row = rows.get(cid)
         detail = details.get(cid, {})
+        m = measurements.get(cid) or {}
         disconnected = bool(row is not None and row.get("connected") is False)
-        published = published_measurement_valid(detail, now_s, WALLBOX_STATUS_SAMPLE_MAX_AGE_S)
-        if published is not None:
-            observation = detail.get("observation") or {}
-            raw_w = (observation.get("values") or {}).get("power_w")
-            disconnected = disconnected or bool(published and (observation.get("values") or {}).get("plug") is False)
-            valid = bool(published and type(raw_w) in (int, float) and math.isfinite(raw_w) and raw_w >= 0)
-            return valid, float(raw_w) if valid else None, disconnected
-        if row is not None and not detail:
-            # Nur ohne Boxdetail trägt die Absichtszeile: Externe Boxen ohne Detail hat der
-            # Ausfallkontext schon entfernt, es bleiben E3DC-Ladepunkte. Mit Detail gilt
-            # allein dessen Gültigkeit, keine zweite Sicht aus derselben Probe.
-            raw_w = row.get("car_power_w")
-            sample_ts = row.get("car_charging_last_valid_ts", intent.get("ts"))
-            valid = (fresh and row.get("car_power_valid") is True and sample_ts is not None
-                     and ((_input_age_s := runtime_input_age_s(safe_float(sample_ts, 0), now_s)) is not None and _input_age_s <= WALLBOX_STATUS_SAMPLE_MAX_AGE_S))
-        else:
-            observation = detail.get("observation")
-            raw_w = ((observation.get("values") or {}).get("power_w")
-                     if isinstance(observation, dict) else detail.get("power_w"))
-            valid = fresh and live_fresh and _wallbox_status_sample_fresh(detail, now_s=now_s, max_age_s=WALLBOX_STATUS_SAMPLE_MAX_AGE_S)
-        valid = bool(valid and not disconnected and type(raw_w) in (int, float)
-                     and math.isfinite(raw_w) and raw_w >= 0)
-        return valid, float(raw_w) if valid else None, disconnected
+        disconnected = disconnected or bool(detail.get("plug") is False
+            and _wallbox_status_sample_fresh(detail, now_s=now_s, max_age_s=10))
+        valid = m.get("valid") is True
+        return valid, (m.get("values") or {}).get("power_w"), disconnected
     cap_points = list(points)
-    # Geregelte Ladepunkte erhalten bei Messlücken denselben Haus-/WP-Schutz.
-    # Sie werden dadurch nicht zu beobachteten Punkten für die Budgetaufteilung.
+    # Geregelte Ladepunkte ohne frische Absicht erhalten mit gültiger Messung
+    # denselben Haus-/WP-Schutz. Sie werden dadurch nicht zu
+    # beobachteten Punkten für die Budgetaufteilung.
     known_ids = {p["id"] for p in cap_points}
     raw_points = intent.get("wallbox_storage_points")
     if not isinstance(raw_points, list):
@@ -19446,8 +19402,9 @@ def observed_wallbox_discharge_context(cfg, live, wb_intent, wb_native, now_s,
         mode = normalize_wb_mode(raw.get("mode", 0))
         if cid <= 0 or cid in known_ids:
             continue
-        # Eine Statuslücke sperrt den Wallbox-Ausgang, nicht den Messlückenschutz
-        # des Speichers. Bei gültiger Messung bleibt die Writersperre maßgeblich.
+        # Eine Statuslücke sperrt den Wallbox-Ausgang. Bei gültiger Messung bleibt
+        # die Writersperre maßgeblich; ohne Messung bleibt der Punkt nur für
+        # Diagnose und Übergabe erhalten und setzt keinen Deckel.
         if raw.get("writer_allowed") is False and measurement(cid)[0]:
             continue
         policy = "reserve" if mode == MODE_TARGET else "curve"
@@ -19468,8 +19425,9 @@ def observed_wallbox_discharge_context(cfg, live, wb_intent, wb_native, now_s,
     if not cap_points:
         return result
     result["policy"] = "curve" if any(p["policy"] == "curve" for p in cap_points) else "reserve"
-    gap = wallbox_state_gap_house_heatpump(cfg, live, now_s, max_discharge_w, previous, intent)
-    result.update({key: value for key, value in gap.items() if key not in ("cap_w", "reason")})
+    # Haltewert der Hausgrundlast für den Kurvenkorridor (wallbox_curve_house_baseline_w).
+    house_w, house_ts = gap_house_baseline_w(intent, previous, now_s)
+    result.update(house_baseline_w=house_w, house_baseline_ts=house_ts)
     blocked_w, unknown, caps_needed = 0.0, False, False
     for point in cap_points:
         cid = str(point["id"])
@@ -19483,8 +19441,7 @@ def observed_wallbox_discharge_context(cfg, live, wb_intent, wb_native, now_s,
         latch = wallbox_pv_only_discharge_cap_latch(prev,
             evidence={"valid": valid, "power_w": power_w, "disconnected": disconnected},
             now_s=now_s, invalid_starts=False, gap_hold_s=600.0,
-            reset_on_gap=not wallbox_type_is_e3dc(point.get("type") or cfg.get(
-                "wb_native_type" if point["id"] == 1 else "wb_native_type2")))
+            reset_on_gap=False)
         latch["car_plug_session_id"] = episode or prev.get("car_plug_session_id")
         result["latches"][cid] = latch
         result["discharge_cap_latch_active"] |= latch["active"]
@@ -19506,60 +19463,51 @@ def observed_wallbox_discharge_context(cfg, live, wb_intent, wb_native, now_s,
         if (not prior_release or release.get("reason") == "wallbox_measurement_invalid"
                 or (prior_release.get("reason") != "wallbox_measurement_invalid" and release.get("active"))):
             result["release"] = release
-        need = (not disconnected and (not valid or latch["active"])
+        # Was nicht gemessen ist, wird nicht geregelt: Ohne gültige Messung setzt
+        # eine Box keinen Deckel; der Akku arbeitet im reservebegrenzten Rahmen
+        # wie ohne Box.
+        need = (not disconnected and valid and latch["active"]
                 and (point["policy"] == "curve" or not release.get("active")))
-        if point.get("gap_only") and valid:
-            need = False
+        if point.get("gap_only"):
+            # R-WB-27/Schranke 4: Eine gültige Messung gibt
+            # allein kein Recht frei. Ohne frische Absicht gilt für ein gestecktes
+            # Auto das gemessene Haus-/WP-Defizit; die Box erhält keine Akkustützung.
+            need = valid and not fresh and not disconnected
         caps_needed |= need
-        unknown |= need and not valid
-        if need and valid:
-            point_type = point.get("type") or cfg.get("wb_native_type" if point["id"] == 1 else "wb_native_type2", "")
-            is_e3dc = wallbox_type_is_e3dc(point_type) or (
-                not point_type and not live.get("Wallbox_Home_Includes")
-                and safe_float(live.get("Wallbox_Power"), 0) > 0
-                and safe_float(wb_native.get("total_power_w"), 0) <= safe_float(live.get("Wallbox_Power"), 0)+1)
-            if not is_e3dc:
-                blocked_w += power_w
+        unknown |= not valid and not disconnected
+        if need and measurements.get(point["id"], {}).get("role") == "external_in_home":
+            # Die externe Box steckt im Hauswert und wird genau einmal abgezogen.
+            blocked_w += power_w
     # Bestätigtes Abstecken entfernt auch die Rollenübernahme bei späterem Ausfall.
     result["points"] = [p for p in points if rows.get(p["id"], {}).get("connected") is not False]
     result["gap_points"] = [p for p in gap_points if rows.get(p["id"], {}).get("connected") is not False]
     result["last_valid_cap_w"] = previous.get("last_valid_cap_w")
     result["last_valid_cap_ts"] = previous.get("last_valid_cap_ts")
     if not caps_needed:
-        result["reason"] = "idle_or_above_reserve_floor"
+        result["reason"] = "wallbox_measurement_unknown" if unknown else "idle_or_above_reserve_floor"
         return result
-    if unknown:
-        cap_w = gap["cap_w"]
-        result["reason"] = gap["reason"]
-    else:
-        measured = wallbox_actual_power_snapshot(live, wb_native, external_types=_wallbox_slot_types(cfg, wb_intent), now_s=now_s)
-        total_w = max(0.0, safe_float(measured.get("power_w"), 0))
-        live_w = max(0.0, safe_float(measured.get("live_w"), 0))
-        embedded_w = max(0.0, safe_float(measured.get("external_w"), 0.0))
-        cap_live = live_with_wallbox_native_balance(dict(live), wb_native)
-        cap_live.update(Wallbox_Home_Includes=bool(measured.get("home_includes_wallbox")),
-                        Wallbox_Power_Source=measured.get("source"), Wallbox_Live_Power=live_w,
-                        Wallbox_External_Power=measured.get("external_w"))
-        house_w = house_power_excluding_wallbox_w(cap_live, total_w)
-        cap_live["Home_Power"] = house_w+max(0.0, embedded_w-blocked_w)
-        cap_live["Wallbox_External_Power"] = 0.0
-        cap_live["Wallbox_Home_Includes"] = False
-        cap_live["Wallbox_Power_Source"] = "house_without_blocked_wallbox"
-        cap_w = _whole_discharge_limit_w(house_heatpump_discharge_cap_w(cap_live, 0, max_discharge_w))
-        result.update(reason="house_heatpump_deficit", last_valid_cap_w=cap_w, last_valid_cap_ts=now_s)
-        previous_cap = previous.get("cap_w")
-        if previous_cap is not None and cap_w > previous_cap:
-            hold_band = max(300, safe_int(cfg.get("storage_wbminsoc_house_cap_hold_band_w"), 800))
-            step = max(300, safe_int(cfg.get("storage_wbminsoc_house_cap_step_w"), 1000))
-            last_raise = safe_float(previous.get("last_raise_ts"), 0)
-            pending = previous.get("raise_pending_since")
-            pending = now_s if pending is None else pending
-            result["raise_pending_since"] = pending
-            if now_s-last_raise < 30 or (cap_w-previous_cap <= hold_band and now_s-pending < 30):
-                cap_w = previous_cap
-            else:
-                cap_w = min(cap_w, previous_cap+step)
-                result.update(last_raise_ts=now_s, raise_pending_since=None)
+    cap_live = dict(live, Wallbox_External_Power=blocked_w, Wallbox_External_Power_Valid=True)
+    cap_w = _whole_discharge_limit_w(house_heatpump_discharge_cap_w(cap_live, 0, max_discharge_w))
+    times = [m["sample_ts"] for m in measurements.values() if m["valid"]]
+    if times:
+        sample = min(times)
+        if previous.get("last_valid_cap_ts") == sample:
+            cap_w = previous.get("last_valid_cap_w", cap_w)
+        result.update(last_valid_cap_w=cap_w, last_valid_cap_ts=sample)
+    result["reason"] = "house_heatpump_deficit"
+    previous_cap = previous.get("cap_w")
+    if previous_cap is not None and cap_w > previous_cap:
+        hold_band = max(300, safe_int(cfg.get("storage_wbminsoc_house_cap_hold_band_w"), 800))
+        step = max(300, safe_int(cfg.get("storage_wbminsoc_house_cap_step_w"), 1000))
+        last_raise = safe_float(previous.get("last_raise_ts"), 0)
+        pending = previous.get("raise_pending_since")
+        pending = now_s if pending is None else pending
+        result["raise_pending_since"] = pending
+        if now_s-last_raise < 30 or (cap_w-previous_cap <= hold_band and now_s-pending < 30):
+            cap_w = previous_cap
+        else:
+            cap_w = min(cap_w, previous_cap+step)
+            result.update(last_raise_ts=now_s, raise_pending_since=None)
     result.setdefault("last_raise_ts", previous.get("last_raise_ts", now_s))
     # Ein Entladedeckel darf durch die Wattdarstellung nicht steigen.
     result["cap_w"] = max(0, math.floor(cap_w))
@@ -19650,10 +19598,10 @@ def unmanaged_wallbox_wbminsoc_hold_decision(
     max_charge_w: int,
     max_discharge_w: int,
     previous_state: Optional[Dict[str, Any]] = None,
-    wallbox_outage: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
+    # Eine Box ohne gültige Messung löst keinen Halt aus; sie zählt wie eine
+    # nicht ladende Box (die Notstromreserve bleibt davor).
     previous_state = previous_state or {}
-    gap_active = any(p.get("vehicle_present") for p in (wallbox_outage or {}).get("points", []))
     previous_name = str(previous_state.get("state") or "")
     previous_hold = previous_name in (
         "unmanaged_wallbox_wbminsoc_hold",
@@ -19671,9 +19619,10 @@ def unmanaged_wallbox_wbminsoc_hold_decision(
     # nicht selbst wieder aufziehen.
     previous_hold_grace = bool(previous_hold and previous_state_age_s <= owner_grace_s)
     intent_fresh = bool(wb_intent) and ((input_age_s := runtime_input_age_s(safe_float(wb_intent.get("ts"), 0.0), now_s)) is not None and input_age_s <= 90.0)
-    external_types = _wallbox_slot_types(cfg, wb_intent if intent_fresh else {})
+    # Boxtyp nach derselben 60-s-Frist wie jeder Leser (W5); die 90 s gelten nur für den Halt.
+    external_types = _wallbox_slot_types(cfg, frische_absicht(wb_intent, now_s))
     wb_mode = normalize_wb_mode(wb_intent.get("wb_mode_active", cfg.get("wb1_mode", 0)))
-    if not gap_active and observed_wallbox_storage_policy(cfg, wb_intent, wb_mode) is not None:
+    if observed_wallbox_storage_policy(cfg, wb_intent, wb_mode) is not None:
         observed_ids = {p["id"] for p in observed_wallbox_storage_points(cfg, wb_intent)}
         wb_intent = observed_wallbox_controlled_intent(wb_intent, observed_ids)
         if not wb_intent:
@@ -19710,12 +19659,12 @@ def unmanaged_wallbox_wbminsoc_hold_decision(
             or wb_intent.get("start_requested")
         )
     )
-    if not gap_active and ((not intent_fresh and not previous_hold_grace) or (
+    if (not intent_fresh and not previous_hold_grace) or (
         wb_mode != MODE_OFF
         and not external_manager
         and request != "hold_discharge"
         and not controlled_waiting_wbmin
-    )):
+    ):
         return None
 
     floor_soc = safe_float(
@@ -19726,56 +19675,21 @@ def unmanaged_wallbox_wbminsoc_hold_decision(
         return None
 
     wb_power = wallbox_actual_power_snapshot(live, wb_native, external_types=external_types, now_s=now_s)
-    wallbox_w = abs(safe_float(wb_power.get("power_w"), 0.0))
-    intent_w = abs(safe_float(wb_intent.get("wb_power_w"), 0.0))
-    native_charging = bool((wb_native or {}).get("charging_active"))
-    details = (wb_native or {}).get("wb_details") or []
-    native_seen = isinstance(wb_native, dict) and bool(wb_native)
-    native_plugged = False
-    for detail in details if isinstance(details, list) else []:
-        if not isinstance(detail, dict):
-            continue
-        if detail.get("plug") or detail.get("plugged") or detail.get("connected"):
-            native_plugged = True
-        if detail.get("charging") or abs(safe_float(detail.get("power_w"), 0.0)) > 500.0:
-            native_charging = True
-            break
-    native_total_w = wb_power["native_w"] if wb_power.get("native_evidence_valid") is True else None
-    observed_wallbox_w = max(wallbox_w, intent_w, *([native_total_w] if native_total_w is not None else []))
-    no_vehicle_reason = str(
-        wb_intent.get("reason")
-        or ((wb_intent.get("decision") or {}).get("reason") if isinstance(wb_intent.get("decision"), dict) else "")
-        or ""
-    ).strip().lower()
-    release_reason_without_charge = no_vehicle_reason in (
-        "no_vehicle_connected",
-        "manual_pause",
-        "bev_full_blocked",
-    )
-    fresh_release_without_charge = bool(
-        intent_fresh
-        and request == "release"
-        and observed_wallbox_w <= 250.0
-        and intent_w <= 250.0
-        and not native_charging
-        and (
-            release_reason_without_charge
-            or (native_seen and native_total_w is not None and native_total_w <= 250.0 and not native_plugged)
-        )
-    )
-    if fresh_release_without_charge and not gap_active:
-        return None
-    # Ein Soll-/Intentwert, ein Ladebit oder der vorherige Hold sind keine
-    # physische Last. Der Entladungsschutz darf den Speicher nur begrenzen,
-    # solange eine aktuelle, verwendbare Leistungsmessung echte Fahrzeuglast
-    # bestätigt. Sonst kann ein zyklisch erneuerter Hold Netzbezug erzeugen,
-    # obwohl die Wallbox längst 0 W aufnimmt.
-    wallbox_charging = bool(
-        wb_power.get("power_known") is True
-        and wallbox_w > 500.0
-    )
-    if not wallbox_charging and not gap_active:
-        return None
+    points = wb_power["points"]
+    owned_w = wb_power["native_w"]
+    external_w = wb_power["external_w"]
+    observed_wallbox_w = owned_w if owned_w is not None else 0.0
+    # Die EMS-Summe ist Anlagenlast; sie beweist keinen eigenen Ladepunkt.
+    wallbox_charging = any(m["valid"] and m["values"]["power_w"] >= 500 for m in points.values())
+    # Ein frischer Netzfensterauftrag im gültigen Markt-Haltevertrag
+    # bestimmt die Ladeseite, beweist aber keine gemessene Fahrzeuglast.
+    if not wallbox_charging:
+        market = (market_economics_decision(cfg, live, plan, now_s, max_charge_w, max_discharge_w, previous_state)
+                  if intent_fresh and request == "hold_discharge" and
+                  (wb_intent.get("scheduled_slot_active") or wb_intent.get("price_plan_storage_protect"))
+                  else None)
+        if not market or market.get("state") != "market_discharge_hold":
+            return None
 
     soc = safe_float(live.get("SOC"), 0.0)
     hysteresis_pct = max(
@@ -19817,9 +19731,9 @@ def unmanaged_wallbox_wbminsoc_hold_decision(
         return None
 
     live_with_wallbox = dict(live)
-    live_with_wallbox["Wallbox_Power"] = observed_wallbox_w
-    live_with_wallbox["Wallbox_Power_Source"] = str(wb_power.get("source") or "live_data")
-    live_with_wallbox["Wallbox_Live_Power"] = abs(safe_float(wb_power.get("live_w"), 0.0))
+    live_with_wallbox["Wallbox_Power"] = wb_power.get("power_w")
+    live_with_wallbox["Wallbox_Power_Source"] = wb_power.get("source")
+    live_with_wallbox["Wallbox_Live_Power"] = wb_power.get("live_w")
     live_with_wallbox["Wallbox_External_Power"] = wb_power.get("external_w")
     live_with_wallbox["Wallbox_Home_Includes"] = bool(wb_power.get("home_includes_wallbox"))
     live_with_wallbox = live_with_wallbox_native_balance(live_with_wallbox, wb_native)
@@ -19829,14 +19743,13 @@ def unmanaged_wallbox_wbminsoc_hold_decision(
         observed_wallbox_w,
         max_discharge_w,
     )
-    if gap_active:
-        house_wp_cap_w = wallbox_state_gap_house_heatpump(
-            cfg, live, now_s, max_discharge_w,
-            previous_state.get("observed_wallbox_discharge") or {}, wb_intent)["cap_w"]
+    sample_times = [m["sample_ts"] for m in points.values() if m["valid"]]
+    cap_sample_ts = min(sample_times) if wallbox_charging and sample_times else None
+    last = previous_state.get("observed_wallbox_discharge") or {}
+    if cap_sample_ts is not None and last.get("last_valid_cap_ts") == cap_sample_ts:
+        house_wp_cap_w = last.get("last_valid_cap_w", house_wp_cap_w)
     house_wp_cap_raw_w = house_wp_cap_w
-    # Den halben Schritt braucht nur die Grenze aus der Hausbilanz (verspäteter Akkuwert); die Lückenregel rechnet ohne
-    # Bilanz und folgt nach dem Halteband sofort, damit eine abgelaufene letzte Grenze nicht nachwirkt.
-    house_wp_cap_w = smooth_house_heatpump_discharge_cap_w(cfg, house_wp_cap_w, previous_state, half_step=not gap_active)
+    house_wp_cap_w = smooth_house_heatpump_discharge_cap_w(cfg, house_wp_cap_w, previous_state)
     intent_reason = str(wb_intent.get("reason") or "").strip()
     scheduled_grid_charge = bool(
         request == "hold_discharge"
@@ -19852,8 +19765,8 @@ def unmanaged_wallbox_wbminsoc_hold_decision(
         and request == "hold_discharge"
         and not scheduled_grid_charge
     )
-    controlled_wallbox_no_grid = bool(not scheduled_grid_charge and not external_wb_owner)
-    if controlled_wallbox_no_grid and not gap_active:
+    if not scheduled_grid_charge and not external_wb_owner:
+        # Eine geregelte Box ohne Netzladen erhält ihr Budget vom Wallbox-Manager.
         return None
     curve_soc, _target_soc, _target_ts = current_curve(
         plan,
@@ -19899,13 +19812,6 @@ def unmanaged_wallbox_wbminsoc_hold_decision(
             0.0,
             pv_house_surplus_w
             - observed_wallbox_w
-            - max(0, grid_import_w - grid_tolerance_w),
-        )
-    elif controlled_wallbox_no_grid:
-        pv_charge_available_w = max(
-            0.0,
-            current_battery_charge_w
-            + grid_export_w
             - max(0, grid_import_w - grid_tolerance_w),
         )
     elif external_wb_owner and not scheduled_grid_charge:
@@ -20048,7 +19954,7 @@ def unmanaged_wallbox_wbminsoc_hold_decision(
             "wbminsoc_pv_charge_active": True,
             "observe_storage_policy": "reserve" if observe_storage_floor else "curve",
             "observe_curve_floor_guard": bool(observe_curve_floor_guard),
-            "wallbox_power_w": int(round(observed_wallbox_w)),
+            "wallbox_power_w": owned_w,
             "wallbox_power_source": str(wb_power.get("source") or "live_data"),
             "wallbox_home_includes": bool(wb_power.get("home_includes_wallbox")),
             "house_heatpump_discharge_cap_w": house_wp_cap_w,
@@ -20058,7 +19964,6 @@ def unmanaged_wallbox_wbminsoc_hold_decision(
             "house_base_embedded_reason": (wb_power.get("external_reason")
                                            if state_name == "unmanaged_wallbox_wbminsoc_hold" else None),
             "house_heatpump_discharge_cap_raw_w": house_wp_cap_raw_w,
-            "wb_discharge_measurement_gap": gap_active,
             "planned_grid_pv_charge_w": charge_w,
             "planned_grid_pv_surplus_w": pv_charge_available_w,
             "pv_house_surplus_w": pv_house_surplus_w,
@@ -20086,7 +19991,6 @@ def unmanaged_wallbox_wbminsoc_hold_decision(
             "wbminsoc_previous_state_age_s": previous_state_age_s,
             "curve_soc": curve_soc,
             "scheduled_grid_charge": scheduled_grid_charge,
-            "controlled_wallbox_wbminsoc_pause": controlled_wallbox_no_grid,
             "wbminsoc_hold_hysteresis_pct": hysteresis_pct,
             "wbminsoc_owner_grace_active": previous_hold_grace,
             "wbminsoc_real_wallbox_confirmed": wallbox_charging,
@@ -20121,23 +20025,14 @@ def unmanaged_wallbox_wbminsoc_hold_decision(
             "Auto darf oberhalb der Reserve normal laden; Netz bleibt aus. "
             "Unterhalb der Reserve stützt der Speicher nur Haus/WP-Defizit bis %dW"
         ) % (floor_txt, house_wp_cap_w)
-    elif controlled_wallbox_no_grid:
-        reason = (
-            "Kontrollierte Wallbox %s: "
-            "Wallbox erhält kein Speicherbudget; Speicher stützt nur Haus/WP-Defizit bis %dW"
-        ) % (floor_txt, house_wp_cap_w)
     else:
         reason = (
             "Beobachtete Wallbox %s: "
             "E3DC-Control sendet keine Ladebefehle; Speicherentladung für die Wallbox ist gesperrt. "
             "Der Speicher stützt nur Haus/WP-Defizit bis %dW"
         ) % (floor_txt, house_wp_cap_w)
-    if controlled_wallbox_no_grid:
-        auto_limit = discharge_block_auto_limit(cfg, max_charge_w, reason)
-        auto_limit["max_discharge_w"] = house_wp_cap_w
-    else:
-        auto_limit = discharge_block_auto_limit(cfg, max_charge_w, reason)
-        auto_limit["max_discharge_w"] = house_wp_cap_w
+    auto_limit = discharge_block_auto_limit(cfg, max_charge_w, reason)
+    auto_limit["max_discharge_w"] = house_wp_cap_w
     if passive_observe_curve_floor:
         # Der passive openWB-Pfad darf keinen eigenen Ladeauftrag erzeugen.
         # AUTO/0 hebt zugleich einen eventuell noch nachwirkenden CHRG-Modus
@@ -20158,7 +20053,7 @@ def unmanaged_wallbox_wbminsoc_hold_decision(
         "observe_storage_policy": "reserve" if observe_storage_floor else "curve",
         "observe_curve_floor_guard": bool(observe_curve_floor_guard),
         "passive_observe_curve_floor": passive_observe_curve_floor,
-        "wallbox_power_w": int(round(observed_wallbox_w)),
+        "wallbox_power_w": owned_w,
         "wallbox_power_source": str(wb_power.get("source") or "live_data"),
         "wallbox_home_includes": bool(wb_power.get("home_includes_wallbox")),
         "house_heatpump_discharge_cap_w": house_wp_cap_w,
@@ -20166,18 +20061,16 @@ def unmanaged_wallbox_wbminsoc_hold_decision(
                                       else max(0.0, wb_power["external_w"])),
         "house_base_embedded_reason": wb_power.get("external_reason"),
         "house_heatpump_discharge_cap_raw_w": house_wp_cap_raw_w,
-        "wb_discharge_measurement_gap": gap_active,
         "auto_limit": auto_limit,
         "scheduled_grid_charge": scheduled_grid_charge,
         "planned_grid_pv_surplus_w": pv_charge_available_w if scheduled_grid_charge else None,
-        "controlled_wallbox_wbminsoc_pause": controlled_wallbox_no_grid,
         "wbminsoc_owner_grace_active": previous_hold_grace,
         "wbminsoc_real_wallbox_confirmed": wallbox_charging,
         "wbminsoc_hold_hysteresis_pct": hysteresis_pct,
         "wbminsoc_grid_import_w": grid_import_w,
         "wbminsoc_grid_export_w": grid_export_w,
         "wbminsoc_pv_after_observed_wallbox_w": int(
-            round(max(0.0, pv_house_surplus_w - wallbox_w))
+            round(max(0.0, pv_house_surplus_w - observed_wallbox_w))
         ),
         "wbminsoc_netpoint_charge_headroom_w": int(
             round(
@@ -20719,7 +20612,7 @@ def wallbox_possible_power(cfg: Dict[str, Any], wb_intent: Dict[str, Any], wb_na
             detail.get("plug")
             or detail.get("charging")
             or safe_int(detail.get("amp"), 0) > 0
-            or abs(safe_float(detail.get("power_w"), 0.0)) > 250
+            or (_wallbox_detail_power_w(detail, cfg=cfg) or 0) > 250
         )
         if not active:
             continue
@@ -20829,7 +20722,7 @@ def wallbox_output_current_evidence(wb_native: Optional[Dict[str, Any]]) -> Dict
         for detail in details:
             if not isinstance(detail, dict) or detail.get("plug") is not True:
                 continue
-            if not (detail.get("charging") is True or _wallbox_detail_power_w(detail) > 250.0):
+            if not (detail.get("charging") is True or (_wallbox_detail_power_w(detail) or 0) > 250.0):
                 continue
             shown = _finite_non_negative_or_none(detail.get("amp"))
             output = _finite_non_negative_or_none(detail.get("current_set_amp"))
@@ -21233,6 +21126,8 @@ def wallbox_pv_only_discharge_evidence(
     now_s: float,
     max_age_s: float = WALLBOX_CURVE_PV_ONLY_DISCHARGE_EVIDENCE_MAX_AGE_S,
     expect_plugged: bool = False,
+    cfg: Optional[Dict[str, Any]] = None,
+    intent: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Messbeleg für die Ein-/Aus-Kante der PV-only-Entladegrenze.
 
@@ -21248,57 +21143,17 @@ def wallbox_pv_only_discharge_evidence(
     Beleg gilt die Wallbox als ladend (fehlende Daten sind keine Freigabe).
     """
 
-    snapshot = wallbox_actual_power_snapshot(
-        live,
-        wb_native,
-        now_s=now_s,
-        max_age_s=WALLBOX_EVIDENCE_LIVE_MAX_AGE_S,
-        sample_max_age_s=max_age_s,
-        require_fresh_evidence=True,
-    )
-    details = (wb_native or {}).get("wb_details")
-    reason = "valid"
-    valid = bool(
-        snapshot.get("measurement_valid") is True
-        and snapshot.get("native_details_complete") is True
-    )
-    if not valid:
-        reason = "measurement_invalid_or_incomplete"
-    detail_sum_w = 0.0
-    relevant = 0
-    if not isinstance(details, list) or not details:
-        valid = False
-        reason = "details_missing"
-    else:
-        for detail in details:
-            if not isinstance(detail, dict):
-                valid = False
-                reason = "detail_malformed"
-                continue
-            power_w = _wallbox_detail_power_w(detail)
-            if not (
-                detail.get("plug") is True
-                or detail.get("charging") is True
-                or power_w > 250.0
-            ):
-                continue
-            relevant += 1
-            if not _wallbox_status_sample_fresh(detail, now_s=now_s, max_age_s=max_age_s):
-                valid = False
-                reason = "plugged_detail_invalid_or_stale"
-                continue
-            detail_sum_w += power_w
-        if valid and expect_plugged and relevant <= 0:
-            valid = False
-            reason = "plugged_detail_missing"
-    power_w = max(safe_float(snapshot.get("power_w"), 0.0), detail_sum_w) if valid else None
+    points = read_storage_wallbox_points(wb_native or {}, cfg, intent, now_s)
+    details = (wb_native or {}).get("wb_details") or []
+    valid = bool(points) and all(m["valid"] for m in points.values())
+    relevant = sum(d.get("plug") is True or d.get("charging") is True
+                   for d in details if isinstance(d, dict))
+    valid = valid and (not expect_plugged or relevant > 0)
+    power_w = sum(m["values"]["power_w"] for m in points.values()) if valid else None
     return {
-        "valid": valid,
-        "power_w": round(power_w, 1) if power_w is not None else None,
-        "relevant_details": relevant,
-        "native_details_complete": snapshot.get("native_details_complete") is True,
-        "source": str(snapshot.get("source") or "unknown"),
-        "reason": reason,
+        "valid": valid, "power_w": power_w, "relevant_details": relevant,
+        "native_details_complete": valid, "source": "wallbox_measurement" if valid else "unknown",
+        "reason": "valid" if valid else "measurement_invalid_or_incomplete",
     }
 
 
@@ -21657,38 +21512,8 @@ def heatpump_pv_source_contract(
                       if value and value not in absent_types | {"e3dc", "efy"}]
     effective_wallbox_known = bool(wallbox_power_known or wallbox_absent)
     if external_slots:
-        native = wallbox_status if isinstance(wallbox_status, dict) else {}
-        details = native.get("wb_details") if isinstance(native.get("wb_details"), list) else []
-        configured_slots = [index + 1 for index, value in enumerate(wb_types)
-                            if value and value not in absent_types]
-        # Der Manager publiziert bei mehreren Wallboxen die Messbelege je
-        # Slot. Das Aggregat ist kein weiterer Treiber und besitzt deshalb
-        # keinen eigenen driver_status-Zeitstempel. Jede konfigurierte
-        # Wallbox braucht weiterhin genau einen frischen Leistungsbeleg.
-        slot_samples = {
-            slot: [detail for detail in details if isinstance(detail, dict)
-                   and type(detail.get("id")) is int and detail["id"] == slot]
-            for slot in configured_slots
-        }
-        detail_evidence_valid = all(
-            len(samples) == 1
-            and _wallbox_status_sample_fresh(samples[0], now_s=now_s, max_age_s=10.0)
-            and number(samples[0].get("power_w")) is not None
-            and number(samples[0].get("power_w")) >= 0.0
-            for samples in slot_samples.values()
-        )
-        # Ein tatsächlich vorhandener globaler Treiberbeleg darf dabei
-        # nicht trotz explizit ungültigem oder veraltetem Status gelten.
-        global_evidence_present = any(key in native for key in (
-            "driver_status_last_sample_ts", "driver_status_valid",
-            "driver_status_stale", "driver_status_degraded",
-            "driver_status_glitch", "driver_status_plausible",
-        ))
-        effective_wallbox_known = bool(
-            wallbox_power_known and detail_evidence_valid
-            and (not global_evidence_present or _wallbox_status_sample_fresh(
-                native, now_s=now_s, max_age_s=10.0))
-        )
+        points = read_storage_wallbox_points(wallbox_status or {}, cfg, None, now_s)
+        effective_wallbox_known = bool(wallbox_power_known and points and all(m["valid"] for m in points.values()))
     heater_configured = bool(
         cfg_bool(cfg, "heizstab", False)
         or str(cfg.get("heizstab_ip", "")).strip() not in ("", "0.0.0.0")
@@ -21800,7 +21625,6 @@ def heatpump_pv_source_contract(
             or (
                 safe_int(decision.get("mode"), -1) == MODE_AUTO
                 and not decision.get("wallbox_storage_protection")
-                and not decision.get("controlled_wallbox_wbminsoc_pause")
                 and not decision.get("curve_auto_hold_continuation_active")
                 and not decision.get("curve_cap_feedback_active")
                 and storage_discharge_open
@@ -25827,12 +25651,12 @@ def build_flexible_consumer_budget_contract(
         # Reine Diagnose: keine dieser Größen fließt in die Zuteilung zurück.
         home = heatpump_pv_policy._number(live.get("Home_Power_Raw", live.get("Home_Power")))
         baseline = heatpump_pv_policy._number(cfg.get("wb_curve_house_baseline_min_w"))
-        includes_wb = live.get("Wallbox_Home_Includes")
+        external = heatpump_pv_policy._number(live.get("Wallbox_External_Power"))
         estimate_valid = bool(evidence_valid and live.get("Home_Power_Valid") is True
                               and wallbox_power_evidence_fresh and home is not None
-                              and baseline is not None and type(includes_wb) is bool)
+                              and baseline is not None and external is not None and 0 <= external <= home)
         pv_grant["heatpump_power_estimate_from_house_w"] = (
-            max(0.0, home - (max(0, wallbox_current_w) if includes_wb else 0) - baseline)
+            max(0.0, home - external - baseline)
             if estimate_valid else None)
         pv_grant["heatpump_power_estimate_from_house_source"] = "e3dc_house_minus_wallbox_minus_configured_baseline"
         pv_grant["heatpump_power_estimate_from_house_valid"] = estimate_valid
@@ -25914,26 +25738,9 @@ def _external_openwb_primary_power_evidence(
     primary_power_w = 0.0
     for primary_id in primary_ids:
         detail = details_by_id[primary_id]
-        if (
-            detail.get("driver_status_valid") is not True
-            or detail.get("driver_status_stale") is not False
-            or detail.get("driver_status_degraded") is not False
-            or detail.get("driver_status_glitch") is not False
-            or detail.get("driver_status_plausible") is not True
-            or detail.get("plug") is not True
-            or detail.get("charging") is not True
-        ):
+        if detail.get("plug") is not True or detail.get("charging") is not True:
             return blocked("primary_detail_not_valid_fresh_charge")
-        sample_ts = detail.get("driver_status_last_sample_ts")
-        if (
-            type(sample_ts) not in (int, float)
-            or not math.isfinite(float(sample_ts))
-            or float(sample_ts) <= 0.0
-            or (sample_age_s := runtime_input_age_s(sample_ts, now_value)) is None
-            or sample_age_s > age_limit_s
-        ):
-            return blocked("primary_detail_sample_stale_or_invalid")
-        power_w = detail.get("power_w")
+        power_w = _wallbox_detail_power_w(detail, now_s=now_value)
         if (
             type(power_w) not in (int, float)
             or not math.isfinite(float(power_w))
@@ -25952,7 +25759,7 @@ def _external_openwb_primary_power_evidence(
     }
 
 
-def wallbox_actual_power_snapshot(live, wb_native=None, *, now_s=None, max_age_s=45.0,
+def wallbox_actual_power_snapshot(live, wb_native=None, *, now_s=None, max_age_s=10.0,
         require_fresh_evidence=False, cfg=None, sample_max_age_s=None, external_types=None):
     return _wallbox_actual_power_snapshot(live, wb_native, now_s=time.time() if now_s is None else now_s,
         max_age_s=max_age_s, require_fresh_evidence=require_fresh_evidence, cfg=cfg,
@@ -25983,12 +25790,20 @@ def physical_controllable_power_ceiling_contract(
     gebunden sein. Ungültige Evidenz wird konservativ wie 0 W behandelt.
     """
 
-    max_inv_ac_w = safe_int(
-        cfg.get("maximaleentladeleistung", cfg.get("max_wr_w", 12000)),
-        12000,
-    )
-    if max_inv_ac_w <= 0:
-        max_inv_ac_w = 12000
+    # Wechselrichtergrenze ist die AC-Nennleistung des E3DC (Systemdaten
+    # ``maxAcPower``). Die eingestellte maximale Entladeleistung begrenzt nur
+    # den Akku und gilt hier allein als Rückfall ohne E3DC-Wert.
+    nominal_ac_w = live.get("e3dc_ac_nominal_power_w")
+    if (live.get("e3dc_ac_nominal_power_valid") is True and type(nominal_ac_w) in (int, float)
+            and math.isfinite(nominal_ac_w) and nominal_ac_w > 0):
+        max_inv_ac_w = int(nominal_ac_w)
+    else:
+        max_inv_ac_w = safe_int(
+            cfg.get("maximaleentladeleistung", cfg.get("max_wr_w", 12000)),
+            12000,
+        )
+        if max_inv_ac_w <= 0:
+            max_inv_ac_w = 12000
 
     ext_ac_pv_w = max(
         0,
@@ -26022,7 +25837,7 @@ def physical_controllable_power_ceiling_contract(
         min(max_inv_ac_w, dc_pv_w + max_bat_dis_w) + ext_ac_pv_w
     )
 
-    live_home_w = max(0, safe_int(live.get("Home_Power", 0), 0))
+    live_home_w = safe_int(live.get("Home_Power", 0), 0)
     power_evidence = (
         wallbox_power_evidence
         if isinstance(wallbox_power_evidence, dict)
@@ -26038,12 +25853,9 @@ def physical_controllable_power_ceiling_contract(
     )
     native_e3dc_wallbox_w = max(0, safe_int(power_evidence.get("live_w"), 0)) if evidence_valid else 0
     power_source = str(power_evidence.get("source") or "unknown") if evidence_valid else "unknown"
-    wallbox_embedded_in_home_w = (max(0, safe_int(power_evidence.get("external_w"), 0))
-                                  if evidence_valid else 0)
-    wallbox_embedded_in_home_w = min(
-        live_home_w,
-        wallbox_embedded_in_home_w,
-    )
+    external = power_evidence.get("external_w")
+    wallbox_embedded_in_home_w = (int(external)
+        if type(external) in (int, float) and math.isfinite(external) and external >= 0 else 0)
 
     live_hp_w = (
         max(0, safe_int(live.get("Heatpump_Power", 0), 0))
@@ -26051,16 +25863,12 @@ def physical_controllable_power_ceiling_contract(
         else 0
     )
     live_heater_w = max(0, safe_int(live.get("Heizstab_Power", 0), 0))
-    non_controllable_house_w = max(
-        0,
-        live_home_w
-        - wallbox_embedded_in_home_w
-        - live_hp_w
-        - live_heater_w,
-    )
+    non_controllable_house_w = live_home_w - wallbox_embedded_in_home_w - live_hp_w - live_heater_w
+    # Der Rahmen ist ein Recht: Ein negativer Hausrest (Boxmessung vor dem Hauswert)
+    # macht ihn nie größer als die Erzeugung. Das Vorzeichen bleibt in der Diagnose.
     max_controllable_ceiling_w = max(
         0,
-        max_system_ac_generation_w - non_controllable_house_w,
+        max_system_ac_generation_w - kern.hauslast_fuer_rechte_w(non_controllable_house_w),
     )
     return {
         "max_controllable_ceiling_w": int(max_controllable_ceiling_w),
@@ -26090,9 +25898,9 @@ def live_with_wallbox_native_balance(live: Dict[str, Any], wb_native: Optional[D
 
 
 def pv_surplus_after_house_heatpump_w(live: Dict[str, Any], wallbox_w: float) -> int:
-    """Return PV surplus after house and heat pump, excluding wallbox load."""
+    """PV-Überschuss nach Haus und WP ohne Wallboxlast; ein Recht, deshalb mit der Hauslast für Rechte."""
     pv_w = max(0.0, safe_float(live.get("PV_Power"), 0.0))
-    return max(0, int(round(pv_w - house_heatpump_load_w(live, wallbox_w))))
+    return max(0, int(round(pv_w - house_heatpump_rights_load_w(live, wallbox_w))))
 
 
 def central_pv_split_number(value):
@@ -27390,7 +27198,7 @@ def pv_after_fixed_load_signed_w(
     wallbox_power_source: str = "",
     live_wallbox_w: float = 0.0,
 ) -> int:
-    if wallbox_w > 250.0 and wallbox_power_source == "wallbox_native":
+    if wallbox_power_source in ("wallbox_native", "ems_plus_external", "unknown"):
         # Bei einer externen Wallbox enthält EMS_POWER_HOME deren Leistung,
         # während die E3DC-Wallbox separat über EMS_POWER_WB_ALL erscheint.
         # Der native Multi-Wallbox-Snapshot enthält dagegen beide Anteile.
@@ -27428,6 +27236,32 @@ def pv_after_fixed_load_w(
     )
 
 
+def wallbox_domain_projection(live, wb_power):
+    """Transportiert die gebundenen Domänen ohne erneute Leistungsauswahl."""
+    projected = dict(live)
+    projected.update(
+        Wallbox_Power=wb_power.get("power_w"),
+        Wallbox_Power_Source=wb_power["source"],
+        Wallbox_Power_Known=wb_power["power_known"],
+        Wallbox_Power_Valid=wb_power["power_known"],
+        Wallbox_Live_Power=wb_power["live_w"],
+        Wallbox_Live_Power_Valid=wb_power["live_evidence_valid"],
+        Wallbox_Live_Power_Sample_TS=wb_power["live_sample_ts"],
+        Wallbox_Live_Power_Source=wb_power["live_source"],
+        Wallbox_Point_Measurements=wb_power["points"],
+        Wallbox_Managed_Power=wb_power["native_w"],
+        Wallbox_External_Power=wb_power["external_w"],
+        Wallbox_External_Power_Valid=wb_power["external_w"] is not None,
+        Wallbox_External_Power_Sample_TS=wb_power["external_sample_ts"],
+        Wallbox_External_Power_Source=wb_power["external_reason"],
+        Wallbox_Home_Includes=wb_power["home_includes_wallbox"],
+        House_Base_Power=wb_power["house_base_w"],
+        House_Base_Reason=wb_power["house_base_reason"],
+        House_Base_Diagnostic=wb_power.get("house_base_diagnostic"),
+    )
+    return projected
+
+
 def build_wallbox_budget_context(
     cfg: Dict[str, Any],
     live: Dict[str, Any],
@@ -27444,10 +27278,20 @@ def build_wallbox_budget_context(
 ) -> WallboxBudgetContext:
     wb_power = wallbox_actual_power_snapshot(live, wb_native, cfg=cfg, now_s=now_s,
         external_types=_wallbox_slot_types(cfg, wb_intent if wb_intent_fresh else {}))
-    wallbox_w = abs(safe_float(wb_power.get("power_w"), 0.0))
+    # Die native Punktsumme ersetzt die EMS-Anlagenlast nur, wenn es einen
+    # eingetragenen E3DC-Ladepunkt gibt und alle Punktbelege gelten. Ohne
+    # nativen Ladepunkt bleibt eine gemessene E3DC-Box feste Anlagenlast.
+    point_budget_complete = (wb_power.get("native_w") is not None
+                             and wb_power.get("native_managed_w") is not None)
+    wallbox_w = abs(safe_float(wb_power.get("native_w"), 0.0))
     wallbox_power_source = str(wb_power.get("source") or "live_data")
     wallbox_power_known = wb_power.get("power_known") is True
-    live_wallbox_w = abs(safe_float(wb_power.get("live_w"), 0.0))
+    # Bei vollständigen Punktbelegen zählt die native Punktleistung.
+    # In einer Lücke bleibt die getrennt gemessene EMS-Anlagenlast eine
+    # feste Last der Anlage, niemals ein Ersatzbeleg oder eine Gutschrift
+    # für einen einzelnen Ladepunkt.
+    separate_w = wb_power.get("native_managed_w") if point_budget_complete else wb_power.get("live_w")
+    live_wallbox_w = abs(safe_float(separate_w, 0.0))
     native_wallbox_w = abs(safe_float(wb_power.get("native_w"), 0.0))
     if not wallbox_power_known:
         # Ein gültiger separater E3DC-Anteil bleibt Last, ohne die externe Box zu bestätigen.
@@ -27456,12 +27300,7 @@ def build_wallbox_budget_context(
 
     live_with_wallbox = live_with_managed_vehicle_phases(
         live, wb_intent if wb_intent_fresh else {}, now_s)
-    live_with_wallbox["Wallbox_Power"] = wallbox_w if wallbox_power_known else None
-    live_with_wallbox["Wallbox_Power_Source"] = wallbox_power_source
-    live_with_wallbox["Wallbox_Power_Known"] = wallbox_power_known
-    live_with_wallbox["Wallbox_Live_Power"] = live_wallbox_w
-    live_with_wallbox["Wallbox_External_Power"] = wb_power.get("external_w")
-    live_with_wallbox["Wallbox_Home_Includes"] = home_includes_wallbox
+    live_with_wallbox = wallbox_domain_projection(live_with_wallbox, wb_power)
     live_with_wallbox = live_with_wallbox_native_balance(live_with_wallbox, wb_native)
 
     intent = wb_intent if wb_intent_fresh else {}
@@ -27485,7 +27324,8 @@ def build_wallbox_budget_context(
         wallbox_power_source,
         live_wallbox_w,
     )
-    pv_after_fixed_w = max(0, pv_after_fixed_signed_w)
+    pv_after_fixed_w = (max(0, pv_after_fixed_signed_w)
+                        if separate_w is not None and wb_power["home_valid"] else 0)
     base_wb_budget_w = pv_after_fixed_w if wb_car_present else 0
     return WallboxBudgetContext(
         wallbox_w=wallbox_w,
@@ -27493,6 +27333,7 @@ def build_wallbox_budget_context(
         wallbox_power_known=wallbox_power_known,
         live_wallbox_w=live_wallbox_w,
         native_wallbox_w=native_wallbox_w,
+        point_budget_complete=point_budget_complete,
         home_includes_wallbox=home_includes_wallbox,
         live_with_wallbox=live_with_wallbox,
         wb_possible_w=wb_possible_w,
@@ -27540,9 +27381,9 @@ def build_multi_wallbox_fairness_contract(
         if not isinstance(detail, dict):
             continue
         slot_id = detail.get("id", detail.get("charger_id", detail.get("index", idx + 1)))
-        power_w = max(0.0, _wallbox_detail_power_w(detail))
+        power_w = _wallbox_detail_power_w(detail)
         connected = bool(detail.get("plug", detail.get("plug_state", detail.get("connected", False))))
-        charging = bool(detail.get("charging", detail.get("charge_state", False))) or power_w > 250.0
+        charging = bool(detail.get("charging", detail.get("charge_state", False))) or (power_w is not None and power_w > 250.0)
         amp = safe_float(
             detail.get(
                 "current_set_amp",
@@ -27562,14 +27403,14 @@ def build_multi_wallbox_fairness_contract(
             connected_count += 1
         if charging:
             charging_count += 1
-        active = bool(connected or charging or amp >= 6.0 or power_w > 250.0)
+        active = bool(connected or charging or amp >= 6.0 or (power_w is not None and power_w > 250.0))
         if active:
             active_count += 1
         slots.append({
             "id": slot_id,
             "connected": connected,
             "charging": charging,
-            "power_w": round(power_w, 1),
+            "power_w": round(power_w, 1) if power_w is not None else None,
             "current_set_amp": round(amp, 1),
             "phases": phases,
         })
@@ -27949,8 +27790,11 @@ def protected_decision(
     previous_state: Optional[Dict[str, Any]] = None,
     peak_shaving_evaluation: Optional[Dict[str, Any]] = None,
     reserve_recovery: Optional[Dict[str, Any]] = None,
-    wallbox_outage: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
+    if "Wallbox_Point_Measurements" not in live:
+        live = wallbox_domain_projection(live, wallbox_actual_power_snapshot(
+            live, wb_native, cfg=cfg, external_types=_wallbox_slot_types(cfg, frische_absicht(wb_intent, now_s)),
+            now_s=now_s))
     live = live_with_wallbox_native_balance(live, wb_native)
     max_charge_w = configured_charge_limit_w(cfg, live)
     max_discharge_w = configured_discharge_limit_w(cfg, live, max_charge_w)
@@ -28216,7 +28060,6 @@ def protected_decision(
         max_charge_w,
         max_discharge_w,
         previous_state,
-        wallbox_outage,
     )
     if unmanaged_wb_floor_hold is not None:
         # Gültiges Markt-Netzladen erfüllt den WB-Entladungsschutz bereits.
@@ -29012,6 +28855,7 @@ def storage_observation_payload(
     charging. Subtract actual battery discharge so it cannot fund new loads.
     The existing allocator adds only measured consumer commitments back once.
     """
+    wb_native = belege_am_eingang(wb_native, wb_intent)
     snapshot = LiveDataSnapshot.from_dict(live, now_s=now_s)
     source_valid = snapshot.pv_valid and snapshot.home_valid
     valid = bool(
@@ -29036,7 +28880,8 @@ def storage_observation_payload(
         pv_w=pv_w, home_w=max(0, safe_int(live.get("Home_Power"), 0)),
     )
     evidence = wallbox_actual_power_snapshot(
-        live, wb_native, now_s=now_s, require_fresh_evidence=True,
+        live, wb_native, now_s=now_s, require_fresh_evidence=True, cfg=cfg,
+        external_types=_wallbox_slot_types(cfg, wb_intent if fresh_intent else {}),
     )
     consumer_live = dict(wb.live_with_wallbox)
     residual_w = min(pv_w, -grid_w + min(0, bat_w)) if valid else 0
@@ -29077,7 +28922,7 @@ def storage_observation_payload(
         "control_owner": "observation", "control_owner_label": "Nur Beobachtung",
         "soc": live.get("SOC"), "pv_w": live.get("PV_Power"),
         "grid_w": live.get("Grid_Power"), "bat_w": live.get("Bat_Power"),
-        "home_w": live.get("Home_Power"), "wallbox_w": wb.wallbox_w,
+        "home_w": live.get("Home_Power"), "wallbox_w": wb.live_with_wallbox.get("Wallbox_Power"),
         "wallbox_power_source": wb.wallbox_power_source,
         "pv_power_valid": snapshot.pv_valid, "home_power_valid": snapshot.home_valid,
         "live_sample_valid": valid, "live_stale": not valid,
@@ -29135,11 +28980,9 @@ def d1_corridor_residual_context(plan, live, intent, previous_state, now_s,
         if not positive(row.get("car_min_charge_w")):
             result["reason"] = "charge_limits_unknown"
             return result
-        sample_ts = row.get("car_charging_last_valid_ts", intent.get("ts"))
-        power = row.get("car_power_w")
-        if (row.get("connected") is not True or row.get("car_power_valid") is not True
-                or type(power) not in (int, float) or not math.isfinite(power) or power < 0
-                or sample_ts is None or not ((_input_age_s := runtime_input_age_s(safe_float(sample_ts, 0), now_s)) is not None and _input_age_s <= WALLBOX_STATUS_SAMPLE_MAX_AGE_S)):
+        m = (live.get("Wallbox_Point_Measurements") or {}).get(row.get("wb_id")) or {}
+        power = (m.get("values") or {}).get("power_w")
+        if row.get("connected") is not True or m.get("valid") is not True or power is None:
             result["reason"] = "car_state_unknown"
             return result
     # Frische veröffentlichte Fahrzeuggrenzen begrenzen einen älteren Planwert.
@@ -29162,7 +29005,8 @@ def d1_corridor_residual_context(plan, live, intent, previous_state, now_s,
         for row in rows:
             maximum = row.get("car_max_charge_w")
             target, max_amp = row.get("car_current_target_a"), row.get("car_max_current_a")
-            at_max = (positive(maximum) and row["car_power_w"] >= maximum-200) or (
+            power = live["Wallbox_Point_Measurements"][row["wb_id"]]["values"]["power_w"]
+            at_max = (positive(maximum) and power >= maximum-200) or (
                 positive(target) and positive(max_amp) and target >= max_amp)
             if row.get("car_charging_measured") is not True or not at_max:
                 result["reason"] = "car_charging_below_maximum"
@@ -29487,26 +29331,15 @@ def decide_next_cycle(
     now_s: Optional[float] = None,
 ) -> Dict[str, Any]:
     now_s = time.time() if now_s is None else float(now_s)
-    wb_native = wb_native or {}
+    # R-WB-27 einmal am Eingang: alle Leser dieses Zyklus sehen denselben Boxbeleg.
+    wb_native = belege_am_eingang(wb_native or {}, wb_intent)
     manual_override = manual_override or {}
     previous_state = previous_state or {}
+    measurement_cfg, measurement_intent, measurement_native = cfg, wb_intent, wb_native
     wallbox_outage = wallbox_data_outage_context(cfg, wb_intent, wb_native, now_s,
                                                   previous_state.get("wallbox_data_outage"))
     cfg, wb_intent, wb_native = storage_inputs_without_failed_wallboxes(
         cfg, wb_intent, wb_native, wallbox_outage)
-    if wallbox_outage["active"] or (previous_state.get("wallbox_data_outage") or {}).get("active"):
-        previous_state = dict(previous_state)
-        failed = {str(p["id"]) for p in wallbox_outage["points"]}
-        prior = dict(previous_state.get("observed_wallbox_discharge") or {})
-        prior["latches"] = {k: v for k, v in (prior.get("latches") or {}).items() if k not in failed}
-        for key in ("points", "gap_points"):
-            prior[key] = [p for p in prior.get(key, []) if str(p.get("id")) not in failed]
-        for key in ("cap_w", "raise_pending_since"):
-            prior.pop(key, None)
-        previous_state["observed_wallbox_discharge"] = prior
-        for key in ("wallbox_pv_only_discharge_cap_latch", "wallbox_pv_only_discharge_deadband",
-                    "wallbox_measurement_dip_confirmation"):
-            previous_state.pop(key, None)
     # Regler- und Rahmengedächtnis sehen den ungebremsten Kandidaten des
     # Vorzyklus; alle übrigen Leser sehen den ausgegebenen Gerätevertrag.
     curve_frame_memory_state = curve_frame_write_brake_memory_state(previous_state)
@@ -29579,7 +29412,8 @@ def decide_next_cycle(
     # das Haus nie auf Netzbezug setzen: konfigurierbare Mindestgrundlast.
     wallbox_curve_house_baseline_w = max(
         max(300, safe_int(cfg.get("wb_curve_house_baseline_min_w"), 1500)),
-        safe_int(wb_intent.get("house_baseline_w"), 0) + 200,
+        safe_int(gap_house_baseline_w(
+            wb_intent, previous_state.get("observed_wallbox_discharge") or {}, now_s)[0], 0) + 200,
     )
     wallbox_curve_pv_only_budget_w = max(
         0,
@@ -29593,11 +29427,12 @@ def decide_next_cycle(
         wb_intent_fresh
         and wb_intent.get("bev_full_blocked")
         and not wb_intent.get("charging_active")
-        and safe_float(wb_intent.get("wb_power_w"), 0.0) <= 250.0
+        and native_total_power_w(wb_native, now_s=now_s, cfg=cfg, intent=wb_intent) is not None
+        and native_total_power_w(wb_native, now_s=now_s, cfg=cfg, intent=wb_intent) <= 250.0
     )
     wb_mode = normalize_wb_mode(wb_intent.get("wb_mode_active", cfg.get("wb1_mode", 0)))
     observed_discharge = observed_wallbox_discharge_context(
-        cfg, live, wb_intent if wb_intent_fresh else {}, wb_native, now_s, max_discharge_w, previous_state,
+        measurement_cfg, live, measurement_intent, measurement_native, now_s, max_discharge_w, previous_state,
     )
     observed_points = [p for p in observed_discharge.get("points", []) if not p.get("window_active")]
     observed_policy = ("curve" if any(p["policy"] == "curve" for p in observed_points) else "reserve") if observed_points else None
@@ -29647,78 +29482,51 @@ def decide_next_cycle(
     pv_after_fixed_signed_w = wb_budget_context.pv_after_fixed_signed_w
     pv_after_fixed_w = wb_budget_context.pv_after_fixed_w
     base_wb_budget_w = wb_budget_context.base_wb_budget_w
-    if observed_wallbox and observed_discharge.get("power_w") is None:
-        # Eine fehlende Einzelmessung entfernt keine Last aus dem gemessenen
-        # Hausverbrauch. Die Differenz dient nur dessen Buchungsaufteilung.
-        controlled_measured_w = sum(max(0.0, safe_float(d.get("power_w"), 0.0))
-                                    for d in controlled_native.get("wb_details", []))
-        observed_power_w = max(0.0, wallbox_w - controlled_measured_w)
-    controlled_wallbox_w = max(0.0, wallbox_w - observed_power_w) if not only_observed_wallbox else 0.0
+    point_measurements = live_with_wallbox["Wallbox_Point_Measurements"]
+    controlled_points = [m for cid, m in point_measurements.items() if cid not in observed_ids]
+    controlled_wb_measurement_valid = bool(controlled_points) and all(m["valid"] for m in controlled_points)
+    controlled_wallbox_w = (sum(m["values"]["power_w"] for m in controlled_points)
+                             if controlled_wb_measurement_valid and not only_observed_wallbox else 0.0)
+    wallbox_w = controlled_wallbox_w
+    # Der PV-Rahmen darf unabhängig vom Abtastversatz höchstens die PV-Leistung
+    # nach den festen Haus-/WP-Verbrauchern anbieten. Nur der belegte, im
+    # Hauswert enthaltene geregelte Fremdanteil gehört dabei wieder zum Rahmen.
+    # Das ist eine Grenzenrechnung, keine Auswahl zwischen EMS und Punktwatt.
+    controlled_external_w = (sum(m["values"]["power_w"] for m in controlled_points
+        if m["role"] == "external_in_home") if controlled_wb_measurement_valid
+        and live_with_wallbox.get("House_Base_Power") is not None else 0.0)
+    # Ein Recht: Das Haus ohne die geregelten Boxen zählt nie unter 0, sonst
+    # würde eine früher eintreffende Boxmessung den Rahmen über die PV heben.
+    pv_wallbox_ceiling_w = pv_w - int(kern.hauslast_fuer_rechte_w(home_w - int(controlled_external_w))) - wp_w
+    # Die getrennte EMS-Anlagenlast bleibt in der Lücke fest gebucht.
+    # Nur ein vollständiger Punktvertrag darf native Leistung zurückgeben.
+    frame_credit_w = controlled_wallbox_w if wb_budget_context.point_budget_complete else controlled_external_w
+    pv_wallbox_frame_w = min(pv_after_fixed_signed_w + int(frame_credit_w),
+                            pv_wallbox_ceiling_w)
+    # Regel 6: kein zusätzlicher Lastabzug und keine Änderung der Hausbilanz.
+    # Nur das Wallbox-Angebot darf während eines eigenen unquittierten Befehls
+    # nicht steigen. Ein kleinerer neuer Rahmen gilt unmittelbar.
+    current_ack_pending = wb_intent_fresh and any(
+        isinstance(p, dict) and p.get("id") not in observed_ids
+        and p.get("configured") is True and p.get("enabled") is True
+        and p.get("writer_allowed") is True and not p.get("observe_only")
+        and normalize_wb_mode(p.get("mode")) != MODE_OFF and not p.get("manual_pause")
+        and p.get("current_ack_state") == "ausstehend"
+        and (ack_age := runtime_input_age_s(p.get("current_ack_sent_ts"), now_s)) is not None
+        and ack_age <= 30.0
+        for p in (wb_intent.get("wallbox_storage_points") or [])
+    )
+    prior_frame = (previous_state.get("budget") or {}).get("pv_wallbox_frame_w")
+    if current_ack_pending and type(prior_frame) is int:
+        pv_wallbox_frame_w = min(prior_frame, pv_wallbox_frame_w)
     if observed_wallbox:
         base_wb_budget_w = base_wb_budget_w if wb_car_present else 0
         wb_possible_w = wallbox_possible_power(cfg, controlled_intent, controlled_native) if controlled_intent else 0
-    controlled_wb_measurement_valid = bool(
-        wb_native.get("driver_status_valid") is not False
-        and wb_native.get("driver_status_stale") is not True
-        and wb_native.get("driver_status_degraded") is not True
-        and wb_native.get("driver_status_glitch") is not True
-    )
-    # Einzelproben-Einbruch der Wallboxmessung (Leistung je Ampere oder
-    # Phasenzahl): Das Wallbox-Budget sinkt erst mit der bestätigenden
-    # Folgeprobe, und nur, wenn der E3DC-Hauswert den Einbruch nicht schon
-    # bestätigt. Wirkt nur auf die Budgetbildung (möglicher Wallboxrahmen,
-    # gemessene Wallboxlast, Haltezonen-Rahmen), nicht auf Schutzpfade.
-    # Vergleichbar ist nur der Teil einer externen Wallbox, den der
-    # E3DC-Hauswert enthält; die E3DC-Wallbox stammt aus derselben Abfrage.
-    wallbox_output_current = wallbox_output_current_evidence(wb_native)
-    wallbox_pair_comparable = bool(
-        wallbox_power_source == "wallbox_native"
-        and home_includes_wallbox
-        and _live_numeric_present(live, "Home_Power")
-        and bool(live_plausibility.get("home_valid", True))
-    )
-    wallbox_measurement_dip = wallbox_measurement_dip_confirmation(
-        previous_state.get("wallbox_measurement_dip_confirmation"),
-        now_s=now_s,
-        wallbox_w=wallbox_w,
-        possible_w=wb_possible_w,
-        measurement_valid=bool(
-            controlled_wb_measurement_valid
-            and wb_budget_context.wallbox_power_known
-            and wb_intent_fresh
-        ),
-        grid_import_w=max(grid_w, grid_ema_w),
-        # Ausgegebener beziehungsweise bestätigter Strom, nicht der Deckel.
-        setpoint_amp=(
-            safe_float(wallbox_output_current.get("output_amp"), 0.0)
-            if wallbox_output_current.get("known") is True
-            else (
-                safe_float(wb_intent.get("cap_amp", wb_intent.get("set_amp")), 0.0)
-                if wb_intent_fresh
-                else 0.0
-            )
-        ),
-        confirmed_amp=(
-            safe_float(wallbox_output_current.get("confirmed_amp"), 0.0)
-            if wallbox_output_current.get("known") is True
-            else None
-        ),
-        effective_phases=wallbox_output_current.get("effective_phases"),
-        box_amps=(
-            wallbox_output_current.get("boxes")
-            if wallbox_output_current.get("known") is True
-            and wallbox_output_current.get("boxes_valid") is True
-            else None
-        ),
-        home_w=home_w if wallbox_pair_comparable else None,
-        pair_wallbox_w=(
-            max(0.0, safe_float(live_with_wallbox.get("Wallbox_External_Power"), 0.0))
-            if wallbox_pair_comparable
-            else None
-        ),
-        phase_transition_active=bool(wallbox_phase_transition.get("active")),
-    )
-    wb_possible_w = max(0, safe_int(wallbox_measurement_dip.get("possible_w"), wb_possible_w))
+    # Die bisherige Einbruchbestätigung gegen den Hauswert entscheidet nicht mehr
+    # über den Rahmen. Der gemeinsame Messbeleg enthält bereits die Messfrist.
+    wallbox_measurement_dip = {"active": False, "reason": "shared_measurement",
+        "wallbox_w": controlled_wallbox_w if controlled_wb_measurement_valid else None,
+        "possible_w": wb_possible_w}
     controlled_wb_real_power_active = controlled_wallbox_real_power_active(
         cfg,
         controlled_intent,
@@ -29751,7 +29559,7 @@ def decide_next_cycle(
     wallbox_pv_only_discharge_evidence_snapshot = wallbox_pv_only_discharge_evidence(
         live,
         wb_native,
-        now_s=now_s,
+        now_s=now_s, cfg=cfg, intent=wb_intent,
         expect_plugged=bool(
             wb_intent_fresh
             and (
@@ -29880,7 +29688,6 @@ def decide_next_cycle(
         previous_state,
         peak_shaving_evaluation,
         reserve_recovery,
-        wallbox_outage,
     )
     if protected is not None and isinstance(protected.get("ep_reserve_recovery"), dict):
         reserve_recovery = protected["ep_reserve_recovery"]
@@ -29991,7 +29798,7 @@ def decide_next_cycle(
             lookahead_h=curve_lookahead_h,
             allow_before_start=pv_curve_before_start,
         )
-        d1_corridor = d1_corridor_residual_context(plan, live, wb_intent, previous_state,
+        d1_corridor = d1_corridor_residual_context(plan, live_with_wallbox, wb_intent, previous_state,
             now_s, adaptive_curve, max_charge_w,
             protected=live_stale or live_sample_invalid or live_control_invalid)
         adaptive_curve_active = bool(adaptive_curve.get("active"))
@@ -30783,10 +30590,13 @@ def decide_next_cycle(
                 "Home_Power_Delta": safe_int(live_plausibility.get("home_delta_w"), 0),
                 "WP_Power": wp_w,
                 "Battery_Power": bat_w,
-                "Wallbox_Power": controlled_wallbox_w,
+                "Wallbox_Power": live_with_wallbox.get("Wallbox_Power"),
+                "Wallbox_Managed_Power": controlled_wallbox_w if controlled_wb_measurement_valid else None,
+                "Wallbox_External_Power": live_with_wallbox.get("Wallbox_External_Power"),
+                "Wallbox_Point_Measurements": point_measurements,
                 "Wallbox_Home_Includes": home_includes_wallbox,
                 "Wallbox_Power_Source": wallbox_power_source,
-                "Wallbox_Live_Power": live_wallbox_w,
+                "Wallbox_Live_Power": live_with_wallbox.get("Wallbox_Live_Power"),
                 "ac_power_limit_w": safe_int(live.get("ac_power_limit_w"), 0),
                 "dc0_max_w": safe_int(live.get("dc0_max_w"), 0),
                 "dc1_max_w": safe_int(live.get("dc1_max_w"), 0),
@@ -32128,58 +31938,17 @@ def decide_next_cycle(
         and not live_stale and not live_sample_invalid and not live_control_invalid
     ):
         minimum = predump_wallbox_minimum_power_w(cfg, controlled_intent, controlled_native)
-        central_power = wallbox_actual_power_snapshot(
-            live, controlled_native, now_s=now_s, max_age_s=WALLBOX_EVIDENCE_LIVE_MAX_AGE_S,
-            sample_max_age_s=WALLBOX_STATUS_SAMPLE_MAX_AGE_S, require_fresh_evidence=True,
-        )
-        central_details = controlled_native.get("wb_details") or []
-        central_measurement_valid = bool(
-            central_power.get("measurement_valid") is True
-            and central_power.get("power_known") is True
-            and all(_wallbox_status_sample_fresh(d, now_s=now_s, max_age_s=WALLBOX_STATUS_SAMPLE_MAX_AGE_S)
-                    and _finite_non_negative_or_none(d.get("power_w")) is not None
-                    for d in central_details)
-            and (central_details or wallbox_type_is_e3dc(cfg.get("wb_native_type", "e3dc")))
-        )
-        # Jede externe geregelte Box steckt im Hauswert. Die E3DC-Boxen
-        # liegen am getrennten Messpunkt; auch eine gemischte Gruppe braucht
-        # deshalb die Zuordnung je Ladepunkt statt eines Summen-Ersatzwerts.
-        central_embedded_w = 0
-        central_e3dc_w = 0
-        central_ids = set()
-        # Typ je Ladepunkt aus dessen eigenem Schlüssel (WB2: wb_native_type2), nie vom
-        # Nachbarpunkt; ein ladender Punkt ohne bekannten Typ hat keinen klaren Messpunkt.
-        central_off_types = ("", "none", "off", "aus", "disabled", "0", "false", "no", "nein",
-                             "deaktiviert", "keine", "keine_wallbox", "no_wallbox", "-1")
-        central_type_keys = {1: "wb_native_type", 2: "wb_native_type2"}
-        for detail in central_details:
-            detail_id = safe_int(detail.get("id", detail.get("wb_id")), 1)
-            central_ids.add(detail_id)
-            detail_type = str(detail.get("type") or cfg.get(
-                central_type_keys.get(detail_id, ""), "e3dc" if detail_id == 1 else "") or "").strip()
-            detail_power_w = max(0, safe_int(detail.get("power_w"), 0))
-            if detail_type.lower() in central_off_types:
-                if detail_power_w > 0:
-                    central_measurement_valid = False
-            elif wallbox_type_is_e3dc(detail_type):
-                central_e3dc_w += detail_power_w
-            else:
-                central_embedded_w += detail_power_w
-        for detail_id, type_key in central_type_keys.items():
-            configured_type = str(cfg.get(type_key, "e3dc" if detail_id == 1 else "") or "").strip().lower()
-            if (configured_type not in central_off_types
-                    and normalize_wb_mode(cfg.get("wb%d_mode" % detail_id, wb_mode)) != MODE_OFF
-                    and detail_id not in observed_ids and detail_id not in central_ids
-                    and not (detail_id == 1 and not central_details
-                             and wallbox_type_is_e3dc(cfg.get("wb_native_type", "e3dc")))):
-                central_measurement_valid = False
-        # Home_Power ist im Erzeuger-/Lesepfad bereits WP-bereinigt.
-        # Heizstab und beobachtete externe Boxen bleiben im Hauswert enthalten.
-        observed_separate_w = (
-            max(0, safe_int(live.get("Wallbox_Power"), 0) - central_e3dc_w)
-            if observed_wallbox else 0
-        )
-        fixed_load_w = max(0, home_w - central_embedded_w) + wp_w + observed_separate_w
+        central_measurement_valid = bool(controlled_wb_measurement_valid and
+            all(m["valid"] for m in point_measurements.values() if m["role"] == "native_separate"))
+        central_embedded_w = sum(m["values"]["power_w"] for m in controlled_points
+            if m["valid"] and m["role"] == "external_in_home") if central_measurement_valid else 0
+        # Nicht zugeteilte native Punkte sind eigene Messungen; keine
+        # Differenz zwischen EMS-Anlagensumme und Punktmessung.
+        fixed_native_w = (sum(m["values"]["power_w"] for cid, m in point_measurements.items()
+                              if cid in observed_ids and m["valid"] and m["role"] == "native_separate")
+                          if wb_budget_context.point_budget_complete else live_wallbox_w)
+        # Die Aufteilung ist ein Recht: Hausanteil ohne geregelte Boxen nie unter 0.
+        fixed_load_w = kern.hauslast_fuer_rechte_w(home_w - central_embedded_w) + wp_w + fixed_native_w
         prior_split = previous_state.get("central_pv_split") or (previous_state.get("budget") or {}).get("central_pv_split") or {}
         central_split = central_pv_split.split(
             pv_w=pv_w, fixed_load_w=fixed_load_w, i_fc_w=i_fc_w,
@@ -32318,13 +32087,19 @@ def decide_next_cycle(
     decision["d1_corridor_residual"] = d1_corridor
     decision["wallbox_data_outage"] = wallbox_outage
     if decision.get("unmanaged_wallbox_wbminsoc_hold"):
-        if decision.get("wb_discharge_measurement_gap"):
-            gap = wallbox_state_gap_house_heatpump(cfg, live, now_s, max_discharge_w,
-                previous_state.get("observed_wallbox_discharge") or {}, wb_intent)
-            observed_discharge.update({key: value for key, value in gap.items() if key not in ("cap_w", "reason")})
-        elif decision.get("wbminsoc_real_wallbox_confirmed"):
+        belegte_punkte = list(wb_budget_context.live_with_wallbox.get("Wallbox_Point_Measurements", {}).values())
+        # Bei ausschließlich nativen Punkten ist das Haus-/WP-Defizit
+        # unabhängig von der Box-Wattzahl gemessen. Kein Ladebeleg.
+        hausdefizit_belegt = bool(decision.get("market_discharge_lock_applied") is True
+            and decision.get("scheduled_grid_charge") is True
+            and live_model.home_valid and live_model.pv_valid
+            and not (live_stale or live_sample_invalid or live_control_invalid)
+            and belegte_punkte and all(m["role"] == "native_separate" and m["valid"]
+                                       for m in belegte_punkte))
+        if decision.get("wbminsoc_real_wallbox_confirmed") or hausdefizit_belegt:
             observed_discharge.update(last_valid_cap_w=decision["house_heatpump_discharge_cap_w"],
-                                      last_valid_cap_ts=now_s)
+                                      last_valid_cap_ts=min((m["sample_ts"] for m in belegte_punkte
+                                                           if m["valid"]), default=None))
     decision["observed_wallbox_discharge"] = observed_discharge
     if observed_discharge.get("policy") and not (live_stale or live_sample_invalid or live_control_invalid):
         decision = apply_observed_wallbox_discharge_cap(
@@ -32551,12 +32326,10 @@ def decide_next_cycle(
         max_age_s=reserve_wallbox_evidence_max_age_s,
         require_fresh_evidence=True,
     )
-    reserve_wallbox_w = max(
-        0,
-        int(round(safe_float(reserve_wb_power.get("power_w"), 0.0))),
-    )
+    reserve_wallbox_w = max(0, int(round(safe_float(reserve_wb_power.get("native_w"), 0.0))))
     reserve_wallbox_measurement_valid = bool(
-        reserve_wb_power.get("measurement_valid") is True
+        reserve_wb_power.get("native_evidence_valid") is True
+        and reserve_wb_power.get("live_evidence_valid") is True
     )
     reserve_wallbox_real_power_active = controlled_wallbox_real_power_active(
         cfg,
@@ -32570,7 +32343,7 @@ def decide_next_cycle(
         pv_w,
         home_w,
         wp_w,
-        reserve_wallbox_w,
+        safe_float(reserve_wb_power.get("power_w"), 0.0),
         str(reserve_wb_power.get("source") or "unknown"),
         safe_float(reserve_wb_power.get("live_w"), 0.0),
     )
@@ -32593,14 +32366,7 @@ def decide_next_cycle(
             ),
         )
     )
-    current_wallbox_commitment_w = (
-        observed_wallbox_commitment_w
-        if ep_reserve_hold_active
-        else max(
-            observed_wallbox_commitment_w,
-            max(0, safe_int(wb_intent.get("wb_power_w"), 0)),
-        )
-    )
+    current_wallbox_commitment_w = observed_wallbox_commitment_w
     reserve_grid_ema_w = (
         grid_ema_w
         if _live_numeric_present(live, "Grid_Power")
@@ -32904,7 +32670,7 @@ def decide_next_cycle(
                 _pv_only_heater_w = max(0, safe_int(live.get("Heizstab_Power"), 0))
                 _pv_only_heatpump_w = max(0, safe_int(live.get("WP_Power"), 0))
                 _pv_only_house_w = (
-                    max(0, live_home_w - _pv_only_wallbox_embedded_w - _pv_only_heater_w)
+                    live_home_w - _pv_only_wallbox_embedded_w - _pv_only_heater_w
                     + _pv_only_heatpump_w
                 )
                 _pv_only_house_deficit_w = max(0, _pv_only_house_w - raw_pv_w)
@@ -33058,10 +32824,10 @@ def decide_next_cycle(
             cfg.get("wb_soc_hysterese_pct", cfg.get("wb_hysterese_pct")),
         ),
         restart_above_pct=cfg.get("wb_target_restart_above_wbminsoc_pct", 2.0),
-        # Wallboxwert aus demselben Probenpaar wie der E3DC-Rest
-        # (``wallbox_measurement_dip_confirmation``): Der Rahmen zählt keine
-        # Leistung doppelt, wenn eine der beiden Proben hinterherläuft.
+        # Der Punktwert bleibt Messwert; nur die Rückgabe in den PV-Rahmen
+        # beachtet dessen physische Obergrenze.
         wallbox_w=observed_wallbox_commitment_w,
+        frame_wallbox_w=max(0, pv_wallbox_frame_w - pv_after_fixed_signed_w),
         wallbox_measurement_valid=bool(
             controlled_wb_measurement_valid
             and wb_budget_context.wallbox_power_known
@@ -33070,6 +32836,11 @@ def decide_next_cycle(
         previous=_hold_zone_previous_budget.get("wallbox_wbminsoc_hold_zone"),
         now_s=now_s,
     )
+    if current_ack_pending:
+        # Der Rest bleibt in der Bilanz vorzeichenbehaftet. Die Haltezone
+        # kann aber auch bei positivem Rest kein höheres Angebot freigeben.
+        for key in ("frame_w", "budget_w", "residual_w"):
+            wbminsoc_hold_zone[key] = min(wbminsoc_hold_zone[key], max(0, pv_wallbox_frame_w))
     if wbminsoc_hold_zone.get("active") is True:
         _hold_zone_frame_w = max(0, safe_int(wbminsoc_hold_zone.get("frame_w"), 0))
         # Restbudget ohne Vorrang des Kurvenbedarfs: PV minus alle laufenden
@@ -33286,6 +33057,11 @@ def decide_next_cycle(
         central_split["candidate_w"] = max(0, central_split["neutral_pv_w"] - central_split["battery_share_w"])
         if central_split["frame_w"] is not None:
             central_split["frame_w"] = min(central_split["frame_w"], central_split["candidate_w"])
+            if current_ack_pending:
+                prior_central_frame = ((previous_state.get("budget") or {}).get("central_pv_split") or {}).get("frame_w")
+                if type(prior_central_frame) is int:
+                    central_split["frame_w"] = min(central_split["frame_w"], prior_central_frame)
+                central_split["frame_w"] = min(central_split["frame_w"], max(0, pv_wallbox_frame_w))
         # Die Einzelmessungen der festen Verbraucher werden dem gemeinsamen
         # Vertrag zurückgegeben; dort belegen sie ihren Anteil genau einmal.
         budget_w = max(0, safe_int(central_split["frame_w"], 0))
@@ -33318,7 +33094,7 @@ def decide_next_cycle(
         wallbox_possible_w=wb_possible_w,
         wallbox_eligible=bool(wb_intent_fresh and wb_car_present and wb_mode != MODE_OFF),
         wallbox_online=wallbox_consumer_is_online,
-        wallbox_current_w=observed_wallbox_commitment_w,
+        wallbox_current_w=observed_power_w if only_observed_wallbox else observed_wallbox_commitment_w,
         wallbox_power_known=bool(
             (effective_wallbox_power_known
              or (str(cfg.get("wp_type", "")).strip() == "0"
@@ -33370,6 +33146,25 @@ def decide_next_cycle(
         wallbox_frame_only=central_split is not None,
         pv_only_ceiling_w=pv_only_ceiling_w,
     )
+    # Im reinen PV-Pfad ist der gehaltene Rahmen eine Angebotsobergrenze,
+    # keine Wärme- oder Akkureservierung. Netz- und Akkurechte bleiben getrennt.
+    ack_pv_only = current_ack_pending and (
+        central_split is not None or wallbox_curve_pv_only_active or (
+            pv_only_ceiling_w is not None and not any(
+                controlled_intent.get(key) for key in ("grid_allowed", "price_opt_active",
+                    "scheduled_slot_active", "price_boost_active", "predump_wallbox_active"))))
+    if wbminsoc_hold_zone.get("active") is True or apply_physical_ceiling or ack_pv_only:
+        thermal_w = sum(safe_int((consumer_budget_contract.get("accounting_allocations") or {}).get(name), 0)
+                        for name in ("heatpump", "heater"))
+        wb_ceiling_w = (max(0, max_controllable_ceiling_w - thermal_w)
+                        if apply_physical_ceiling else max(0, safe_int(wbminsoc_hold_zone.get("frame_w"), 0)))
+        if wbminsoc_hold_zone.get("active") is True:
+            wb_ceiling_w = min(wb_ceiling_w, max(0, safe_int(wbminsoc_hold_zone.get("frame_w"), 0)))
+        if ack_pv_only:
+            wb_ceiling_w = min(wb_ceiling_w, max(0, pv_wallbox_frame_w))
+        if safe_int((consumer_budget_contract.get("command_allocations") or {}).get("wallbox"), 0) > wb_ceiling_w:
+            consumer_budget_contract = cap_consumer_budget_contract(
+                consumer_budget_contract, {"wallbox": wb_ceiling_w})
     # Das Parallelgedächtnis gehört zur Entscheidung vor der WP-Übersetzung.
     # Flüchtige WP-Ausgänge dürfen die 60-s-Haltung des Reglers nicht speisen.
     parallel_state = str(decision.get("state") or "parallel_auto")
@@ -33497,20 +33292,8 @@ def decide_next_cycle(
     )
     if not _source_claim_valid:
         storage_pv_claim_w = None
-    # Native Leistung stammt im Rest aus dem Livewert. Ein älterer größerer
-    # Managerwert darf beim Rückaddieren keinen zusätzlichen PV-Rahmen bilden.
-    _source_wallbox_w = wallbox_w
-    if wallbox_w > 250.0 and wallbox_power_source == "wallbox_native":
-        _source_wallbox_w = max(0.0, live_wallbox_w) + sum(
-            max(0.0, _wallbox_detail_power_w(detail))
-            for detail in (wb_native.get("wb_details") or [])
-            if isinstance(detail, dict) and not wallbox_type_is_e3dc(str(cfg.get(
-                "wb_native_type" if safe_int(detail.get("id"), 0) == 1 else "wb_native_type2") or "")))
-    if wallbox_pair_comparable:
-        # Die vorhandene Probenpaar-Korrektur berücksichtigt bereits den
-        # Nachlauf externer Leistung nach einer bestätigten Stromabsenkung.
-        _source_wallbox_w += safe_int(wallbox_measurement_dip.get("frame_wallbox_w"), int(wallbox_w)) - int(wallbox_w)
-    pv_wallbox_frame_w = pv_after_fixed_signed_w + int(_source_wallbox_w)
+    # Der bereits auf den physischen PV-Rahmen begrenzte Anteil ist kein
+    # neuer Messwert und enthält keine Gutschrift einer unbekannten Punktlast.
     pv_source_w = (max(0, safe_int(ep_reserve_wallbox_budget.get("pv_offer_w"), 0))
         if ep_reserve_wallbox_budget.get("active") is True else
         # Die Haltezone hat keinen vorrangigen Ladeanspruch. Ihr bereits
@@ -33528,6 +33311,7 @@ def decide_next_cycle(
             and live_with_wallbox.get("pvi_ac_max_phase_count") == 1 else 3),
         "data_valid": bool(live_model.pv_valid and live_model.home_valid),
         "data_reason": "valid" if live_model.pv_valid and live_model.home_valid else "pv_or_home_missing",
+        "house_base_diagnostic": live_with_wallbox.get("House_Base_Diagnostic"),
         "heatpump_pv_contract": copy.deepcopy(consumer_budget_contract.get("heatpump_pv_contract") or {}),
         "budget_w": budget_w,
         "budget_pv_w": min(int(budget_w), int(pv_source_w)) if pv_parts_valid else None,
@@ -33535,6 +33319,8 @@ def decide_next_cycle(
         "budget_pv_valid": pv_parts_valid,
         "budget_pv_source": "storage_decision_before_charge" if pv_parts_valid else "source_data_invalid",
         "wallbox_wbminsoc_hold_zone": wbminsoc_hold_zone,
+        "pv_wallbox_frame_w": max(0, int(pv_wallbox_frame_w)) if live_model.pv_valid and live_model.home_valid
+            and not live_stale and not live_sample_invalid else None,
         "predump_discharge_contract": predump_discharge_contract,
         "predump_discharge_allocations_w": dict(predump_discharge_allocations_w),
         "predump_discharge_add_w": int(predump_discharge_add_w),
@@ -33660,7 +33446,6 @@ def decide_next_cycle(
         **({"market_discharge_lock_applied": True}
            if decision.get("market_discharge_lock_applied") is True else {}),
         **market_end_fields(cfg, plan, decision, previous_state, now_s),
-        "wb_discharge_measurement_gap": bool(decision.get("wb_discharge_measurement_gap")),
         "market_economics_active": bool(decision.get("market_economics_active")),
         "market_economics_owner": decision.get("market_economics_owner"),
         "market_economics_contract_version": decision.get("market_economics_contract_version"),
@@ -33681,7 +33466,6 @@ def decide_next_cycle(
         "market_late_fill_wait_overridden": bool(decision.get("market_late_fill_wait_overridden")),
         "market_forecast_grid_charge_need_wh": safe_float(decision.get("market_forecast_grid_charge_need_wh"), 0.0),
         "target_corridor_storage_req_w": max(0, safe_int(decision.get("target_corridor_storage_req_w"), 0)),
-        "controlled_wallbox_wbminsoc_pause": bool(decision.get("controlled_wallbox_wbminsoc_pause")),
         "controlled_wallbox_auto_freerun": bool(decision.get("controlled_wallbox_auto_freerun")),
         "controlled_wallbox_auto_limit_active": bool(decision.get("controlled_wallbox_auto_limit_active")),
         "controlled_wallbox_auto_original_state": str(decision.get("controlled_wallbox_auto_original_state") or ""),
@@ -34414,7 +34198,6 @@ def decide_next_cycle(
         **({"market_discharge_lock_applied": True}
            if decision.get("market_discharge_lock_applied") is True else {}),
         **market_end_fields(cfg, plan, decision, previous_state, now_s),
-        "wb_discharge_measurement_gap": bool(decision.get("wb_discharge_measurement_gap")),
         "market_economics_active": bool(decision.get("market_economics_active")),
         "market_economics_owner": decision.get("market_economics_owner"),
         "market_economics_contract_version": decision.get("market_economics_contract_version"),
@@ -34733,10 +34516,10 @@ def decide_next_cycle(
             0,
             safe_int(peak_budget_context.get("unavoidable_exceedance_w"), 0),
         ),
-        "wallbox_w": wallbox_w,
+        "wallbox_w": live_with_wallbox.get("Wallbox_Power"),
         "wallbox_power_source": wallbox_power_source,
-        "wallbox_live_w": live_wallbox_w,
-        "wallbox_native_w": native_wallbox_w,
+        "wallbox_live_w": live_with_wallbox.get("Wallbox_Live_Power"),
+        "wallbox_native_w": live_with_wallbox.get("Wallbox_Managed_Power"),
         "wallbox_home_includes": home_includes_wallbox,
         "live_age_s": round(live_age_s, 1) if math.isfinite(live_age_s) else None,
         "live_stale": live_stale,
@@ -34869,7 +34652,6 @@ def decide_next_cycle(
         **({"market_discharge_lock_applied": True}
            if decision.get("market_discharge_lock_applied") is True else {}),
         **market_end_fields(cfg, plan, decision, previous_state, now_s),
-        "wb_discharge_measurement_gap": bool(decision.get("wb_discharge_measurement_gap")),
         "market_economics_active": bool(decision.get("market_economics_active")),
         "market_economics_owner": decision.get("market_economics_owner"),
         "market_economics_contract_version": decision.get("market_economics_contract_version"),
@@ -34912,7 +34694,6 @@ def decide_next_cycle(
         "market_late_fill_window_end_ts": max(0, safe_int(decision.get("market_late_fill_window_end_ts"), 0)),
         "market_economics_charge_profile": str(decision.get("market_economics_charge_profile") or ""),
         "target_corridor_storage_req_w": max(0, safe_int(decision.get("target_corridor_storage_req_w"), 0)),
-        "controlled_wallbox_wbminsoc_pause": bool(decision.get("controlled_wallbox_wbminsoc_pause")),
         "controlled_wallbox_auto_freerun": bool(decision.get("controlled_wallbox_auto_freerun")),
         "controlled_wallbox_auto_limit_active": bool(decision.get("controlled_wallbox_auto_limit_active")),
         "controlled_wallbox_auto_original_state": str(decision.get("controlled_wallbox_auto_original_state") or ""),
@@ -38081,7 +37862,7 @@ _WB_BUDGET_CONTROL_KEYS = {
     "flexible_budget_after_commitments_w",
     "wb_storage_cap_w", "wb_storage_extra_w", "wallbox_curve_reserve_w",
     "battery_support_authorized", "battery_support_reason", "wallbox_curve_pv_only_budget_w",
-    "wallbox_wbminsoc_hold_zone",
+    "wallbox_wbminsoc_hold_zone", "pv_wallbox_frame_w",
     "wallbox_curve_reserve_target_w", "wallbox_curve_reserve_step_w",
     "wallbox_curve_min_w", "wallbox_curve_phases",
     "wallbox_curve_export_catchup_active", "wallbox_curve_export_catchup_w",
@@ -38523,6 +38304,7 @@ def _write_wb_budget_diagnostics(budget: Dict[str, Any], *, now_s: Optional[floa
         safe_int(budget.get("battery_support_limit_w"), 0),
         safe_int(budget.get("grid_offer_w"), 0),
         bool(budget.get("running_pv_continuation")),
+        budget.get("house_base_diagnostic"),
     )
     last_ts = safe_float(_WB_BUDGET_DIAGNOSTIC_STATE.get("last_write_ts"), 0.0)
     if (
@@ -38691,7 +38473,11 @@ def write_safe_start_state(
     state_ts = int(time.time())
     prior_state = read_json_file(STATE_F)
     closed_account = backup_hold_closed_account(prior_state)
+    profile = prior_state.get("market_grid_observed_profile")
     payload: Dict[str, Any] = {
+        # Nur weitertragen; die Gültigkeit je Band prüft der Start.
+        **(market_grid_observed_charge_fields(prior_state)
+           if isinstance(profile, dict) and profile else {}),
         **({'backup_hold_closed_account': closed_account} if closed_account else {}),
         "state": state,
         "mode": mode,
@@ -47192,6 +46978,9 @@ def schatten_dv_aufnahme(cfg, live, plan, jetzt):
 def schatten_vorab_aufnahme(cfg, live, plan, wb_intent, wb_native, jetzt):
     """Pre-Dump-Netzrückfall vor der Entscheidung (V03): dieselben Leser wie der Produktpfad, ohne
     Produktgedächtnis (Warteuhr und laufenden Rückfall führt der Kern selbst)."""
+    live = wallbox_domain_projection(live, wallbox_actual_power_snapshot(
+        live, wb_native, cfg=cfg, external_types=_wallbox_slot_types(cfg, frische_absicht(wb_intent, jetzt)),
+        now_s=jetzt))
     maximum = configured_discharge_limit_w(cfg, live)
     predump = predump_request_from_plan(cfg, live, plan, jetzt, maximum, {})
     if not predump.get("active"):
@@ -47309,7 +47098,9 @@ def schatten_platz_aufnahme(cfg, live, plan, jetzt):
 def schatten_last_aufnahme(cfg, live, plan, wb_native, jetzt):
     """Geplante externe Last vor der Entscheidung (T06): derselbe Leser wie die normale Regelung des Produkts.
     Bestätigt aktiv heißt Halten (0 W Entladung) oder, bei erlaubter Preisstütze, Entladung bis zur Stützleistung."""
-    status = current_planned_load_status(cfg, live_with_wallbox_native_balance(dict(live), wb_native), plan, jetzt)
+    domain_live = wallbox_domain_projection(live, wallbox_actual_power_snapshot(
+        live, wb_native, cfg=cfg, now_s=jetzt))
+    status = current_planned_load_status(cfg, domain_live, plan, jetzt)
     if not (status.get("active") is True and status.get("confirmed") is True):
         return dict(aktiv=False)
     erwartet, erkannt = safe_int(status.get("expected_w"), 0), safe_int(status.get("observed_extra_w"), 0)
@@ -47372,8 +47163,9 @@ def schatten_spitze_aufnahme_sicher(cfg, live, wb_native, vorher, jetzt, wb_inte
 def schatten_ausfall_aufnahme(cfg, wb_intent, wb_native, vorher, jetzt):
     """Wallbox-Datenausfall vor der Entscheidung (C09): derselbe Leser wie der Produktpfad mit dem eigenen
     Vorzustand des Speicherkerns (Überbrückung, Wiedereintritt), nicht mit dem Produktgedächtnis."""
-    return wallbox_data_outage_context(cfg, wb_intent if isinstance(wb_intent, dict) else {},
-        wb_native if isinstance(wb_native, dict) else {}, jetzt, vorher if isinstance(vorher, dict) else None)
+    wb_intent = wb_intent if isinstance(wb_intent, dict) else {}
+    return wallbox_data_outage_context(cfg, wb_intent, belege_am_eingang(wb_native, wb_intent),
+        jetzt, vorher if isinstance(vorher, dict) else None)
 
 
 def schatten_ausfall_aufnahme_sicher(cfg, wb_intent, wb_native, vorher, jetzt):
@@ -48285,7 +48077,15 @@ def main() -> None:
         persisted_terminal_state,
         saved_ts=stop_ts,
     )
+    observed_source = previous_state
+    profile = observed_source.get("market_grid_observed_profile")
+    if not isinstance(profile, dict) or not profile:
+        observed_source = persisted_terminal_state
+        profile = observed_source.get("market_grid_observed_profile")
     stopped_state = {
+        # Lernwerte ohne neue Zeitprobe serialisieren, keine Auftragsbindung.
+        **(market_grid_observed_charge_fields(observed_source)
+           if isinstance(profile, dict) and profile else {}),
         **({'backup_hold_closed_account': backup_hold_closed_account(previous_state)
             or backup_hold_closed_account(persisted_terminal_state)}
            if backup_hold_closed_account(previous_state) or backup_hold_closed_account(persisted_terminal_state) else {}),

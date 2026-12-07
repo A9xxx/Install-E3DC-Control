@@ -1690,9 +1690,42 @@ class BattCtrl:
             self._val = auto_discharge_cap
             receipt["output_complete"] = True
             return receipt
+        # Ein bestätigter, geerbter Deckel darf einen gültigen aktiven
+        # Auftrag nicht blockieren. Nur die zugehörige Richtung korrigieren;
+        # die andere Seite behält ihren bestätigten Vertrag.
+        inherited = self._confirmed_power_settings_contract()
+        if inherited is not None and inherited["limits_used"] and (
+                (mode in (MODE_CHRG, MODE_GRID) and inherited["max_charge_w"] < val)
+                or (mode == MODE_DISCH and inherited["max_discharge_w"] < val)):
+            charge_w = inherited["max_charge_w"]
+            discharge_w = inherited["max_discharge_w"]
+            if mode in (MODE_CHRG, MODE_GRID):
+                charge_w = self._configured_charge_cap_w if self._configured_charge_cap_w is not None else val
+            else:
+                # Der aktive Entladeauftrag ersetzt nur die alte Entladesperre.
+                # Die vom Entscheider gebundene Obergrenze bleibt maßgeblich;
+                # die Ladeseite wird nicht freigegeben.
+                discharge_w = max(val, int(discharge_cap_w or val))
+            confirmed = self.set_power_limit_settings(
+                charge_w, discharge_w,
+                inherited["discharge_start_w"],
+                limits_used=True,
+                force=False,
+            )
+            settings = _power_settings_step(confirmed)
+            receipt["substeps"]["power_settings"] = settings
+            _record_primary(settings)
+            if not confirmed:
+                receipt["partial"] = bool(settings.get("attempted") or settings.get("issued"))
+                return receipt
         set_power = self._send_set_power_receipt(mode, val, force=force)
         receipt["substeps"]["set_power"] = set_power
         _record_primary(set_power)
+        if "power_settings" in receipt["substeps"]:
+            settings = receipt["substeps"]["power_settings"]
+            receipt["attempted"] = bool(receipt["attempted"] or settings.get("attempted"))
+            receipt["issued"] = bool(receipt["issued"] or settings.get("issued"))
+            receipt["retained"] = bool(receipt["retained"] and settings.get("retained"))
         receipt["output_complete"] = bool(set_power.get("issued") or set_power.get("retained"))
         receipt["partial"] = bool(
             not receipt["output_complete"] and (receipt["attempted"] or receipt["issued"])

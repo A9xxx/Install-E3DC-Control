@@ -2,7 +2,7 @@
 
 E3DC-Control V4 kann WB1 und WB2 getrennt messen, anzeigen und regeln. Das gilt
 für E3DC-native Wallboxen, openWB/openWB Pro, go-e sowie reine
-MQTT-/Shelly-Messpunkte.
+MQTT-Messpunkte.
 
 ## Funktionsweise
 
@@ -55,10 +55,10 @@ weiter über evcc laden.
 
 ### Shelly-Messung
 
-```text
-shelly_wb_ip  = 192.0.2.50
-shelly_wb2_ip = 192.0.2.51
-```
+Die Felder `shelly_wb_ip` und `shelly_wb2_ip` älterer Konfigurationen
+liefern keine Wallboxleistung mehr, denn je Ladepunkt zählt genau ein
+Leistungswert. Eine reine Messwallbox über die direkte MQTT-Leistung
+einrichten (Abschnitt oben).
 
 ### Native Steuerung
 
@@ -154,6 +154,13 @@ Auf der Wallbox-Seite wird pro Wallbox das Fahrzeug ausgewählt. Die Auswahl wir
 automatisch gespeichert. Der Button **SoC setzen** schreibt nur den manuellen
 Start-SoC für das aktuell gewählte Fahrzeug.
 
+Läuft beim Speichern gerade ein anderer Speichervorgang, etwa die Planung des
+Wallbox-Managers, wiederholt die Seite das Speichern nach etwa zweieinhalb
+Sekunden genau einmal mit denselben Werten. Scheitert auch der zweite Versuch,
+erscheint „Gerade wurde gleichzeitig gespeichert. Bitte in einigen Sekunden
+erneut versuchen.“; der gescheiterte Vorgang ändert nichts.
+Jeder gescheiterte Speichervorgang steht im Fehlerjournal des Diagnosepakets.
+
 Die Auswahl eines Fahrzeugs bestätigt keinen SoC. Für Ziel-SoC und `Auto voll`
 zählen nur frische, regelbestätigte SoC-Werte aus Wallbox/openWB,
 Bluelink/MQTT oder eine bewusste manuelle Eingabe. Ab 5.4.5a kann ein frisch
@@ -167,8 +174,8 @@ gelesen oder gesetzt werden. PV-/Budgetladen wird dadurch nicht gesperrt.
 
 ### Wird die zweite Wallbox auch gesteuert?
 
-Ja, sofern sie als steuerbare Wallbox konfiguriert ist. Reine MQTT- oder
-Shelly-Messpunkte liefern nur Messwerte, werden aber trotzdem korrekt in
+Ja, sofern sie als steuerbare Wallbox konfiguriert ist. Reine
+MQTT-Messpunkte liefern nur Messwerte, werden aber trotzdem korrekt in
 Dashboard, Statistik und Hausverbrauch berücksichtigt.
 
 ### Was passiert, wenn keine Wallbox konfiguriert ist?

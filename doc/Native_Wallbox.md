@@ -496,18 +496,27 @@ Messwert-Rückmeldung und nicht als absoluter Start-/Stop-Schalter:
 * Frisch heißt: gültige Probe höchstens 15 Sekunden alt, angefragt nach
   Dienststart und nach der letzten eigenen oder mehrdeutig übertragenen Flanke.
   Widersprechen sich ALG-Bit 0x40 und `WB_ABORT_CHARGING`, ist der Zustand unbekannt.
+  Fehlt eine frische eindeutige Bitprobe, wartet E3DC-Control mit gespeichertem
+  Stoppwunsch auf die nächste Probe („Zustand der Box nicht lesbar“).
+  Auch ein frischer Ladebeleg erlaubt dann weder eine Stopp- noch eine
+  Startflanke. Den Stopp sendet E3DC-Control im ersten Takt mit frisch
+  bestätigtem „nicht abgebrochen“; Verzögerungen führen zu längerem Warten,
+  nicht zu ersatzweisem Umschalten. Bei einem bereits fälligen Hausanschluss-Stopp
+  senkt E3DC-Control die frisch gemessene laufende Ladung während der Bitlücke
+  auf den Mindeststrom, ohne die Box freizugeben oder den Stopp zu quittieren.
+  Reicht der Rahmen weiterhin nicht, bleibt der Stopp trotz der nach der
+  Absenkung wieder greifenden Überschreitungstoleranz fällig. Die Meldung
+  nennt den unbestätigten Stopp und die nicht vollständig eingehaltene Grenze.
+  Erst ein gültiger wieder tragender Rahmen oder das Ende der Steckepisode
+  verwirft diesen Auftrag.
 * Eine Stoppflanke ohne Wire-Quittung darf genau einmal wiederholt werden,
   wenn eine mindestens 30 Sekunden später angefragte frische Probe weiter
   „nicht abgebrochen“ zeigt. Bei Wire-Quittung ohne Bitwechsel nach 30 Sekunden
   folgt ein Fehler: bei 0 W „Zustand der Box nicht lesbar“,
-  sonst „Box reagiert nicht auf den Stopp“. In diesem Fehlerzustand erhalten Pause, Ladepunktsperre, Not-Aus und Hausanschluss gemeinsam genau eine zusätzliche Stoppflanke: frühestens 60 Sekunden nach dem letzten Stoppversuch, bei frischer Probe mit „nicht abgebrochen“ oder unbekanntem Bit und nur mit frischem Ladebeleg. Die Fehleranzeige erscheint ab Fehlerbeginn. Die zusätzliche Einmalflanke ist höchstens einmal je Stecksession und Dienstlauf zulässig; ist sie verbraucht oder für den Stoppgrund nicht berechtigt, bittet die Oberfläche, den Ladepunkt zu prüfen. Nach einem Neustart des Dienstes steht sie einmal neu zur Verfügung. Eine Stecksession endet erst mit bestätigtem Abstecken: mindestens drei aufeinanderfolgende frische Proben ohne gestecktes Fahrzeug über mindestens zehn Sekunden. Insgesamt sind höchstens drei Versuche je Ereignis zulässig; eine bereits verbrauchte Einmalflanke wird durch einen späteren Nutzer-Stopp nicht erneuert.
+  sonst „Box reagiert nicht auf den Stopp“. In diesem Fehlerzustand erhalten Pause, Ladepunktsperre, Not-Aus und Hausanschluss gemeinsam genau eine zusätzliche Stoppflanke: frühestens 60 Sekunden nach dem letzten Stoppversuch, bei frischer Probe mit „nicht abgebrochen“ und nur mit frischem Ladebeleg. Die Fehleranzeige erscheint ab Fehlerbeginn. Die zusätzliche Einmalflanke ist höchstens einmal je Stecksession und Dienstlauf zulässig; ist sie verbraucht oder für den Stoppgrund nicht berechtigt, bittet die Oberfläche, den Ladepunkt zu prüfen. Nach einem Neustart des Dienstes steht sie einmal neu zur Verfügung. Eine Stecksession endet erst mit bestätigtem Abstecken: mindestens drei aufeinanderfolgende frische Proben ohne gestecktes Fahrzeug über mindestens zehn Sekunden. Insgesamt sind höchstens drei Versuche je Ereignis zulässig; eine bereits verbrauchte Einmalflanke wird durch einen späteren Nutzer-Stopp nicht erneuert.
 * Bei „Box gesperrt“ und frischer Leistung über 500 W länger als 30 Sekunden
   lautet der Fehler „Box gesperrt, lädt aber“. Eine weitere Flanke wäre eine
   Freigabe und bleibt aus.
-* Fehlt das Bit über mehrere Proben, gilt nur der einmalige Rückfall
-  mit frischem Ladebeleg, ohne Wiederholung, mit Hinweis „Zustand der Box nicht lesbar“.
-  Start ohne Bit folgt der bisherigen Startregel. Ein veralteter oder ungültiger
-  Boxstatus erlaubt weder Bitregel noch Rückfall.
 * Ein externer Neustart ist nur der beobachtete Wechsel True → False nach
   einem eigenen bestätigten Stopp derselben Stecksession. Bei Nutzer-Aus,
   Hausanschluss, Datenfrist, Ladefensterende, Ziel erreicht,
@@ -516,7 +525,7 @@ Messwert-Rückmeldung und nicht als absoluter Start-/Stop-Schalter:
   über Mindestladezeit und Unterdeckung. An der
   Pre-Dump-Untergrenze bleibt die vorhandene Stoppregel wirksam.
 
-Bei nativen Boxen hebt Fortsetzen in „Beobachten“ nur die eigene Pause oder Ladepunktsperre derselben Stecksession genau einmal auf, wenn die Box frisch „abgebrochen“ meldet. Diese Übergabe benötigt kein Regelbudget. Eine in der E3DC-App gesetzte Sperre hebt „Beobachten“ nicht auf. Nach Not-Aus erfolgt in „Beobachten“ keine automatische Freigabe; die Box bleibt bis zur App-Freigabe gesperrt. Endet eine Pause in „Beobachten“ durch bestätigtes Abstecken, bleibt eine native Box gesperrt, bis sie in der E3DC-App freigegeben oder ein Regelmodus gewählt wird. In einem Regelmodus ist eine App-Sperre kein dauerhaftes Aus: Die Box erhält Start und Stopp über denselben Umschaltbefehl, deshalb hebt der nächste reguläre Start der Regelung eine vor dem Start in der App gesetzte Sperre auf. Für ein dauerhaftes Aus die Ladepunktsperre (Schalter mit dem Power-Symbol) verwenden. Die bewusste Freigabe über den Schalter der Ladepunktsperre gibt die Box genau einmal frei, auch ohne gestecktes Fahrzeug, solange seit der Sperre weder eine Pause noch ein neues Anstecken dazwischenlag.
+Bei nativen Boxen hebt Fortsetzen in „Beobachten“ nur die eigene Pause oder Ladepunktsperre derselben Stecksession genau einmal auf, wenn die Box frisch „abgebrochen“ meldet. Diese Übergabe benötigt kein Regelbudget. Bei einer Bitlücke hält E3DC-Control den Fortsetzen-Auftrag an die eigene Pause und dieselbe Steckepisode gebunden und wartet mit der Übergabe auf die eindeutige Probe. Die Rückgabe des Grundrahmens allein bestätigt keine Freigabe; E3DC-Control wartet auf das frisch gemeldete freigegebene Bit, ohne eine bereits versuchte Flanke zu wiederholen. Eine neue Pause, Ladepunktsperre, Not-Aus, ein Moduswechsel oder eine erst während des Wartens bestätigte Trennung bzw. neue Steckepisode verwirft den wartenden Auftrag. Eine in der E3DC-App gesetzte Sperre hebt „Beobachten“ nicht auf. Nach Not-Aus erfolgt in „Beobachten“ keine automatische Freigabe; die Box bleibt bis zur App-Freigabe gesperrt. Endet eine Pause in „Beobachten“ durch bestätigtes Abstecken, bleibt eine native Box gesperrt, bis sie in der E3DC-App freigegeben oder ein Regelmodus gewählt wird. In einem Regelmodus ist eine App-Sperre kein dauerhaftes Aus: Die Box erhält Start und Stopp über denselben Umschaltbefehl, deshalb hebt der nächste reguläre Start der Regelung eine vor dem Start in der App gesetzte Sperre auf. Für ein dauerhaftes Aus die Ladepunktsperre (Schalter mit dem Power-Symbol) verwenden. Die bewusste Freigabe über den Schalter der Ladepunktsperre gibt die Box genau einmal frei, auch ohne gestecktes Fahrzeug, solange seit der Sperre weder eine Pause noch ein neues Anstecken dazwischenlag.
 
 Die Regelung glaubt einer Startfreigabe nicht blind. Eine E3DC-Ladung gilt erst
 als echt, wenn mindestens einer dieser Nachweise vorhanden ist:
@@ -751,7 +760,15 @@ Bei gleichzeitigem Akku-Netzladen und Fahrzeugladen verwendet E3DC-Control ein g
 
 Im Wallboxrahmen ersetzt der Zielanteil den bereits enthaltenen Akku-Istanteil. Ein kleineres Ziel öffnet den schnellen gemessenen Deckel nicht. Die vorhandenen Reserven werden nicht addiert. Fehlt eine Einzelmessung, bleibt der betreffende Verbraucher im Gesamtwert enthalten. Fehlt der Akkuauftrag oder ist sein Laufzeitanteil ungültig beziehungsweise veraltet, gilt wieder der bisherige Rahmen mit dem gemessenen Akku. Mit dem Auftragsende entfällt der Zielanteil. Die schnelle elektrische Absenkung, Schutzstopps, die Quittungsbrücke und die Datenfrist bleiben wirksam.
 
-Ohne gültige Phasenwerte warten neue Starts, Sofortladen, Fortsetzen und Phasenwechsel. Eine laufende Ladung nutzt während der vorhandenen Datenfrist den letzten gemessenen Hauswert unverändert und hält sofort Mindeststrom; nach 300 Sekunden endet sie. Nach dem Nullsetzen einer Phasenfolge bleibt die Box ohne gültige Phasenwerte auf 0 A. Elektrische Grenzen und Nutzerstopps wirken weiterhin sofort. Falsche, aber frische und gültige Zählerwerte oder eine falsch eingetragene Netzphase können zu einer dauerhaften Überschreitung führen. Ein fremder Lastsprung in der Datenlücke bleibt bis zum Fristende unbemerkt.
+Die Wallbox-Karte unterscheidet bei einer Stromabsenkung drei Ursachen:
+
+- **Hausanschluss:** „Grenze am Hausanschluss erreicht. Ladestrom absenken.“ Der gemessene Phasenrahmen verlangt auch ohne den freigehaltenen Akku-Anteil eine Absenkung. Ein elektrischer Stopp am Rahmen bleibt immer ein Schutzstopp am Hausanschluss.
+- **Vorrang Akku:** „Akku lädt aus dem Netz und hat Vorrang. Ladestrom vorübergehend absenken.“ Erst der freigehaltene Anteil des Akku-Netzladeauftrags verursacht die Absenkung; dies ist Rangfolge, kein Schutz.
+- **Begrenzung:** „Höchststrom der Ladestation erreicht.“ Die Grenze von Wallbox, Kabel oder Fahrzeugprofil bestimmt den Sollstrom; dies ist kein Schutzstopp.
+
+Im Log stehen die gemessene Restlast (einschließlich tatsächlich fließendem Akkustrom) und der zusätzlich für Akku-Netzladen freigehaltene Strom je Phase getrennt. Beide Angaben stammen aus derselben gehaltenen Messgrundlage; der Vorhalt wird nicht nochmals als Hauslast gebucht. Bei fehlendem Ursachennachweis bleibt die allgemeine Meldung zum elektrischen Rahmen. Stromvorgaben, Start, Stopp, Takt und Quittung bleiben unverändert.
+
+Ohne gültige Phasenwerte warten neue Starts, Sofortladen, Fortsetzen und Phasenwechsel. Eine laufende Ladung nutzt während der vorhandenen Datenfrist den letzten gemessenen Hauswert unverändert und hält sofort Mindeststrom; nach 60 Sekunden endet sie. Nach dem Nullsetzen einer Phasenfolge bleibt die Box ohne gültige Phasenwerte auf 0 A. Elektrische Grenzen und Nutzerstopps wirken weiterhin sofort. Falsche, aber frische und gültige Zählerwerte oder eine falsch eingetragene Netzphase können zu einer dauerhaften Überschreitung führen. Ein fremder Lastsprung in der Datenlücke bleibt bis zum Fristende unbemerkt.
 
 Meldet eine Wallbox keine Phasenströme, rechnet E3DC-Control ihren Strom aus der gemessenen Wirkleistung je Phase bei 230 V. Derselbe Wert gilt bei der Verteilung des Zielstroms, damit der verfügbare Raum beim Start gleich bleibt.
 
@@ -1154,8 +1171,8 @@ aufgerufen. Er zieht und bindet dann zuerst das neue Image.
 
 ### Wallbox wird nicht angezeigt
 
-Die UI blendet deaktivierte Wallboxen aus. Setze einen Wallbox-Typ, eine IP,
-ein Shelly-Feld oder ein direktes MQTT-Leistungstopic.
+Die UI blendet deaktivierte Wallboxen aus. Setze einen Wallbox-Typ, eine IP
+oder ein direktes MQTT-Leistungstopic.
 
 ### evcc-Leistung kommt per MQTT, Dashboard zeigt aber 0 W
 
@@ -1179,7 +1196,7 @@ Beim bewussten Wechsel auf „Beobachten“ und beim Fortsetzen einer Pause in d
 | `Strombefehl wiederholt: 32A bei 0W` | Freigabe steht, das Fahrzeug nimmt keinen Strom an. | Fahrzeug schläft oder hat die Session beendet; E3DC kennt keinen CP-Interrupt über RSCP, meist hilft nur Neustecken. |
 | `Netzladefenster beendet: Wallbox gestoppt` | Geplanter Slot vorbei, Stop-Toggle gesendet. | Keine. |
 | `Netzladefenster beendet: Fahrzeug hat im Fenster nicht geladen …` | Freigabe stand, es wurde nie geladen; Freigabe auf Mindeststrom ohne Toggle zurückgenommen. | Keine; ein schlafendes Fahrzeug wird nicht angestoßen. |
-| `Flankengate: stop_toggle_downgraded` | Stopp angefordert; ohne frischen freigegebenen Boxzustand und ohne zulässigen Ladebeleg-Rückfall bleibt die Flanke aus. | Zustand und Verbindung der Box prüfen. |
+| `Flankengate: stop_toggle_downgraded` | Stopp angefordert; ohne frischen freigegebenen Boxzustand bleibt die Flanke aus. | Zustand und Verbindung der Box prüfen. |
 | `wb_pv_budget.json veraltet (Ns) – drossle WB auf 6A` | Storage Manager hat 15–45 s nichts geschrieben. | Storage-Manager-Journal prüfen, wenn es sich häuft. |
 | `wb_pv_budget.json Timeout (Ns) – stoppe WB` | Storage Manager > 45 s ohne Budgetdatei. | Storage Manager läuft nicht oder hängt; Dienst prüfen. |
 | `wb_pv_budget.json Lesefehler überbrückt (…)` | Lesezugriff traf den atomaren Austausch; der letzte gültige Stand zählt weiter. | Keine; nur die Häufigkeit ist ein Hinweis auf stark ausgelastete SD-Karte/CPU. |
@@ -1194,7 +1211,7 @@ Ladepunkte werden dadurch nicht gesperrt. Die Rücknahme auf PV erfolgt
 auch ohne Fahrzeug, aber niemals im Modus `Aus`. Bestätigtes PV oder eine fremde Moduswahl beendet den
 Beleg; die persistente Datei wird nur bei Änderungen geschrieben.
 
-Die Korridorrest- und Messlückenregeln stehen im Abschnitt „Abendziel bei
+Die Korridorrest- und Entladeschutzregeln stehen im Abschnitt „Abendziel bei
 PV + Akku“ in [Ladekurve_Berechnung.md](Ladekurve_Berechnung.md).
 
 
@@ -1351,10 +1368,10 @@ hält den Mindeststrom. Neue Starts bleiben bis zu gültigen Phasenwerten gesper
 Ein Zuteilungsfehler macht den Anteil unbekannt. Fehlt die elektrische
 Gruppenzuteilung, gilt für jede Box der elektrische Nulldeckel, und laufende
 Boxen stoppen sofort. Für andere fehlende Live-, Box- oder Anteilsdaten sowie
-gesperrte Budgets gilt die vorhandene 300-Sekunden-Datenfrist
+gesperrte Budgets gilt die vorhandene 60-Sekunden-Datenfrist
 mit Mindeststrom; danach stoppt die Ladung. Ein veraltetes Budget hält den Mindeststrom; nach 45 Sekunden ohne neues Budget endet eine PV- oder Akkuladung. Die Datenfrist wird erst nach zehn
 Sekunden durchgehend gültiger Daten zurückgesetzt. Läuft diese Erholung beim
-Ablauf der 300 Sekunden noch, endet die Ladung erst mit der nächsten
+Ablauf der 60 Sekunden noch, endet die Ladung erst mit der nächsten
 ungültigen Probe, höchstens rund zehn Sekunden später; bis dahin bleibt der
 Strom unverändert. Eine laufende Ladung, deren Erholung gelingt, setzt
 E3DC-Control ohne erneuten Stopp durch die alte Frist fort. Ein gültiges Nullbudget ist kein
@@ -1365,7 +1382,7 @@ Ausgang unverändert: Es gibt keinen Start und keine Stromänderung außer durch
 Hausanschlussgrenze, Pause, Not-Aus, Ladepunktsperre und das Ende eines
 Ladefensters wirken sofort. Häufig
 wiederkehrende Aussetzer mit weniger als zehn Sekunden gültigen Daten dazwischen
-lassen die Datenfrist weiterlaufen und führen nach 300 Sekunden zum Datenstopp.
+lassen die Datenfrist weiterlaufen und führen nach 60 Sekunden zum Datenstopp.
 Auch unbekannte Grenzen teilen diese Frist; ein Wechsel der Fehlerart verlängert sie nicht.
 Beobachtete Boxen bleiben beobachtet. Eine unbekannte Quelle beendet kein
 Netzfenster. Der Netzsitzungsmerker gilt für dieselbe bestätigte Stecksession;
@@ -1374,7 +1391,7 @@ eine einzelne flackernde Steckprobe beendet sie nicht.
 An der Notstromreserve ist die Akkuentladung gesperrt (durch den Speicherregler, bei leerem Reservefeld und lesbarer Gerätereserve durch den E3DC selbst). Netzladen im freigegebenen Netzfenster und Netzangebote laufen weiter aus dem Netz; die Akkustützung der Wallbox endet an der Reserve.
 Unbekannte,
 veraltete oder ungültige Live-, SoC- oder Akkuwerte laufen über die vorhandene
-300-Sekunden-Datenfrist. Der Speicher fordert im Hauptlauf keinen Wallbox-Stopp.
+60-Sekunden-Datenfrist. Der Speicher fordert im Hauptlauf keinen Wallbox-Stopp.
 Das Notstromsignal des Speicherbudgets sperrt Speicherentladung; allein
 sperrt es keine Netzladung.
 
@@ -1382,7 +1399,7 @@ Die vorhandenen Gerätesequenzen,
 Cooldowns, Reservierungen und frischen Rücklesebelege bleiben verbindlich.
 Nutzer-Aus, Notstromreserve, Hausanschluss, Datenvalidität und sichere
 Hardwarekommandos haben Vorrang.
-Eine native Stoppflanke braucht den frischen Zustand „nicht abgebrochen“. Fehlt das Bit, gilt der einmalige Rückfall mit frischem Ladebeleg. Im Fehlerzustand „Box reagiert nicht auf den Stopp“ erhalten Pause, Ladepunktsperre, Not-Aus und Hausanschluss gemeinsam genau eine zusätzliche Stoppflanke: frühestens 60 Sekunden nach dem letzten Stoppversuch, bei frischer Probe mit „nicht abgebrochen“ oder unbekanntem Bit und nur mit frischem Ladebeleg. Die Fehleranzeige erscheint ab Fehlerbeginn. Die zusätzliche Einmalflanke ist höchstens einmal je Stecksession und Dienstlauf zulässig; ist sie verbraucht oder für den Stoppgrund nicht berechtigt, bittet die Oberfläche, den Ladepunkt zu prüfen. Nach einem Neustart des Dienstes steht sie einmal neu zur Verfügung. Eine Stecksession endet erst mit bestätigtem Abstecken: mindestens drei aufeinanderfolgende frische Proben ohne gestecktes Fahrzeug über mindestens zehn Sekunden. Insgesamt sind höchstens drei Versuche je Ereignis zulässig; eine bereits verbrauchte Einmalflanke wird durch einen späteren Nutzer-Stopp nicht erneuert.
+Eine native Stoppflanke braucht den frischen Zustand „nicht abgebrochen“. Fehlt eine frische eindeutige Bitprobe, behält E3DC-Control den Stoppwunsch und wartet ohne Flanke; auch ein Ladebeleg ersetzt das Bit nicht. Im Fehlerzustand „Box reagiert nicht auf den Stopp“ erhalten Pause, Ladepunktsperre, Not-Aus und Hausanschluss gemeinsam genau eine zusätzliche Stoppflanke: frühestens 60 Sekunden nach dem letzten Stoppversuch, bei frischer Probe mit „nicht abgebrochen“ und nur mit frischem Ladebeleg. Die Fehleranzeige erscheint ab Fehlerbeginn. Die zusätzliche Einmalflanke ist höchstens einmal je Stecksession und Dienstlauf zulässig; ist sie verbraucht oder für den Stoppgrund nicht berechtigt, bittet die Oberfläche, den Ladepunkt zu prüfen. Nach einem Neustart des Dienstes steht sie einmal neu zur Verfügung. Eine Stecksession endet erst mit bestätigtem Abstecken: mindestens drei aufeinanderfolgende frische Proben ohne gestecktes Fahrzeug über mindestens zehn Sekunden. Insgesamt sind höchstens drei Versuche je Ereignis zulässig; eine bereits verbrauchte Einmalflanke wird durch einen späteren Nutzer-Stopp nicht erneuert.
 
 „Beobachten“, reine Messquellen und extern geführte openWB-Primary-PV-Rollen
 erhalten keine Start- oder Strombefehle. Pause, Sperre und Not-Aus bleiben
@@ -1392,7 +1409,7 @@ Fehlt nur der gültige PV-Teil, halten PV-Boxen höchstens den Mindeststrom,
 ohne Start oder Anhebung; Akkuboxen nutzen das gültige Gesamtbudget weiter.
 Veraltetes Gesamtbudget führt zum Mindeststrom, nach 45 Sekunden zum Stopp.
 Bei ungültigen Livewerten gelten zunächst zehn Sekunden Halt, danach
-Mindeststrom und nach fünf Minuten ein Stopp über den bestehenden Befehlsweg.
+Mindeststrom und nach 60 Sekunden ein Stopp über den bestehenden Befehlsweg.
 
 „Sofort bis Preislimit“ startet im freigegebenen Netzfenster ohne Wartezeit. Das Ende des
 Netzfensters stoppt im ersten Zyklus. Ein späterer Start mit anderer freigegebener Quelle benötigt erneut 60 Sekunden ausreichenden Anteil.
@@ -1442,14 +1459,13 @@ Unterhalb der Hausakku-Untergrenze der Wallbox bleibt die Entladung für das
 Fahrzeug begrenzt. Der Speicher darf weiterhin das gemessene Haus- und
 Wärmepumpendefizit decken. Externe Wallboxen sind bereits im Hausverbrauch
 enthalten; ihre Leistung wird für diese Grenze genau einmal herausgerechnet.
-Bei fehlender Wallbox-Messung und zuletzt eingestecktem oder ladendem Fahrzeug
-gilt die vorhandene Messlückenregel: Die Grenze
-beträgt höchstens die zuletzt belegte Haus-/WP-Grenze oder die konfigurierte
-Hausgrundlast plus Wärmepumpe, je nachdem, welcher Wert größer ist. Der letzte
-Beleg gilt dabei 600 Sekunden; danach bleibt die Grundlast mit Wärmepumpe.
-Die konfigurierte maximale Entladeleistung begrenzt auch diesen Ersatzwert.
-In Budgets und Bilanzen bleibt der gemessene Hausverbrauch einschließlich
-unbekannter Verbraucher erhalten.
+Fehlt die Messung einer Wallbox, setzt sie keine Grenze: Der Speicher regelt
+wie ohne diese Wallbox, die Notstromreserve bleibt geschützt. Ohne Messwert
+lässt sich die Wallbox nicht regeln; lädt das Fahrzeug weiter, kann es den
+Speicher bis zur Notstromreserve nutzen. Meldet eine geregelte Wallbox gültige
+Messwerte, aber keinen aktuellen Ladeauftrag, gilt das gemessene Haus- und
+Wärmepumpendefizit. In Budgets und Bilanzen bleibt der gemessene
+Hausverbrauch einschließlich unbekannter Verbraucher erhalten.
 
 Während eine Wallbox unterhalb der Hausakku-Untergrenze aus dem Netz lädt,
 bleibt die Wallbox-Entladegrenze vor einem Markt-Netzladeauftrag wirksam.
@@ -1474,6 +1490,12 @@ Verbrauchsprognose und Regelung verwenden weiterhin den Hausverbrauch
 einschließlich dieser Wallbox. Als Thema der Messwallbox nicht das Ausgabethema der eigenen Wallboxregelung eintragen.
 
 ### Hausabsicherung und Netzladen
+
+E3DC-Control übernimmt die native Einzelmessung aus den drei gültigen
+Phasenkanälen einer Antwort des E3DC. Fehlt ein Kanal, bleibt die Einzelmessung
+unbekannt. Die Messgrenze beträgt 9 152 W je Phase; das zulässige
+Stromangebot bleibt auf höchstens 32 A begrenzt.
+Ein frischer Ladezustand allein belegt im Not-Aus keine Leistungsmessung.
 
 Die Regelung liest die Hausabsicherung aus dem E3DC und vergleicht sie mit der
 Nutzereingabe. Ein niedrigerer Nutzerwert begrenzt das Laden weiter. Ein höherer
@@ -1504,7 +1526,7 @@ maßgeblich.
 Fehlt eine Phase oder die eindeutige Rolle, meldet E3DC-Control
 „Keine Phasenwerte vom E3DC-Leistungsmesser“ mit der Quelle. Neue Starts,
 Fortsetzen und Phasenwechsel warten; eine laufende Ladung wird auf den
-Mindeststrom begrenzt und endet nach der Datenfrist von 300 Sekunden.
+Mindeststrom begrenzt und endet nach der Datenfrist von 60 Sekunden.
 Dann „Wurzelzähler / PM-Index“ prüfen; eine Änderung wirkt nach einem
 Neustart des Live-Dienstes.
 Aus Netzsaldo oder Hausverbrauch werden keine Phasenwerte ersetzt.

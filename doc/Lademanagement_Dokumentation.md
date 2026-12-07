@@ -161,7 +161,7 @@ Budget oder kWh-Ziel bleibt weiterhin möglich.
 Das System unterstützt den parallelen Betrieb von mehreren Fahrzeugen und Ladestellen:
 
 *   **Intelligente Fahrzeug-Erkennung:** Wenn du mehrere Autos hast (z. B. über einen Hyundai-Account mit zwei Fahrzeugen oder per MQTT via EVCC), baut das Dashboard automatisch für jedes Auto einen eigenen Karteireiter auf. Der Energy Manager prüft minütlich alle registrierten Fahrzeuge. Sobald ein Auto als "angesteckt" (Connected) gemeldet wird, aktiviert das System **automatisch** die für dieses Fahrzeug hinterlegten Parameter (Batteriekapazität, individuelles Ladeziel/Target-SoC) für die weitere Ladeplanung.
-*   **Duale Wallbox-Visualisierung:** Neben der Haupt-Wallbox (E3DC) kann eine zweite, externe Ladestelle (z. B. go-e, openWB via MQTT oder Shelly) eingebunden werden. Diese wird im Dashboard als eigene Kachel "Wallbox 2" geführt und im Energiefluss-Diagramm separat dargestellt.
+*   **Duale Wallbox-Visualisierung:** Neben der Haupt-Wallbox (E3DC) kann eine zweite, externe Ladestelle (z. B. go-e, openWB oder eine reine Leistungsmessung per MQTT) eingebunden werden. Diese wird im Dashboard als eigene Kachel "Wallbox 2" geführt und im Energiefluss-Diagramm separat dargestellt.
 *   **Zentrales Logging:** Die Verbräuche beider Ladestellen werden getrennt erfasst, summiert und in die Langzeitstatistik exportiert. Das System erkennt dabei automatisch, welche Energie für welches Fahrzeug aufgewendet wurde, sofern die Zuordnung über die Ladepunkte (Loadpoints) erfolgt.
 *   **Interaktive Steuerung:** Ladeziele können für jedes Fahrzeug individuell im Dashboard oder direkt in der App des Herstellers geändert werden – der Energy Manager synchronisiert diese Werte bidirektional.
 
@@ -186,9 +186,9 @@ Externe Wallboxen können gesteuert oder nur gemessen werden:
 * **openWB Software 2.x:** Als `primary` regelt openWB selbst; E3DC-Control liest Messwerte oder schaltet bewusst den openWB-Lademodus per simpleAPI. Als `secondary` muss in openWB `Steuerungsmodus: secondary` und `Steuerung über Modbus als secondary: An` gesetzt sein.
 * **go-e:** Steuerung über HTTP-API v2.
 * **Direkte MQTT-Leistung:** Topics wie `evcc/loadpoints/1/chargePower` werden im Bereich **Wallbox-Leistung per MQTT** eingetragen, nicht im Fahrzeug-SoC-Feld.
-* **Shelly-Messung:** `shelly_wb_ip` bzw. `shelly_wb2_ip` liefern reine Messwerte.
+* **Shelly-Messung:** Die Felder `shelly_wb_ip` und `shelly_wb2_ip` älterer Konfigurationen liefern keine Wallboxleistung mehr. Eine reine Messwallbox über **Wallbox-Leistung per MQTT** mit Wallbox-Typ „Keine“ einrichten.
 
-Alle externen Leistungswerte werden NaN-/Inf-sicher verarbeitet und vom reinen Hausverbrauch abgezogen.
+Je Ladepunkt zählt genau ein Leistungswert, und nur mit einer frischen Messung der Box. Ein gültiger Wert wird einmal aus dem reinen Hausverbrauch herausgerechnet. Fehlt die Messung, gilt die Leistung als unbekannt, und die Anzeige nennt „Haus inkl. Wallbox“.
 
 ---
 

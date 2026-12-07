@@ -1,9 +1,9 @@
 {
-  "version": "5.6.0",
+  "version": "5.6.1",
   "min_version": "4.0.0",
-  "stable_release": "v5.6.0",
-  "release_date": "2026-12-02",
-  "description": "v5.6.0 - Hausanschluss ohne Leistungsfaktor-Zuschlag, Wallboxen sinken statt zu stoppen, Schneeschalter je Dachfläche, nächtliches Prognosetraining, Netzladen zum günstigsten Preis, Börsenpreis-Index",
+  "stable_release": "v5.6.1",
+  "release_date": "2026-12-07",
+  "description": "v5.6.1 - Wallboxmessung nur aus der Box, Phasenschutz bei nicht folgender Box, sichere Stoppflanke der E3DC-Wallbox, Tariffenster-Heizen an der Notstromreserve, gelernte Netzladeleistung bleibt",
   "update_strategy": "backup_replace_restart_v1",
   "installer_requires": "python3",
   "sanitized_republication": false,

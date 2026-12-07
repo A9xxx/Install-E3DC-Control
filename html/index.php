@@ -3719,6 +3719,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
         }
 
         function fetchData() {
+            if (typeof refreshDashboardWallboxExpiry === 'function') refreshDashboardWallboxExpiry(processLiveData);
             if (typeof e3dcLiveAuthBlocked === 'function' && e3dcLiveAuthBlocked()) return Promise.resolve(null);
             if (desktopLiveFetchPromise) return desktopLiveFetchPromise;
 
@@ -4099,7 +4100,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
 
         // Native Wallbox Updater (Isolated)
         let nativeWallboxDisplayCache = null;
-        const nativeWallboxHoldMs = 18000;
+        let nativeWallboxExpiryTimer = null;
 
         function nativeWallboxDetailsForDisplay(data = {}, dashboardWb2ExplicitlyConfigured = false, topologyEvidenceFresh = true, dashboardWb2ExplicitlyDisabled = false) {
             let details = Array.isArray(data.wb_details) ? data.wb_details.slice() : [];
@@ -4261,64 +4262,10 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
             };
         }
 
-        function nativeWallboxLooksActive(data) {
-            if (!data) return false;
-            const status = String(data.status_msg || '').toLowerCase();
-            const statusNorm = status.replace(/ä/g, 'ae');
-            const terminalCode = ['vehicle_charge_done', 'battery_departure_done']
-                .includes(String(data.operator_hint_code || '').toLowerCase());
-            const terminalStatus = ['ladung beendet', 'beendet', 'kein fahrzeug', 'wartet mindestleistung', 'warte auf sonne', 'idle']
-                .some(token => statusNorm.includes(token));
-            if (terminalCode || terminalStatus) return false;
-            const power = Math.abs(parseFloat(data.total_power_w || 0));
-            const setAmp = parseFloat(data.set_amp || 0);
-            const capAmp = parseFloat(data.cap_amp || 0);
-            const activeStatus = ['laedt', 'lädt', 'lade ', 'lade mit', 'lade parallel', 'startfreigabe', 'freigegeben']
-                .some(token => statusNorm.includes(token));
-            return data.charging_active === true || power > 500 || (activeStatus && (setAmp > 0 || capAmp > 0));
-        }
-
         function smoothNativeWallboxData(rawData) {
-            const nowMs = Date.now();
-            const previous = nativeWallboxDisplayCache && (nowMs - nativeWallboxDisplayCache.seenMs < nativeWallboxHoldMs)
-                ? nativeWallboxDisplayCache.data
-                : null;
             const data = Object.assign({}, rawData || {});
-            const prevActive = nativeWallboxLooksActive(previous);
-            const curActive = nativeWallboxLooksActive(data);
-            const prevPower = Math.abs(parseFloat(previous?.total_power_w || 0));
-            let curPower = Math.abs(parseFloat(data.total_power_w || 0));
-            let held = false;
-
-            if (previous && prevActive && curActive && prevPower > 500) {
-                if (curPower <= 50) {
-                    data.total_power_w = previous.total_power_w;
-                    curPower = prevPower;
-                    held = true;
-                }
-                ['set_amp', 'cap_amp', 'detected_phases', 'fuzzy_factor', 'status_msg', 'wb_control_label', 'wb_control_status', 'wb_control_detail', 'wb_control_level'].forEach(key => {
-                    const v = data[key];
-                    const isZeroAmpStatus = key === 'status_msg' && String(v || '').replace(/\s/g, '').toLowerCase().includes('0a');
-                    if ((isZeroAmpStatus || v === undefined || v === null || v === '' || v === 0 || v === '0') &&
-                        previous[key] !== undefined && previous[key] !== null && previous[key] !== '' && previous[key] !== 0 && previous[key] !== '0') {
-                        data[key] = previous[key];
-                        held = true;
-                    }
-                });
-
-                const phases = Math.max(1, Math.min(3, parseInt(data.detected_phases || previous.detected_phases || 3, 10)));
-                const ampLimit = Math.max(parseFloat(data.set_amp || 0), parseFloat(data.cap_amp || 0));
-                const expectedW = ampLimit * 230 * phases;
-                if (curPower > 1000 && ((expectedW > 0 && curPower > expectedW * 1.45) || (expectedW <= 0 && curPower > 18000))) {
-                    data.total_power_w = previous.total_power_w;
-                    held = true;
-                }
-            }
-
-            if (nativeWallboxLooksActive(data) || Math.abs(parseFloat(data.total_power_w || 0)) > 50) {
-                nativeWallboxDisplayCache = { data: Object.assign({}, data), seenMs: nowMs };
-            }
-            data.ui_hold = data.ui_hold || held;
+            // Cache nur für Struktur und Status. Alle Istwerte haben ihre Originalfrist.
+            nativeWallboxDisplayCache = {data, seenMs: Date.now()};
             return data;
         }
 
@@ -4342,21 +4289,18 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
         }
 
         function nativeWallboxObservationForDisplay(wb, packet) {
-            const observation = wb && wb.observation;
-            const now = Date.now() / 1000;
-            const number = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
-            const sampleTs = number(observation?.sample_ts);
-            const packetTs = number(packet?.ts);
-            const fresh = observation?.valid === true && sampleTs !== null && packetTs !== null
-                && now - sampleTs >= -5 && now - sampleTs < 60
-                && now - packetTs >= -5 && now - packetTs < 60;
-            const values = fresh ? observation.values || {} : {};
-            const phases = number(values.phases);
+            const prefix = Number(wb?.id) === 2 ? 'wb2' : 'wb';
+            const projection = packet?.wallbox_display;
+            const record = typeof expireWallboxMeasurement === 'function'
+                ? expireWallboxMeasurement(projection?.[prefix + '_measurement']) : null;
+            const valid = record?.sample_valid === true;
             return {
-                power_w: number(values.power_w),
-                phases: [0, 1, 2, 3].includes(phases) ? phases : null,
-                phases_source: [0, 1, 2, 3].includes(phases)
-                    ? String(observation?.phases_source || 'unknown') : 'unknown'
+                power_w: record?.valid === true ? record.values.power_w : null,
+                phases: valid ? projection[prefix + '_phases'] : null,
+                phases_source: valid ? (projection[prefix + '_phases_source'] || 'unknown') : 'unknown',
+                status_amp: valid ? projection[prefix + '_status_amp'] : null,
+                apparent_kva: valid ? (projection[prefix + '_kva'] ?? null) : null,
+                power_factor: valid ? (projection[prefix + '_power_factor'] ?? null) : null
             };
         }
 
@@ -4367,15 +4311,16 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                     return;
                 }
                 // Wir hängen einen Timestamp an, um Caching zu umgehen
-                const response = await fetch('get_live_json.php?wallbox_native_snapshot=1&t=' + new Date().getTime());
+                const response = await fetch('get_live_json.php?wallbox_native_snapshot=1&t=' + new Date().getTime()).catch(() => null);
                 let hideWallboxData = false;
                 let data = {};
                 let wallboxTopologyEvidenceFresh = false;
 
-                if (!response.ok) {
+                if (!response || !response.ok) {
                     hideWallboxData = true;
                 } else {
-                    data = await response.json();
+                    data = await response.json().catch(() => ({}));
+                    if (typeof e3dcNoteServerClock === 'function') e3dcNoteServerClock(data);
                     const now = Math.floor(Date.now() / 1000);
                     if (!data.ts || Math.abs(now - data.ts) > 180) {
                         hideWallboxData = true;
@@ -4389,6 +4334,23 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                     data = smoothNativeWallboxData(data);
                 }
 
+                renderNativeWallboxBanner(data, hideWallboxData, wallboxTopologyEvidenceFresh);
+            } catch (error) {
+                renderNativeWallboxBanner({}, true, false);
+            }
+        }
+
+        function renderNativeWallboxBanner(data, hideWallboxData, wallboxTopologyEvidenceFresh) {
+            clearTimeout(nativeWallboxExpiryTimer);
+            try {
+                // Der Anzeigezyklus entwertet lokal zur Originalfrist, ohne zusätzlichen Abruf.
+                if (typeof wallboxMeasurementExpiryDelay === 'function' && typeof expireWallboxMeasurement === 'function') {
+                    const display = data.wallbox_display || {};
+                    const records = [display.wb_measurement, display.wb2_measurement].map(record => expireWallboxMeasurement(record));
+                    const delay = wallboxMeasurementExpiryDelay(records);
+                    if (delay !== null) nativeWallboxExpiryTimer = setTimeout(() =>
+                        renderNativeWallboxBanner(data, hideWallboxData, wallboxTopologyEvidenceFresh), delay);
+                }
                 // Kachel-Sichtbarkeit: Wenn Wallbox konfiguriert ist, Spalten immer halten
                 if (hideWallboxData && !nativeWallboxEnabled) {
                     setNativeWallboxColumnsVisible(false);
@@ -4405,8 +4367,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                     setTimeout(() => { wbAlert.style.transition = 'opacity 0.5s'; wbAlert.style.opacity = 1; }, 50);
                 }
 
-                // Werte einfügen. Ein Anzeige-Fallback darf Messwerte halten,
-                // aber ohne Konfigurationsbeleg keine alte WB2-Topologie tragen.
+                // Ohne Konfigurationsbeleg keine alte WB2-Topologie übernehmen; Messwerte folgen ihrer Originalfrist.
                 const dashboardWb2ExplicitlyConfigured = <?= !empty($dashWb2ExplicitlyConfigured) ? 'true' : 'false' ?>;
                 const dashboardWb2ExplicitlyDisabled = <?= !empty($dashWb2ExplicitlyDisabled) ? 'true' : 'false' ?>;
                 let wbDetails = nativeWallboxDetailsForDisplay(
@@ -4438,7 +4399,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                                 state: 'Idle',
                                 state_level: 'secondary',
                                 state_reason: 'Standby',
-                                power_w: 0,
+                                power_w: null,
                                 plug: false,
                                 charging: false,
                                 max_amp: 32
@@ -4459,8 +4420,6 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                 const fmtKw = (watts) => (Math.max(0, Number(watts) || 0) / 1000)
                     .toLocaleString('de-DE', {minimumFractionDigits: 1, maximumFractionDigits: 1});
                 const boolValue = (value) => value === true || value === 1 || value === '1' || String(value).toLowerCase() === 'true';
-                const wallboxPhasePowerCount = (wb) => ['phase_power_l1_w', 'phase_power_l2_w', 'phase_power_l3_w']
-                    .reduce((count, key) => count + (Math.abs(parseFloat(wb[key] || 0)) > 250 ? 1 : 0), 0);
                 const wallboxConfirmedCharging = (wb, power, state) => {
                     const chargeTruth = String(wb.charge_truth || wb.charge_contract?.truth || '').toLowerCase();
                     const chargeSource = String(wb.charge_source || wb.charge_contract?.source || '').toLowerCase();
@@ -4498,21 +4457,18 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                         : ((!isNaN(rawSetAmp) && rawSetAmp > 0) ? rawSetAmp : (parseFloat(wb.target_amp || wb.amp || 0) || 0));
                     const rawCapAmp = parseFloat(wb.cap_amp);
                     const capAmp = (!isNaN(rawCapAmp) && rawCapAmp > 0) ? rawCapAmp : (parseFloat(wb.target_amp || wb.amp || 0) || 0);
-                    const statusAmp = parseFloat(wb.status_amp || wb.amp || 0) || 0;
+
                     const amp = parseFloat(wb.amp) || setAmp;
                     const setAmpInfo = fractionalAmpInfo(wb, setAmp);
                     const ampInfo = fractionalAmpInfo(wb, amp);
                     const observed = nativeWallboxObservationForDisplay(wb, data);
-                    const power = observed.power_w === null ? null : Math.abs(observed.power_w);
+                    const power = observed.power_w === null ? null : observed.power_w;
+                    const statusAmp = observed.status_amp;
                     const state = String(wb.state || '').toLowerCase();
                     const realCharging = wallboxConfirmedCharging(wb, power, state);
                     const startRelease = state.includes('startfreigabe');
                     const phases = realCharging ? observed.phases : null;
-                    const rawApparentKva = parseFloat(wb.apparent_power_kva);
-                    const rawApparentVa = parseFloat(wb.apparent_power_va);
-                    const apparentKva = wb.apparent_power_complete === false ? null : Number.isFinite(rawApparentKva) && rawApparentKva > 0
-                        ? rawApparentKva
-                        : (Number.isFinite(rawApparentVa) && rawApparentVa > 0 ? rawApparentVa / 1000 : null);
+                    const apparentKva = observed.apparent_kva;
                     return {
                         id,
                         amp,
@@ -4529,7 +4485,8 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                         startRelease,
                         phases,
                         phasesSource: phases === null ? 'unknown' : observed.phases_source,
-                        apparentKva
+                        apparentKva,
+                        powerFactor: observed.power_factor
                     };
                 });
                 const fallbackFineAmp = fractionalAmpInfo({
@@ -4591,8 +4548,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                     if (wb && wb.phases > 0) return wb.phases;
                     const p = parseInt(
                         (wb && wb.phases_target) ||
-                        (wb && (wb.phases_in_use || wb.phases_actual || wb.phase_actual_phases)) ||
-                        (data && (data.phases_target || data.phases_in_use || data.detected_phases)) ||
+                        (data && data.phases_target) ||
                         3, 10
                     );
                     return (p === 1 || p === 3) ? p : 3;
@@ -4894,21 +4850,14 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                 }
                 const kvaEl = document.getElementById('wb-native-kva-badge');
                 if (kvaEl) {
-                    const detailKva = wbDetails.reduce((sum, wb) => {
-                        const kva = parseFloat(wb.apparent_power_kva || 0);
-                        const va = parseFloat(wb.apparent_power_va || 0);
-                        return sum + (kva > 0 ? kva : (va > 0 ? va / 1000 : 0));
-                    }, 0);
-                    const detailPower = wbAmpRows.reduce((sum, wb) =>
-                        sum === null || wb.power === null ? null : sum + wb.power, 0);
-                    const incompleteApparent = wbDetails.some(wb => wb.apparent_power_complete === false);
-                    const nativeKva = incompleteApparent ? null : detailKva > 0 ? detailKva : parseFloat(data.apparent_power_kva || 0);
+                    const nativeKva = wbAmpRows.length && wbAmpRows.every(wb => Number.isFinite(wb.apparentKva))
+                        ? wbAmpRows.reduce((sum, wb) => sum + wb.apparentKva, 0) : null;
                     if (multiPowerDisplay) {
                         kvaEl.title = 'Scheinleistung und Phasen sind ladepunktspezifisch und stehen in den Wallbox-Details.';
                         kvaEl.style.display = 'none';
                     } else if (nativeKva > 0.05) {
-                        const pf = detailPower > 50 ? Math.max(0, Math.min(1, detailPower / (nativeKva * 1000))) : 0;
-                        const pfText = pf > 0 ? ' · LF ' + pf.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}) : '';
+                        const pf = wbAmpRows.length === 1 ? wbAmpRows[0].powerFactor : null;
+                        const pfText = Number.isFinite(pf) ? ' · LF ' + pf.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}) : '';
                         kvaEl.textContent = nativeKva.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' kVA' + pfText;
                         kvaEl.title = 'Scheinleistung aus Spannung x Strom je Phase. LF ist der Leistungsfaktor; die große Wallbox-Zahl bleibt die Wirkleistung in kW.';
                         kvaEl.style.display = 'inline';
@@ -5211,9 +5160,6 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
 
 
             } catch (error) {
-                if (nativeWallboxDisplayCache && (Date.now() - nativeWallboxDisplayCache.seenMs < nativeWallboxHoldMs)) {
-                    return;
-                }
                 // Wenn Wallbox konfiguriert ist, Spalten immer sichtbar halten
                 setNativeWallboxColumnsVisible(nativeWallboxEnabled);
             }

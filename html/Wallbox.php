@@ -1755,13 +1755,14 @@ if (isset($_POST['save_soc_settings'])) {
         // unter dem Apache-Benutzer nicht blockieren.
         'sync_legacy_config' => false,
     ]);
+    // Jeder fehlgeschlagene Speichervorgang steht im Fehlerjournal, auch im JSON-Pfad der Seite.
+    e3dcWbTxRecordFailure($tx, 'save_soc_settings');
     if (wallboxWantsConfigJsonResponse()) {
         wallboxEmitConfigJsonResponse($tx, 'wallbox_assignment');
     }
     if (!empty($tx['success'])) {
         $message = successMessage('Ladeplanung je Wallbox gespeichert.');
     } else {
-        e3dcWbTxRecordFailure($tx, 'save_soc_settings');
         $message = errorMessage('Ladeplanung nicht gespeichert', (string)($tx['message'] ?? 'Die transaktionale Planung ist fehlgeschlagen.'));
     }
 }
@@ -1910,6 +1911,7 @@ if (isset($_POST['save_manual_soc'])) {
             ? successMessage('Manueller Start-SoC (' . round($manualSoc, 1) . '%) kanonisch gesetzt. Hinweis: ' . (string)($tx['message'] ?? 'Der Legacy-Spiegel blieb unvollständig.'))
             : successMessage('&#10003; Manueller Start-SoC (' . round($manualSoc, 1) . '%) für Wallbox ' . $wbIdx . ' erfolgreich gesetzt.');
     } else {
+        e3dcWbTxRecordFailure($tx, 'save_manual_soc', $wbIdx);
         $message = errorMessage('Manueller Start-SoC nicht übernommen', (string)($tx['message'] ?? 'Der kanonische manuelle SoC konnte nicht geschrieben werden.'));
     }
     if (strtolower((string)($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')) === 'xmlhttprequest') {
@@ -6194,6 +6196,7 @@ const WALLBOX_GLOBAL_LIVE_GRACE_MS = 6000;
 let wallboxLiveFallbackTimer = null;
 let wallboxLiveFallbackPromise = null;
 let wallboxLastGlobalLiveMs = 0;
+let wallboxPageExpiryTimer = null;
 let wallboxLiveFallbackGeneration = 0;
 
 function wallboxPollInterval() {
@@ -6310,7 +6313,16 @@ function updateOpenwbObservation(data) {
 
 function consumeWallboxLiveData(data, source = 'global') {
     if (!data || typeof data !== 'object') return;
+    if (typeof expireLiveWallboxMeasurements === 'function') data = expireLiveWallboxMeasurements(data);
+    clearTimeout(wallboxPageExpiryTimer);
     if (source === 'global') wallboxLastGlobalLiveMs = Date.now();
+    else if (typeof wallboxMeasurementExpiryDelay === 'function') {
+        const delay = wallboxMeasurementExpiryDelay([data.wb_measurement, data.wb2_measurement]);
+        if (delay !== null) wallboxPageExpiryTimer = setTimeout(() => {
+            // Ausschließlich Messanzeige entwerten; keine Konfigurations- oder Steueraktion.
+            updateWallboxLiveStatus(expireLiveWallboxMeasurements(data));
+        }, delay);
+    }
     if (wallboxPlanChanged(data)) return;
     updateWallboxLiveStatus(data);
     updateOpenwbObservation(data);
@@ -6331,6 +6343,7 @@ function wallboxFetchFallbackIfNeeded() {
             return response.json();
         })
         .then(data => {
+            if (typeof e3dcNoteServerClock === 'function') e3dcNoteServerClock(data);
             consumeWallboxLiveData(data, 'fallback');
             return data;
         })
@@ -6371,29 +6384,19 @@ function updateWallboxLiveStatus(data) {
     const statusCard = document.getElementById('wb-live-status');
     const valDisplay = document.getElementById('live-wb-val');
     const pulse = document.getElementById('status-pulse');
-    const rawPower = data && data.wb;
-    const observation = data && data.wb_observation;
-    const wbPower = rawPower === null || rawPower === undefined ? NaN : Number(rawPower);
-    if (!Number.isFinite(wbPower) || (observation && observation.valid !== true)) {
-        if (statusCard) statusCard.style.display = 'block';
-        if (pulse) pulse.classList.remove('pulse-active');
-        if (valDisplay) valDisplay.innerText = 'unbekannt';
-        return;
+    const measurement = typeof expireWallboxMeasurement === 'function'
+        ? expireWallboxMeasurement(data?.wb_measurement) : null;
+    const wbPower = measurement?.valid === true ? measurement.values.power_w : null;
+    if (statusCard) statusCard.style.display = 'block';
+    if (pulse) {
+        if (Number.isFinite(wbPower) && wbPower > 10) pulse.classList.add('pulse-active');
+        else pulse.classList.remove('pulse-active');
     }
-
-    if (wbPower > 10) { // Schwelle von 10 W, um Rauschen zu vermeiden
-        if (statusCard) statusCard.style.display = 'block';
-        if (pulse) pulse.classList.add('pulse-active');
-        if (valDisplay) {
-            if (wbPower >= 1000) {
-                valDisplay.innerText = (wbPower / 1000).toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' kW';
-            } else {
-                valDisplay.innerText = Math.round(wbPower) + ' W';
-            }
-        }
-    } else {
-        if (statusCard) statusCard.style.display = 'none';
-        if (pulse) pulse.classList.remove('pulse-active');
+    if (valDisplay) {
+        valDisplay.innerText = !Number.isFinite(wbPower) ? 'unbekannt'
+            : (wbPower >= 1000
+                ? (wbPower / 1000).toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' kW'
+                : Math.round(wbPower) + ' W');
     }
 }
 
@@ -6654,6 +6657,25 @@ function appendVehicleFormValue(formData, name) {
     if (el) formData.append(name, el.value);
 }
 
+// Scheitert ein Speichern, weil gerade ein anderer Speichervorgang lief, wiederholt die Seite es
+// nach einer kurzen festen Pause genau einmal mit denselben Werten. Andere Fehler werden nicht
+// wiederholt. Scheitert auch der zweite Versuch, trägt der Fehler einen verständlichen Hinweis.
+const WALLBOX_SAVE_CONFLICT_CODES = ['concurrent_change', 'lock_busy'];
+const WALLBOX_SAVE_RETRY_DELAY_MS = 2500;
+const WALLBOX_SAVE_CONFLICT_MESSAGE = 'Gerade wurde gleichzeitig gespeichert. Bitte in einigen Sekunden erneut versuchen.';
+
+function wallboxSaveWithConflictRetry(attempt) {
+    return Promise.resolve().then(attempt).catch(err => {
+        if (!err || err.conflict !== true) throw err;
+        return new Promise(resolve => setTimeout(resolve, WALLBOX_SAVE_RETRY_DELAY_MS))
+            .then(attempt)
+            .catch(retryErr => {
+                if (retryErr && retryErr.conflict === true) retryErr.userMessage = WALLBOX_SAVE_CONFLICT_MESSAGE;
+                throw retryErr;
+            });
+    });
+}
+
 function saveVehicleAssignment(wbIdx = null, options = {}) {
     const formData = new FormData();
     formData.append('save_soc_settings', '1');
@@ -6671,20 +6693,23 @@ function saveVehicleAssignment(wbIdx = null, options = {}) {
     });
 
     if (!options.silent) setVehicleAssignmentStatus('Speichert...', 'warning');
-    return wallboxPost(formData).then(async res => {
+    return wallboxSaveWithConflictRetry(() => wallboxPost(formData).then(async res => {
         let payload = null;
         try { payload = await res.json(); } catch (_) { payload = null; }
         if (!res.ok || !payload || payload.ok !== true) {
             const code = payload && payload.code ? String(payload.code) : 'http_' + res.status;
             const error = new Error('Speichern fehlgeschlagen (' + code + ')');
             error.code = code;
+            error.conflict = WALLBOX_SAVE_CONFLICT_CODES.includes(code);
             throw error;
         }
+        return payload;
+    })).then(payload => {
         if (!options.silent) setVehicleAssignmentStatus('Gespeichert', 'success');
         if (window.e3dcSimpleWallboxSync) window.e3dcSimpleWallboxSync.assignmentFromAdvanced(wbIdx);
         return payload;
     }).catch(err => {
-        if (!options.silent) setVehicleAssignmentStatus('Fehler: ' + String(err.code || 'unbekannt'), 'danger');
+        if (!options.silent) setVehicleAssignmentStatus(err && err.userMessage ? err.userMessage : 'Fehler: ' + String(err.code || 'unbekannt'), 'danger');
         throw err;
     });
 }
@@ -6761,13 +6786,18 @@ function setManualSoC(wbIdx) {
     formData.append('manual_car_name', carName);
     formData.append('manual_car_capacity', capacity);
 
+    // Schritt 2 antwortet mit HTTP 409 nur bei einem gleichzeitigen Speichervorgang.
+    const saveManualSoc = () => wallboxPost(formData).then(res => wallboxRequireConfirmedText(res).catch(err => {
+        if (res.status === 409) err.conflict = true;
+        throw err;
+    }));
+
     saveVehicleAssignment(wbIdx, {silent: true})
-    .then(() => wallboxPost(formData))
-    .then(res => wallboxRequireConfirmedText(res))
+    .then(() => wallboxSaveWithConflictRetry(saveManualSoc))
     .then(() => {
         alert(`✓ Manueller SoC für Wallbox ${wbIdx} gesetzt.`);
         window.location.reload();
-    }).catch(err => alert('Fehler beim Speichern: ' + err));
+    }).catch(err => alert('Fehler beim Speichern: ' + (err && err.userMessage ? err.userMessage : err)));
 }
 
 function updateWbModeHelp(wbIdx) {

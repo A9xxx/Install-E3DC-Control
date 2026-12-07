@@ -84,6 +84,14 @@ function e3dcCostIntervalEnergy($a, $b, $from, $to, $aTs, $bTs) {
     foreach ([$from, $to] as $at) {
         $row = $a;
         foreach ($row as $key => $_) if (strpos($key, 'e_') === 0) unset($row[$key]);
+        if (e3dcMarkedWallboxHistory($a) || e3dcMarkedWallboxHistory($b)) {
+            $row['wallbox_history_version'] = 1;
+            $row['house_includes_unknown_wallbox'] = !empty($a['house_includes_unknown_wallbox']) || !empty($b['house_includes_unknown_wallbox']);
+            $leftHome = e3dcCleanHistoryHomePower($a);
+            $rightHome = e3dcCleanHistoryHomePower($b);
+            $row['home_base_w'] = $leftHome !== null && $rightHome !== null
+                ? $leftHome + ($rightHome - $leftHome) * ($at - $aTs) / ($bTs - $aTs) : null;
+        }
         foreach (['pv', 'pv_total_w', 'pv_external_w', 'grid', 'bat', 'home', 'home_raw', 'wb', 'wb2', 'wp', 'hs', 'climate'] as $key) {
             $left = e3dcCostNumber($a[$key] ?? null);
             $right = e3dcCostNumber($b[$key] ?? null);
@@ -236,7 +244,8 @@ function e3dcCostSlot($rows, $start, $config, $state = null) {
         if ($previous !== null) {
             [$aTs, $a] = $previous;
             $from = max($start, $aTs); $to = min($end, $ts);
-            if ($from < $to && $ts > $aTs && $ts - $aTs <= 120) {
+            if ($from < $to && $ts > $aTs && $ts - $aTs <= 120
+                && $ts - $aTs < e3dcHistoryIntervalLimit($a, $row)) {
                 $price = e3dcCostHistoricalPrice($a, $config, $from);
                 $initial = $state === null;
                 if ($initial || ($state['energy_kwh'] ?? null) === null || !empty($state['anchor_pending'])

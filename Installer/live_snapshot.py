@@ -22,9 +22,15 @@ from typing import Any, Dict, Optional, Tuple
 
 
 try:
-    from .data_models import LIVE_SAMPLE_MAX_AGE_S
+    from .data_models import LIVE_SAMPLE_MAX_AGE_S, read_wallbox_measurement
 except ImportError:
-    from data_models import LIVE_SAMPLE_MAX_AGE_S
+    from data_models import LIVE_SAMPLE_MAX_AGE_S, read_wallbox_measurement
+
+
+try:
+    from .Wallbox.decision import measured_wallbox_total
+except ImportError:
+    from Wallbox.decision import measured_wallbox_total
 
 
 LIVE_DATA_PATH = "/var/www/html/ramdisk/live_data_py.json"
@@ -52,34 +58,57 @@ def read_bound_json_value(
     max_bytes: int,
     copy_data: bool = True,
 ) -> Tuple[Any, Dict[str, Any]]:
-    """Liest genau eine reguläre, unveränderte und ausreichend frische Datei."""
+    """Liest eine reguläre, unveränderte und ausreichend frische Datei.
+
+    Bei einem erkannten Dateiaustausch liest der Leser sofort erneut,
+    insgesamt höchstens dreimal. Jeder Versuch prüft die Datei vollständig.
+    """
 
     normalized = os.path.abspath(os.fspath(path))
+    for _ in range(3):
+        payload, metadata, retryable = _read_bound_json_value_once(
+            normalized, max_age_s=max_age_s, max_bytes=max_bytes, copy_data=copy_data,
+        )
+        if not retryable:
+            break
+    return payload, metadata
+
+
+def _read_bound_json_value_once(
+    normalized: str,
+    *,
+    max_age_s: Optional[float],
+    max_bytes: int,
+    copy_data: bool,
+) -> Tuple[Any, Dict[str, Any], bool]:
+    """Leseversuch mit Kennzeichen für einen erneuten Versuch."""
     try:
         current = os.stat(normalized, follow_symlinks=False)
     except OSError:
-        return None, {"valid": False, "reason": "source_unreadable"}
+        return None, {"valid": False, "reason": "source_unreadable"}, False
     if (
         not stat.S_ISREG(current.st_mode)
         or int(current.st_nlink) != 1
         or current.st_size <= 1
         or current.st_size > int(max_bytes)
     ):
-        return None, {"valid": False, "reason": "source_not_regular_or_bounded"}
+        # Nur eine entfernte reguläre Datei deutet auf einen Austausch hin.
+        unlinked = stat.S_ISREG(current.st_mode) and int(current.st_nlink) == 0
+        return None, {"valid": False, "reason": "source_not_regular_or_bounded"}, unlinked
     clock_delta_s = time.time() - float(current.st_mtime)
     if clock_delta_s < -5.0:
         return None, {
             "valid": False,
             "reason": "source_mtime_in_future",
             "clock_delta_s": clock_delta_s,
-        }
+        }, False
     age_s = max(0.0, clock_delta_s)
     if max_age_s is not None and age_s > max(0.0, float(max_age_s)):
         return None, {
             "valid": False,
             "reason": "source_stale",
             "age_s": age_s,
-        }
+        }, False
     expected_generation = _generation(current)
     cache_key = (normalized, expected_generation)
     with _BOUND_JSON_CACHE_LOCK:
@@ -102,7 +131,7 @@ def read_bound_json_value(
                     "age_s": age_s,
                     "generation": expected_generation,
                     "from_cache": True,
-                }
+                }, False
             _BOUND_JSON_CACHE.pop(cache_key, None)
 
     descriptor = -1
@@ -120,14 +149,16 @@ def read_bound_json_value(
             or before.st_size <= 1
             or before.st_size > int(max_bytes)
         ):
-            return {}, {"valid": False, "reason": "source_not_regular_or_bounded"}
+            # Nur eine entfernte reguläre Datei deutet auf einen Austausch hin.
+            unlinked = stat.S_ISREG(before.st_mode) and int(before.st_nlink) == 0
+            return {}, {"valid": False, "reason": "source_not_regular_or_bounded"}, unlinked
         opened_clock_delta_s = time.time() - float(before.st_mtime)
         if opened_clock_delta_s < -5.0:
             return {}, {
                 "valid": False,
                 "reason": "source_mtime_in_future",
                 "clock_delta_s": opened_clock_delta_s,
-            }
+            }, False
         opened_age_s = max(0.0, opened_clock_delta_s)
         if (
             max_age_s is not None
@@ -137,7 +168,7 @@ def read_bound_json_value(
                 "valid": False,
                 "reason": "source_stale",
                 "age_s": opened_age_s,
-            }
+            }, False
         source = bytearray()
         while len(source) <= int(max_bytes):
             chunk = os.read(
@@ -154,14 +185,14 @@ def read_bound_json_value(
             or len(source) != int(after.st_size)
             or source_generation != _generation(after)
         ):
-            return {}, {"valid": False, "reason": "source_generation_changed"}
+            return {}, {"valid": False, "reason": "source_generation_changed"}, True
         current = os.stat(normalized, follow_symlinks=False)
         if (
             not stat.S_ISREG(current.st_mode)
             or int(current.st_nlink) != 1
             or _generation(current) != source_generation
         ):
-            return {}, {"valid": False, "reason": "source_path_changed"}
+            return {}, {"valid": False, "reason": "source_path_changed"}, True
         payload = json.loads(
             source.decode("utf-8-sig"),
             parse_constant=lambda value: (_ for _ in ()).throw(
@@ -182,9 +213,9 @@ def read_bound_json_value(
             "age_s": opened_age_s,
             "generation": source_generation,
             "from_cache": False,
-        }
+        }, False
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
-        return {}, {"valid": False, "reason": "source_unreadable"}
+        return {}, {"valid": False, "reason": "source_unreadable"}, False
     finally:
         if descriptor >= 0:
             os.close(descriptor)
@@ -370,17 +401,27 @@ def _wallbox_projection(path: str, max_age_s: float) -> Dict[str, Any]:
     if not isinstance(details, list):
         details = []
     projected: Dict[str, Any] = {
-        "wb2": 0.0,
+        "wb": None,
+        "wb2": None,
+        "wb_power_valid": False,
+        "wb2_power_valid": False,
+        "wb_power_reason": "measurement_missing",
+        "wb2_power_reason": "measurement_missing",
         "wb_locked": False,
         "wb2_locked": False,
         "wb_charging": False,
         "wb2_charging": False,
     }
-    total_w = 0.0
+    records = []
+    slots = set()
+    now = time.time()
     native_invalid_slots = set()
     for detail in details:
         if not isinstance(detail, dict):
+            records.append({})
             continue
+        record = read_wallbox_measurement(detail, now)
+        records.append(record)
         try:
             wallbox_id = int(float(detail.get("id") or 0))
         except (TypeError, ValueError):
@@ -388,18 +429,11 @@ def _wallbox_projection(path: str, max_age_s: float) -> Dict[str, Any]:
         if wallbox_id not in (1, 2):
             continue
         prefix = "wb" if wallbox_id == 1 else "wb2"
-        power_w = _first_number(
-            detail,
-            "charge_power_w",
-            "power_w",
-            "real_power_w",
-        )
-        normalized_power_w = max(0.0, power_w or 0.0)
-        if power_w is not None:
-            projected[prefix] = max(
-                normalized_power_w,
-                _finite_number(projected.get(prefix)) or 0.0,
-            )
+        repeated = prefix in slots
+        slots.add(prefix)
+        projected[prefix] = record["values"]["power_w"] if not repeated else None
+        projected[prefix + "_power_valid"] = record["valid"] and not repeated
+        projected[prefix + "_power_reason"] = record["reason"] if not repeated else "measurement_ambiguous_slot"
         native_status = _native_wallbox_status_contract(detail)
         if native_status is not None:
             native_status_invalid = native_status.get("valid") is not True
@@ -468,14 +502,10 @@ def _wallbox_projection(path: str, max_age_s: float) -> Dict[str, Any]:
             "charge_state",
             "charging",
         ))
-    total_w = sum(
-        max(0.0, _finite_number(projected.get(prefix)) or 0.0)
-        for prefix in ("wb", "wb2")
-    )
-    top_total = _first_number(source, "total_power_w", "power_w")
-    if top_total is not None:
-        total_w = max(0.0, top_total)
+    total_w = measured_wallbox_total(records)
     projected["wallbox_total_w"] = total_w
+    projected["wallbox_total_valid"] = total_w is not None
+    projected["wallbox_total_reason"] = "known" if total_w is not None else "measurement_missing_or_ambiguous"
     projected["wallbox_snapshot_valid"] = True
     projected["wallbox_snapshot_reason"] = "ok"
     projected["wallbox_snapshot_age_s"] = metadata.get("age_s")
@@ -519,6 +549,7 @@ def project_native_live(
     sample_valid = source.get("RSCP_Sample_Valid") is True
     grid_valid = source.get("Grid_Power_Valid") is True
     grid_filtered_valid = source.get("Grid_Power_Filtered_Valid") is True
+    ems_w = _finite_number(source.get("Wallbox_Power"))
     projected = dict(source)
     projected.update({
         "pv": pv_w,
@@ -533,7 +564,13 @@ def project_native_live(
         "home_raw": home_w,
         "home": home_w,
         "soc": soc,
-        "wb": _first_number(source, "Wallbox_Power", "wb") or 0.0,
+        # Die EMS-Summe ist keine Messung des Einzelpunkts.
+        "wb": None,
+        "wb2": None,
+        "wallbox_ems_w": (
+            ems_w if sample_valid and ems_w is not None
+            and ems_w >= 0 and source.get("Wallbox_Power_Valid") is not False else None
+        ),
         "notstrom_status": _first_value(
             source,
             "notstrom_status",
@@ -839,21 +876,13 @@ def read_runtime_live_snapshot(
             "wb2_charging",
             "wb2_charge_state",
         )
-        native_wb = _first_number(native, "Wallbox_Power", "wb")
-        web_wb = _first_number(web_fallback, "wb", "wb_power")
-        native_wb2 = _first_number(native, "Wallbox2_Power", "wb2")
-        web_wb2 = _first_number(web_fallback, "wb2", "wb2_power")
-        projected["wb"] = max(
-            0.0,
-            native_wb if native_wb is not None else (web_wb or 0.0),
-        )
-        projected["wb2"] = max(
-            0.0,
-            native_wb2 if native_wb2 is not None else (web_wb2 or 0.0),
-        )
-        projected["wallbox_total_w"] = (
-            projected["wb"] + projected["wb2"]
-        )
+        for prefix in ("wb", "wb2"):
+            projected[prefix] = None
+            projected[prefix + "_power_valid"] = False
+            projected[prefix + "_power_reason"] = wallbox.get("wallbox_snapshot_reason") or "measurement_missing"
+        projected["wallbox_total_w"] = None
+        projected["wallbox_total_valid"] = False
+        projected["wallbox_total_reason"] = "measurement_missing"
         projected["wallbox_boolean_sources"] = {
             "wb_locked": wb_locked_source,
             "wb2_locked": wb2_locked_source,
@@ -877,15 +906,8 @@ def read_runtime_live_snapshot(
     projected["wb2_plug_state"] = wb2_locked
     projected["wb_charge_state"] = wb_charging
     projected["wb2_charge_state"] = wb2_charging
-    projected["wb_power"] = max(
-        0.0,
-        _finite_number(projected.get("wb")) or 0.0,
-    )
-    projected["wb2"] = max(
-        0.0,
-        _finite_number(projected.get("wb2")) or 0.0,
-    )
-    projected["wb2_power"] = projected["wb2"]
+    projected["wb_power"] = projected.get("wb")
+    projected["wb2_power"] = projected.get("wb2")
     return projected
 
 

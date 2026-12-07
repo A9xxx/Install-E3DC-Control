@@ -31,7 +31,7 @@ $cutoff = $isArchive ? 0 : (time() - ($hours * 3600));
 $lines = file($historyFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
 
 $data = [
-    'labels' => [], 'timestamps' => [], 'pv' => [], 'home' => [], 'bat' => [],
+    'labels' => [], 'timestamps' => [], 'pv' => [], 'home' => [], 'home_including_wallbox' => [], 'bat' => [],
     'grid' => [], 'wb' => [], 'wb2' => [], 'wp' => [], 'hs' => [], 'climate' => [], 'soc' => [], 'price' => [],
     'pv_total_w' => [], 'pv_e3dc_w' => [], 'pv_external_w' => [],
     'dc0_w' => [], 'dc1_w' => [], 'grid_p1' => [], 'grid_p2' => [], 'grid_p3' => [],
@@ -176,6 +176,8 @@ function e3dc_chart_normalize_price_slots(&$prices, $bucketTimestamps, $slotSeco
     }
 }
 
+$previousHistoryTs = null;
+$previousMarkedHistory = false;
 foreach ($lines as $line) {
     $d = json_decode($line, true);
     if (!$d || !isset($d['ts'])) continue;
@@ -192,6 +194,11 @@ foreach ($lines as $line) {
         $pricePeriods[$pricePeriod]['count']++;
     }
     if ($ts < $cutoff) continue;
+    $markedHistory = e3dcMarkedWallboxHistory($d);
+    $missingInterval = ($markedHistory || $previousMarkedHistory) && $previousHistoryTs !== null
+        && ($ts - $previousHistoryTs >= 120 || $ts <= $previousHistoryTs);
+    $previousHistoryTs = $ts;
+    $previousMarkedHistory = $markedHistory;
     
     // Finde den passenden Luxtronik-Eintrag (nächstgelegener Zeitstempel)
     while ($luxIndex < $luxCount && $luxTimestamps[$luxIndex] <= $ts + 60) {
@@ -277,32 +284,57 @@ foreach ($lines as $line) {
         }
     }
     $d = e3dcWallboxMeasureHistoryDisplay($d);
+    $markedWallbox = ($d['wallbox_history_version'] ?? null) === 1;
+    if ($markedWallbox) {
+        foreach (['wb', 'wb2'] as $prefix) {
+            $d[$prefix] = e3dcMarkedHistoryWallboxPower($d, $prefix);
+            foreach ([1, 2, 3] as $phase) {
+                if (($d[$prefix . '_measurement']['known']['phase_power_l' . $phase . '_w'] ?? null) !== true) $d[$prefix . '_p' . $phase] = null;
+            }
+        }
+        foreach (['wb', 'wb2', 'wb_p1', 'wb_p2', 'wb_p3', 'wb2_p1', 'wb2_p2', 'wb2_p3'] as $key) {
+            if (e3dc_chart_optional_float($d[$key] ?? null) === null) $b[$key . '_unknown'] = true;
+        }
+    }
+    if ($missingInterval) {
+        $b['home_unknown'] = true;
+        foreach (['wb', 'wb2', 'wb_p1', 'wb_p2', 'wb_p3', 'wb2_p1', 'wb2_p2', 'wb2_p3'] as $key) $b[$key . '_unknown'] = true;
+    }
     foreach (['wb', 'wb2'] as $prefix) {
         if (array_key_exists($prefix, $d) && $d[$prefix] === null
             && !empty($d[$prefix . '_measure_only_reason'])) $b[$prefix . '_unknown'] = true;
     }
-    $wb = isset($d['wb']) ? $d['wb'] : 0;
-    $wb2 = isset($d['wb2']) ? $d['wb2'] : 0;
+    $wb = $markedWallbox ? e3dc_chart_optional_float($d['wb'] ?? null) : ($d['wb'] ?? 0);
+    $wb2 = $markedWallbox ? e3dc_chart_optional_float($d['wb2'] ?? null) : ($d['wb2'] ?? 0);
     // Die History-Spalte wp enthält den Heizstab; hs ist nur dessen Diagnoseanteil.
     $heatPowerForHome = max(0, $wp, $hs);
     if ($wpTypeCfg === 2) {
         $wp = $wp !== null ? 0 : null;
     }
     $externalWbLoad = 0;
-    if (!empty($d['is_external_wb']) || (($d['wb_source'] ?? '') === 'mqtt_ha')) {
+    if (!$markedWallbox && (!empty($d['is_external_wb']) || (($d['wb_source'] ?? '') === 'mqtt_ha'))) {
         $externalWbLoad += max(0, $wb);
     }
-    if (!empty($d['is_external_wb2']) || (($d['wb2_source'] ?? '') === 'mqtt_ha')) {
+    if (!$markedWallbox && (!empty($d['is_external_wb2']) || (($d['wb2_source'] ?? '') === 'mqtt_ha'))) {
         $externalWbLoad += max(0, $wb2);
     }
-    if ($homeRaw !== null) { $b['home'] += max(0, $homeRaw - $heatPowerForHome - $climate - $externalWbLoad); $b['home_cnt']++; }
+    if ($markedWallbox) {
+        // Der Erzeuger hat die Rollen bereits berücksichtigt. Kein zweiter Abzug.
+        $pure = e3dcCleanHistoryHomePower($d);
+        if ($pure === null) $b['home_unknown'] = true;
+        else { $b['home'] += $pure; $b['home_cnt']++; }
+        if (!empty($d['house_includes_unknown_wallbox']) && isset($d['home'])) {
+            $b['home_including_wallbox'] = ($b['home_including_wallbox'] ?? 0) + $d['home'];
+            $b['home_including_wallbox_cnt'] = ($b['home_including_wallbox_cnt'] ?? 0) + 1;
+        }
+    } elseif ($homeRaw !== null) { $b['home'] += max(0, $homeRaw - $heatPowerForHome - $climate - $externalWbLoad); $b['home_cnt']++; }
 
     $bat = e3dc_chart_optional_float($d['bat'] ?? null);
     if ($bat !== null) { $b['bat'] += $bat; $b['bat_cnt']++; }
     $grid = e3dc_chart_optional_float($d['grid'] ?? null);
     if ($grid !== null) { $b['grid'] += $grid; $b['grid_cnt']++; }
-    $b['wb'] += $wb;
-    $b['wb2'] += $wb2;
+    if ($wb !== null) $b['wb'] += $wb;
+    if ($wb2 !== null) $b['wb2'] += $wb2;
     if ($wp !== null) { $b['wp'] += $wp; $b['wp_power_cnt']++; }
     $b['hs'] += $hs;
     $b['climate'] += $climate;
@@ -331,12 +363,12 @@ foreach ($lines as $line) {
         $b['grid_p_cnt']++;
     }
     $b['ac_total'] += (isset($d['ac0_w']) ? $d['ac0_w'] : 0) + (isset($d['ac1_w']) ? $d['ac1_w'] : 0) + (isset($d['ac2_w']) ? $d['ac2_w'] : 0);
-    $b['wb_p1'] += isset($d['wb_p1']) ? $d['wb_p1'] : 0;
-    $b['wb_p2'] += isset($d['wb_p2']) ? $d['wb_p2'] : 0;
-    $b['wb_p3'] += isset($d['wb_p3']) ? $d['wb_p3'] : 0;
-    $b['wb2_p1'] += isset($d['wb2_p1']) ? $d['wb2_p1'] : 0;
-    $b['wb2_p2'] += isset($d['wb2_p2']) ? $d['wb2_p2'] : 0;
-    $b['wb2_p3'] += isset($d['wb2_p3']) ? $d['wb2_p3'] : 0;
+    if (!$markedWallbox || isset($d['wb_p1'])) $b['wb_p1'] += $d['wb_p1'] ?? 0;
+    if (!$markedWallbox || isset($d['wb_p2'])) $b['wb_p2'] += $d['wb_p2'] ?? 0;
+    if (!$markedWallbox || isset($d['wb_p3'])) $b['wb_p3'] += $d['wb_p3'] ?? 0;
+    if (!$markedWallbox || isset($d['wb2_p1'])) $b['wb2_p1'] += $d['wb2_p1'] ?? 0;
+    if (!$markedWallbox || isset($d['wb2_p2'])) $b['wb2_p2'] += $d['wb2_p2'] ?? 0;
+    if (!$markedWallbox || isset($d['wb2_p3'])) $b['wb2_p3'] += $d['wb2_p3'] ?? 0;
     $b['bat_v'] += isset($d['bat_v']) ? $d['bat_v'] : 0;
     $b['bat_a'] += isset($d['bat_a']) ? $d['bat_a'] : 0;
     
@@ -419,7 +451,9 @@ foreach ($buckets as $ts => $b) {
     $data['pv_total_w'][] = $b['pv_cnt'] > 0 ? round($b['pv_total_w'] / $b['pv_cnt']) : null;
     $data['pv_e3dc_w'][] = $b['pv_cnt'] > 0 ? round($b['pv_e3dc_w'] / $b['pv_cnt']) : null;
     $data['pv_external_w'][] = $b['pv_cnt'] > 0 ? round($b['pv_external_w'] / $b['pv_cnt']) : null;
-    $data['home'][] = $b['home_cnt'] > 0 ? round($b['home'] / $b['home_cnt']) : null;
+    $data['home'][] = empty($b['home_unknown']) && $b['home_cnt'] > 0 ? round($b['home'] / $b['home_cnt']) : null;
+    $data['home_including_wallbox'][] = ($b['home_including_wallbox_cnt'] ?? 0) === $c
+        ? round($b['home_including_wallbox'] / $c) : null;
     $data['bat'][] = $b['bat_cnt'] > 0 ? round($b['bat'] / $b['bat_cnt']) : null;
     $data['grid'][] = $b['grid_cnt'] > 0 ? round($b['grid'] / $b['grid_cnt']) : null;
     $data['wb'][] = !empty($b['wb_unknown']) ? null : round($b['wb'] / $c);
@@ -453,12 +487,12 @@ foreach ($buckets as $ts => $b) {
     $data['grid_p2'][] = $b['grid_p_cnt'] > 0 ? round($b['grid_p2'] / $b['grid_p_cnt']) : null;
     $data['grid_p3'][] = $b['grid_p_cnt'] > 0 ? round($b['grid_p3'] / $b['grid_p_cnt']) : null;
     $data['ac_total'][] = round($b['ac_total'] / $c);
-    $data['wb_p1'][] = round($b['wb_p1'] / $c);
-    $data['wb_p2'][] = round($b['wb_p2'] / $c);
-    $data['wb_p3'][] = round($b['wb_p3'] / $c);
-    $data['wb2_p1'][] = round($b['wb2_p1'] / $c);
-    $data['wb2_p2'][] = round($b['wb2_p2'] / $c);
-    $data['wb2_p3'][] = round($b['wb2_p3'] / $c);
+    $data['wb_p1'][] = !empty($b['wb_p1_unknown']) ? null : round($b['wb_p1'] / $c);
+    $data['wb_p2'][] = !empty($b['wb_p2_unknown']) ? null : round($b['wb_p2'] / $c);
+    $data['wb_p3'][] = !empty($b['wb_p3_unknown']) ? null : round($b['wb_p3'] / $c);
+    $data['wb2_p1'][] = !empty($b['wb2_p1_unknown']) ? null : round($b['wb2_p1'] / $c);
+    $data['wb2_p2'][] = !empty($b['wb2_p2_unknown']) ? null : round($b['wb2_p2'] / $c);
+    $data['wb2_p3'][] = !empty($b['wb2_p3_unknown']) ? null : round($b['wb2_p3'] / $c);
     $data['bat_v'][] = round($b['bat_v'] / $c, 1);
     $data['bat_a'][] = round($b['bat_a'] / $c, 1);
     

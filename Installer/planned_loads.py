@@ -568,9 +568,13 @@ def current_planned_load_status(
         return {"active": False, "confirmed": False, "reason": "no_planned_power", "rejected": rejected}
 
     baseline_home_w = max(0, _safe_int(plan_slot.get("home_w"), 0)) if plan_slot else 0
-    observed_home_w = max(0, _safe_int(live.get("Home_Power"), 0))
-    if _truthy(live.get("Wallbox_Home_Includes"), False):
-        observed_home_w = max(0, observed_home_w - max(0, _safe_int(live.get("Wallbox_Power"), 0)))
+    observed_home_w = _safe_int(live.get("Home_Power"), 0)
+    external_w = live.get("Wallbox_External_Power")
+    # Ohne gültige Messung der externen Wallbox bleibt sie im Hauswert („Haus inkl. Verbraucher“):
+    # Das Lastfenster wird wie ohne Wallbox bestätigt und bleibt die Absicherung des Nutzers.
+    if (type(external_w) in (int, float) and math.isfinite(external_w)
+            and external_w >= 0 and live.get("Wallbox_External_Power_Valid") is not False):
+        observed_home_w -= external_w
     observed_extra_w = max(0, observed_home_w - baseline_home_w)
 
     tolerance_w = max(window.tolerance_w for window, _start, _end in active)

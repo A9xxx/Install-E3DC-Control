@@ -198,7 +198,7 @@ Ein neuer Plan beginnt beim dann gemessenen SoC.
   plus Gültigkeit und Quelle (`*_valid`, `*_source`). Fehlende Daten sind keine
   Freigabe: Ohne frische, gültige Live-Werte bleiben Budgets geschlossen,
   Konten eingefroren und Aktoren im sicheren Zustand.
-- Notstromschutz: An der Notstromreserve wird die Entladung sofort gesperrt. Ab 5.5.6 entfällt nur die zusätzliche EMS-Entladegrenze, wenn das Reservefeld leer oder 0 ist, die Gerätereserve frisch und gültig gelesen wird und sie den wirksamen Boden bildet: Der E3DC hält die Reserve selbst; eigene Entlade-, Verkaufs- und Exportbefehle bleiben bis zur bestehenden SoC-Erholung gesperrt. Leer bedeutet weiterhin 8 % Rückfallreserve; liegt diese über der Gerätereserve, bleibt die 0-W-Grenze aktiv. Ein gespeicherter Wert, auch 8,0, zählt als eigene Reserve. Für den Freilauf das Feld leeren oder 0 eintragen. Nach ungültigen oder veralteten Daten bleibt die 0-W-Grenze bis Reserve + 1,5 Prozentpunkte und 30 Sekunden stabilen Messwerten bestehen. Die Reserve sperrt nur die Akkuentladung: Laden aus PV und vom Speicherplan angeforderte Netzladungen bleiben möglich, Wallbox und Wärmepumpe werden weiter aus dem Netz versorgt, der Hausanschluss je Phase geht vor. Die Unwetter-Vorladung und das Komfort-Netzladen in günstigen Preisfenstern starten an der Reserve nicht.
+- Notstromschutz: An der Notstromreserve wird die Entladung sofort gesperrt. Ab 5.5.6 entfällt nur die zusätzliche EMS-Entladegrenze, wenn das Reservefeld leer oder 0 ist, die Gerätereserve frisch und gültig gelesen wird und sie den wirksamen Boden bildet: Der E3DC hält die Reserve selbst; eigene Entlade-, Verkaufs- und Exportbefehle bleiben bis zur bestehenden SoC-Erholung gesperrt. Leer bedeutet weiterhin 8 % Rückfallreserve; liegt diese über der Gerätereserve, bleibt die 0-W-Grenze aktiv. Ein gespeicherter Wert, auch 8,0, zählt als eigene Reserve. Für den Freilauf das Feld leeren oder 0 eintragen. Nach ungültigen oder veralteten Daten bleibt die 0-W-Grenze bis Reserve + 1,5 Prozentpunkte und 30 Sekunden stabilen Messwerten bestehen. Die Reserve sperrt nur die Akkuentladung: Laden aus PV und vom Speicherplan angeforderte Netzladungen bleiben möglich, Wallbox und Wärmepumpe werden weiter aus dem Netz versorgt, der Hausanschluss je Phase geht vor. Eine eigene Reserve über der Gerätereserve lädt E3DC-Control nicht nach: Ohne PV-Überschuss oder Netzladefenster sinkt der Akku durch den Eigenverbrauch des Speichers langsam darunter. Dauerhaft hält nur die Notstromreserve im E3DC, die der E3DC selbst nachlädt; für eine sichere Notstromreserve wird sie im Gerät eingestellt. Die Unwetter-Vorladung und das Komfort-Netzladen in günstigen Preisfenstern starten an der Reserve nicht.
   Ein Export- oder Verkaufsbefehl (`FORCE_EXPORT`) endet an dieser Grenze
   beziehungsweise am Reserveboden der Direktvermarktung; der Speicher fällt in
   den normalen Betrieb zurück, unabhängig davon, was Preis- oder
@@ -457,10 +457,12 @@ bereits im gemessenen Hausverbrauch enthalten und bleiben für die Kurvenladung
 Hauslast. In `PV-Kurve ruhig` und bei Politik `curve` deckelt E3DC-Control die
 Entladung auf das Defizit von Haus und Wärmepumpe. Der Deckel wird ab 500 W
 aktiv und endet erst nach 45 Sekunden durchgehend gültig gemessener Leistung
-unter 300 W. Für Datenlücken gilt die gemeinsame Haus-/WP-Lückenregel im
-Abschnitt zum Abendziel. Senkungen wirken sofort; Erhöhungen des gemessenen
-Defizitdeckels gedämpft und frühestens nach 30 Sekunden. Der Lückendeckel
-wirkt ohne diese Verzögerung. Ein kleiner anhaltender
+unter 300 W. Ohne gültige Messung setzt die Wallbox keinen Deckel; der
+Speicher regelt dann wie ohne sie. Unabhängig davon bleibt unter dem
+Kurvenkorridor für eine E3DC-Wallbox ohne gültige Messung die Entladegrenze
+auf die Hausgrundlast aus der Akkustützung nach Korridorlage bestehen; eine
+Messlücke gibt dort keine Akkuentladung frei. Senkungen wirken sofort; Erhöhungen des
+gemessenen Defizitdeckels gedämpft und frühestens nach 30 Sekunden. Ein kleiner anhaltender
 Hausbedarfssprung wird nach 30 Sekunden ebenfalls übernommen.
 
 In `PV + Akku` und bei „Nur beobachten, Speicher oberhalb Hausreserve freigegeben“ ist die Entladung oberhalb der wirksamen
@@ -772,7 +774,7 @@ Datenwächter behalten Vorrang.
   und bei gesperrter Netz- oder Akkuunterstützung (0 W/0 Wh).
   Inselbetrieb, Hausanschlussgrenze, Gerätefehler und die SoC-Sicherheitsabschaltung
   wirken sofort. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen
-  WP-Netzanteil über 2.500 W, begrenzt auf min(WP-Leistung, Netzbezug minus 200 W). Ohne frische WP-Einzelmessung (fehlend, ungültig oder älter als 45 Sekunden) zählt der gesamte Netzbezug abzüglich 200 W. Die Frist beträgt auch dann 30 Sekunden zusammenhängend mit frischen Netzwerten; ein Wechsel der Messgrundlage beginnt sie neu. Nutzer-Aus
+  WP-Netzanteil über 2.500 W, begrenzt auf min(WP-Leistung, Netzbezug minus 200 W). Im Tariffenster gilt für Tarifaufträge und den Tarifstart stattdessen der eingetragene elektrische Profilwert, mindestens 2.500 W. Ohne frische WP-Einzelmessung (fehlend, ungültig oder älter als 45 Sekunden) zählt der gesamte Netzbezug abzüglich 200 W. Die Frist beträgt auch dann 30 Sekunden zusammenhängend mit frischen Netzwerten; ein Wechsel der Messgrundlage beginnt sie neu. Nutzer-Aus
   und Notstromreserve nehmen den PV-Auftrag zurück; ein laufender Verdichter
   beendet seine Mindestlaufzeit, für Heizung und Warmwasser gleich. An der
   Notstromreserve sperrt der Speicher die Entladung; die Restlaufzeit kommt aus
@@ -1129,7 +1131,7 @@ der zehnminütigen Haltezeit des Sollwerts. Auch bei gesperrter Unterstützung
 unabhängige Netzstopp bei mehr als 2.500 W WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) über 30 Sekunden kann früher eingreifen.
 Inselbetrieb, Hausanschlussgrenze, Gerätefehler und die SoC-Sicherheitsabschaltung
 wirken sofort. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen
-WP-Netzanteil über 2.500 W, begrenzt auf min(WP-Leistung, Netzbezug minus 200 W). Ohne frische WP-Einzelmessung (fehlend, ungültig oder älter als 45 Sekunden) zählt der gesamte Netzbezug abzüglich 200 W. Die Frist beträgt auch dann 30 Sekunden zusammenhängend mit frischen Netzwerten; ein Wechsel der Messgrundlage beginnt sie neu. Nutzer-Aus
+WP-Netzanteil über 2.500 W, begrenzt auf min(WP-Leistung, Netzbezug minus 200 W). Im Tariffenster gilt für Tarifaufträge und den Tarifstart stattdessen der eingetragene elektrische Profilwert, mindestens 2.500 W. Ohne frische WP-Einzelmessung (fehlend, ungültig oder älter als 45 Sekunden) zählt der gesamte Netzbezug abzüglich 200 W. Die Frist beträgt auch dann 30 Sekunden zusammenhängend mit frischen Netzwerten; ein Wechsel der Messgrundlage beginnt sie neu. Nutzer-Aus
 und Notstromreserve nehmen den PV-Auftrag zurück; ein laufender Verdichter
 beendet seine Mindestlaufzeit, für Heizung und Warmwasser gleich. An der
 Notstromreserve sperrt der Speicher die Entladung; die Restlaufzeit kommt aus
@@ -1325,7 +1327,8 @@ Für den Luxtronik-WW-Grundwert und die Rücknahme seines PV-Boosts gelten die
 oben beschriebenen Timer- und Mindestlaufzeitregeln. Für die übrigen
 Aufträge wirken Nutzer-Aus, Hardware- und Quellenschutz sofort. Die unabhängige
 Sicherheitsabschaltung (Ladestand unter `min_soc` minus 5 Prozentpunkte oder
-30 Sekunden zusammenhängend frischer WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) über 2.500 W) nimmt auch
+30 Sekunden zusammenhängend frischer WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) über 2.500 W; im Tariffenster für Tarifaufträge und
+den Tarifstart über dem eingetragenen elektrischen Profilwert, mindestens 2.500 W) nimmt auch
 einen laufenden manuellen Boost zurück. Der SoC-Teil wirkt sofort; der Auftrag bleibt bestehen. Dasselbe gilt bei iDM,
 Dimplex und SG-Ready im Notstrom- oder Inselbetrieb.
 
@@ -1549,7 +1552,7 @@ bleibt auf 90 Tage begrenzt; dauerhafte Monate benötigen diese Dateien nicht.
 
 ### Ausfall einer externen Wallbox
 
-Fehlt die gültige Wallboxmessung (Frischegrenze 15 Sekunden), regelt der
+Fehlt die gültige Wallboxmessung (Frischegrenze 10 Sekunden ab der Messzeit), regelt der
 Speicher wie ohne diese Wallbox: ohne Wallbox-Entladedeckel, Budgetreservierung
 oder Übernahme alter Lade-Latches. Der gemessene Hausverbrauch enthält die
 externe Wallbox weiterhin vollständig und wird nicht nochmals abgezogen.
@@ -1561,11 +1564,24 @@ bei antwortendem Schreibkanal wirksam und ausdrücklich als Schutz gekennzeichne
 Als Störung gilt eine Wallboxmessung erst über 110 % des Höchststroms von 32 A,
 also über 35,2 A bzw. 9 152 W je Phase; darunter geht sie unverändert in Rahmen
 und Budget ein.
+E3DC-Control wendet diese Messgrenze auch auf die nativen
+E3DC-Ladepunkte an. Es bildet die native Einzelmessung aus den vollständigen
+Kanälen einer Antwort; fehlende Kanäle werden nicht als Null gemessen.
+Auch bei Not-Aus belegt nur eine Leistungsmessung die gemeldete Ladeleistung;
+ein aktueller Ladezustand reicht dafür nicht aus.
 
-Dashboard-Badge und Wallbox-Kachel warnen bis zur Rückkehr gültiger Daten.
+Dashboard-Badge und Wallbox-Kachel kennzeichnen die Wallboxmessung spätestens
+zehn Sekunden nach ihrer Originalzeit als unbekannt und warnen bis zur Rückkehr
+gültiger Daten.
+Ohne angeschlossenes Fahrzeug, im Modus „Beobachten“ und während „Akku bis
+Abfahrt“ fragt E3DC-Control die Wallbox im Ruhetakt mit höchstens vier Sekunden
+Pause ab; eine gültige Messung läuft deshalb zwischen zwei Abfragen nicht ab,
+auch nicht im Dashboard.
 Bei reduzierter Bewegung bleibt die Hervorhebung ohne Animation sichtbar.
 Externe Lasten können im Config-Editor unter **Tarif & Strompreise → Geplante
-Lastfenster** abgesichert werden.
+Lastfenster** abgesichert werden. Fehlt die Messung einer externen Wallbox,
+zählt das Lastfenster deren Leistung zum Hausverbrauch und greift wie ohne
+Wallbox.
 
 ### Wallbox-Regelkern
 
@@ -1627,7 +1643,7 @@ betragen: 50 A mit 10 A Reserve ergeben 40 A. Die Hauslast wird zusätzlich
 am Netzpunkt berücksichtigt: Die gemessenen Boxleistungen werden abgezogen,
 die verbleibende Hauslast geht ohne Zuschlag ein. Für den Hausanschluss zählen ausschließlich die drei frischen, gültigen Phasenwerte des E3DC-Leistungsmessers. Darin sind Haus, Akku, Wärmepumpe und Wallboxen bereits enthalten. Die eigenen gemessenen Wallboxanteile werden genau einmal abgezogen; eine Leistungsfaktor-Marge gibt es nicht. Die Reserve begrenzt nur die Wallboxsumme: Der Rahmen ist der kleinere Wert aus Anschluss minus Reserve minus unbekannten Boxanteilen und Anschluss minus positiver gehaltener Hauslast. Die eingetragene Netzphase gilt wie eingetragen; eine abweichende Messung erscheint als Hinweis. Netzwert und Phasensumme werden für diesen Rahmen nicht gegeneinander geprüft.
 
-Ohne gültige Phasenwerte warten neue Starts, Sofortladen, Fortsetzen und Phasenwechsel. Eine laufende Ladung nutzt während der vorhandenen Datenfrist den letzten gemessenen Hauswert unverändert und hält sofort Mindeststrom; nach 300 Sekunden endet sie. Nach dem Nullsetzen einer Phasenfolge bleibt die Box ohne gültige Phasenwerte auf 0 A. Elektrische Grenzen und Nutzerstopps wirken weiterhin sofort. Falsche, aber frische und gültige Zählerwerte oder eine falsch eingetragene Netzphase können zu einer dauerhaften Überschreitung führen. Ein fremder Lastsprung in der Datenlücke bleibt bis zum Fristende unbemerkt.
+Ohne gültige Phasenwerte warten neue Starts, Sofortladen, Fortsetzen und Phasenwechsel. Eine laufende Ladung nutzt während der vorhandenen Datenfrist den letzten gemessenen Hauswert unverändert und hält sofort Mindeststrom; nach 60 Sekunden endet sie. Nach dem Nullsetzen einer Phasenfolge bleibt die Box ohne gültige Phasenwerte auf 0 A. Elektrische Grenzen und Nutzerstopps wirken weiterhin sofort. Falsche, aber frische und gültige Zählerwerte oder eine falsch eingetragene Netzphase können zu einer dauerhaften Überschreitung führen. Ein fremder Lastsprung in der Datenlücke bleibt bis zum Fristende unbemerkt.
 
 Meldet eine Wallbox keine Phasenströme, rechnet E3DC-Control ihren Strom aus der gemessenen Wirkleistung je Phase bei 230 V. Derselbe Wert gilt bei der Verteilung des Zielstroms, damit der verfügbare Raum beim Start gleich bleibt.
 
@@ -1651,6 +1667,28 @@ getragen; dauert sie länger oder liegt sie höher, stoppt der Phasenschutz die
 Box auf dem Mindeststrom wie bisher. Ohne gültige Phasenwerte, bei ungültigen
 Budget- oder Boxdaten und bei einem Ausfall der Aufteilung auf die Boxen
 stoppt er sofort.
+Trägt der Rahmen den Mindeststrom, regelt E3DC-Control die Box auf den Rahmen
+und stoppt sie nicht nach Zeit. Ein Stopp folgt nur, wenn die Box einer
+Absenkung nicht folgt, also ihre Messung sich nicht dem neuen Sollstrom
+nähert: nach 30 Sekunden ab dem Absenkbefehl, wenn ihre Phase weiter über dem
+Anschluss liegt, oder nach 20 Sekunden, wenn sie über dem 1,3-fachen
+Anschlussstrom liegt, jeweils genau einmal. Liegt die Phase zwischendurch
+wieder am oder unter dem Anschluss, ist die Überschreitung beendet; eine
+spätere beginnt mit einer neuen Absenkung von vorn. Meldet eine openWB Pro
+oder go-e einen anderen Sollstrom als vorgegeben, etwa nach einer Einstellung in der
+Hersteller-App, sendet E3DC-Control seine Vorgabe erneut, statt zu stoppen.
+Alle Fristen am Anschluss zählen nach der Messzeit des E3DC-Leistungsmessers:
+Eine unveränderte Probe ist keine neue Messung und verlängert keine
+Überschreitung. Rechenwerte in Watt durch 230 V können bei höherer
+Netzspannung knapp über dem Anschluss liegen, obwohl der echte Strom darunter
+liegt. Ob eine Box folgt, bewertet E3DC-Control deshalb auch an der Änderung
+ihrer Messung seit dem Befehl: Hat sie sich um mehr als den halben
+Befehlsschritt in Befehlsrichtung bewegt, ist die Box gefolgt und stoppt nicht.
+Fehlt bei einer externen Wallbox die frische Boxmessung, stoppt E3DC-Control
+sie, sobald eine ihrer eigenen Phasen über dem Anschluss liegt (eingetragene
+Netzphase, sonst alle drei). Fremde Phasen, die Reserve und der Netzwert
+lösen diesen Stopp nicht aus; fehlt der Phasenwert, bleibt die Box bis zur
+nächsten Messung unverändert.
 Je Phase gilt:
 `Haus = (Netzwirkleistung − eigene Boxwirkleistung) / 230 V` und
 `Rahmen = min(Hausanschluss − Reserve − U, Hausanschluss − max(0, Haus))`.
@@ -1685,7 +1723,7 @@ Fehlt nur der gültige PV-Teil, halten PV-Boxen höchstens den Mindeststrom,
 ohne Start oder Anhebung; Akkuboxen nutzen das gültige Gesamtbudget weiter.
 Veraltetes Gesamtbudget führt zum Mindeststrom, nach 45 Sekunden zum Stopp.
 Bei ungültigen Livewerten gelten zunächst zehn Sekunden Halt, danach
-Mindeststrom und nach fünf Minuten ein Stopp über den bestehenden Befehlsweg.
+Mindeststrom und nach 60 Sekunden ein Stopp über den bestehenden Befehlsweg.
 
 „Sofort bis Preislimit“ startet im freigegebenen Netzfenster ohne Wartezeit. Das Ende des
 Netzfensters stoppt im ersten Zyklus. Ein späterer Start mit anderer freigegebener Quelle benötigt erneut 60 Sekunden ausreichenden Anteil.
@@ -1719,14 +1757,13 @@ Unterhalb der Hausakku-Untergrenze der Wallbox bleibt die Entladung für das
 Fahrzeug begrenzt. Der Speicher darf weiterhin das gemessene Haus- und
 Wärmepumpendefizit decken. Externe Wallboxen sind bereits im Hausverbrauch
 enthalten; ihre Leistung wird für diese Grenze genau einmal herausgerechnet.
-Bei fehlender Wallbox-Messung und zuletzt eingestecktem oder ladendem Fahrzeug
-gilt die vorhandene Messlückenregel: Die Grenze
-beträgt höchstens die zuletzt belegte Haus-/WP-Grenze oder die konfigurierte
-Hausgrundlast plus Wärmepumpe, je nachdem, welcher Wert größer ist. Der letzte
-Beleg gilt dabei 600 Sekunden; danach bleibt die Grundlast mit Wärmepumpe.
-Die konfigurierte maximale Entladeleistung begrenzt auch diesen Ersatzwert.
-In Budgets und Bilanzen bleibt der gemessene Hausverbrauch einschließlich
-unbekannter Verbraucher erhalten.
+Fehlt die Messung einer Wallbox, setzt sie keine Grenze: Der Speicher regelt
+wie ohne diese Wallbox, die Notstromreserve bleibt geschützt. Ohne Messwert
+lässt sich die Wallbox nicht regeln; lädt das Fahrzeug weiter, kann es den
+Speicher bis zur Notstromreserve nutzen. Meldet eine geregelte Wallbox gültige
+Messwerte, aber keinen aktuellen Ladeauftrag, gilt das gemessene Haus- und
+Wärmepumpendefizit. In Budgets und Bilanzen bleibt der gemessene
+Hausverbrauch einschließlich unbekannter Verbraucher erhalten.
 
 Während eine Wallbox unterhalb der Hausakku-Untergrenze aus dem Netz lädt,
 bleibt die Wallbox-Entladegrenze vor einem Markt-Netzladeauftrag wirksam.
@@ -1785,7 +1822,7 @@ Insel sperrt das Notstromreserve-Veto ausschließlich die Akkuentladung.
 
 Zu Beginn eines Netzladeauftrags wird ein Drittel des anfänglichen speicherseitigen Energiebedarfs als fester Puffer gebunden. Bei 2 kWh Bedarf sind das rund 667 Wh, bei 6 kWh genau 2 kWh. Die Phase endet nach diesem Energiezuwachs im Akku, unabhängig von Leistung und Hochlauf. Deckt PV inzwischen den ganzen Auftrag, ist kein weiteres Netzladen nötig.
 
-Danach hält der Speicher ohne Entladung; PV lädt frei. Der Rest lädt mit voller aktuell zulässiger Leistung: Gerätegrenze beziehungsweise „Max. Laden“, Hausanschlussrahmen und „Speicher max.“ begrenzen gemeinsam. Das gelernte Profil je SoC-Band bestimmt die Ladedauer. Ziel bleiben 30 Minuten vor Fensterende (bei kurzen Fenstern höchstens das halbe Fenster), zusätzlich werden zehn Minuten Hochlauf eingeplant. PV senkt den Restbedarf und verschiebt den spätesten Start nach hinten; weniger zulässige Leistung zieht ihn vor. Ein begonnener Hauptblock kehrt nicht ins Warten zurück. Nutzer-Aus, Notstromreserve, Messwertgültigkeit und Hausanschluss wirken weiter unmittelbar.
+Danach hält der Speicher ohne Entladung; PV lädt frei. Der Rest lädt mit voller aktuell zulässiger Leistung: Gerätegrenze beziehungsweise „Max. Laden“, Hausanschlussrahmen und „Speicher max.“ begrenzen gemeinsam. Das gelernte Profil je SoC-Band bestimmt die Ladedauer. E3DC-Control erhält die gelernte Netzladeleistung bei Updates und Dienstneustarts, solange die Messung je Band höchstens sieben Tage alt ist. Nach einem Geräteneustart beginnt es wieder mit den Startwerten. Ziel bleiben 30 Minuten vor Fensterende (bei kurzen Fenstern höchstens das halbe Fenster), zusätzlich werden zehn Minuten Hochlauf eingeplant. PV senkt den Restbedarf und verschiebt den spätesten Start nach hinten; weniger zulässige Leistung zieht ihn vor. Ein begonnener Hauptblock kehrt nicht ins Warten zurück. Nutzer-Aus, Notstromreserve, Messwertgültigkeit und Hausanschluss wirken weiter unmittelbar.
 
 Liegen die Abrechnungspreise der Viertelstunden, in denen der Auftrag laden kann (von jetzt bis zum Ende eines Blocks, der zum spätesten Start beginnt), um mehr als 0,5 ct/kWh auseinander (typisch bei Börsentarifen), entfällt der Drittel-Puffer: E3DC-Control lädt den ganzen Auftrag als einen Block in der billigsten Lage des Fensters, spätestens zum spätesten Start. Die Lage legt es bei Auftragsbeginn einmal fest (bis dahin zeigt die Vorschau die jeweils billigste Lage nach aktueller Prognose); es zählen nur bekannte Preise im Fenster, und ein Block reicht nicht über eine Preislücke. Kann der Block zur gewählten Lage nicht beginnen, etwa wegen des Hausanschlusses, beginnt er, sobald es geht. Liegen diese Preise höchstens 0,5 ct/kWh auseinander (gleicher Preis, etwa bei Octopus Heat oder Spezialtarif), bleibt es bei Drittel-Puffer, Halten und Hauptblock. Steht der Speicher bis zur gewählten Lage an der Notstromreserve, bleibt die Entladung gesperrt und die Lage gebunden; die Statuszeile nennt dann neben dem Hinweis auf die Notstromreserve die geplante Ladezeit („Netzladen geplant um HH:MM“).
 

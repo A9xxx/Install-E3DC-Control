@@ -199,14 +199,47 @@ def _topology_config(config: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     return {}
 
 
+def _empty_contract_list(value: Any) -> bool:
+    """Missing, null or an empty list (also JSON-encoded) carries no content."""
+
+    if value is None:
+        return True
+    if isinstance(value, str):
+        if not value.strip():
+            return True
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            return False
+    return isinstance(value, (list, tuple, Mapping)) and not value
+
+
 def has_explicit_topology_config(config: Optional[Mapping[str, Any]]) -> bool:
-    """Distinguish absent/blank legacy input from an explicit invalid contract."""
+    """Distinguish absent/blank legacy input from an explicit invalid contract.
+
+    A readable object without generator groups and without provider
+    resources is an empty list, not a contract: the FC rows apply as if no
+    list was stored.  Unreadable text and any content stay explicit, so an
+    invalid contract keeps failing closed.
+    """
 
     cfg = {str(key).lower(): value for key, value in dict(config or {}).items()}
     if TOPOLOGY_CONFIG_KEY not in cfg:
         return False
     value = cfg.get(TOPOLOGY_CONFIG_KEY)
-    return not (isinstance(value, str) and not value.strip())
+    if isinstance(value, str):
+        if not value.strip():
+            return False
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            return True
+    if isinstance(value, Mapping) and all(
+        _empty_contract_list(value.get(key))
+        for key in ("generator_groups", "provider_resources")
+    ):
+        return False
+    return True
 
 
 def _stable_id(value: Any) -> str:

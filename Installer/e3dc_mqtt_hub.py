@@ -842,12 +842,17 @@ def build_ha_state(live, cfg=None, budget_context=None):
     bat_w = first_number(live, ("bat", "Battery_Power", "P_Battery", "Bat_Power"), 0)
     soc = first_number(live, ("soc", "SOC", "Battery_SOC", "bat_soc"), 0)
     home_w = mqtt_home_power_w(live)
-    wb1_w = first_number(live, ("wb", "Wallbox_Power", "Wb_Power", "WB_Power"), 0)
-    wb2_w = first_number(live, ("wb2", "Wallbox2_Power", "Wb2_Power", "WB2_Power"), 0)
-    wb1_w = max(wb1_w, first_number(inbound_wb1, ("power_w",), 0))
-    wb2_w = max(wb2_w, first_number(inbound_wb2, ("power_w",), 0))
-    wallbox_w = max(0, wb1_w) + max(0, wb2_w)
-    wallbox_w = max(wallbox_w, first_number(inbound_wb, ("power_w",), 0))
+    # Nur der beleggebundene Live-Snapshot liefert Einzel- und Managersumme.
+    # Die EMS-Anlagensumme und HA-Eingänge sind keine Ersatzmessungen.
+    def measured_w(key, valid_key):
+        value = finite_float(live.get(key))
+        return value if (live.get("wallbox_snapshot_valid") is True and live.get(valid_key) is True
+                         and value is not None and value >= 0) else None
+
+    wb1_w = measured_w("wb", "wb_power_valid")
+    wb2_w = measured_w("wb2", "wb2_power_valid")
+    wallbox_w = measured_w("wallbox_total_w", "wallbox_total_valid")
+    ems_w = finite_float(live.get("wallbox_ems_w"))
     wp_w = heatpump_ha_power(live, inbound_wp, cfg)
     heater_w = max(first_number(live, ("hs_power", "Heizstab_Power", "heizstab_power"), 0), first_number(inbound_heater, ("power_w",), 0))
     price_ct = first_number(live, ("price_ct", "strompreis_ct", "price"), 0)
@@ -938,7 +943,6 @@ def build_ha_state(live, cfg=None, budget_context=None):
         )
         or as_bool(first_value(inbound_wb1, ("charging",), False))
         or as_bool(first_value(inbound_wb2, ("charging",), False))
-        or wallbox_w > 100
     )
     v2h_state = live.get("v2h") if isinstance(live.get("v2h"), dict) else {}
 
@@ -954,9 +958,16 @@ def build_ha_state(live, cfg=None, budget_context=None):
         "house_w": as_int(home_w),
         "battery_w": as_int(bat_w),
         "battery_soc": round(soc, 1),
-        "wallbox_w": as_int(wallbox_w),
-        "wallbox1_w": as_int(wb1_w),
-        "wallbox2_w": as_int(wb2_w),
+        "wallbox_w": as_int(wallbox_w) if wallbox_w is not None else None,
+        "wallbox1_w": as_int(wb1_w) if wb1_w is not None else None,
+        "wallbox2_w": as_int(wb2_w) if wb2_w is not None else None,
+        "wallbox_ems_w": as_int(ems_w) if ems_w is not None and ems_w >= 0 else None,
+        "wallbox_power_valid": wallbox_w is not None,
+        "wallbox1_power_valid": wb1_w is not None,
+        "wallbox2_power_valid": wb2_w is not None,
+        "wallbox_power_reason": live.get("wallbox_total_reason") or "measurement_missing",
+        "wallbox1_power_reason": live.get("wb_power_reason") or "measurement_missing",
+        "wallbox2_power_reason": live.get("wb2_power_reason") or "measurement_missing",
         "wallbox_plugged": wallbox_plugged,
         "wallbox_charging": wallbox_charging,
         "wallbox_allowed": wallbox_allowed,

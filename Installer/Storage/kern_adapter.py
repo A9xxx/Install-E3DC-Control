@@ -27,7 +27,7 @@ from .leistungsleser import effective_power_limit_cfg, safe_float, safe_int
 from .handauftrag_leser import (manual_override_deadline, manual_override_max_age_s,
                                manual_override_expired, storage_emergency_status)
 from .kurvenleser import adaptive_curve_context
-from .ladepunkt_leser import (storage_inputs_without_failed_wallboxes,
+from .ladepunkt_leser import (belege_am_eingang, frische_absicht, storage_inputs_without_failed_wallboxes,
     wallbox_data_outage_context, wallbox_actual_power_snapshot, _wallbox_slot_types,
     wallbox_type_is_e3dc, runtime_input_age_s, AUSGESCHALTETE_BOX_TYPEN)
 
@@ -549,9 +549,9 @@ def _auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_daten_guel
     return platz_auftrag, "; ".join(filter(None, (dv_hinweis, platz_hinweis))) or None
 
 
-def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None):
+def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None, vorzustand=None):
     intent_age = runtime_input_age_s(safe_float(intent.get("ts"), 0.0), jetzt)
-    types = _wallbox_slot_types(cfg, intent if intent_age is not None and intent_age <= 60.0 else {})
+    types = _wallbox_slot_types(cfg, frische_absicht(intent, jetzt))
     power = wallbox_actual_power_snapshot(live, native, now_s=jetzt,
         cfg=cfg, external_types=types, max_age_s=k.LIVE_FRIST_S, sample_max_age_s=k.UEBERBRUECKUNG_S, require_fresh_evidence=True)
     result = []
@@ -562,45 +562,32 @@ def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None):
         ("slot_grid_storage_protection", "price_plan_storage_protection")))
     gesperrt = not frisch or intent.get("wb_mode_active") == 0 or any(intent.get(key) is True for key in
         ("manual_pause", "bev_full_blocked", "battery_departure_blocked"))
-    def box(art, messwert):
+    previous = {}
+    if vorzustand is not None and vorzustand.optimierung is not None:
+        previous = {v.verbraucher.ladepunkt_id: v.verbraucher
+                    for v in vorzustand.optimierung.budget.verbraucher if v.verbraucher.ladepunkt_id}
+    def box(art, item):
+        messwert = _messwert(item["values"]["power_w"], item["source"] or "unbekannt",
+                             item["sample_ts"], item["valid"])
         ist = messwert.zahl(jetzt, 0, k.LEISTUNG_MAX_W)
         anfrage = native.get("wb_possible_power_w")
         if not _zahl(anfrage):
             anfrage = ist
-        # Die Gruppennachfrage wird anschließend nach Messanteilen aufgeteilt.
+        identity = item["identity"]
+        prev = previous.get(identity)
+        deckelprobe = (prev.deckelprobe or prev.leistung) if prev is not None and ist is None else None
         v = k.Verbraucher(art, messwert, art != "wallbox_nativ",
             ist is not None and ist > k.LADEBELEG_W, anfrage, CONSUMER_MIN_W["wallbox"],
             request == "allow_discharge" and intent.get("battery_support_authorized") is not False if request is not None else None,
             intent.get("effective_wb_floor_soc", intent.get("wbminsoc", cfg.get("wbminsoc"))),
             _box_kappe(intent), intent.get("curve_support_class"),
-            intent.get("pv_only_authorized_w", intent.get("pv_only_allowed_w")), netzladen, gesperrt)
+            intent.get("pv_only_authorized_w", intent.get("pv_only_allowed_w")), netzladen, gesperrt,
+            ladepunkt_id=identity, deckelprobe=deckelprobe)
         deckel_w = v.watt(jetzt)
-        return replace(v, laeuft=deckel_w is not None and deckel_w > k.LADEBELEG_W,
-            leistung=replace(messwert, wert=None, gueltig=False, grund="fehlend oder abgelaufen")
-                if deckel_w is None else replace(messwert, grund="überbrückt") if ist is None else messwert)
-    if any(wallbox_type_is_e3dc(v) for v in types.values()):
-        # Der native E3DC-Messpunkt ist der separate Live-Wert. Der alte
-        # native_w-Summenname umfasst auch externe Statusdetails.
-        result.append(box("wallbox_nativ", _messwert(power.get("live_w"),
-            "live, separater E3DC-Messpunkt", live.get("_ts"), power.get("live_evidence_valid"))))
-    extern = [cid for cid, typ in types.items() if typ and not wallbox_type_is_e3dc(typ)
-              and typ not in AUSGESCHALTETE_BOX_TYPEN]
-    if extern:
-        details = {d.get("id"): d for d in native.get("wb_details", []) if isinstance(d, dict)}
-        zeiten = []
-        for cid in extern:
-            d = details.get(cid, {})
-            observation = d.get("observation") or {}
-            ts = _sekunden(observation.get("sample_ts", d.get("driver_status_last_sample_ts",
-                                                     native.get("driver_status_last_sample_ts"))))
-            if not _zahl(ts):
-                zeiten = []
-                break
-            zeiten.append(ts)
-        # Ältester belegter Punkt bindet die Summe. Keine künstliche Verjüngung.
-        result.append(box("wallbox_extern", _messwert(power.get("external_w"),
-            "wallbox_native, externe Einzelmessungen", min(zeiten) if zeiten else None,
-            power.get("external_w") is not None)))
+        return replace(v, laeuft=deckel_w is not None and deckel_w > k.LADEBELEG_W)
+    for item in power["points"].values():
+        art = "wallbox_nativ" if item["role"] == "native_separate" else "wallbox_extern"
+        result.append(box(art, item))
     if len(result) > 1:
         gesamt = sum(v.leistung.wert or 0 for v in result)
         result = [replace(v, anfrage_w=(v.anfrage_w * (v.leistung.wert or 0) / gesamt
@@ -702,6 +689,8 @@ def eingang_und_quellen_bauen(uebergabe, quellen_vorzustand=None, kern_vorzustan
     live, plan, cfg, native, intent, manual, ergebnis, probe = map(auftauen,
         (e.live, e.plan, e.cfg, e.wb_native, e.wb_intent, e.manual, uebergabe.ergebnis, e.zeitprobe))
     jetzt = e.start
+    # R-WB-27 einmal am Eingang, wie im Produktpfad.
+    native = belege_am_eingang(native, intent)
     # Anfrage und Rechte behalten die konfigurierten Verbraucher. Der bestehende
     # Ausfallfilter bereinigt nur die übrige Regelungssicht; der Messleser lehnt
     # abgelaufene Erzeugerwerte weiterhin selbst ab.
@@ -767,7 +756,7 @@ def eingang_und_quellen_bauen(uebergabe, quellen_vorzustand=None, kern_vorzustan
     verbraucher_quelle = auftauen(e.verbraucher)
     verbraucher_cfg = dict(verbraucher_cfg_basis, **verbraucher_quelle["cfg"])
     verbraucher = _verbraucher(live, verbraucher_native, verbraucher_cfg, verbraucher_intent,
-        jetzt, auftauen(e.energy_decision))
+        jetzt, auftauen(e.energy_decision), kern_vorzustand)
     # Ein vom Produkt projizierter Pre-Dump-Boden ist kein normales Recht.
     # Der Kern setzt seinen eigenen Zielboden erst aus dem eigenen Auftrag. Gelesen wird aus
     # derselben Sicht wie die Verbraucher, sonst gäbe ein Datenausfall den Pre-Dump-Boden frei.
@@ -815,8 +804,20 @@ def eingang_und_quellen_bauen(uebergabe, quellen_vorzustand=None, kern_vorzustan
         hysterese_pct=zone_intent.get("wb_soc_hysterese_pct", verbraucher_cfg.get("wb_soc_hysterese_pct",
             verbraucher_cfg.get("wb_hysterese_pct"))),
         neustart_pct=verbraucher_cfg.get("wb_target_restart_above_wbminsoc_pct", 2.0))
-    nativ = [p.leistung.zahl(jetzt, 0, k.LEISTUNG_MAX_W) for p in verbraucher if p.art == 'wallbox_nativ']
-    nativ_w = sum(nativ) if all(v is not None for v in nativ) else None
+    domains = wallbox_actual_power_snapshot(live, verbraucher_native, now_s=jetzt, cfg=verbraucher_cfg,
+        external_types=_wallbox_slot_types(verbraucher_cfg, frische_absicht(verbraucher_intent, jetzt)))
+    native_w = domains["native_managed_w"]
+    native_stamps = [p["sample_ts"] for p in domains["points"].values()
+                     if p["role"] == "native_separate" and p["valid"]]
+    if native_w is None and not any(v.art == "wallbox_nativ" for v in verbraucher):
+        # Ohne nativen Verbraucher kann die getrennte Anlagenmessung als
+        # feste Last stehen bleiben. Sie ist kein Ladepunktbeleg.
+        native_anlage = _messwert(domains["live_w"], domains["live_source"], domains["live_sample_ts"],
+                                domains["live_evidence_valid"])
+    else:
+        native_anlage = _messwert(native_w, "native_point_measurements",
+                                min(native_stamps, default=ts), native_w is not None)
+    nativ_w = native_anlage.zahl(jetzt, 0, k.LEISTUNG_MAX_W)
     # Dieselben vorhandenen Messwertverträge wie im Kern; keine zweite Wertregel.
     pv_messwert = _messwert(model.pv_w, "live:PV", ts, model.pv_valid)
     netz_messwert = _messwert(model.grid_w, "live:Netz", ts, model.grid_valid)
@@ -858,7 +859,7 @@ def eingang_und_quellen_bauen(uebergabe, quellen_vorzustand=None, kern_vorzustan
             for w in fahrzeugwerte),
         anschluss_abstand_a=max(0.0, safe_float(cfg.get("grid_max_reserve_amp"), 2.0)),
         regelung_an=e.regelung_an, rscp_fehler=e.rscp_fehler,
-        verbraucher=verbraucher, haltezone=zone, kurve=kurve,
+        verbraucher=verbraucher, native_anlage=native_anlage, haltezone=zone, kurve=kurve,
         vorhalt=vorhalt,
         auftrag=auftrag, sonderfunktion="; ".join(sonder) or None,
         einspeise_ladebedarf=k.Messwert(quellen.bedarf_w, quellen.bedarf_w is not None,

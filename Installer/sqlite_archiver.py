@@ -176,7 +176,7 @@ MAINTENANCE_COLUMNS = (
     'pv_balance_rest', 'bat_balance_rest', 'balance_unknown_rest',
     'cost_total', 'cost_home', 'cost_bat', 'cost_wb', 'cost_wb2', 'cost_wp',
     'cost_climate', 'autarky', 'self_con',
-    'house_includes_unknown_wallbox', 'house_unknown_wallbox_minutes',
+    'house_includes_unknown_wallbox', 'house_unknown_wallbox_minutes', 'wallbox_history_quality',
 )
 
 
@@ -256,6 +256,15 @@ def _daily_values(data):
                                       if all(v is not None for v in known) else None)
     values['house_includes_unknown_wallbox'] = int(bool(data.get('house_includes_unknown_wallbox')))
     values['house_unknown_wallbox_minutes'] = data.get('house_unknown_wallbox_minutes')
+    sources = data.get('sources', {})
+    if sources.get('wallbox_history_version') == 1:
+        values['wallbox_history_quality'] = json.dumps({
+            'version': 1,
+            'power_integral_complete': sources.get('power_integral_complete'),
+            'interval_split_complete': sources.get('interval_split_complete'),
+            'interval_energy_kwh': sources.get('interval_energy_kwh'),
+            'energy_sources': {key: sources.get(key + '_energy_source') for key in ('home', 'wb', 'wb2')},
+        }, ensure_ascii=False, sort_keys=True, allow_nan=False)
     saved = data.get('saved', {})
     for col, key in (('saved_u', 'total_today_kwh'), ('saved_td', 'derating_today_kwh'),
                      ('saved_wb', 'inverter_today_kwh')):
@@ -448,6 +457,13 @@ def archive_today(conn=None, now=None):
         current_changed = False
         entries = json.loads(values.pop('climate_meters')) if 'climate_meters' in values else []
         if values:
+            # Die Zusatzqualität gehört nur zu tatsächlich markierten Tagen.
+            # Ohne neue Belege bleiben auch die Bytes und das Schema der
+            # bisherigen Statistik unverändert.
+            if 'wallbox_history_quality' in values:
+                existing = {row[1] for row in db_conn.execute('PRAGMA table_info(daily_stats)')}
+                if 'wallbox_history_quality' not in existing:
+                    db_conn.execute('ALTER TABLE daily_stats ADD COLUMN wallbox_history_quality TEXT')
             columns = ('date', *values)
             current_changed = _upsert_changed(db_conn.cursor(), 'daily_stats', 'date', columns,
                                               (today.isoformat(), *values.values()))
@@ -548,6 +564,13 @@ def _normalise_wb_type(value):
     return aliases.get(raw, raw)
 
 def _history_wallbox_home_relation(row, slot="wb"):
+    if row.get("wallbox_history_version") == 1:
+        role = row.get(slot + "_role")
+        if role == "external_in_home":
+            return "home_includes_wb"
+        if role == "native_separate":
+            return "home_excludes_wb"
+        return ""
     is_wb2 = str(slot) == "wb2"
     relation_key = "wb2_home_relation" if is_wb2 else "wb_home_relation"
     relation = str(row.get(relation_key, "") or "").strip().lower()
@@ -592,6 +615,8 @@ def _history_wallbox_home_relation(row, slot="wb"):
     return ""
 
 def _row_marks_external_consumer(row, slot="wb"):
+    if row.get("wallbox_history_version") == 1:
+        return row.get(slot + "_role") == "external_in_home"
     is_wb2 = str(slot) == "wb2"
     relation = _history_wallbox_home_relation(row, slot)
     if relation in ("home_includes_wb", "home_includes_wallbox"):
@@ -619,7 +644,26 @@ def _row_marks_external_consumer(row, slot="wb"):
             return True
     return False
 
+def _marked_history_wallbox_power(row, slot):
+    role = row.get(slot + "_role")
+    if role == "not_configured":
+        return 0.0
+    if role not in ("native_separate", "external_in_home", "measure_only") or row.get(slot + "_power_valid") is not True:
+        return None
+    return _nullable_number(row.get(slot))
+
+
 def _clean_history_home_power(row):
+    if row.get("wallbox_history_version") == 1:
+        if row.get("house_includes_unknown_wallbox") or row.get("home_power_valid") is False:
+            return None
+        for slot in ("wb", "wb2"):
+            role = row.get(slot + "_role")
+            if role not in ("native_separate", "external_in_home", "measure_only", "not_configured"):
+                return None
+            if role in ("external_in_home", "measure_only") and _marked_history_wallbox_power(row, slot) is None:
+                return None
+        return _nullable_number(row.get("home_base_w"))
     home = _float_value(row.get("home"), _float_value(row.get("home_raw"), 0.0))
     home = max(0.0, home)
     if "home_raw" not in row:
@@ -829,7 +873,11 @@ def _final_exact_from_history(rows):
 def _integrated_energy_from_history(rows):
     totals = {"pv": 0.0, "pv_dc": 0.0, "home": 0.0, "wb": 0.0, "wb2": 0.0, "wp": 0.0, "climate": 0.0}
     last = None
+    incomplete = set()
+    marked_seen = False
+    had_interval = False
     for row in rows:
+        marked_seen = marked_seen or row.get("wallbox_history_version") == 1
         if last is not None:
             try:
                 ts = datetime.datetime.fromisoformat(str(row.get("ts", "")).replace("Z", "+00:00")).timestamp()
@@ -837,9 +885,33 @@ def _integrated_energy_from_history(rows):
             except Exception:
                 ts = last_ts = 0.0
             dt = ts - last_ts
-            if 0.0 < dt < 3600.0:
+            marked = any(sample.get("wallbox_history_version") == 1 for sample in (last, row))
+            limit = 120.0 if marked else 3600.0
+            if marked and not 0.0 < dt < limit:
+                incomplete.update(totals)
+            if 0.0 < dt < limit:
+                had_interval = True
                 hours = dt / 3600.0
                 for key in totals:
+                    if marked:
+                        def power(sample):
+                            if key == "home":
+                                return _clean_history_home_power(sample)
+                            if key == "pv_dc":
+                                phases = [_nullable_number(sample.get(k)) for k in ("dc0_w", "dc1_w")]
+                                return sum(phases) if None not in phases else None
+                            if key in ("wb", "wb2") and sample.get("wallbox_history_version") == 1:
+                                return _marked_history_wallbox_power(sample, key)
+                            if sample.get(key + "_power_valid") is False:
+                                return None
+                            return _nullable_number(sample.get(key))
+                        left, right = power(last), power(row)
+                        if left is None or right is None:
+                            incomplete.add(key)
+                        else:
+                            p = (left + right) / 2.0
+                            totals[key] += (p if key == "home" else max(0.0, p)) * hours / 1000.0
+                        continue
                     if key == "home":
                         p = max(0.0, (_clean_history_home_power(row) + _clean_history_home_power(last)) / 2.0)
                     elif key == "pv_dc":
@@ -850,6 +922,10 @@ def _integrated_energy_from_history(rows):
                         p = max(0.0, (_float_value(row.get(key), 0.0) + _float_value(last.get(key), 0.0)) / 2.0)
                     totals[key] += p * hours / 1000.0
         last = row
+    if marked_seen and not had_interval:
+        incomplete.update(totals)
+    for key in incomplete:
+        totals[key] = None
     return totals
 
 def repair_wallbox_exact_counter_rollout_once(days=30, today=None):
@@ -1094,7 +1170,7 @@ def recalculate_statistics(*, apply=False, days=30, today=None):
         # Vor dem ersten regulären Archivzyklus kann die neue Hinweisspalte fehlen.
         # Der Trockenlauf bleibt lesend; nur vorhandene Spalten werden gewartet.
         maintenance_columns = tuple(key for key in MAINTENANCE_COLUMNS if key in existing)
-        if maintenance_columns not in (MAINTENANCE_COLUMNS, MAINTENANCE_COLUMNS[:-1], MAINTENANCE_COLUMNS[:-2]):
+        if maintenance_columns not in (MAINTENANCE_COLUMNS, MAINTENANCE_COLUMNS[:-1], MAINTENANCE_COLUMNS[:-2], MAINTENANCE_COLUMNS[:-3]):
             raise ValueError('Statistikdatenbank enthält nicht das unterstützte Wartungsschema')
         columns = ', '.join(maintenance_columns)
         changes = []
@@ -1114,10 +1190,10 @@ def recalculate_statistics(*, apply=False, days=30, today=None):
                 entry.update(status='übersprungen', grund=data['sources']['home_energy_source'])
                 continue
             before = dict(zip(maintenance_columns, old))
-            after = {key: values[key] for key in maintenance_columns}
+            after = {key: values.get(key) if key == 'wallbox_history_quality' else values[key] for key in maintenance_columns}
             entry.update(vorher=before, nachher=after,
                          differenz={key: round(after[key] - before[key], 6)
-                             if before[key] is not None and after[key] is not None else None
+                             if isinstance(before[key], (int, float)) and isinstance(after[key], (int, float)) else None
                              for key in maintenance_columns},
                          quellen=data['sources'])
             if before == after:
@@ -1163,7 +1239,7 @@ def restore_statistics(backup):
                 raise ValueError('Backup ist nicht konsistent')
             for change in manifest['tage']:
                 columns = tuple(change['vorher'])
-                if columns not in (MAINTENANCE_COLUMNS, MAINTENANCE_COLUMNS[:-1], MAINTENANCE_COLUMNS[:-2]):
+                if columns not in (MAINTENANCE_COLUMNS, MAINTENANCE_COLUMNS[:-1], MAINTENANCE_COLUMNS[:-2], MAINTENANCE_COLUMNS[:-3]):
                     raise ValueError('Backup enthält unerwartete Spalten')
                 query = 'SELECT ' + ', '.join(columns) + ' FROM daily_stats WHERE date=?'
                 before = source.execute(query, (change['tag'],)).fetchone()

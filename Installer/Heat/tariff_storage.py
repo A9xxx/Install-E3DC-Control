@@ -3,6 +3,35 @@ import copy
 import math
 from .tariff_shift import number, enabled, tariff_window, grid_boost_active
 
+# Belege des Vertrags, dass der Akku die Wärmepumpe nicht speist: Er hält oder lädt,
+# die frisch gemessene WP ist aus seinem Entladebedarf herausgerechnet, oder der
+# Reserve-Halt sperrt die Entladung hart per EMS-Grenze 0 W.
+BATTERY_NOT_FEEDING_REASONS = ('storage_holds_battery', 'measured_heatpump_hold',
+                               'reserve_discharge_locked')
+
+
+def _peak_context(peak, ts, now):
+    """Gültiger Kappungsvertrag zur Live-Probe als Wertetupel, sonst None."""
+    required = number(peak.get('required_discharge_w'))
+    peak_cap = number(peak.get('peak_max_discharge_w'))
+    peak_ts = number(peak.get('updated_ts'))
+    sample_ts = number(peak.get('sample_ts'))
+    interval_start = number(peak.get('interval_start_ts'))
+    interval_end = number(peak.get('interval_end_ts'))
+    base_import = number(peak.get('base_import_w'))
+    storage_kwh = number(peak.get('storage_capacity_kwh'))
+    remaining_s = number(peak.get('remaining_s'))
+    if (required is None or required < 0 or peak_cap is None or peak_cap < 0
+            or peak_ts is None or not 0 <= now - peak_ts <= 10
+            or sample_ts is None or sample_ts != round(ts, 3) or peak_ts != sample_ts
+            or interval_start != int(sample_ts // 900) * 900 or interval_end != interval_start + 900
+            or base_import is None or base_import < 0 or storage_kwh is None or storage_kwh <= 0
+            or remaining_s is None or not 1 <= remaining_s <= 900
+            # Restzeit wie im Erzeuger: Stichprobe, mindestens eine Sekunde.
+            or abs(remaining_s - max(1., interval_end - sample_ts)) > 0.001):
+        return None
+    return required, peak_cap, base_import, storage_kwh, remaining_s
+
 
 def apply(config, live, payload, request, *, now, reserve_pct, previous_state=None,
           min_interval_s=30.0, deadband_w=200, grid_boost_signal=None):
@@ -32,25 +61,55 @@ def apply(config, live, payload, request, *, now, reserve_pct, previous_state=No
                         or text not in ('0', 'false', 'no', 'off', 'nein', 'aus'))
     power = number(config.get('wp_pv_max_power_w'))
     peak_owner = result.get('priority') == 'peak_shaving' and result.get('protected') is True
+    # Lädt, ruht oder hält die Entscheidung den Akku mit Entladegrenze 0 W, speist
+    # er die Wärmepumpe nicht. Dann ist der Start unabhängig vom Speicherbesitzer frei.
+    limit = result.get('auto_limit') if isinstance(result.get('auto_limit'), dict) else {}
+    battery_not_feeding = (result.get('mode') in (1, 3, 4)
+                           or (result.get('mode') == 0 and limit.get('enabled') is True
+                               and limit.get('release') is False
+                               and number(limit.get('max_discharge_w')) == 0))
+    # Notstromreserve sperrt nur die Akkuentladung. Hält der Speicher die Reserve selbst per
+    # EMS-Grenze 0 W, ist der Reserve-Halt der Beleg; Netz und PV versorgen die WP weiter.
+    # Hält der E3DC die Reserve mit eigener Grenze (device_self_held), fehlt dieser Beleg.
+    reserve_locked = bool(result.get('state') == 'ep_reserve_discharge_hold'
+                          and result.get('ep_reserve_mode') == 'ems_hold'
+                          and result.get('discharge_allowed') is False
+                          and result.get('mode') == 0 and limit.get('enabled') is True
+                          and limit.get('release') is False
+                          and number(limit.get('max_discharge_w')) == 0)
     safe = bool(ts is not None and 0 <= now - ts <= 10 and live.get('RSCP_Sample_Valid') is True
-                and soc is not None and reserve is not None and soc > reserve
+                and soc is not None and reserve is not None and (soc > reserve or reserve_locked)
                 and grid is not None and battery is not None
                 and power is not None and power > 0
                 and live.get('Notstrom_Status', live.get('ems_emergency_power_status')) in (0, 2, 3)
-                and not result.get('safety_veto') and not result.get('suppress_rscp_output')
+                and (not result.get('safety_veto') or reserve_locked)
+                and not result.get('suppress_rscp_output')
                 and not result.get('heatpump_pv_set_power_only')
-                and result.get('mode') == 0 and (not result.get('protected') or peak_owner)
+                and ((result.get('mode') == 0 and (not result.get('protected') or peak_owner))
+                     or battery_not_feeding)
                 and not result.get('hard_mode_guard_errors')
                 and enabled(config.get('auto_mode')) and (boost_active or str(config.get('wp_type')) == '0')
                 and enabled(config.get('heat_policy_runtime_enable')))
     contract = {'ts': now, 'safety_free': safe, 'intent_revision': request.get('intent_revision'),
                 'hold_w': None, 'peak_priority_w': None, 'active': False, 'reason': 'safety_or_source_blocked' if not safe else 'no_active_request'}
-    contract['safety_veto'] = bool(result.get('safety_veto') or result.get('hard_mode_guard_errors'))
+    # Das Reserve-Veto entfällt nur mit vollständigem Beleg; Insel, ungültige Daten und
+    # Schreibsperren bleiben Vetos wie bisher.
+    contract['safety_veto'] = bool((result.get('safety_veto') and not (reserve_locked and safe))
+                                   or result.get('hard_mode_guard_errors'))
     result['heat_tariff_shift'] = contract
+    if safe and reserve_locked:
+        # Der Reserve-Halt bleibt Besitzer; der Tarifauftrag ändert die Entladegrenze nicht.
+        contract['reason'] = 'reserve_discharge_locked'
+        return result
     if safe and peak_owner:
         # Die Kappung besitzt den Akku bereits. Nur der zusätzliche Tarif-Halt
         # entfällt; der laufende Wärmeauftrag und der Speicherrahmen bleiben.
         contract['reason'] = 'peak_shaving_owner'
+        return result
+    if safe and (result.get('protected') or result.get('mode') != 0):
+        # Ein anderer Besitzer oder Modus führt den Akku, ohne dass er die
+        # Wärmepumpe speist. Der Tarifauftrag ändert diese Entscheidung nicht.
+        contract['reason'] = 'storage_holds_battery'
         return result
     request_ts = number(request.get('ts'))
     window = tariff_window(config, now)
@@ -70,40 +129,26 @@ def apply(config, live, payload, request, *, now, reserve_pct, previous_state=No
         contract['reason'] = 'measurement_missing_balance_unchanged'
         return result
     contract.update(hold_w=measured, reason='measured_heatpump_hold')
+    peak_values = _peak_context(peak, ts, now) if peak_enabled else None
     if not request.get('active'):
+        if peak_enabled and peak_values is None:
+            # Ohne Kappungsvertrag hält der Tarif nach dem Start nicht. Die Messung
+            # allein ist dann schon vor dem Start kein Beleg „Akku speist nicht“.
+            contract['reason'] = 'peak_shaving_context_missing'
         return result
-    # Nur den bestehenden AUTO-Rahmen begrenzen. Ein anderer Speicher-Owner
-    # wird nicht verdrängt und kein Akku-Netzladen angefordert.
-    if result.get('mode') != 0:
-        contract.update(safety_free=False, reason='storage_owner_conflict')
-        return result
+    # Nur den bestehenden AUTO-Rahmen begrenzen; kein Akku-Netzladen anfordern.
     cap = number(result.get('max_discharge_w'))
     if cap is None:
         contract.update(safety_free=False, reason='discharge_limit_missing')
         return result
     peak_priority = 0.
     if peak_enabled:
-        required = number(peak.get('required_discharge_w'))
-        peak_cap = number(peak.get('peak_max_discharge_w'))
-        peak_ts = number(peak.get('updated_ts'))
-        sample_ts = number(peak.get('sample_ts'))
-        interval_start = number(peak.get('interval_start_ts'))
-        interval_end = number(peak.get('interval_end_ts'))
-        base_import = number(peak.get('base_import_w'))
-        storage_kwh = number(peak.get('storage_capacity_kwh'))
-        remaining_s = number(peak.get('remaining_s'))
-        if (required is None or required < 0 or peak_cap is None or peak_cap < 0
-                or peak_ts is None or not 0 <= now - peak_ts <= 10
-                or sample_ts is None or sample_ts != round(ts, 3) or peak_ts != sample_ts
-                or interval_start != int(sample_ts // 900) * 900 or interval_end != interval_start + 900
-                or base_import is None or base_import < 0 or storage_kwh is None or storage_kwh <= 0
-                or remaining_s is None or not 1 <= remaining_s <= 900
-                # Restzeit wie im Erzeuger: Stichprobe, mindestens eine Sekunde.
-                or abs(remaining_s - max(1., interval_end - sample_ts)) > 0.001):
+        if peak_values is None:
             # Kein aktueller Kappungsvertrag: Startfreigabe erhalten, aber
             # keine zusätzliche Entladebegrenzung aus dem Tarifauftrag.
             contract['reason'] = 'peak_shaving_context_missing'
             return result
+        required, peak_cap, base_import, storage_kwh, remaining_s = peak_values
         peak_priority = min(required, peak_cap, max(0., cap))
         # Energie- und Bezugsgrenze der Anhebung: verfügbare Wh oberhalb der
         # physischen Reserve über die Restzeit, höchstens der bilanzierte Bezug.

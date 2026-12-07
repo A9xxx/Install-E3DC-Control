@@ -52,6 +52,19 @@ vorliegen und mindestens eine externe Wallbox keinen akzeptierten Tageszähler h
 Die Tageszeile nennt zusätzlich die Zahl der Minuten ohne Messwert; der
 Hausverbrauch selbst bleibt unverändert.
 
+Tage, deren Verlauf je Wallbox einen Messbeleg trägt, rechnen so: Eine
+Unterbrechung bis fünf Minuten (fehlende Verlaufszeilen oder Zeilen ohne
+gültigen Messwert, etwa bei Update, Neustart oder kurzem Verbindungsausfall)
+wird für alle Werte vom Wert davor zum Wert danach überbrückt, ohne Hinweis.
+Fehlt die Hausmessung länger, kommt der Hausverbrauch aus den E3DC-Tageszählern
+für PV, Netz und Akku abzüglich der gemessenen Verbraucher; was Wallbox,
+Wärmepumpe oder Klimaanlage in der Lücke bezogen, zählt dann zum Haus. Der
+Hinweis „Haus inkl. Wallbox (unbekannt, … Min. ohne Messwert)“ nennt die Minuten
+ohne Messwert, die Kachel zeigt kurz „Haus (… Min. Lücke)“ und den vollen Text
+als Tooltip. Fehlen auch die E3DC-Tageszähler oder ist bei einem
+Zusatzwechselrichter dessen Ertrag in der Lücke nicht gemessen, bleibt der
+Hausverbrauch unbekannt.
+
 Nach dem Update berücksichtigt die erste Nachberechnung bis zu 30 abgeschlossene
 Tage, um den neuen Wallbox-Tageshinweis nachzutragen; vorher einen regulären
 Stundenlauf abwarten.

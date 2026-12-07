@@ -1,12 +1,14 @@
 # E3DC-Control Web-Portal & Installer
 
-Ein hochperformantes, modulares Dashboard und Installations-System für die **native Python-Architektur** [A9xxx/Install-E3DC-Control](https://github.com/A9xxx/Install-E3DC-Control) <kbd>Version 5.6.0</kbd>. Es verwandelt das System in ein intelligentes Smart-Home-Zentrum mit moderner Web-Oberfläche, eigenem Energy Manager und proaktivem Systemschutz.
+Ein hochperformantes, modulares Dashboard und Installations-System für die **native Python-Architektur** [A9xxx/Install-E3DC-Control](https://github.com/A9xxx/Install-E3DC-Control) <kbd>Version 5.6.1</kbd>. Es verwandelt das System in ein intelligentes Smart-Home-Zentrum mit moderner Web-Oberfläche, eigenem Energy Manager und proaktivem Systemschutz.
 
 ![E3DC-Control Dashboard](html/app-icon-512.png)
 
 ## Aktuelle Version und Update
 
-Die aktuelle stabile Version ist **5.6.0**. Hinweise zum Web-, Konsolen- und Docker-Update sowie zur Wiederherstellung stehen in [doc/Update.md](doc/Update.md). Die vollständigen Änderungen dokumentieren [RELEASE_NOTES.md](RELEASE_NOTES.md) und [CHANGELOG.md](CHANGELOG.md). Der sanitierte Root **v5.3.2b** bleibt ausschließlich als Docker-Rückfall-Image verfügbar. Ein Bare-Metal-Programm-Rückfall auf diesen Stand wird nicht angeboten; dort bleibt die Wiederherstellung aus einem verifizierten Datei-Backup der sichere Rückweg.
+Die aktuelle stabile Version ist **5.6.1**. Hinweise zum Web-, Konsolen- und Docker-Update sowie zur Wiederherstellung stehen in [doc/Update.md](doc/Update.md). Die vollständigen Änderungen dokumentieren [RELEASE_NOTES.md](RELEASE_NOTES.md) und [CHANGELOG.md](CHANGELOG.md). Der sanitierte Root **v5.3.2b** bleibt ausschließlich als Docker-Rückfall-Image verfügbar. Ein Bare-Metal-Programm-Rückfall auf diesen Stand wird nicht angeboten; dort bleibt die Wiederherstellung aus einem verifizierten Datei-Backup der sichere Rückweg.
+
+5.6.1 ist ein Korrektur- und Funktionsupdate: Eine Wallboxleistung zählt nur noch mit einer frischen Messung der Box selbst, der Phasenschutz stoppt eine Wallbox, die einer Absenkung nicht folgt, und das Tariffenster-Heizen der Wärmepumpe startet auch bei ladendem oder gehaltenem Akku. Bestehende Installationen aktualisieren wie gewohnt über **System Update** bzw. das Docker-Update; während des Updates kein Fahrzeug anstecken.
 
 5.6.0 ist ein Funktions- und Korrekturupdate: Die Wallbox-Regelung nutzt den Hausanschluss ohne den bisherigen Leistungsfaktor-Zuschlag und senkt die Wallboxen bei einem kleineren Rahmen auf den Mindeststrom, statt sofort zu stoppen, ein neuer Schneeschalter setzt die PV-Prognose je Dachfläche auf 0 und endet bei ausreichend Licht von selbst, und die Verbrauchsprognose lernt jede Nacht. Bestehende Installationen aktualisieren wie gewohnt über **System Update** bzw. das Docker-Update; während des Updates kein Fahrzeug anstecken.
 
@@ -67,6 +69,8 @@ sondern eine eindeutige Auswahl verlangt.
 > **Config-Schutz:** Standardinstallationen speichern `data/e3dc_v4.json` und lokale Config-Backups mit `660` für Install-User und `www-data`, damit WebUI und Dienste weiter automatisch starten, die Datei aber nicht mehr weltlesbar ist. Der normale Config-Download „Einstellungen ohne Zugangsdaten“ enthält keine Zugangsdaten, aber weiterhin IP-Adressen und Gerätekennungen und ist nicht zum Teilen gedacht; der Raw-Download enthält Zugangsdaten und wird nur mit gesetzter Web-PIN und nach Bestätigung angeboten. Im Config-Editor und auf der Wallbox-Seite bleiben Geheimnisfelder leer; leer speichern erhält den Wert, eine neue Eingabe ersetzt ihn und „Wert löschen“ leert ihn ausdrücklich. Der Kompatibilitätsmodus (`664`) ist nur für eigene externe Leser gedacht. Import, Rollback und normales Speichern im Config-Editor prüfen die fertig zusammengeführte JSON-Datei auf höchstens 64 KiB; eine bestandene Rollenprüfung beweist keinen laufenden Regelbetrieb. Für HA-Sicherungen und Ersatzhardware gilt [Rolle und Rollenanker](doc/High_Availability_Dokumentation.md#rolle-und-rollenanker).
 
 > **Bedienansichten:** Config-Editor und Wallbox-Seite unterscheiden zwischen einfacher Ansicht für Einrichtung und täglichen Betrieb sowie erweiterter Ansicht für alle Detailparameter. Die Logik und Abgrenzung sind in [doc/Frontend_Ansichten.md](doc/Frontend_Ansichten.md) dokumentiert.
+
+> **Neu in 5.6.1:** Wallboxleistung nur aus einer frischen Messung der Box, Phasenschutz bei einer Box, die der Absenkung nicht folgt, sichere Start- und Stoppflanken der E3DC-Wallbox, Tariffenster-Heizen bei ladendem oder gehaltenem Akku, gelernte Netzladeleistung über Neustarts, verlängerbare Schneemeldung. Einzelheiten stehen in den [Release Notes](RELEASE_NOTES.md).
 
 > **Neu in 5.6.0:** Hausanschluss ohne Leistungsfaktor-Zuschlag, Wallboxen sinken auf den Mindeststrom statt zu stoppen, ein volles Auto begrenzt die zweite Wallbox nicht mehr, Schneeschalter je Dachfläche mit automatischem Ende, nächtliches Training der Verbrauchsprognose, Netzladen bei Börsentarifen zum günstigsten Preis im Fenster, Preisbewertung heißt jetzt Börsenpreis-Index, Meldung bei Kontaktverlust im HA-Zweitsystem. Einzelheiten stehen in den [Release Notes](RELEASE_NOTES.md).
 
@@ -584,7 +588,7 @@ sudo docker compose logs --tail=80 e3dc-control
 > `ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}`. Ohne Eintrag
 > folgt sie dem geprüften Stable-Tag `latest`. Ein fester Versions-Tag wechselt
 > bei `pull` absichtlich nicht; für einen bewussten Pin oder Rückfall wird
-> `E3DC_IMAGE_TAG=v5.6.0` in `.env` gesetzt und `sudo docker compose up -d`
+> `E3DC_IMAGE_TAG=v5.6.1` in `.env` gesetzt und `sudo docker compose up -d`
 > ausgeführt. `config --images` zeigt vor dem Pull das tatsächlich gewählte
 > Image.
 

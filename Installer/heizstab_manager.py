@@ -2131,8 +2131,10 @@ def _restore_s3em_episode(cfg, state, payload):
             if key in saved:
                 state[key] = saved[key]
         own_start = _s3em_owned_start(state)
-        if not (saved["s3em_on"] and saved["s3em_owned"] and own_start
-                and own_start["started_ts"] <= time.time()):
+        # Der Besitz hängt nur am gespeicherten eigenen Beleg und am Ein-Zustand. Eine Wanduhr hinter der
+        # gespeicherten Startzeit (Host ohne Echtzeituhr vor dem Zeitabgleich) verwirft ihn nicht; die Frist
+        # begrenzen user_stop_plan (0 s bei unplausibler Startzeit) und _s3em_remaining (monotoner Ersatzanker).
+        if not (saved["s3em_on"] and saved["s3em_owned"] and own_start):
             state.pop("s3em_own_start", None)
         state["s3em_owned"] = bool(_s3em_owned_start(state))
         # Bestehende Normalfrist: fehlende gespeicherte Uhr ist kein lokaler Anker.

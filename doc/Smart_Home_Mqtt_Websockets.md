@@ -124,14 +124,10 @@ e3dc/in/heater/target_temp
 e3dc/in/heater/state
 e3dc/in/heater/mode
 
-e3dc/in/wallbox/power_w
 e3dc/in/wallbox/plugged
 e3dc/in/wallbox/charging
 e3dc/in/wallbox/soc
 e3dc/in/wallbox/range_km
-
-e3dc/in/wallbox1/power_w
-e3dc/in/wallbox2/power_w
 
 e3dc/in/house/extra_power_w
 ```
@@ -158,13 +154,14 @@ und optional in Live-History/Prognose uebernommen.
 | `e3dc/in/heater/target_temp` | Grad C | Wasser-Solltemperatur | direkt wirksam: Heizstab-Kachel |
 | `e3dc/in/heater/state` | Text | optionaler Status | Telemetrie |
 | `e3dc/in/heater/mode` | Text | optionaler Modus | Telemetrie |
-| `e3dc/in/wallbox/power_w` | W | externe Wallbox-Leistung für Wallbox 1 | direkt wirksam: WB1-Kachel, E-Flow, Live-History, Prognose; wird aus dem reinen Hausverbrauch herausgerechnet |
-| `e3dc/in/wallbox1/power_w` | W | externe Wallbox-1-Leistung | Alias für `wallbox/power_w`, sinnvoll bei zwei Wallboxen |
-| `e3dc/in/wallbox2/power_w` | W | externe Wallbox-2-Leistung | direkt wirksam: WB2-Kachel, E-Flow, Live-History, Prognose; wird aus dem reinen Hausverbrauch herausgerechnet |
 | `e3dc/in/wallbox/plugged` | Bool | Fahrzeug verbunden | direkt wirksam: Status/Automation für WB1 |
 | `e3dc/in/wallbox/charging` | Bool | Fahrzeug lädt | direkt wirksam: Status/Automation für WB1 |
 | `e3dc/in/wallbox/soc` | Prozent | Fahrzeug-SoC | direkt wirksam als bestätigter Wallbox-SoC; für reine Fahrzeug-SoC-Quellen bleiben die dedizierten `mqtt_hub_sub_soc_topic` Felder möglich |
 | `e3dc/in/wallbox/range_km` | km | Fahrzeug-Reichweite | direkt wirksam in der Fahrzeug-/Wallboxanzeige |
+
+Eine Wallboxleistung nimmt dieser Eingang nicht an: Je Ladepunkt zählt genau
+ein Leistungswert, gemessen an der Box selbst. Eine reine Leistungsmessung
+unter `Wallbox-Leistung per MQTT` eintragen (nächster Abschnitt).
 
 ### Direkter evcc/openWB-Leistungswert ohne Home Assistant
 
@@ -243,26 +240,26 @@ action:
       retain: false
 ```
 
-Beispiel für externe Wallbox-Leistung aus Home Assistant:
+Beispiel für einen separat gemessenen Heizstab:
 
 ```yaml
-alias: E3DC-Control sendet Wallbox-1-Leistung
+alias: E3DC-Control sendet Heizstab-Leistung
 trigger:
   - platform: state
-    entity_id: sensor.openwb_ladeleistung
+    entity_id: sensor.heizstab_leistung
   - platform: time_pattern
     minutes: "/1"
 action:
   - service: mqtt.publish
     data:
-      topic: e3dc/in/wallbox/power_w
-      payload: "{{ states('sensor.openwb_ladeleistung') }}"
+      topic: e3dc/in/heater/power_w
+      payload: "{{ states('sensor.heizstab_leistung') }}"
       retain: false
 ```
 
-Bei zwei externen Wallboxen wird die zweite Leistung auf
-`e3dc/in/wallbox2/power_w` gesendet. Beide Werte werden nur als Messwerte
-genutzt und aus dem reinen Hausverbrauch herausgerechnet.
+Die Heizstab-Leistung nur senden, wenn sie nicht schon in der WP-Leistung
+steckt, sonst zählt sie doppelt. Sie wird als Messwert genutzt und aus dem
+reinen Hausverbrauch herausgerechnet.
 
 **Vorteile der Entkopplung:**
 Sollte Home Assistant neu starten oder das Netzwerk kurzzeitig ausfallen, läuft die E3DC-Control-Regelung unbeeindruckt weiter. MQTT liefert Zusatzdaten und Automationssignale, ersetzt aber nicht den lokalen RSCP-Regelkern.

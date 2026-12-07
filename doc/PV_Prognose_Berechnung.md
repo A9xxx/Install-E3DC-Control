@@ -76,6 +76,12 @@ Nord = ±180°. Bestehende Gruppen- und Flächen-IDs bleiben erhalten.
 „Bestehende Flächen übernehmen“ bietet die Übernahme vorhandener Angaben an;
 vor dem Speichern die Zuordnung kontrollieren.
 
+Eine leer gespeicherte Liste ohne Gruppe und ohne Solcast-Zuordnung gilt wie
+keine Liste: Die Prognose rechnet dann mit den Flächen aus „Dachflächen &
+PV-Ausrichtungen“, und der Kasten schlägt diese Flächen beim nächsten Öffnen
+wieder vor. Eine fehlerhafte Liste bleibt dagegen ohne Flächenprognose, bis
+sie korrigiert ist.
+
 Sobald eine Gruppe „Externer AC-WR“ verwendet, im Feld „Externe AC-WR-Leistung (W)“
 oberhalb des Kastens eine positive AC-Nennleistung bzw. das wirksame Ausgangslimit
 eintragen. Dieser gemeinsame Wert gilt für alle externen AC-Wechselrichter
@@ -128,6 +134,7 @@ Diagrammansicht „Nur Prognose“ oder in der mobilen Ansicht auf der Seite
 „Prognose“, also dort, wo die Wirkung auf die Prognose sichtbar wird. Ab dem Einschalten rechnet die PV-Prognose für die betroffenen
 Dachflächen mit 0 statt mit dem Wert der Wettermodelle; vergangene
 Viertelstunden und die Linie „Prognose vs. Realität“ bleiben unverändert.
+E3DC-Control beendet den PV-Tag nicht wegen der Schneemeldung und lädt tatsächlichen PV-Überschuss bis zur Akkugrenze in den Speicher.
 Speicherplan, Netzladen, Ladekurve, Pre-Dump, Wallbox-Planung, Notstrom-Vorhaltung
 und Anzeige sehen denselben Wert. Ist Netzladen eingerichtet (Markt- oder
 Preis-Netzladen), lädt der Speicher deshalb nachts so viel aus dem Netz nach,
@@ -194,7 +201,10 @@ veröffentlichten Prognose und eine Abregelung ändern die Regel nicht.
   Wettermodellen. „Schneemeldung beenden“ beendet die Meldung jederzeit
   von Hand, auch wenn die Flächenansicht gerade fehlt. Enthält die laufende Prognose
   noch geschaltete Viertelstunden, rechnet der Prognosedienst nach dem
-  Handende auch bei fehlenden Metadaten aus den Modell-Caches neu.
+  Handende auch bei fehlenden Metadaten aus den Modell-Caches neu. Einen
+  eigenen Knopf zum Verlängern gibt es nicht. Zum Verlängern die Meldung
+  beenden und gleich neu melden; die 72 Stunden zählen dann ab der neuen
+  Meldung.
 
 Den Zustand jedes Schalters (aktiv, spätestes Ende, Ende mit Grund) rechnet
 allein der Prognosedienst; die Anzeige zeigt seinen veröffentlichten Stand.
@@ -399,7 +409,9 @@ nicht zu einer belegten P50-Prognose.
 Die PV-Prognosediagnose wird über den gleichnamigen Schalter in der Modul-Konfiguration oder im Config-Editor ausgeschaltet; der Dienst beendet sich danach selbst.
 
 Für Supportfälle das redigierte Diagnosepaket der Installationszentrale
-verwenden. Vor der Weitergabe insbesondere Standort, Anlagenkennungen,
+verwenden. Es enthält die Liste der PV-Flächen und Wechselrichtergruppen mit
+pseudonymisierten Gruppen- und Flächenkennungen, ohne Solcast-Resource-IDs im
+Klartext. Vor der Weitergabe insbesondere Standort, Anlagenkennungen,
 Zugangsdaten, lokale Adressen und reale Messreihen prüfen. Rohe
 Konfigurationen, Logs oder Datenbanken nicht öffentlich bereitstellen. Das gilt
 auch für die privaten Rohdaten der Prognosediagnose unter

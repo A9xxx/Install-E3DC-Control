@@ -5,9 +5,13 @@
 from __future__ import annotations
 
 try:
-    from Installer.Storage.ladepunkt_leser import (native_total_power_w)
+    from Installer.Storage.ladepunkt_leser import (wallbox_actual_power_snapshot, _wallbox_slot_types, native_total_power_w,
+        frische_absicht)
+    from Installer.Storage.kern import hauslast_fuer_rechte_w
 except ModuleNotFoundError:
-    from Storage.ladepunkt_leser import (native_total_power_w)
+    from Storage.ladepunkt_leser import (wallbox_actual_power_snapshot, _wallbox_slot_types, native_total_power_w,
+        frische_absicht)
+    from Storage.kern import hauslast_fuer_rechte_w
 
 
 import math
@@ -101,7 +105,7 @@ def augment_consumer_live(
     if wp_power_w <= 0:
         return live
     merged = dict(live)
-    raw_home_w = max(0, safe_int(merged.get("Home_Power"), 0))
+    raw_home_w = safe_int(merged.get("Home_Power"), 0)
     split_mode = str(cfg.get("storage_home_wp_split", "auto") or "auto").strip().lower()
     if split_mode in ("1", "true", "yes", "on", "include", "included", "home_includes_wp"):
         home_includes_wp = True
@@ -113,7 +117,7 @@ def augment_consumer_live(
     merged["WP_Power_Source"] = "energy_decision"
     if home_includes_wp:
         merged["Home_Power_Raw"] = raw_home_w
-        merged["Home_Power"] = max(0, raw_home_w - wp_power_w)
+        merged["Home_Power"] = raw_home_w - wp_power_w
         merged["Home_Includes_WP"] = True
     else:
         merged.setdefault("Home_Power_Raw", raw_home_w)
@@ -140,34 +144,20 @@ def _raw_total_load_from_balance_w(live: Dict[str, Any]) -> Optional[float]:
 
 
 def house_power_excluding_wallbox_w(live: Dict[str, Any], wallbox_w: float) -> float:
-    home_w = max(0.0, safe_float(live.get("Home_Power"), 0.0))
-    wallbox_w = max(0.0, safe_float(wallbox_w, 0.0))
-    # Nur frische, typgebundene Einzelmessungen externer Boxen sind im Haus.
+    home_w = safe_float(live.get("Home_Power"), 0.0)
     external_w = live.get("Wallbox_External_Power")
-    if type(external_w) not in (int, float) or not math.isfinite(external_w) or external_w <= 0:
-        return home_w
-    embedded_w = float(external_w)
-    direct_home_w = max(0.0, home_w - embedded_w)
-    raw_total_w = _raw_total_load_from_balance_w(live)
-    if raw_total_w is None:
-        return direct_home_w
-
-    # Die Bilanz enthält die im Lesepfad bereits herausgerechnete WP noch.
-    # Auch der Rückfall muss dieselbe Hausbasis ohne diesen Anteil liefern.
-    split_wp_w = max(0.0, safe_float(live.get("WP_Power"), 0.0)) if live.get("Home_Includes_WP") is True else 0.0
-    raw_home_w = max(0.0, raw_total_w - wallbox_w - split_wp_w)
-    if direct_home_w > 250.0:
-        return direct_home_w
-    if raw_home_w <= 0.0:
-        return direct_home_w
-    return raw_home_w
+    if (type(external_w) in (int, float) and math.isfinite(external_w)
+            and external_w >= 0
+            and live.get("Wallbox_External_Power_Valid") is not False):
+        return home_w - external_w
+    # Haus inkl. Verbraucher: keine Bilanz-Ersatzmessung, kein neuer Abzug.
+    return home_w
 
 
 def smooth_house_heatpump_discharge_cap_w(
     cfg: Dict[str, Any],
     current_cap_w: int,
     previous_state: Optional[Dict[str, Any]],
-    half_step: bool = True,
 ) -> int:
     previous_state = previous_state or {}
     previous_name = str(previous_state.get("state") or "")
@@ -195,8 +185,6 @@ def smooth_house_heatpump_discharge_cap_w(
     delta_w = current_cap_w - prev_cap_w
     if 0 < delta_w <= hold_band_w:
         return max(0, prev_cap_w)
-    if not half_step:
-        return max(0, current_cap_w)
     # Der Hauswert des E3DC ist eine Bilanz mit dem einen Takt später gemeldeten Akkuwert: Jede Änderung der
     # Entladegrenze erscheint einen Takt lang mit umgekehrtem Vorzeichen als Hauslast. Der volle Schritt pendelt
     # deshalb im Zweitakt; der halbe Schritt klingt ab und folgt echten Laständerungen in wenigen Takten.
@@ -210,6 +198,13 @@ def house_heatpump_load_w(live: Dict[str, Any], wallbox_w: float) -> float:
     oder separat gemessen). Zusatzleistung ist keine weitere WP-Messung.
     """
     home_w = house_power_excluding_wallbox_w(live, wallbox_w)
+    wp_w = max(0.0, safe_float(live.get("WP_Power", live.get("Heatpump_Power")), 0.0))
+    return home_w + wp_w
+
+
+def house_heatpump_rights_load_w(live: Dict[str, Any], wallbox_w: float) -> float:
+    """Wie ``house_heatpump_load_w``, aber für Rechte: der Hausanteil nie unter 0, die WP mit ihrem Messwert."""
+    home_w = hauslast_fuer_rechte_w(house_power_excluding_wallbox_w(live, wallbox_w))
     wp_w = max(0.0, safe_float(live.get("WP_Power", live.get("Heatpump_Power")), 0.0))
     return home_w + wp_w
 
@@ -373,14 +368,19 @@ def predump_wallbox_floor_hold_decision(
         return None
 
     wb_native = wb_native or {}
-    wallbox_w = abs(safe_float(live.get("Wallbox_Power"), 0.0))
+    measurement = wallbox_actual_power_snapshot(live, wb_native, now_s=now_s,
+        cfg=cfg, external_types=_wallbox_slot_types(cfg, frische_absicht(wb_intent, now_s)))
+    observed_wallbox_w = measurement["native_w"]
+    live = dict(live, Wallbox_External_Power=measurement["external_w"],
+        Wallbox_External_Power_Valid=measurement["external_w"] is not None)
+    wallbox_w = observed_wallbox_w
     intent_ts = safe_float(wb_intent.get("ts"), 0.0)
     intent_fresh = bool(wb_intent) and (intent_ts <= 0.0 or now_s - intent_ts <= 90.0)
     intent_full_blocked = bool(
         intent_fresh
         and wb_intent.get("bev_full_blocked")
         and not wb_intent.get("charging_active")
-        and safe_float(wb_intent.get("wb_power_w"), 0.0) <= 250.0
+        and wallbox_w is not None and wallbox_w <= 250.0
     )
     wb_mode = normalize_wb_mode(wb_intent.get("wb_mode_active", cfg.get("wb1_mode", 0)))
     intent_present = bool(
@@ -405,26 +405,15 @@ def predump_wallbox_floor_hold_decision(
         if (
             detail.get("plug")
             or detail.get("charging")
-            or abs(safe_float(detail.get("power_w"), 0.0)) > 250.0
         ):
             native_present = True
             break
-    if not (wallbox_w > 250.0 or intent_present or native_present):
+    if not ((wallbox_w is not None and wallbox_w > 250.0) or intent_present or native_present):
         return None
 
-    intent_w = (
-        abs(safe_float(wb_intent.get("wb_power_w"), 0.0))
-        if intent_fresh
-        else 0.0
-    )
-    native_total_w = native_total_power_w(wb_native)
-    for detail in details if isinstance(details, list) else []:
-        if isinstance(detail, dict):
-            native_total_w = max(
-                [abs(safe_float(detail.get("power_w"), 0.0))]
-                + ([native_total_w] if native_total_w is not None else [])
-            )
-    observed_wallbox_w = max(wallbox_w, intent_w, *([native_total_w] if native_total_w is not None else []))
+    # Ein unbekannter Beleg darf keine zusätzliche Pre-Dump-Freigabe erzeugen.
+    if observed_wallbox_w is None:
+        return None
 
     # Ein gültiger, expliziter Modus-5-Netzladeslot besitzt nach den bereits
     # vorgelagerten Hard-Safety-Gates die Wallbox. Der Pre-Dump-Floor darf
@@ -1001,9 +990,9 @@ def predump_guarded_home_load_w(
     battery_discharge_w: int,
 ) -> Tuple[int, Dict[str, int]]:
     if not cfg_bool(cfg, "predump_home_feedback_guard_enable", True):
-        return max(0, int(home_w or 0)), {}
+        return int(home_w or 0), {}
 
-    home_w = max(0, int(home_w or 0))
+    home_w = int(home_w or 0)
     pv_w = max(0, int(pv_w or 0))
     battery_discharge_w = max(0, int(battery_discharge_w or 0))
     if home_w <= 0 or battery_discharge_w <= 0:
@@ -1058,12 +1047,13 @@ def stabilize_predump_request(
     pv_w = max(0, safe_int(live.get("PV_Power"), 0))
     grid_w = safe_int(live.get("Grid_Power"), 0)
     grid_ema_w = grid_w
-    wallbox_w = int(abs(safe_float(live.get("Wallbox_Power"), 0.0)))
+    wallbox_w = int(max(0, safe_float(live.get("Wallbox_Managed_Power"), 0.0)))
     # Nur die freigegebene Wallbox wird separat ergänzt. Ihr eingebetteter
     # Anteil muss vorher aus dem Hauswert entfernt werden.
     home_w = (
-        max(0, int(round(house_power_excluding_wallbox_w(live, wallbox_w))))
-        if allow.get("wallbox") else max(0, safe_int(live.get("Home_Power"), 0))
+        int(round(house_power_excluding_wallbox_w(live, wallbox_w)))
+        if allow.get("wallbox") and live.get("Wallbox_Managed_Power") is not None
+        else safe_int(live.get("Home_Power"), 0)
     )
     battery_discharge_w = max(0, -safe_int(live.get("Battery_Power"), 0))
     guarded_home_w, home_guard = predump_guarded_home_load_w(
@@ -1158,7 +1148,7 @@ def predump_heatpump_power_w(live: Dict[str, Any]) -> int:
 def predump_actual_consumer_load_w(live: Dict[str, Any], allow: Dict[str, bool]) -> int:
     load_w = 0
     if allow.get("wallbox"):
-        load_w += int(abs(safe_float(live.get("Wallbox_Power"), 0.0)))
+        load_w += int(max(0, safe_float(live.get("Wallbox_Managed_Power"), 0.0)))
     if allow.get("heatpump"):
         load_w += predump_heatpump_power_w(live)
     if allow.get("heater"):

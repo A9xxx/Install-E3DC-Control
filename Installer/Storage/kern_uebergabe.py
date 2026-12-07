@@ -16,6 +16,8 @@ CONFIG_FELDER = (
     "tl_lookahead_h",
     "storage_parallel_curve_tolerance_pct", "storage_curve_target_mode",
     "wb_native_enable", "wb_native_type", "wb_native_type2", "wb1_mode", "wb2_mode",
+    "wb1_rscp_index", "wb1_multi_index", "wb_native_rscp_index",
+    "wb2_rscp_index", "wb2_multi_index", "wb_native_rscp_index2",
     "wb1_observe_storage_policy", "wb2_observe_storage_policy",
     "wb1_storage_observe_policy", "wb2_storage_observe_policy",
     "predump_enable", "hard_predump_enable", "storm_guard_mode",
@@ -95,6 +97,9 @@ LIVE_FELDER = (
     + tuple(prefix+suffix for prefix in ("bat", "bat1", "bat2", "bat3") for suffix in ("_usable_kwh", "_full_cap_kwh", "_specified_kwh", "_v"))\
     + tuple("device_max_"+d+s for d in ("charge", "discharge") for s in ("_power_w", "_power_w_valid", "_power_w_source", "_power_w_observed_at_s"))
 LIVE_FELDER += tuple("dc"+str(index)+"_max_w" for index in range(8))
+LIVE_FELDER += ("Wallbox_Live_Power_Valid", "Wallbox_Live_Power_Sample_TS", "Wallbox_Live_Power_Source",
+    "Wallbox_External_Power", "Wallbox_External_Power_Valid", "Wallbox_External_Power_Source",
+    "Wallbox_External_Power_Sample_TS", "Wallbox_Managed_Power", "House_Base_Power", "House_Base_Reason")
 LIVE_FELDER += ("ems_charge_locked", "ems_weather_charging", "weather_regulated_charge")
 LIVE_FELDER += ("grid_p1", "grid_p2", "grid_p3", "grid_pm_available", "Grid_PM_Available",
     "pvi_ac_max_phase_count", "pvi_ac_max_phase_count_valid", "managed_vehicle_phases")

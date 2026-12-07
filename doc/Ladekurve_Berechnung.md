@@ -147,12 +147,13 @@ Mindeststrom. Ohne belegte Leistungsgrenzen oder Stromangebot läuft die Uhr
 nicht; der Diagnosegrund bleibt sichtbar. Der Tagesbeleg liegt im Dienstspeicher
 und benötigt nach dessen Neustart eine neue Bestätigung ab 500 W.
 Bei Messlücken gilt für die Zielwahl höchstens die 600-Sekunden-Überbrückung.
-Der getrennte Entladeschutz gilt bei gestecktem oder unbekannt gestecktem Auto,
-geregelt wie beobachtet: Der Lückendeckel ist der höhere Wert aus Hausgrundlast
-plus Wärmepumpe und dem letzten gültigen Defizitdeckel, höchstens 600 Sekunden
-alt. Danach gilt nur Grundlast plus Wärmepumpe. Fehlende Daten setzen ihn nie
-auf 0 W. Weder Hausmessung inklusive Wallbox noch ein Wallbox-Ersatzwert wird
-zusätzlich gebucht. Bestätigtes Abstecken beendet den Schutz dieses Ladepunkts.
+Der getrennte Entladeschutz gilt bei gestecktem Auto, geregelt wie
+beobachtet, und nur mit gültiger Messung der Wallbox: Er begrenzt die
+Entladung auf das gemessene Haus- und Wärmepumpendefizit. Ohne gültige
+Messung setzt die Wallbox keinen Deckel; der Speicher regelt wie ohne sie,
+die Notstromreserve bleibt geschützt. Weder Hausmessung inklusive Wallbox noch
+ein Wallbox-Ersatzwert wird zusätzlich gebucht. Bestätigtes Abstecken beendet
+den Schutz dieses Ladepunkts.
 
 Zur normalen Kurve geht es ab 110 % Deckung aller drei Energieprüfungen,
 zurück unter 100 %. Jede Wahl hält etwa 15 Minuten (30 Sekunden Toleranz

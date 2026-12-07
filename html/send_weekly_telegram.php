@@ -57,7 +57,10 @@ $startDateStr = date('Y-m-d', strtotime('-6 days'));
 $endDateStr = date('Y-m-d');
 
 $display = e3dcArchiveDisplaySelection($db);
-$query = "SELECT 
+$columns = array_column($db->query('PRAGMA table_info(daily_stats)')->fetchAll(PDO::FETCH_ASSOC), 'name');
+$unknownDays = in_array('house_includes_unknown_wallbox', $columns, true)
+    ? 'SUM(CASE WHEN house_includes_unknown_wallbox = 1 THEN 1 ELSE 0 END)' : '0';
+$query = "SELECT $unknownDays as unknown_wallbox_days,
             SUM(pv_yield) as pv_yield,
             SUM({$display['home_consumption']}) as home,
             SUM({$display['energy_split']}) as split_days,
@@ -86,8 +89,15 @@ if (!$row || (int)$row['days'] === 0) {
 
 $climateConsumption = $row['climate'];
 $total_cons = $row['home'] + $row['wb'] + $row['wp'] + $climateConsumption;
+$completeConsumption = (int)$row['unknown_wallbox_days'] === 0;
+foreach (['home', 'wb', 'wp', 'climate'] as $key) {
+    $completeConsumption = $completeConsumption && (int)$row[$key . '_days'] === (int)$row['days'];
+}
+if (!$completeConsumption) $total_cons = null;
 $autarky = $total_cons > 0 ? max(0, min(100, (($total_cons - $row['grid_in']) / $total_cons) * 100)) : 100;
 $selfcon = $row['pv_yield'] > 0 ? max(0, min(100, (($row['pv_yield'] - $row['grid_out']) / $row['pv_yield']) * 100)) : 100;
+if (!$completeConsumption || (int)$row['grid_in_days'] !== (int)$row['days']) $autarky = null;
+if ((int)$row['pv_days'] !== (int)$row['days'] || (int)$row['grid_out_days'] !== (int)$row['days']) $selfcon = null;
 
 $showWp = isset($config['wp']) && (strtolower($config['wp']) === 'true' || $config['wp'] == '1') || (isset($config['luxtronik']) && $config['luxtronik'] == '1');
 $showClimate = telegramConfigTruthy($config['climate_enable'] ?? '0') || $climateConsumption > 0.05;
@@ -104,6 +114,7 @@ foreach ($missingLabels as $key => $label) {
     $missing = (int)$row['days'] - (int)$row[$key . '_days'];
     if ($missing > 0) $missingNotes[] = $label . ': ' . $missing . ' Tage ohne Wert';
 }
+if ((int)$row['unknown_wallbox_days'] > 0) $missingNotes[] = 'Haus inkl. Wallbox (unbekannt) an ' . (int)$row['unknown_wallbox_days'] . ' Tagen';
 if ((int)$row['split_days'] > 0 && (int)$row['unsplit_days'] > 0) $missingNotes[] = 'Haus enthält an ' . (int)$row['unsplit_days'] . ' Tagen die Wallbox';
 $msg = "📅 *$deviceName Wochenrückblick ($startDateFmt - $endDateFmt)*\n\n";
 if ($missingNotes) $msg .= "Unvollständig: " . implode("; ", $missingNotes) . "\n\n";
@@ -123,9 +134,9 @@ if ($showClimate) {
 }
 $msg .= "\n";
 
-$msg .= "📈 *Wochen-Autarkie:* " . number_format($autarky, 1, ',', '.') . "%\n";
-$msg .= "♻️ *Eigenverbrauch:* " . number_format($selfcon, 1, ',', '.') . "%\n";
-$msg .= "⚡ *Gesamtverbrauch:* " . number_format($total_cons, 2, ',', '.') . " kWh\n";
+$msg .= "📈 *Wochen-Autarkie:* " . telegramWeeklyNumber($autarky, 1) . "%\n";
+$msg .= "♻️ *Eigenverbrauch:* " . telegramWeeklyNumber($selfcon, 1) . "%\n";
+$msg .= "⚡ *Gesamtverbrauch:* " . telegramWeeklyNumber($total_cons, 2) . " kWh\n";
 
 // HA-Status abrufen
 $haFile = '/var/www/html/ramdisk/ha_status.json';

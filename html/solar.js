@@ -31,6 +31,146 @@ const FLOW_LABEL_DEFAULTS = {
 };
 let flowEditorState = null;
 
+// Uhr der Anlage im Browser: Jede Livedaten-Antwort mit Wallbox bringt die Serverzeit beim Senden mit; daraus folgt
+// die Abweichung der Geräteuhr (E3DC_SERVER_CLOCK_OFFSET_S). Die Fristfunktionen rechnen mit Gerätezeit plus
+// Abweichung; eine falsch gehende Uhr am Anzeigegerät verkürzt oder verlängert so keine Messfrist.
+function e3dcNoteServerClock(payload, localNowS = Date.now() / 1000) {
+    const server = Number(payload?.server_now_ts);
+    if (Number.isFinite(server) && server > 0) globalThis.E3DC_SERVER_CLOCK_OFFSET_S = server - localNowS;
+}
+
+// Nur die bereits serverseitig gebundene Projektion entwerten, nie eine Probe ergänzen.
+function expireWallboxMeasurement(record, now = Date.now() / 1000 + (Number(globalThis.E3DC_SERVER_CLOCK_OFFSET_S) || 0)) {
+    if (!record || record.schema_version !== 'wallbox_measurement_v1' || record.sample_valid !== true) return record;
+    if (Number.isFinite(now) && Number.isFinite(record.sample_ts) && record.sample_ts > 0
+        && Number.isFinite(record.valid_until_ts) && now - record.sample_ts >= -2
+        && now - record.sample_ts <= 10 && now <= record.valid_until_ts) return record;
+    const reason = 'measurement_expired_or_invalid_time';
+    const values = {}, known = {}, field_reasons = {};
+    for (const key of Object.keys(record.values || {})) {
+        values[key] = null;
+        known[key] = false;
+        field_reasons[key] = reason;
+    }
+    return {...record, values, known, field_reasons, valid: false, sample_valid: false, freshness: 'unknown', reason};
+}
+
+// Eine bereits projizierte Probe darf im Browser nur entwertet werden.
+function expireLiveWallboxMeasurements(data, now = Date.now() / 1000 + (Number(globalThis.E3DC_SERVER_CLOCK_OFFSET_S) || 0)) {
+    if (!data || typeof data !== 'object') return data;
+    let next = data;
+    let lostExternal = false;
+    for (const [slot, prefix] of [[1, 'wb'], [2, 'wb2']]) {
+        if (!wallboxConfiguredFlag(data, slot) || data[prefix + '_measure_only'] === true) continue;
+        const original = data[prefix + '_measurement'];
+        const record = expireWallboxMeasurement(original, now);
+        if (record === original && record && record.sample_valid === true
+            && data[prefix + '_power_valid'] === record.valid) continue;
+        if (record === original && record && record.sample_valid === false
+            && data[prefix] === null) continue;
+        if (next === data) next = {...data};
+        const reason = record?.reason || 'measurement_missing';
+        const values = record?.values || {};
+        next[prefix + '_measurement'] = record || null;
+        next[prefix] = record?.valid === true ? values.power_w : null;
+        next[prefix + '_power_valid'] = record?.valid === true;
+        next[prefix + '_power_reason'] = reason;
+        for (const ph of [1, 2, 3]) {
+            next[prefix + '_p' + ph] = values['phase_power_l' + ph + '_w'] ?? null;
+            next[prefix + '_i' + ph] = values['phase_current_l' + ph + '_a'] ?? null;
+        }
+        for (const field of ['_phases', '_phases_actual', '_status_amp', '_kva', '_power_factor']) {
+            next[prefix + field] = null;
+        }
+        next[prefix + '_phases_source'] = 'unknown';
+        next[prefix + '_observation'] = {...data[prefix + '_observation'], valid: false, reason,
+            hint: 'Wallboxmessung unbekannt', phases_source: 'unknown'};
+        if (Number(next.active_wb_id) === slot) {
+            next.active_wb_phases = null;
+            next.active_wb_phases_source = 'unknown';
+        }
+        if (slot === 1) next.detected_phases = null;
+        if (Array.isArray(next.wb_details)) next.wb_details = next.wb_details.map(detail => Number(detail.id) === slot
+            ? {...detail, ...Object.fromEntries([1, 2, 3].flatMap(ph => ['phase_power_l' + ph + '_w', 'phase_current_l' + ph + '_a']).map(key => [key, values[key] ?? null])),
+                power_w: next[prefix], phases: null, phases_actual: null, phases_in_use: null,
+                phase_actual_phases: null, phases_source: 'unknown', status_amp: null, kva: null, apparent_power_kva: null,
+                apparent_power_va: null, power_factor: null, measurement: record || null,
+                observation: next[prefix + '_observation']} : detail);
+        if (record?.role !== 'native_separate') lostExternal = true;
+        next.wallbox_managed_w = null;
+        next.wallbox_managed_valid = false;
+        next.wallbox_managed_reason = reason;
+    }
+    if (lostExternal) {
+        next.wallbox_external_w = next.wallbox_installation_w = next.house_base_w = null;
+        next.wallbox_external_valid = next.wallbox_installation_valid = next.house_base_valid = false;
+        next.wallbox_external_reason = next.wallbox_installation_reason = next.house_base_reason = 'external_wallbox_measurement_missing';
+        next.house_includes_unknown_wallbox = true;
+        next.house_unknown_wallbox_reasons = [next.house_base_reason];
+        next.house_display_w = Number.isFinite(next.home_raw) ? next.home_raw : null;
+        next.home = next.house_display_w === null ? null : next.house_display_w - (next.home_non_wallbox_deduction_w || 0);
+        next.home_sync_display_w = null;
+    }
+    return next;
+}
+
+// Lokale Entwertung zum Originalzeitpunkt; kein weiterer Netzabruf und keine Haltefrist.
+function wallboxMeasurementExpiryDelay(records, now = Date.now() / 1000 + (Number(globalThis.E3DC_SERVER_CLOCK_OFFSET_S) || 0)) {
+    const deadlines = records.filter(record => record?.sample_valid === true && Number.isFinite(record.valid_until_ts))
+        .map(record => record.valid_until_ts);
+    return deadlines.length ? Math.max(1, Math.floor((Math.min(...deadlines) - now) * 1000) + 1) : null;
+}
+
+function scheduleDashboardWallboxExpiry(data, render) {
+    clearTimeout(window.E3DC_WALLBOX_EXPIRY_TIMER);
+    const delay = wallboxMeasurementExpiryDelay([data.wb_measurement, data.wb2_measurement]);
+    if (delay === null) return;
+    window.E3DC_WALLBOX_EXPIRY_TIMER = setTimeout(() => {
+        if (window.E3DC_LAST_LIVE_DATA !== data) return;
+        const next = expireLiveWallboxMeasurements(data);
+        if (next !== data) {
+            // Verbindungsbadge beschreibt den Transport, nicht die Messfrist.
+            const badge = document.getElementById('connection-status');
+            const badgeState = badge ? [badge.className, badge.textContent] : null;
+            render(next);
+            if (badgeState) [badge.className, badge.textContent] = badgeState;
+        } else {
+            scheduleDashboardWallboxExpiry(data, render);
+        }
+    }, delay);
+}
+
+function refreshDashboardWallboxExpiry(render) {
+    const data = window.E3DC_LAST_LIVE_DATA;
+    const next = expireLiveWallboxMeasurements(data);
+    if (next && next !== data) render(next);
+}
+
+function wallboxDisplayTotal(data) {
+    const slots = [[1, 'wb'], [2, 'wb2']].filter(([slot]) => wallboxConfiguredFlag(data, slot));
+    if (!slots.length) return 0;
+    if (slots.some(([, prefix]) => wallboxObservationUnknown(data, prefix))) return NaN;
+    const managed = slots.filter(([, prefix]) => data[prefix + '_measure_only'] !== true);
+    if (managed.length && !Number.isFinite(data.wallbox_managed_w)) return NaN;
+    return (managed.length ? data.wallbox_managed_w : 0)
+        + slots.filter(([, prefix]) => data[prefix + '_measure_only'] === true)
+            .reduce((sum, [, prefix]) => sum + data[prefix], 0);
+}
+
+function wallboxFlowPower(data, prefix, power) {
+    if (wallboxObservationUnknown(data, prefix)
+        || (data.house_includes_unknown_wallbox === true && data['is_external_' + prefix] === true)) return NaN;
+    // Derselbe physische Punkt kann nicht zweimal in die Flussbilanz eingehen.
+    if (prefix === 'wb2' && data.wb_measurement?.identity
+        && data.wb_measurement.identity === data.wb2_measurement?.identity
+        && data.wb_measurement.valid && data.wb2_measurement.valid) return 0;
+    return power;
+}
+
+function wallboxHouseLabel(data, fallback) {
+    return data.house_includes_unknown_wallbox === true ? 'Haus inkl. Wallbox (unbekannt)' : fallback;
+}
+
 function wallboxConfiguredFlag(data, wallboxNo = 1) {
     if (!data || typeof data !== 'object') return false;
     const secondWallbox = Number(wallboxNo) === 2;
@@ -991,8 +1131,9 @@ function vehicleSocKnown(vehicle) {
 }
 
 function wallboxObservationUnknown(data, id) {
-    const observation = data?.[`${id}_observation`];
-    return data?.[id] === null || data?.[id] === undefined || (!!observation && observation.valid !== true);
+    if (data?.[id + '_measure_only'] === true) return !Number.isFinite(data[id]);
+    const record = expireWallboxMeasurement(data?.[id + '_measurement']);
+    return record?.valid !== true || data?.[id + '_power_valid'] !== true || !Number.isFinite(data?.[id]);
 }
 
 // Stecker-/Schloss-Symbol einer Wallbox. Meldet die Wallbox ein Verriegelungsbit,
@@ -1002,9 +1143,7 @@ function wallboxObservationUnknown(data, id) {
 // Verriegelung. Bei ungültigem Statusvertrag entsteht kein neues Symbol.
 function wallboxLockIndicatorState(data, prefix, configured = true) {
     if (!configured || !data || typeof data !== 'object') return null;
-    const observation = data[`${prefix}_observation`];
-    if (data[`${prefix}_status_valid`] === false
-        || (observation && typeof observation === 'object' && observation.valid !== true)) {
+    if (data[prefix + '_status_valid'] === false) {
         return null;
     }
     const locked = data[`${prefix}_locked`];
@@ -2335,8 +2474,15 @@ function marketSocDisplay(data = {}, nowMs = Date.now()) {
     if (t.schema_version !== 'market_soc_trajectory_v1'
         || !/^sha256:[a-f0-9]{64}$/.test(t.plan_id || '')
         || t.plan_id !== data.storage_plan_meta?.plan_id) return fail('market_plan_binding_invalid');
-    if (!finite(t.valid_from_ts_ms) || !finite(t.valid_until_ts_ms)
-        || nowMs < t.valid_from_ts_ms || nowMs >= t.valid_until_ts_ms) return fail('market_plan_expired');
+    const done = Array.isArray(t.selected_actions)
+        ? t.selected_actions.find(a => a?.origin === 'grid_done_hold') : null;
+    const doneActive = done && finite(done.end_ts_ms) && nowMs < done.end_ts_ms;
+    if (doneActive && (!finite(t.grid_done_hold_fresh_until_ts_ms)
+        || nowMs > t.grid_done_hold_fresh_until_ts_ms)) return fail('no_market_actions');
+    const validUntil = doneActive && finite(t.grid_done_hold_refresh_until_ts_ms)
+        ? t.grid_done_hold_refresh_until_ts_ms : t.valid_until_ts_ms;
+    if (!finite(t.valid_from_ts_ms) || !finite(validUntil)
+        || nowMs < t.valid_from_ts_ms || nowMs >= validUntil) return fail('market_plan_expired');
     const sample = t.live_soc_check?.source_ts_ms;
     // Zeitstempel aus der Zukunft prüft der Server mit seiner eigenen Uhr. Die Browseruhr darf um einige Sekunden
     // nachgehen; hier zählt nur, ob die Bestätigung älter als fünf Minuten ist.
@@ -2374,6 +2520,7 @@ function marketSocDisplay(data = {}, nowMs = Date.now()) {
             // erscheinen wie beim Nachladen als ein Block.
             const last = windows[windows.length - 1];
             if (last && last.action === action.action && last.displayLabel === action.displayLabel
+                && (last.origin === 'grid_done_hold') === (action.origin === 'grid_done_hold')
                 && action.start_ts_ms <= last.end_ts_ms) {
                 last.end_ts_ms = Math.max(last.end_ts_ms, action.end_ts_ms);
             } else {
@@ -2381,7 +2528,8 @@ function marketSocDisplay(data = {}, nowMs = Date.now()) {
             }
         });
     return {complete: true, reasonCode: null, planId: t.plan_id, points, windows,
-        expiresAt: Math.min(t.valid_until_ts_ms, sample + 300001)};
+        expiresAt: Math.min(validUntil, sample + 300001, doneActive
+            ? Math.min(done.end_ts_ms, t.grid_done_hold_fresh_until_ts_ms + 1) : Infinity)};
 }
 
 // Eine Live-Entwertung sperrt nur die Marktanzeige bereits laufender Abrufe.
@@ -2449,6 +2597,22 @@ function marketSocHint(data = {}) {
         else if (reason === 'storage_override_active') hint = 'Sturm- bzw. Preisschutz übersteuert den Marktplan';
         else if (reason === 'no_market_actions') hint = 'Keine Marktaktionen festgelegt';
         else hint = 'Marktplan nicht verfügbar';
+    } else if (view.windows.some(a => a.origin === 'grid_done_hold' && a.end_ts_ms > Date.now())) {
+        const done = view.windows.find(a => a.origin === 'grid_done_hold' && a.end_ts_ms > Date.now());
+        const end = new Date(done.end_ts_ms).toLocaleTimeString('de-DE',
+            {timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit'});
+        hint = `Speicher nach dem Nachladen gehalten bis ${end}`;
+    } else if (data.market_plan?.active_contract === null) {
+        const hold = view.windows.find(action => action.origin === 'hold_horizon'
+            && action.action === 'hold_economic');
+        if (hold && hold.start_ts_ms > data.market_soc_trajectory.integration_start_ts_ms) {
+            const start = new Date(hold.start_ts_ms).toLocaleTimeString('de-DE',
+                {timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit'});
+            hint = `Speicher halten ab etwa ${start} für teurere Stunden`;
+        } else if (view.windows.some(a => a.origin === 'grid_done_hold')
+            && !view.windows.some(a => a.end_ts_ms > Date.now())) {
+            hint = 'Keine Marktaktionen festgelegt';
+        }
     }
     const candidate = data.storage_plan_meta?.market_plan?.grid_charge_candidate
         || data.market_plan?.grid_charge_candidate;
@@ -2848,7 +3012,8 @@ function cacheStorageCurveData(data) {
     if (liveLineChart?.data.datasets.some(dataset => dataset.marketSoc)
         && (!marketView.complete || liveLineChart.$marketPlanId !== marketView.planId)) {
         clearConfirmedMarketChart(liveLineChart);
-        const hintData = marketView.complete
+        const hintData = marketView.complete && !marketView.windows.some(a =>
+            a.origin === 'grid_done_hold' && a.end_ts_ms > Date.now())
             ? {...mergedData, market_soc_trajectory: {complete: false, reason_code: 'market_plan_binding_invalid'}}
             : mergedData;
         renderMarketSocHint(hintData, document.getElementById('liveChartContainer'));
@@ -3456,23 +3621,24 @@ function updateMobileRingFlow(data, values) {
     const pv = Math.max(0, parseFloat(values.pv));
     const bat = parseFloat(values.bat);
     const grid = parseFloat(values.grid);
-    const home = Math.max(0, parseFloat(values.home));
+    const home = parseFloat(values.home);
+    const homeDisplay = (home < 0 ? '−' : '') + formatRingPower(home);
     const wbUnknown = wallboxConfiguredFlag(data, 1) && wallboxObservationUnknown(data, 'wb');
     const wb2Unknown = wallboxConfiguredFlag(data, 2) && wallboxObservationUnknown(data, 'wb2');
-    const consumptionKnown = Number.isFinite(home) && !wbUnknown && !wb2Unknown;
+    const consumptionKnown = Number.isFinite(home) && !wbUnknown && !wb2Unknown && data.house_includes_unknown_wallbox !== true;
     const wb = Math.max(0, parseFloat(values.wb || 0));
     const wb2 = Math.max(0, parseFloat(values.wb2 || 0));
     const wp = Math.max(0, parseFloat(values.wp || 0));
     const hs = Math.max(0, parseFloat(values.hs || 0));
     const climate = Math.max(0, parseFloat(values.climate ?? data.climate_power_w ?? data.climate ?? 0) || 0);
-    const consumption = Math.max(0, home + wb + wb2 + wp + hs + climate);
+    const consumption = Math.max(0, home + wallboxDisplayTotal(data) + wp + hs + climate);
     const exportW = grid < -50 ? Math.abs(grid) : 0;
     const importW = grid > 50 ? grid : 0;
     const batCharge = bat > 50 ? bat : 0;
     const batDischarge = bat < -50 ? Math.abs(bat) : 0;
     const wpTotal = wp + hs;
     const inputTotal = pv + batDischarge + importW;
-    const outputTotal = home + wpTotal + climate + wb + wb2 + batCharge + exportW;
+    const outputTotal = home + wpTotal + climate + wallboxDisplayTotal(data) + batCharge + exportW;
     const storageSoc = Number.isFinite(parseFloat(data.soc)) ? Math.max(0, Math.min(100, parseFloat(data.soc))) : null;
 
     setRingText('m-ring-pv-text', formatRingPower(pv));
@@ -3491,7 +3657,7 @@ function updateMobileRingFlow(data, values) {
         }
     }
     setRingText('m-ring-consumption-text', 'Verbrauch: ' + (consumptionKnown ? formatRingPower(consumption) : 'unbekannt'));
-    setRingText('m-ring-home-text', formatRingPower(home));
+    setRingText('m-ring-home-text', wallboxHouseLabel(data, '') + (data.house_includes_unknown_wallbox === true ? ' · ' : '') + homeDisplay);
     setRingText('m-ring-soc', storageSoc !== null ? 'Speicher ' + Math.round(storageSoc) + '%' : 'Speicher unbekannt');
     setRingPathSegment('m-ring-arc-soc', storageSoc !== null ? storageSoc : 0, 0);
 
@@ -3538,15 +3704,15 @@ function updateMobileRingFlow(data, values) {
         if (batIcon) batIcon.className = 'fas fa-car-battery';
         setRingRow('m-ring-bat-row', 'Speicher ruht', false, true);
     }
-    setRingRow('m-ring-home-row', (data.home_includes_wp ? (data.home_includes_climate ? 'Haus inkl. WP und Klima ' : 'Haus inkl. WP ') : (data.home_includes_climate ? 'Haus inkl. Klima ' : 'Haus ')) + formatRingPower(home), !Number.isFinite(home) || home > 20);
+    setRingRow('m-ring-home-row', wallboxHouseLabel(data, (data.home_includes_wp ? (data.home_includes_climate ? 'Haus inkl. WP und Klima ' : 'Haus inkl. WP ') : (data.home_includes_climate ? 'Haus inkl. Klima ' : 'Haus '))) + ' ' + homeDisplay, !Number.isFinite(home) || home !== 0);
     if (String(data.wp_type) === '7') {
         setRingRow('m-ring-wp-row', 'WP ' + (data.wp === null || data.wp_power_valid === false ? 'unbekannt' : formatRingPower(data.wp)), true);
     } else {
         setRingRow('m-ring-wp-row', 'WP ' + formatRingPower(wpTotal), wpTotal > 20);
     }
     setRingRow('m-ring-climate-row', 'Klima ' + (data.climate_power_valid === false ? 'unbekannt' : formatRingPower(climate)), data.climate_power_valid === false || climate > 20 || (Array.isArray(data.climate_meters) && data.climate_meters.length > 1));
-    setRingRow('m-ring-wb-row', 'WB1 ' + (wbUnknown ? 'unbekannt' : formatRingPower(wb)), wbUnknown || wb > 50);
-    setRingRow('m-ring-wb2-row', 'WB2 ' + (wb2Unknown ? 'unbekannt' : formatRingPower(wb2)), wb2Unknown || wb2 > 50);
+    setRingRow('m-ring-wb-row', 'WB1 ' + (wbUnknown ? 'unbekannt' : formatRingPower(wb)), wbUnknown || (wallboxConfiguredFlag(data, 1) && Number.isFinite(data.wb)));
+    setRingRow('m-ring-wb2-row', 'WB2 ' + (wb2Unknown ? 'unbekannt' : formatRingPower(wb2)), wb2Unknown || (wallboxConfiguredFlag(data, 2) && Number.isFinite(data.wb2)));
     setRingText('m-ring-vehicle', '');
 
     setRingStackSegments([
@@ -3558,8 +3724,8 @@ function updateMobileRingFlow(data, values) {
         {id: 'm-ring-arc-house', value: home},
         {id: 'm-ring-arc-wp', value: wpTotal},
         {id: 'm-ring-arc-climate', value: climate},
-        {id: 'm-ring-arc-wb', value: wb},
-        {id: 'm-ring-arc-wb2', value: wb2},
+        {id: 'm-ring-arc-wb', value: wallboxFlowPower(data, 'wb', wb)},
+        {id: 'm-ring-arc-wb2', value: wallboxFlowPower(data, 'wb2', wb2)},
         {id: 'm-ring-arc-bat-in', value: batCharge},
         {id: 'm-ring-arc-grid-export', value: exportW}
     ].map(segment => consumptionKnown ? segment : {...segment, value: 0}), outputTotal, 88, 1.4);
@@ -6894,7 +7060,7 @@ function updateClimateMeterDisplay(data) {
         }
     }
     for (const node of document.querySelectorAll('[data-flow-label-key="home"]')) {
-        node.textContent = data.home_includes_wp ? (data.home_includes_climate ? 'Haus inkl. WP und Klima' : 'Haus inkl. WP') : (data.home_includes_climate ? 'Haus inkl. Klima' : getFlowLabel('home'));
+        node.textContent = wallboxHouseLabel(data, data.home_includes_wp ? (data.home_includes_climate ? 'Haus inkl. WP und Klima' : 'Haus inkl. WP') : (data.home_includes_climate ? 'Haus inkl. Klima' : getFlowLabel('home')));
     }
 }
 
@@ -7222,7 +7388,7 @@ function updateEnergyFlowHoverCards(data, values = {}) {
         },
         wallbox: {
             title: 'Wallbox 1',
-            now: wallboxObservationUnknown(data, 'wb') ? '–' : flowPlainWatts(Math.abs(values.wb ?? data.wb ?? 0)),
+            now: wallboxObservationUnknown(data, 'wb') ? '–' : flowPlainWatts(data.wb),
             totalLabel: 'Heute / Session',
             total: `${flowHoverKwh(wb1Total, 1)} / ${flowHoverKwh(data.wb_session_kwh, 2)}`,
             items: [
@@ -7233,7 +7399,7 @@ function updateEnergyFlowHoverCards(data, values = {}) {
         },
         wallbox2: {
             title: 'Wallbox 2',
-            now: wallboxObservationUnknown(data, 'wb2') ? '–' : flowPlainWatts(Math.abs(values.wb2 ?? data.wb2 ?? 0)),
+            now: wallboxObservationUnknown(data, 'wb2') ? '–' : flowPlainWatts(data.wb2),
             totalLabel: 'Heute / Session',
             total: `${flowHoverKwh(wb2Total, 1)} / ${flowHoverKwh(data.wb2_session_kwh, 2)}`,
             items: [
@@ -7285,7 +7451,10 @@ function updateDashboardDailyTiles(data) {
     updateKwhText('#pv-yield-today', pvToday, 1);
     updatePvYieldTitle(data, pvToday);
     updateKwhText('#home-today', stats.total_home_kwh, 1);
-    document.querySelectorAll('[data-house-daily-label]').forEach(el => { el.textContent = data.house_consumption_label || 'Hausverbrauch'; });
+    document.querySelectorAll('[data-house-daily-label]').forEach(el => {
+        el.textContent = data.house_consumption_short || data.house_consumption_label || 'Hausverbrauch';
+        el.title = data.house_consumption_label || 'Hausverbrauch';
+    });
     const homeDaily = document.getElementById('home-today');
     if (homeDaily) homeDaily.title = data.house_consumption_label || 'Hausverbrauch';
     updateKwhText('#bat-in-today', stats.total_bat_in_kwh, 1);
@@ -7964,6 +8133,7 @@ async function e3dcReadLiveJsonResponse(response) {
         error.payload = payload;
         throw error;
     }
+    if (typeof e3dcNoteServerClock === 'function') e3dcNoteServerClock(payload);
     return payload;
 }
 
@@ -10089,8 +10259,9 @@ function pvSnowDetailText(row) {
         : '';
     const scope = (roofs ? 'Dachflächen ' + roofs : '') + strings;
     const onlyDeadline = row.power_end === false ? ' · Ende nur nach 72 Stunden oder von Hand' : '';
-    // Anzeige des veröffentlichten Dienststands; ein neuer Wunsch steht bis zur Übernahme als Hinweis da.
-    if (row.pending && row.wish === 'on' && !row.active) return `${scope} · Schnee gemeldet, wird übernommen${onlyDeadline}`;
+    // Anzeige des veröffentlichten Dienststands; ein neuer Wunsch steht bis zur Übernahme als Hinweis da. Eine erneute
+    // Meldung bei noch aktiver alter Meldung (Verlängern: beenden und neu melden) zeigt bis zur Übernahme nicht die alte Frist.
+    if (row.pending && row.wish === 'on') return `${scope} · Schnee ${row.active ? 'neu ' : ''}gemeldet, wird übernommen${onlyDeadline}`;
     if (row.pending && row.wish !== 'on' && row.active) return `${scope} · Ausschalten wird übernommen`;
     if (row.active) return `${scope} · seit ${pvSnowTimeText(row.start_ts)} · endet spätestens ${pvSnowTimeText(row.latest_end_ts)}${onlyDeadline}`;
     if (row.end_ts) return `${scope} · beendet ${pvSnowTimeText(row.end_ts)}${row.end_text ? ' (' + row.end_text + ')' : ''}`;
@@ -10490,7 +10661,7 @@ function energyFlowConsumptionValidity(data) {
     const known = value => (typeof value === 'number' || (typeof value === 'string' && value.trim() !== ''))
         && Number.isFinite(Number(value));
     return {
-        home: known(data.home),
+        home: known(data.home) && data.house_includes_unknown_wallbox !== true,
         wallbox: !wallboxConfiguredFlag(data, 1) || (!wallboxObservationUnknown(data, 'wb') && known(data.wb)),
         wallbox2: !wallboxConfiguredFlag(data, 2) || (!wallboxObservationUnknown(data, 'wb2') && known(data.wb2)),
         ...(data.climate_power_valid === undefined ? {} : {climate: data.climate_power_valid === true})
@@ -10507,7 +10678,7 @@ function updateEnergyFlowAggregates(values = {}, container = document.getElement
     // Bei unbekannten Beiträgen ist die bekannte Teilsumme nur eine Untergrenze.
     const consumptionW = unknownKeys.includes('home') ? null : consumerKeys
         .filter(key => !unknownKeys.includes(key))
-        .reduce((sum, key) => sum + Math.max(0, Number(values[key] || 0)), 0);
+        .reduce((sum, key) => sum + (key === 'home' ? Number(values[key]) : Math.max(0, Number(values[key] || 0))), 0);
     const generation = container ? container.querySelector('#f-val-generation') : null;
     const consumption = container ? container.querySelector('#f-val-consumption') : null;
     if (generation) generation.textContent = flowPlainWatts(generationW);
@@ -11268,7 +11439,7 @@ function loadJsLiveChart(hours, file = null) {
 
                     let kuppeData = [...data.pv];
                     let gridLimit = data.pv.map((_, i) => {
-                        if (!peakHomeKnown(i)) return null;
+                        if (!peakHomeKnown(i) || data.wb?.[i] === null || data.wb2?.[i] === null) return null;
                         let h = data.home ? (data.home[i] || 0) : 0;
                         let w = data.wp ? (data.wp[i] || 0) : 0;
                         let c = data.climate ? (data.climate[i] || 0) : 0;
@@ -11292,8 +11463,9 @@ function loadJsLiveChart(hours, file = null) {
                 pushMarketChargeDataset(datasets, data.market_charge);
                 pushPredumpCandidateDataset(datasets, data.predump_candidate_w);
                 pushPredumpHeadroomDataset(datasets, data.predump_w);
-                if (data.wb && data.wb.length > 0 && Math.max(...data.wb.map(Math.abs)) > 0) datasets.push({ label: 'Wallbox 1', data: mapFlip(data.wb), borderColor: getFlowColor('wallbox', '#2ecc71'), tension: 0.3, pointRadius: 0, borderWidth: 2, yAxisID: 'y', segment: { borderDash: dashIfNeg(data.wb) }, order: 10 });
-                if (data.wb2 && data.wb2.length > 0 && Math.max(...data.wb2.map(Math.abs)) > 0) datasets.push({ label: 'Wallbox 2', data: mapFlip(data.wb2), borderColor: getFlowColor('wallbox2', '#34d399'), borderDash: [2, 3], tension: 0.3, pointRadius: 0, borderWidth: 2, yAxisID: 'y', segment: { borderDash: dashIfNeg(data.wb2) }, order: 10 });
+                if (data.home_including_wallbox?.some(v => v !== null)) datasets.push({label: 'Haus inkl. Wallbox (unbekannt)', data: data.home_including_wallbox, borderColor: getFlowColor('home', '#0dcaf0'), borderDash: [4, 4], spanGaps: false, pointRadius: 2, yAxisID: 'y'});
+                if (data.wb && data.wb.length > 0 && data.wb.some(v => v === null || Math.abs(v) > 0)) datasets.push({ label: 'Wallbox 1', data: mapFlip(data.wb), borderColor: getFlowColor('wallbox', '#2ecc71'), tension: 0.3, pointRadius: 0, borderWidth: 2, yAxisID: 'y', segment: { borderDash: dashIfNeg(data.wb) }, order: 10 });
+                if (data.wb2 && data.wb2.length > 0 && data.wb2.some(v => v === null || Math.abs(v) > 0)) datasets.push({ label: 'Wallbox 2', data: mapFlip(data.wb2), borderColor: getFlowColor('wallbox2', '#34d399'), borderDash: [2, 3], tension: 0.3, pointRadius: 0, borderWidth: 2, yAxisID: 'y', segment: { borderDash: dashIfNeg(data.wb2) }, order: 10 });
                 if (data.hs && data.hs.length > 0 && Math.max(...data.hs) > 0) datasets.push({ label: 'Heizstab', data: data.hs, borderColor: getFlowColor('heater', '#fd7e14'), tension: 0.3, pointRadius: 0, borderWidth: 2, yAxisID: 'y', order: 10 });
                 if (data.wp && data.wp.length > 0 && Math.max(...data.wp) > 0) datasets.push({ label: 'Wärmepumpe', data: data.wp, borderColor: getFlowColor('heatpump', '#f97316'), tension: 0.3, pointRadius: 0, borderWidth: 2, yAxisID: 'y', order: 10 });
                 if (data.climate && data.climate.length > 0 && Math.max(...data.climate) > 0) datasets.push({ label: 'Klima', data: data.climate, borderColor: getFlowColor('climate', '#38bdf8'), tension: 0.3, pointRadius: 0, borderWidth: 2, yAxisID: 'y', order: 10 });
@@ -11348,6 +11520,7 @@ function loadJsLiveChart(hours, file = null) {
                         }
 
                         let val = chartRawY(ctx);
+                        if (val === null || val === undefined) return ` ${cleanLabel}: unbekannt`;
                         if (cleanLabel === 'Peak-Ersparnis') {
                             let limitIdx = ctx.chart.data.datasets.findIndex(d => d.label === '__HIDDEN__Abregel-Limit');
                             if (limitIdx >= 0) {
@@ -11679,8 +11852,9 @@ function loadJsForecastChart(file = '') {
             pushStorageTargetCurveDataset(datasets, data.storage_target_curve);
             pushMarketChargeDataset(datasets, data.market_charge);
 
-            if (data.wb && data.wb.length > 0 && Math.max(...data.wb.map(Math.abs)) > 0) datasets.push({ label: 'Wallbox 1', data: mapFlip(data.wb), borderColor: getFlowColor('wallbox', '#2ecc71'), tension: 0.3, pointRadius: 0, borderWidth: 2, yAxisID: 'y', segment: { borderDash: dashIfNeg(data.wb) }, order: 10 });
-            if (data.wb2 && data.wb2.length > 0 && Math.max(...data.wb2.map(Math.abs)) > 0) datasets.push({ label: 'Wallbox 2', data: mapFlip(data.wb2), borderColor: getFlowColor('wallbox2', '#34d399'), borderDash: [2, 3], tension: 0.3, pointRadius: 0, borderWidth: 2, yAxisID: 'y', segment: { borderDash: dashIfNeg(data.wb2) }, order: 10 });
+            if (data.home_including_wallbox?.some(v => v !== null)) datasets.push({label: 'Haus inkl. Wallbox (unbekannt)', data: data.home_including_wallbox, borderColor: getFlowColor('home', '#0dcaf0'), borderDash: [4, 4], spanGaps: false, pointRadius: 2, yAxisID: 'y'});
+            if (data.wb && data.wb.length > 0 && data.wb.some(v => v === null || Math.abs(v) > 0)) datasets.push({ label: 'Wallbox 1', data: mapFlip(data.wb), borderColor: getFlowColor('wallbox', '#2ecc71'), tension: 0.3, pointRadius: 0, borderWidth: 2, yAxisID: 'y', segment: { borderDash: dashIfNeg(data.wb) }, order: 10 });
+            if (data.wb2 && data.wb2.length > 0 && data.wb2.some(v => v === null || Math.abs(v) > 0)) datasets.push({ label: 'Wallbox 2', data: mapFlip(data.wb2), borderColor: getFlowColor('wallbox2', '#34d399'), borderDash: [2, 3], tension: 0.3, pointRadius: 0, borderWidth: 2, yAxisID: 'y', segment: { borderDash: dashIfNeg(data.wb2) }, order: 10 });
             if (data.wp && data.wp.length > 0 && Math.max(...data.wp) > 0) datasets.push({ label: 'Wärmepumpe', data: data.wp, borderColor: getFlowColor('heatpump', '#f97316'), tension: 0.3, pointRadius: 0, borderWidth: 2, yAxisID: 'y', order: 10 });
             if (data.climate && data.climate.length > 0 && Math.max(...data.climate) > 0) datasets.push({ label: 'Klima', data: data.climate, borderColor: getFlowColor('climate', '#38bdf8'), tension: 0.3, pointRadius: 0, borderWidth: 2, yAxisID: 'y', order: 10 });
             if (data.dv_grid && data.dv_grid.length > 0 && Math.max(...data.dv_grid) > 0) datasets.push({ label: 'Direktvermarktung (Verkauf)', data: data.dv_grid, backgroundColor: 'rgba(16, 185, 129, 0.6)', borderColor: '#10b981', type: 'bar', borderWidth: 1, yAxisID: 'y', order: 0 });
@@ -11722,6 +11896,7 @@ function loadJsForecastChart(file = '') {
 
                 if (Array.isArray(ctx.dataset.flowRaw)) origVal = ctx.dataset.flowRaw[ctx.dataIndex];
                 let val = Array.isArray(ctx.dataset.flowRaw) ? origVal : chartRawY(ctx);
+                if (val === null || val === undefined) return ` ${cleanLabel}: unbekannt`;
                 if (cleanLabel === 'Batterie' || cleanLabel === 'Batterie Leistung') {
                     cleanLabel = origVal > 0 ? 'Laden' : (origVal < 0 ? 'Entladen' : 'Batterie');
                     val = Math.abs(val);
@@ -11971,6 +12146,7 @@ function loadJsHybridChart(hours, file = null) {
                 b[k + '_count'] = (b[k + '_count'] || 0) + 1;
             };
             add('pv', data.pv[i]); add('home', data.home[i]); add('bat', data.bat[i]);
+            if (data.home_including_wallbox) add('home_including_wallbox', data.home_including_wallbox[i]);
             add('grid', data.grid[i]); add('soc', data.soc[i]);
             if (hasWb1) add('wb', data.wb[i]);
             if (hasWb2) add('wb2', data.wb2[i]);
@@ -12001,6 +12177,7 @@ function loadJsHybridChart(hours, file = null) {
         }
 
         let labels = [], pv = [], home = [], bat = [], grid = [], soc = [], storageTargetCurve = [], marketCharge = [], predumpHeadroomW = [], predumpCandidateW = [], wb = [], wb2 = [], wp = [], hs = [], climate = [], price = [], dv_grid = [];
+        const homeIncludingWallbox = [];
         const timestamps = [];
         const weatherPotential = [], directMarketingMarketPrice = [], directMarketingMarketNetSell = [];
         const rememberHybridLabelDate = totalMins => timestamps.push(
@@ -12015,12 +12192,15 @@ function loadJsHybridChart(hours, file = null) {
         slotKeys.forEach(slotMin => {
             const b = buckets[slotMin];
             const mean = key => b[key + '_count'] ? b[key] / b[key + '_count'] : null;
-            const rounded = (key, places = 0) => mean(key) === null ? null : Number(mean(key).toFixed(places));
+            const rounded = (key, places = 0) => mean(key) === null
+                || (['home', 'wb', 'wb2', 'home_including_wallbox'].includes(key) && b[key + '_count'] !== b.count)
+                ? null : Number(mean(key).toFixed(places));
             const fmstr = fmtTime(slotMin);
             labels.push(fmstr);
             rememberHybridLabelDate(slotMin, fmstr);
             pv.push(rounded('pv'));
             home.push(rounded('home'));
+            homeIncludingWallbox.push(rounded('home_including_wallbox'));
             bat.push(rounded('bat'));
             grid.push(rounded('grid'));
             soc.push(rounded('soc', 1));
@@ -12082,6 +12262,7 @@ function loadJsHybridChart(hours, file = null) {
             marketCharge.push(forecastData.market_charge ? (forecastData.market_charge[i] || 0) : 0);
             predumpHeadroomW.push(forecastData.predump_w ? Math.max(0, parseFloat(forecastData.predump_w[i]) || 0) : 0);
             predumpCandidateW.push(forecastData.predump_candidate_w ? Math.max(0, parseFloat(forecastData.predump_candidate_w[i]) || 0) : 0);
+            homeIncludingWallbox.push(null);
             if (hasWb1) wb.push(valueAt(forecastData.wb, i));
             if (hasWb2) wb2.push(valueAt(forecastData.wb2, i));
             if (hasWp) wp.push(valueAt(forecastData.wp, i));
@@ -12130,6 +12311,7 @@ function loadJsHybridChart(hours, file = null) {
         // --- NEU: PEAK SHAVING OVERLAY ---
         if (!directMarketing && typeof SHOW_PEAK_SHAVING !== 'undefined' && SHOW_PEAK_SHAVING && typeof E3DC_LIMITS !== 'undefined' && E3DC_LIMITS.einspeise > 0) {
             let limitLineData = pv.map((_, i) => {
+                if (home[i] == null || pv[i] == null) return null;
                 let h = home[i] || 0;
                 let w = wp[i] || 0;
                 let c = climate[i] || 0;
@@ -12140,6 +12322,7 @@ function loadJsHybridChart(hours, file = null) {
 
             let kuppeData = [...pv];
             let gridLimit = pv.map((_, i) => {
+                if (home[i] == null || wb[i] === null || wb2[i] === null) return null;
                 let h = home[i] || 0;
                 let w = wp[i] || 0;
                 let c = climate[i] || 0;
@@ -12175,6 +12358,9 @@ function loadJsHybridChart(hours, file = null) {
             segment: { borderDash: dashIfNegOrFore(null, forecastSocCurrent ? undefined : [5, 5]) },
             order: 4
         });
+        if (homeIncludingWallbox.some(v => v !== null)) datasets.push({label: 'Haus inkl. Wallbox (unbekannt)',
+            data: homeIncludingWallbox, borderColor: getFlowColor('home', '#0dcaf0'), borderDash: [4, 4],
+            spanGaps: false, pointRadius: 2, yAxisID: 'y'});
         const hybridCurrentSoc = file ? null : currentLiveSocForChart();
         if (hybridCurrentSoc !== null && labels.length > 0) {
             const markerIndex = Math.max(0, Math.min(labels.length - 1, historyLength > 0 ? historyLength - 1 : 0));
@@ -13028,6 +13214,8 @@ function updateWallboxCoreStatus(data) {
     const details = Array.isArray(data?.wb_details) ? data.wb_details : [];
     const errors = new Map([
         ['electrical_limit', 'Grenze am Hausanschluss oder Ladepunkt erreicht.'],
+        ['battery_grid_priority', 'Akku lädt aus dem Netz und hat Vorrang. Ladestrom vorübergehend absenken.'],
+        ['device_limit', 'Höchststrom der Ladestation erreicht.'],
         ['data_timeout', 'Messdaten oder Ladebudget fehlen.'],
         ['budget_timeout', 'Gültiges Ladebudget fehlt.'],
         ['soc_unknown', 'Ladestand des Hausspeichers nicht verfügbar.'],
@@ -13048,12 +13236,19 @@ function updateWallboxCoreStatus(data) {
             && diagnosis.budget_timeout === false
             && (diagnosis.mode !== 4 || diagnosis.soc_valid === true);
         const vehicleWaiting = reason === 'vehicle_wait';
+        const houseLimit = reason === 'electrical_limit' && detail.simple_core_limit_cause === 'house_connection';
+        const unknownLimit = reason === 'electrical_limit' && detail.simple_core_limit_cause === 'unknown';
         const sentence = pvPartsUnknown ? ''
             : vehicleWaiting ? 'Fahrzeug lädt nicht. Das Ladeangebot bleibt bestehen.'
+            : houseLimit ? (detail.simple_core_action === 'set_current'
+                ? 'Grenze am Hausanschluss erreicht. Ladestrom absenken.' : 'Grenze am Hausanschluss erreicht. Ladung beenden.')
+            : unknownLimit ? 'Elektrischer Rahmen begrenzt den Ladestrom.'
             : (errors.get(reason) || '');
         const label = pvPartsUnknown ? 'Wartet auf PV-Aufteilung'
             : vehicleWaiting ? 'Wartet'
-            : reason === 'electrical_limit' ? 'Begrenzung' : sentence ? 'Störung' : '';
+            : houseLimit ? 'Hausanschluss'
+            : reason === 'battery_grid_priority' ? 'Vorrang Akku'
+            : reason === 'electrical_limit' || reason === 'device_limit' ? 'Begrenzung' : sentence ? 'Störung' : '';
         const sentenceNode = el.querySelector('[data-wallbox-core-sentence]');
         const stateNode = el.querySelector('[data-wallbox-core-state]');
         // Gleiche Meldungen lösen bei weiteren Live-Abrufen keine neue Ansage aus.
@@ -13243,10 +13438,9 @@ function updateWallboxDataOutage(data) {
             && (data.storage_wallbox_data_outage.points || []).some(point => Number(point.id) === slot);
         const kind = String(data?.[`${prefix}_native_type`] || '').trim().toLowerCase().replace(/[- ]/g, '_');
         const external = !['native', 'e3dc', 'e3dc_easy', 'e3dc_easy_connect', 'e3dc_legacy', 'e3dc_efy', 'e3dc_auto', 'e3dc_multi', 'e3dc_multi_connect', 'e3dc_multi_connect_ii'].includes(kind);
-        const failed = external && wallboxConfiguredFlag(data, slot) && (storageGap || (!!observation
-            && (observation.valid !== true || data[prefix] === null)));
+        const failed = wallboxConfiguredFlag(data, slot) && (storageGap || wallboxObservationUnknown(data, prefix));
         anyOutage = anyOutage || failed;
-        const message = observation?.hint || 'Wallbox ohne Daten – Unterhalb der Hausakku-Untergrenze bleibt die Speicherentladung für die Wallbox begrenzt. Verbindung bzw. Sicherung der Wallbox prüfen. Externe Last bei Bedarf im Config-Editor unter „Tarif & Strompreise“ → „Geplante Lastfenster“ absichern.';
+        const message = (observation?.hint || 'Wallboxmessung unbekannt') + (storageGap && external ? ' – Ohne Messwert regelt der Hausakku wie ohne diese Wallbox; die Notstromreserve bleibt geschützt.' : '');
         for (const id of [`card-${prefix}-wrapper`, `m-wallbox-outage-${slot}`]) {
             const card = document.getElementById(id);
             if (!card) continue;
@@ -13268,13 +13462,14 @@ function updateWallboxDataOutage(data) {
     const badge = document.getElementById('head-icon-wb');
     if (badge) {
         badge.classList.toggle('wallbox-data-outage', anyOutage);
-        if (anyOutage) badge.setAttribute('title', 'Wallbox ohne Daten – Unterhalb der Hausakku-Untergrenze bleibt die Speicherentladung für die Wallbox begrenzt');
+        if (anyOutage) badge.setAttribute('title', 'Wallboxmessung unbekannt');
         else badge.removeAttribute('title');
     }
 }
 
 function processLiveData(data) {
     if (!data) return;
+    data = expireLiveWallboxMeasurements(data);
     if (data.wb_charging === true || (Number(data.wb) || 0) > 50) clearWallboxForceStartMessage('1');
     if (data.wb2_charging === true || (Number(data.wb2) || 0) > 50) clearWallboxForceStartMessage('2');
     const wb1Configured = wallboxConfiguredFlag(data, 1);
@@ -13287,6 +13482,7 @@ function processLiveData(data) {
     cacheStorageCurveData(data);
     renderDirectMarketingDashboardStatus(data);
     publishE3dcLiveData(data);
+    scheduleDashboardWallboxExpiry(data, processLiveData);
     updateMqttHeatpumpDisplay(data);
     updateExtInverterCards(data);
 
@@ -13345,23 +13541,15 @@ function processLiveData(data) {
         }
     } else { haBadge.hide(); }
 
-    // Rauschen (Floating Point Imprecision / V2H-Standby) bei Wallbox filtern
-    if (wb1Configured && data.wb !== undefined && data.wb !== null && Math.abs(data.wb) < 50) {
-        data.wb = 0;
-    }
-    if (wb2Configured && data.wb2 !== undefined && data.wb2 !== null && Math.abs(data.wb2) < 50) {
-        data.wb2 = 0;
-    }
-
     // Berechnungen
     let homeVal = parseFloat(data.home);
     let heatRodVal = data.hs_power || 0;
     if (heatRodVal < 0) heatRodVal = 0;
-    if (homeVal < 0) homeVal = 0;
 
-    const wb1Power = wb1Configured ? (parseFloat(data.wb) || 0) : 0;
-    const wb2Power = wb2Configured ? (parseFloat(data.wb2) || 0) : 0;
-    const wbVal = wb1Power + wb2Power;
+
+    const wb1Power = wb1Configured ? parseFloat(data.wb) : 0;
+    const wb2Power = wb2Configured ? parseFloat(data.wb2) : 0;
+    const wbVal = wallboxDisplayTotal(data);
     const batVal = Math.round(parseFloat(data.bat));
     const batAbs = Math.abs(batVal);
     const houseSocValue = data.house_battery_soc && Number.isFinite(parseFloat(data.house_battery_soc.value))
@@ -13621,19 +13809,21 @@ function processLiveData(data) {
                 const suffix = id === 'wb' ? '' : '2';
                 const reason = String(observation?.reason || 'Messwert fehlt');
                 $(`#val-wb${suffix}`).text('--');
-                $(`#wb${suffix}-status`).text('Status unbekannt').attr('title', reason);
-                $(`#wb${suffix}-details`).text(observation?.hint || 'Keine frischen Messwerte').attr('title', reason).show();
+                $(`#wb${suffix}-status`).text(data[id + '_status_valid'] === false ? 'Status unbekannt' : (data[id + '_charging'] === true ? 'Lädt · Messung unbekannt' : (data[id + '_plug'] === true ? 'Verbunden · Messung unbekannt' : 'Messung unbekannt'))).attr('title', reason);
+                const part = [p1, p2, p3].map((value, index) => Number.isFinite(value) ? 'L' + (index + 1) + ': ' + value + ' W' : null).filter(Boolean);
+                $('#wb' + suffix + '-details').text([observation?.hint || 'Keine frischen Messwerte', ...part].join(' · ')).attr('title', reason).show();
                 $(`#icon-wb${suffix}`).removeClass('bg-info text-info bg-warning text-warning bg-success text-success pulsating').addClass('bg-secondary text-secondary');
-                $(`#wb${suffix}-lock-overlay`).hide();
+                applyWallboxLockIndicator($('#wb' + suffix + '-lock-overlay'), wallboxLockIndicatorState(data, id), true);
                 $(`#wb${suffix}-kva`).hide();
-                $(`#wb${suffix}-session`).hide();
+                if (Number.isFinite(session)) $('#wb' + suffix + '-session').text(session.toFixed(2) + ' kWh').show();
+                else $('#wb' + suffix + '-session').hide();
                 return;
             }
             const valWb = Math.abs(parseFloat(power) || 0);
             const isLocked = locked === true;
             const wbId = id === 'wb' ? '' : '2';
-            const kva = Math.max(0, parseFloat(apparentKva) || 0);
-            const pf = Math.max(0, Math.min(1, parseFloat(powerFactor) || 0));
+            const kva = Number.isFinite(apparentKva) ? apparentKva : null;
+            const pf = Number.isFinite(powerFactor) ? powerFactor : null;
             const currentSetAmp = Math.max(0, parseFloat(setAmp) || 0);
             const currentCapAmp = Math.max(0, parseFloat(capAmp) || 0);
             const currentStatusAmp = Math.max(0, parseFloat(statusAmp) || 0);
@@ -13701,11 +13891,11 @@ function processLiveData(data) {
             }
 
             if (p1 !== undefined && (p1 > 0 || p2 > 0 || p3 > 0) && valWb > 0) {
-                const pfInline = pf > 0 ? ` · LF ${pf.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2})}` : '';
+                const pfInline = Number.isFinite(pf) ? ` · LF ${pf.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2})}` : '';
                 const kvaInline = kva > 0.05 ? ` | Schein ${kva.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2})} kVA${pfInline}` : '';
                 const detailTitleParts = ['Die große Anzeige ist Wirkleistung in W/kW.'];
                 if (kva > 0.05) detailTitleParts.push('kVA ist Scheinleistung aus Spannung x Strom je Phase.');
-                if (pf > 0) detailTitleParts.push(`LF ${pf.toFixed(2)} erklärt die Differenz zwischen kW und kVA.`);
+                if (Number.isFinite(pf)) detailTitleParts.push(`LF ${pf.toFixed(2)} erklärt die Differenz zwischen kW und kVA.`);
                 if (displaySetAmp > 0) detailTitleParts.push(`Regel-Soll ${fmtAmp(displaySetAmp, ampPrecision)} A.`);
                 if (fineAmpSupported && rawOfferedAmp > 0) detailTitleParts.push(`0,1-A-Feinregelung aktiv.`);
                 if (currentCapAmp > 0) detailTitleParts.push(`Regel-Cap ${fmtAmp(currentCapAmp)} A.`);
@@ -13726,11 +13916,11 @@ function processLiveData(data) {
 
             let showSessionContainer = false;
             if (kva > 0.05 && valWb > 50) {
-                const pfText = pf > 0 ? ` · LF ${pf.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2})}` : '';
+                const pfText = Number.isFinite(pf) ? ` · LF ${pf.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2})}` : '';
                 const kvaText = kva.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' kVA' + pfText;
                 $(`#wb${wbId}-kva`)
                     .text(kvaText)
-                    .attr('title', `Scheinleistung aus Spannung x Strom je Phase.${pf > 0 ? ` Leistungsfaktor ca. ${pf.toFixed(2)}.` : ''} Die große Anzeige bleibt die Wirkleistung in W.`)
+                    .attr('title', `Scheinleistung aus Spannung x Strom je Phase.${Number.isFinite(pf) ? ` Leistungsfaktor ca. ${pf.toFixed(2)}.` : ''} Die große Anzeige bleibt die Wirkleistung in W.`)
                     .show();
                 showSessionContainer = true;
             } else {
@@ -14152,6 +14342,7 @@ function processLiveData(data) {
             const el = document.getElementById(id); if (!el) return;
             if (!flowAnimationCache[id]) flowAnimationCache[id] = { speed: null, gap: null, reverse: null, stopped: false };
             const cache = flowAnimationCache[id];
+            if (!Number.isFinite(val)) { el.classList.remove('reverse'); cache.reverse = null; }
             if (!Number.isFinite(val) || Math.abs(val) < 15) { if (!cache.stopped) { el.classList.add('stopped'); cache.stopped = true; } return; }
             const absVal = Math.abs(val); let newGap = 30;
             if (absVal > 6000) newGap = 10; else if (absVal > 3000) newGap = 15; else if (absVal > 1000) newGap = 20;
@@ -14163,7 +14354,7 @@ function processLiveData(data) {
             else { let newSpeed = (absVal < 500) ? 6.0 : ((absVal < 2000) ? 5.0 : ((absVal < 4500) ? 4.0 : ((absVal < 9000) ? 3.0 : 2.0))); if (cache.speed !== newSpeed) { el.style.animationDuration = newSpeed + 's'; cache.speed = newSpeed; } }
         };
         const pvFlow = updateEnergyFlowPvNodes(data, flowView); $('#f-val-home').text(formatWatts(homeVal).replace(/<[^>]*>?/gm, ''));
-        const flowAggregates = updateEnergyFlowAggregates({pv: pvFlow.mainPvW, external_pv: pvFlow.externalPvW, home: homeVal, wallbox: wb1Power, wallbox2: wb2Power, wp: wpVal, hs: hsVal, climate: climateVal, validity: consumptionValidity}, flowView);
+        const flowAggregates = updateEnergyFlowAggregates({pv: pvFlow.mainPvW, external_pv: pvFlow.externalPvW, home: homeVal, wallbox: wb1Configured ? wallboxFlowPower(data, 'wb', wb1Power) : 0, wallbox2: wb2Configured ? wallboxFlowPower(data, 'wb2', wb2Power) : 0, wp: wpVal, hs: hsVal, climate: climateVal, validity: consumptionValidity}, flowView);
         if (wb1Configured) $('#f-val-wb').text(wallboxObservationUnknown(data, 'wb') ? '--' : formatWatts(Math.abs(wb1Power)).replace(/<[^>]*>?/gm, ''));
         if (wb2Configured) $('#f-val-wb2').text(wallboxObservationUnknown(data, 'wb2') ? '--' : formatWatts(Math.abs(wb2Power)).replace(/<[^>]*>?/gm, ''));
         $('#f-val-wp').text(heatpumpPowerText(data, wpVal).replace(/<[^>]*>?/gm, ''));
@@ -14182,7 +14373,10 @@ function processLiveData(data) {
         }
 
         const setWbNodeStyle = (nodeSelector, lineId, dotId, power) => {
-            if (power < 0) {
+            if (!Number.isFinite(power)) {
+                applyFlowSelectorColor(nodeSelector, '#94a3b8');
+                $('#' + lineId + ', #' + dotId).attr('stroke', '#94a3b8');
+            } else if (power < 0) {
                 const pvColor = getFlowColor('pv', '#ffc107');
                 applyFlowSelectorColor(nodeSelector, pvColor);
                 $('#' + lineId + ', #' + dotId).attr('stroke', pvColor);
@@ -14193,8 +14387,8 @@ function processLiveData(data) {
                 $('#' + lineId + ', #' + dotId).attr('stroke', wbColor);
             }
         };
-        if (wb1Configured) setWbNodeStyle('.node-wb-1', 'flow-line-wb', 'flow-dot-wb', wb1Power);
-        if (wb2Configured) setWbNodeStyle('.node-wb-2', 'flow-line-wb2', 'flow-dot-wb2', wb2Power);
+        if (wb1Configured) setWbNodeStyle('.node-wb-1', 'flow-line-wb', 'flow-dot-wb', wallboxFlowPower(data, 'wb', wb1Power));
+        if (wb2Configured) setWbNodeStyle('.node-wb-2', 'flow-line-wb2', 'flow-dot-wb2', wallboxFlowPower(data, 'wb2', wb2Power));
 
         $('#f-node-bat').toggleClass('charging', batVal > 0);
         $('#flow-line-bat, #flow-dot-bat').attr('stroke', batStat.hex);
@@ -14221,8 +14415,8 @@ function processLiveData(data) {
         updateFlow('flow-dot-generation', flowAggregates.generationW, false);
         updateFlow('flow-dot-consumption', flowAggregates.consumptionW, false);
         updateFlow('flow-dot-home', homeVal, false);
-        updateFlow('flow-dot-wb', wb1Power, wb1Power < 0);
-        updateFlow('flow-dot-wb2', wb2Power, wb2Power < 0);
+        updateFlow('flow-dot-wb', wallboxFlowPower(data, 'wb', wb1Power), wb1Power < 0);
+        updateFlow('flow-dot-wb2', wallboxFlowPower(data, 'wb2', wb2Power), wb2Power < 0);
         updateFlow('flow-dot-wp', wpVal, false);
         updateFlow('flow-dot-hs', hsVal, false);
         updateFlow('flow-dot-climate', climateVal, false);
@@ -14280,11 +14474,14 @@ function processLiveData(data) {
 function processMobileData(data) {
     try {
         if (!data) return;
+        data = expireLiveWallboxMeasurements(data);
         const wb1Configured = wallboxConfiguredFlag(data, 1);
         const wb2Configured = wallboxConfiguredFlag(data, 2);
         const consumptionValidity = energyFlowConsumptionValidity(data);
+        updateWallboxDataOutage(data);
     updateClimateMeterDisplay(data);
         publishE3dcLiveData(data);
+        scheduleDashboardWallboxExpiry(data, processMobileData);
     updateMqttHeatpumpDisplay(data);
         updateExtInverterCards(data);
         const timeElem = document.getElementById('live-time');
@@ -14333,6 +14530,7 @@ function processMobileData(data) {
             const el = document.getElementById(id); if (!el) return;
             if (!flowAnimationCache[id]) flowAnimationCache[id] = { speed: null, gap: null, reverse: null, stopped: false };
             const cache = flowAnimationCache[id];
+            if (!Number.isFinite(val)) { el.classList.remove('reverse'); cache.reverse = null; }
             if (!Number.isFinite(val) || Math.abs(val) < 15) { if (!cache.stopped) { el.classList.add('stopped'); cache.stopped = true; } return; }
             const absVal = Math.abs(val); let newGap = 30;
             if (absVal > 6000) newGap = 10; else if (absVal > 3000) newGap = 15; else if (absVal > 1000) newGap = 20;
@@ -14345,15 +14543,14 @@ function processMobileData(data) {
         };
 
         // Rauschen filtern
-        if (wb1Configured && data.wb !== undefined && data.wb !== null && Math.abs(data.wb) < 50) data.wb = 0;
-        if (wb2Configured && data.wb2 !== undefined && data.wb2 !== null && Math.abs(data.wb2) < 50) data.wb2 = 0;
+
 
         let pv = parseFloat(data.pv); let bat = parseFloat(data.bat); let grid = parseFloat(data.grid);
         let h = parseFloat(data.home);
         let hsVal = data.hs_power || 0; if (hsVal < 0) hsVal = 0;
-        if (h < 0) h = 0;
-        let wb = wb1Configured ? (data.wb || 0) : 0;
-        let wb2 = wb2Configured ? (data.wb2 || 0) : 0;
+
+        let wb = wb1Configured ? parseFloat(data.wb) : 0;
+        let wb2 = wb2Configured ? parseFloat(data.wb2) : 0;
         let wp = data.wp || 0;
         let climate = climateLivePower(data);
 
@@ -14365,7 +14562,7 @@ function processMobileData(data) {
 
         const mobileFlowView = document.getElementById('flow-view');
         const pvFlow = updateEnergyFlowPvNodes(data, mobileFlowView); $('#f-val-home').html(formatWatts(h));
-        const flowAggregates = updateEnergyFlowAggregates({pv: pvFlow.mainPvW, external_pv: pvFlow.externalPvW, home: h, wallbox: wb, wallbox2: wb2, wp, hs: hsVal, climate, validity: consumptionValidity}, mobileFlowView);
+        const flowAggregates = updateEnergyFlowAggregates({pv: pvFlow.mainPvW, external_pv: pvFlow.externalPvW, home: h, wallbox: wb1Configured ? wallboxFlowPower(data, 'wb', wb) : 0, wallbox2: wb2Configured ? wallboxFlowPower(data, 'wb2', wb2) : 0, wp, hs: hsVal, climate, validity: consumptionValidity}, mobileFlowView);
         const yieldTag = $('#f-val-pv-yield');
         if (data.pv_today_kwh != null && data.pv_today_kwh > 0) yieldTag.text(data.pv_today_kwh.toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' kWh').show();
         else yieldTag.hide();
@@ -14399,7 +14596,7 @@ function processMobileData(data) {
         $('#f-lbl-soc').text((Number.isFinite(parseFloat(data.soc)) ? Math.round(data.soc) + '% SoC' : 'unbekannt') + resText);
         $('#f-node-bat .fa-icon').removeClass('fa-battery-full fa-battery-three-quarters fa-battery-half fa-battery-quarter fa-battery-empty').addClass(batStat.icon);
 
-        let autarkieLive = calculateLiveAutarky(h, wb, wp, grid, climate);
+        let autarkieLive = calculateLiveAutarky(h, wallboxDisplayTotal(data), wp, grid, climate);
         if (document.getElementById('m-val-autarky-live')) $('#m-val-autarky-live').text((Number.isFinite(autarkieLive) ? autarkieLive.toFixed(0) + '%' : 'unbekannt'));
         if (data.autarky_day !== undefined) $('#m-val-autarky-day').text(Math.round(data.autarky_day) + '%');
         if (data.selfcon_day !== undefined) $('#m-val-selfcon-day').text(Math.round(data.selfcon_day) + '%');
@@ -14407,12 +14604,12 @@ function processMobileData(data) {
         if (currentStatsDate === 'today' && data.stats) updateStatsUI(data, 'mobile');
 
         const setMobileWbNodeStyle = (selector, lineId, dotId, power, colorKey, fallbackColor) => {
-            const color = power < 0 ? getFlowColor('pv', '#ffc107') : getFlowColor(colorKey, fallbackColor);
+            const color = !Number.isFinite(power) ? '#94a3b8' : (power < 0 ? getFlowColor('pv', '#ffc107') : getFlowColor(colorKey, fallbackColor));
             applyFlowSelectorColor(selector, color);
             $('#' + lineId + ', #' + dotId).attr('stroke', color);
         };
-        if (wb1Configured) setMobileWbNodeStyle('.node-wb-1', 'flow-line-wb', 'flow-dot-wb', wb, 'wallbox', '#2ecc71');
-        if (wb2Configured) setMobileWbNodeStyle('.node-wb-2', 'flow-line-wb2', 'flow-dot-wb2', wb2, 'wallbox2', '#34d399');
+        if (wb1Configured) setMobileWbNodeStyle('.node-wb-1', 'flow-line-wb', 'flow-dot-wb', wallboxFlowPower(data, 'wb', wb), 'wallbox', '#2ecc71');
+        if (wb2Configured) setMobileWbNodeStyle('.node-wb-2', 'flow-line-wb2', 'flow-dot-wb2', wallboxFlowPower(data, 'wb2', wb2), 'wallbox2', '#34d399');
 
         $('#f-node-bat').toggleClass('charging', bat > 0);
         $('#flow-line-bat, #flow-dot-bat').attr('stroke', batStat.hex);
@@ -14437,7 +14634,7 @@ function processMobileData(data) {
 
         updateFlow('flow-dot-pv', pvFlow.mainPvW, false); updateFlow('flow-dot-external-pv', pvFlow.externalPvW, false); updateFlow('flow-dot-home', h, false);
         updateFlow('flow-dot-generation', flowAggregates.generationW, false); updateFlow('flow-dot-consumption', flowAggregates.consumptionW, false);
-        updateFlow('flow-dot-wb', wb, wb < 0); updateFlow('flow-dot-wb2', wb2, wb2 < 0);
+        updateFlow('flow-dot-wb', wallboxFlowPower(data, 'wb', wb), wb < 0); updateFlow('flow-dot-wb2', wallboxFlowPower(data, 'wb2', wb2), wb2 < 0);
         updateFlow('flow-dot-wp', wp, false); updateFlow('flow-dot-hs', hsVal, false);
         updateFlow('flow-dot-climate', climate, false);
         updateFlow('flow-dot-grid', grid, grid < 0); updateFlow('flow-dot-bat', bat, bat > 0);
@@ -14901,7 +15098,7 @@ function updateGridHealthUI(data) {
     // Wallbox-Istmessung: Fehlende Einzelkanäle und Phasen bleiben unbekannt.
     const wbObservation = data.wb_observation;
     const wbPhaseValues = [data.wb_p1, data.wb_p2, data.wb_p3].map(value =>
-        (wbObservation && wbObservation.valid !== true) || value === null || value === undefined
+        value === null || value === undefined
             || !Number.isFinite(Number(value)) ? null : Number(value));
     const wbActive = data.wb_charging === true || wbPhaseValues.some(value => value !== null && Math.abs(value) > 20)
         || (wallboxConfiguredFlag(data, 1) && wallboxObservationUnknown(data, 'wb'));
@@ -14911,7 +15108,7 @@ function updateGridHealthUI(data) {
             $('#gh-wb-l' + (index + 1)).text(value === null ? '– W' : `${Math.round(value)} W`);
         });
         const phasesActive = wbObservation
-            ? (wbObservation.valid === true && [0, 1, 2, 3].includes(data.wb_phases) ? data.wb_phases : null)
+            ? (data.wb_measurement?.sample_valid === true && [0, 1, 2, 3].includes(data.wb_phases) ? data.wb_phases : null)
             : (wbPhaseValues.every(value => value !== null)
                 ? wbPhaseValues.filter(value => Math.abs(value) > 50).length : null);
         const mBadge = $('#gh-wb-mode');

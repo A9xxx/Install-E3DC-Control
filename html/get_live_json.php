@@ -337,6 +337,12 @@ if (
         $snapshot['wb2_native_type'] = 'openwb';
         $snapshot['is_external_wb2'] = true;
     }
+    $snapshotDisplay = [];
+    liveApplyWallboxObservationProjection($snapshotDisplay, $snapshot, true,
+        [1 => $snapshotWb1Configured, 2 => $snapshotWb2Configured], null, $snapshotConfig);
+    $snapshot['wallbox_display'] = $snapshotDisplay;
+    // Serverzeit beim Senden: Der Browser rechnet die Messfrist auf der Uhr der Anlage, nicht der des Geräts.
+    $snapshot['server_now_ts'] = round(microtime(true), 3);
     echo json_encode($snapshot, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     exit;
 }
@@ -455,7 +461,7 @@ if (
         '.',
         ''
     ));
-    echo $readOnlySnapshot['body'];
+    echo liveJsonWallboxCacheBody($readOnlySnapshot['body']);
     exit;
 }
 
@@ -486,7 +492,7 @@ if ($liveJsonShortCacheEnabled) {
     $cached = liveJsonReadCachedBody($liveJsonShortCacheFile, $liveJsonShortCacheTtlS);
     if (is_array($cached)) {
         if (!$liveJsonIsCli) header('X-E3DC-Live-Cache: HIT');
-        echo $cached['body'];
+        echo liveJsonWallboxCacheBody($cached['body']);
         if ($liveJsonCliHistoryLockOwned) {
             liveJsonReleaseLock($liveJsonCliHistoryLockHandle, true);
         }
@@ -525,7 +531,7 @@ if (!$liveJsonLockOwned) {
                 '.',
                 ''
             ));
-            echo $stale['body'];
+            echo liveJsonWallboxCacheBody($stale['body']);
             exit;
         }
     }
@@ -538,7 +544,7 @@ if (!$liveJsonLockOwned) {
         $stale = liveJsonReadCachedBody($liveJsonShortCacheFile, 15.0);
         if (is_array($stale)) {
             header('X-E3DC-Live-Cache: STALE_AFTER_WAIT');
-            echo $stale['body'];
+            echo liveJsonWallboxCacheBody($stale['body']);
             exit;
         }
     }
@@ -553,7 +559,7 @@ if ($liveJsonShortCacheEnabled) {
     if (is_array($cached)) {
         liveJsonReleaseLock($liveJsonLockHandle, true);
         if (!$liveJsonIsCli) header('X-E3DC-Live-Cache: HIT_AFTER_WAIT');
-        echo $cached['body'];
+        echo liveJsonWallboxCacheBody($cached['body']);
         if ($liveJsonCliHistoryLockOwned) {
             liveJsonReleaseLock($liveJsonCliHistoryLockHandle, true);
         }
@@ -967,36 +973,6 @@ function pickOpenwbTotalRangeKm($openwbData) {
     return is_array($contract) ? (float)$contract['range_km'] : 0.0;
 }
 
-function liveWallboxApparentKva($wallboxData) {
-    if (!is_array($wallboxData)) return 0.0;
-    if (array_key_exists('apparent_power_complete', $wallboxData) && $wallboxData['apparent_power_complete'] !== true) return null;
-    $va = 0.0;
-    if (isset($wallboxData['apparent_power_va']) && is_numeric($wallboxData['apparent_power_va'])) {
-        $va = max(0.0, (float)$wallboxData['apparent_power_va']);
-    }
-    if ($va <= 0.0 && isset($wallboxData['apparent_power_kva']) && is_numeric($wallboxData['apparent_power_kva'])) {
-        return round(max(0.0, (float)$wallboxData['apparent_power_kva']), 2);
-    }
-    if ($va <= 0.0) {
-        foreach (['phase_apparent_l1_va', 'phase_apparent_l2_va', 'phase_apparent_l3_va'] as $key) {
-            if (isset($wallboxData[$key]) && is_numeric($wallboxData[$key])) {
-                $va += max(0.0, (float)$wallboxData[$key]);
-            }
-        }
-    }
-    return $va > 50.0 ? round($va / 1000.0, 2) : 0.0;
-}
-
-function liveWallboxPowerFactor($wallboxData, $powerW = 0.0) {
-    if (!is_array($wallboxData)) return 0.0;
-    if (array_key_exists('apparent_power_complete', $wallboxData) && $wallboxData['apparent_power_complete'] !== true) return null;
-    if (isset($wallboxData['power_factor']) && is_numeric($wallboxData['power_factor']) && (float)$wallboxData['power_factor'] > 0) {
-        return round(max(0.0, min(1.0, (float)$wallboxData['power_factor'])), 2);
-    }
-    $kva = liveWallboxApparentKva($wallboxData);
-    return $kva > 0.05 ? round(max(0.0, abs((float)$powerW) / ($kva * 1000.0)), 2) : 0.0;
-}
-
 function liveWallboxFineAmpFields($wallboxData, $fallbackAmp = 0.0) {
     if (!is_array($wallboxData)) $wallboxData = [];
     $fallback = is_numeric($fallbackAmp) ? max(0.0, (float)$fallbackAmp) : 0.0;
@@ -1188,18 +1164,17 @@ function liveApplyExternalWallboxHomeSync(&$data, $liveData, $nativeWb, $cacheFi
     }
     $samples = [];
     foreach ($slots as $slot => $prefix) {
-        $detail = null;
-        foreach ((is_array($nativeWb) ? ($nativeWb['wb_details'] ?? []) : []) as $candidate) {
-            if (is_array($candidate) && (int)($candidate['id'] ?? 0) === $slot) $detail = $candidate;
-        }
-        $observation = is_array($detail['observation'] ?? null) ? $detail['observation'] : [];
-        $values = is_array($observation['values'] ?? null) ? $observation['values'] : [];
+        $record = $data[$prefix . '_measurement'] ?? null;
         $samples[$slot] = [
-            'valid' => ($observation['schema_version'] ?? null) === 'wallbox_observation_v1'
-                && ($observation['valid'] ?? null) === true,
-            'sample_ts' => $observation['sample_ts'] ?? null,
-            'power_w' => $values['power_w'] ?? null,
+            'valid' => ($record['valid'] ?? null) === true,
+            'sample_ts' => $record['sample_ts'] ?? null,
+            'power_w' => $record['values']['power_w'] ?? null,
         ];
+    }
+    if (!empty($data['house_includes_unknown_wallbox'])) {
+        $data['home_sync_state'] = 'unsynchronized';
+        $data['home_sync_display_w'] = null;
+        return;
     }
     $lock = @fopen($cacheFile . '.lock', 'c');
     if ($lock === false || !@flock($lock, LOCK_EX)) {
@@ -1223,8 +1198,7 @@ function liveApplyExternalWallboxHomeSync(&$data, $liveData, $nativeWb, $cacheFi
     );
     $data['home_sync_state'] = $result['state'];
     if ($result['home'] !== null) {
-        if ($result['state'] === 'held') $data['home_source'] = 'held_until_synchronous_frame';
-        $data['home'] = $result['home'];
+        $data['home_sync_display_w'] = $result['home'];
     }
     $newBytes = json_encode($result['cache']);
     if (is_string($newBytes) && $newBytes !== $oldBytes) {
@@ -2906,111 +2880,152 @@ function liveExtInverterHistoryFields($ext) {
     return $fields;
 }
 
-function liveApplyWallboxObservationProjection(&$data, $native, $enabled, $configured, $now = null) {
-    if (!$enabled) return;
-    $now = $now === null ? (float)time() : (float)$now;
-    $number = static function($value) {
-        return (is_int($value) || is_float($value)) && is_finite((float)$value) ? (float)$value : null;
-    };
-    $packetTs = $number(is_array($native) ? ($native['ts'] ?? null) : null);
-    $packetFresh = $packetTs !== null && $now - $packetTs >= -5 && $now - $packetTs < 60;
-    // Externe Wallboxproben gelten wie im Speicherregler (WALLBOX_STATUS_SAMPLE_MAX_AGE_S) bis 30 s als frisch;
-    // langsame openWB-Antworten ergeben Probenabstände bis etwa 16 s.
-    $externalSampleMaxAgeS = 30.0;
-    $data['house_includes_unknown_wallbox'] = false;
-    $data['house_unknown_wallbox_reasons'] = [];
-    $observedPhases = [];
+/** Ausschließlich die gebundenen Messkanäle projizieren; Status und Angebot bleiben getrennt. */
+function liveApplyWallboxObservationProjection(&$data, $native, $enabled, $configured, $now = null, $cfg = [], $records = null) {
+    $now = $now === null ? microtime(true) : (float)$now;
+    $cfg += ['wb_native_type' => $data['wb_native_type'] ?? '', 'wb_native_type2' => $data['wb2_native_type'] ?? ''];
+    $records = $records ?? e3dcWallboxSlotMeasurements(
+        $enabled && is_array($native) ? ($native['wb_details'] ?? []) : [], $cfg, $configured, $now);
     foreach ([1 => 'wb', 2 => 'wb2'] as $slot => $prefix) {
-        if (empty($configured[$slot])) continue;
+        if (!isset($records[$slot])) continue;
+        $record = $records[$slot];
+        // Am Ausgang darf eine bereits gebundene Probe nur noch verfallen.
+        if ($record['sample_valid'] && ($now > $record['valid_until_ts'] || $now - $record['sample_ts'] > 10 || $now - $record['sample_ts'] < -2)) {
+            $record['sample_valid'] = $record['valid'] = false;
+            $record['freshness'] = 'unknown';
+            $record['reason'] = 'measurement_expired_or_invalid_time';
+            foreach ($record['values'] as $key => $_) {
+                $record['values'][$key] = null;
+                $record['known'][$key] = false;
+                $record['field_reasons'][$key] = $record['reason'];
+            }
+        }
+        $records[$slot] = $record;
+        $values = $record['values'];
+        $data[$prefix] = $values['power_w'];
+        $data[$prefix . '_power_valid'] = $record['valid'];
+        $data[$prefix . '_power_reason'] = $record['reason'];
+        $data[$prefix . '_measurement'] = $record;
+        $data['is_external_' . $prefix] = $record['role'] === 'external_in_home';
+        $currents = $powers = [];
+        foreach ([1, 2, 3] as $phase) {
+            $data[$prefix . '_p' . $phase] = $powers[] = $values['phase_power_l' . $phase . '_w'];
+            $data[$prefix . '_i' . $phase] = $currents[] = $values['phase_current_l' . $phase . '_a'];
+        }
+        $phases = null;
+        $phaseSource = 'unknown';
+        if (!in_array(null, $currents, true)) {
+            $phases = count(array_filter($currents, static function($v) { return $v > 0.2; }));
+            $phaseSource = 'current_channels';
+        } elseif (!in_array(null, $powers, true)) {
+            $phases = count(array_filter($powers, static function($v) { return $v > 250; }));
+            $phaseSource = 'power_channels';
+        }
+        $data[$prefix . '_phases'] = $data[$prefix . '_phases_actual'] = $phases;
+        $data[$prefix . '_phases_source'] = $phaseSource;
+        $data[$prefix . '_status_amp'] = in_array(null, $currents, true) ? null : max($currents);
+        $data[$prefix . '_kva'] = liveWallboxApparentKva($record);
+        $data[$prefix . '_power_factor'] = liveWallboxPowerFactor($record);
         $detail = null;
-        foreach ((is_array($native) ? ($native['wb_details'] ?? []) : []) as $candidate) {
-            if (is_array($candidate) && (int)($candidate['id'] ?? 0) === $slot) $detail = $candidate;
+        foreach (($native['wb_details'] ?? []) as $candidate) {
+            if (is_array($candidate) && ($candidate['id'] ?? null) === $slot) $detail = $candidate;
         }
-        $observation = is_array($detail['observation'] ?? null) ? $detail['observation'] : [];
-        $kind = str_replace(['-', ' '], '_', strtolower(trim((string)($data[$prefix . '_native_type'] ?? $detail['type'] ?? ''))));
-        $external = !in_array($kind, ['native', 'e3dc', 'e3dc_easy', 'e3dc_easy_connect', 'e3dc_legacy', 'e3dc_efy', 'e3dc_auto', 'e3dc_multi', 'e3dc_multi_connect', 'e3dc_multi_connect_ii'], true);
-        $sampleTs = $number($observation['sample_ts'] ?? null);
-        $age = $sampleTs !== null ? $now - $sampleTs : null;
-        // Neue Erzeuger veröffentlichen den Ablauf für alle Leser gemeinsam.
-        $hasDeadline = array_key_exists('valid_until_ts', $observation);
-        $deadline = $number($observation['valid_until_ts'] ?? null);
-        $validFor = $number($observation['valid_for_s'] ?? 45);
-        $sampleFresh = $packetFresh && $sampleTs !== null && $sampleTs > 0
-            && $age >= -2 && ($external ? $age <= $externalSampleMaxAgeS : $age < 60);
-        $fresh = $sampleFresh && (!$hasDeadline || ($deadline !== null
-            && $validFor !== null && $validFor > 0 && $validFor <= 300
-            && $now <= $deadline && $deadline - $now <= $validFor + 2 && $deadline <= $sampleTs + $validFor + 1));
-        $valid = $fresh && ($observation['schema_version'] ?? '') === 'wallbox_observation_v1'
-            && ($observation['valid'] ?? null) === true;
-        $reason = !$packetFresh ? 'status_packet_stale_or_missing'
-            : (!$observation ? 'observation_missing'
-                : (!$valid ? (string)($observation['reason'] ?? 'observation_stale_or_invalid')
-                    : (string)($observation['reason'] ?? 'fresh')));
-        if (!$valid && in_array($reason, ['fresh', 'ok', 'partial_measurement'], true)) $reason = 'observation_stale_or_invalid';
-        $values = $valid && is_array($observation['values'] ?? null) ? $observation['values'] : [];
-        $map = ['power_w' => '', 'plug' => '_plug', 'locked' => '_locked', 'charging' => '_charging',
-                'phases' => '_phases', 'current_a' => '_status_amp',
-                'phase_power_l1_w' => '_p1', 'phase_power_l2_w' => '_p2', 'phase_power_l3_w' => '_p3',
-                'phase_current_l1_a' => '_i1', 'phase_current_l2_a' => '_i2', 'phase_current_l3_a' => '_i3'];
-        $missing = [];
-        foreach ($map as $field => $suffix) {
-            $raw = $values[$field] ?? null;
-            $value = in_array($field, ['plug', 'locked', 'charging'], true)
-                ? (is_bool($raw) ? $raw : null) : $number($raw);
-            $data[$prefix . $suffix] = $value;
-            if ($value === null) $missing[] = $field;
+        $observation = $detail['observation'] ?? ($data[$prefix . '_observation'] ?? []);
+        // Der Erzeuger übersetzt ausschließlich bekannte Transportursachen; ohne bekannte Ursache folgt ein Prüftipp.
+        // Die Reglererklärung gehört in die getrennte Speicherstatusanzeige.
+        $hint = $record['valid'] ? '' : 'Wallboxmessung unbekannt';
+        $diagnosis = (string)($observation['hint'] ?? '');
+        $cause = strpos($diagnosis, 'Ursache:');
+        if (!$record['valid']) {
+            $hint .= ' – ' . ($cause !== false ? substr($diagnosis, $cause) : 'Verbindung bzw. Sicherung der Wallbox prüfen');
         }
-        if ($external && (!$valid || $data[$prefix] === null || $data[$prefix] < 0)) {
-            $data['house_includes_unknown_wallbox'] = true;
-            $data['house_unknown_wallbox_reasons'][] = $valid ? 'power_measurement_missing' : $reason;
+        $missing = array_values(array_diff(array_keys(array_filter($record['known'], static function($v) { return !$v; })), ['apparent_power_va', 'power_factor']));
+        if ($phases === null) $missing[] = 'phases';
+        $data[$prefix . '_observation'] = [
+            'valid' => $record['valid'], 'reason' => $record['reason'],
+            'source' => $record['source'], 'sample_ts' => $record['sample_ts'],
+            'valid_until_ts' => $record['valid_until_ts'],
+            'age_s' => $record['sample_ts'] === null ? null : $now - $record['sample_ts'],
+            'missing_fields' => $missing,
+            'phases_source' => $phaseSource,
+            'hint' => $hint,
+            'data_outage' => ['active' => !$record['valid'], 'reason' => $record['reason'],
+                'since_ts' => !$record['valid'] ? ($observation['data_outage']['since_ts'] ?? $record['valid_until_ts']) : null]
+        ];
+        if (!isset($data['wb_details']) || !is_array($data['wb_details'])) $data['wb_details'] = [];
+        if (!array_filter($data['wb_details'], static function($row) use ($slot) {
+            return (int)($row['id'] ?? 0) === $slot;
+        })) {
+            $data['wb_details'][] = ['id' => $slot];
         }
-        $data[$prefix . '_locked_source'] = is_bool($values['locked'] ?? null) ? 'measured' : null;
-        // Alle öffentlichen Ist-Aliase folgen derselben aktuellen Messung.
-        $data[$prefix . '_phases_actual'] = $data[$prefix . '_phases'];
-        $phaseSource = $observation['phases_source'] ?? 'unknown';
-        $data[$prefix . '_phases_source'] = $data[$prefix . '_phases'] !== null
-            && in_array($phaseSource, ['current_channels', 'power_channels', 'reported'], true)
-            ? $phaseSource : 'unknown';
-        $observedPhases[$slot] = $data[$prefix . '_phases'];
-        $data[$prefix . '_status_valid'] = $valid;
-        $data[$prefix . '_status_fresh'] = $valid;
-        $data[$prefix . '_status_source'] = (string)($observation['source'] ?? 'driver_readback');
-        $data[$prefix . '_status_reason'] = $reason;
-        $data[$prefix . '_observation'] = ['valid' => $valid, 'reason' => $reason,
-            'hint' => $valid && $data[$prefix] !== null ? '' : (string)($observation['hint'] ?? ($external ? 'Wallbox ohne Daten – Unterhalb der Hausakku-Untergrenze bleibt die Speicherentladung für die Wallbox begrenzt. Verbindung bzw. Sicherung der Wallbox prüfen. Externe Last bei Bedarf im Config-Editor unter „Tarif & Strompreise“ → „Geplante Lastfenster“ absichern.' : 'Die Wallbox kann derzeit nicht gelesen werden. Deshalb wird keine Akkustützung für das Fahrzeug freigegeben.')),
-            'data_outage' => ['active' => $external && (!$valid || $data[$prefix] === null),
-                'since_ts' => $number($observation['data_outage']['since_ts'] ?? null)
-                    ?? ($sampleTs !== null
-                        ? min($now, $sampleTs + $externalSampleMaxAgeS, $deadline ?? ($sampleTs + $externalSampleMaxAgeS))
-                        : ($deadline !== null ? min($now, $deadline) : $packetTs)),
-                'reason' => $reason, 'regulation' => $external ? 'Unterhalb der Hausakku-Untergrenze bleibt die Speicherentladung für die Wallbox begrenzt' : null],
-            'source' => $data[$prefix . '_status_source'], 'sample_ts' => $sampleTs,
-            'valid_until_ts' => $deadline,
-            'age_s' => $age, 'missing_fields' => $missing,
-            'phases_source' => $data[$prefix . '_phases_source']];
-        if (!$valid) {
-            $data[$prefix . '_state_text'] = 'Status unbekannt';
-            $data[$prefix . '_state_reason'] = $reason;
-        }
+        $projected = false;
         foreach (($data['wb_details'] ?? []) as $index => $uiDetail) {
             if ((int)($uiDetail['id'] ?? 0) !== $slot) continue;
-            foreach ($map as $field => $suffix) {
-                $data['wb_details'][$index][$field] = $data[$prefix . $suffix];
+            if ($projected) {
+                unset($data['wb_details'][$index]);
+                continue;
             }
-            foreach (['phases_actual', 'phases_in_use', 'phase_actual_phases'] as $field) {
-                $data['wb_details'][$index][$field] = $data[$prefix . '_phases'];
+            $projected = true;
+            foreach ($values as $field => $value) $data['wb_details'][$index][$field] = $value;
+            foreach (['phases', 'phases_actual', 'phases_in_use', 'phase_actual_phases'] as $key) {
+                $data['wb_details'][$index][$key] = $phases;
             }
-            $data['wb_details'][$index]['phases_source'] = $data[$prefix . '_phases_source'];
+            $data['wb_details'][$index]['status_amp'] = $data[$prefix . '_status_amp'];
+            $data['wb_details'][$index]['kva'] = $data['wb_details'][$index]['apparent_power_kva'] = $data[$prefix . '_kva'];
+            $data['wb_details'][$index]['power_factor'] = $data[$prefix . '_power_factor'];
+            foreach (['phase_apparent_l1_va', 'phase_apparent_l2_va', 'phase_apparent_l3_va'] as $key) $data['wb_details'][$index][$key] = null;
+            $data['wb_details'][$index]['phases_source'] = $phaseSource;
+            $data['wb_details'][$index]['measurement'] = $record;
             $data['wb_details'][$index]['observation'] = $data[$prefix . '_observation'];
         }
     }
+    if (isset($data['wb_details'])) $data['wb_details'] = array_values($data['wb_details']);
     $activeSlot = (int)($data['active_wb_id'] ?? 0);
-    $data['active_wb_phases'] = $observedPhases[$activeSlot] ?? null;
-    $data['active_wb_phases_source'] = $data[($activeSlot === 2 ? 'wb2' : 'wb') . '_phases_source'] ?? 'unknown';
-    if (!isset($observedPhases[$activeSlot])) $data['active_wb_phases_source'] = 'unknown';
-    $data['detected_phases'] = $observedPhases[1] ?? null;
-    $data['wallbox_phases_reason'] = $data['detected_phases'] !== null && $data['active_wb_phases'] !== null
-        ? 'fresh' : 'phase_measurement_unavailable';
+    $activePrefix = $activeSlot === 2 ? 'wb2' : 'wb';
+    $data['active_wb_phases'] = $activeSlot ? ($data[$activePrefix . '_phases'] ?? null) : null;
+    $data['active_wb_phases_source'] = $activeSlot ? ($data[$activePrefix . '_phases_source'] ?? 'unknown') : 'unknown';
+    $data['detected_phases'] = $data['wb_phases'] ?? null;
+    $data['wallbox_phases_reason'] = $data['active_wb_phases'] !== null ? 'fresh' : 'phase_measurement_unavailable';
+    return $records;
+}
+
+/** Hausrelation ausschließlich aus den Messrollen; andere Verbraucher bleiben separat. */
+function liveApplyWallboxMeasurementDomains(&$data, $records, $home, $ems) {
+    $domains = e3dcWallboxMeasurementDomains($records, $home, $ems);
+    foreach ($domains as $key => $value) $data[$key] = $value;
+    $data['house_unknown_wallbox_reasons'] = $domains['house_includes_unknown_wallbox']
+        ? [$domains['house_base_reason']] : [];
+    $data['home'] = $domains['house_display_w'];
+}
+
+/** Ein gespeicherter Vollsnapshot darf keine Istprobe über ihre Originalfrist hinaus zeigen. */
+function liveJsonWallboxCacheBody($body) {
+    $data = json_decode($body, true);
+    if (!is_array($data)) return $body;
+    $original = $data;
+    $records = [];
+    $configured = [];
+    foreach ([1 => 'wb', 2 => 'wb2'] as $slot => $prefix) {
+        if (empty($data[$prefix . '_configured']) || !empty($data[$prefix . '_measure_only'])) continue;
+        $configured[$slot] = true;
+        $record = $data[$prefix . '_measurement'] ?? null;
+        $records[$slot] = is_array($record) ? $record : e3dcWallboxSlotMeasurement(
+            [], microtime(true), $slot, $data[$prefix . '_native_type'] ?? '');
+    }
+    if (!$records) return $body;
+    // Serverzeit beim Senden, nicht beim Erzeugen des gespeicherten Snapshots (Messfrist im Browser).
+    $data['server_now_ts'] = round(microtime(true), 3);
+    $otherDeduction = $data['home_non_wallbox_deduction_w'] ?? 0.0;
+    $records = liveApplyWallboxObservationProjection($data, null, true, $configured, null, [], $records);
+    liveApplyWallboxMeasurementDomains($data, $records, $data['home_raw'] ?? null, $data['wallbox_ems_w'] ?? null);
+    if ($data['home'] !== null) $data['home'] -= $otherDeduction;
+    $data['home_valid'] = $data['home'] !== null;
+    if (!empty($data['house_includes_unknown_wallbox'])) $data['home_sync_display_w'] = null;
+    $result = json_decode($body);
+    foreach ($data as $key => $value) {
+        if (!array_key_exists($key, $original) || $value !== $original[$key]) $result->$key = $value;
+    }
+    return json_encode($result, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 }
 
 function liveApplyWallboxOutageProjection(&$data, $state, $now = null) {
@@ -3678,6 +3693,12 @@ $wb1MeasureOnly = e3dcWallboxMqttMeasureOnly($wallboxConfig, $measureOnlyExterna
 $wb2MeasureOnly = e3dcWallboxMqttMeasureOnly($wallboxConfig, $measureOnlyExternal, 2, time());
 $wb2Configured = hasWallbox2Config($wallboxConfig);
 $wb2ExplicitlyDisabled = isWallbox2ExplicitlyDisabledConfig($wallboxConfig);
+$wbNativeEnable = in_array(strtolower(trim((string)($wallboxConfig['wb_native_enable'] ?? '0'))), ['1', 'true']);
+$wbNativeFile = '/var/www/html/ramdisk/wallbox_native.json';
+$nativeWb = $wbNativeEnable ? @json_decode((string)@file_get_contents($wbNativeFile), true) : null;
+$wallboxConfigured = [1 => $wbConfigured, 2 => $wb2Configured && !$wb2ExplicitlyDisabled];
+$wallboxMeasurements = liveApplyWallboxObservationProjection(
+    $data, $nativeWb, $wbNativeEnable, $wallboxConfigured, null, $wallboxConfig);
 $auxInverterCfg = $wallboxConfig;
 $directMarketingConfigured = in_array(
     strtolower(trim((string)($auxInverterCfg['direct_marketing_enable'] ?? '0'))),
@@ -6110,10 +6131,11 @@ if (is_array($liveData) && isset($liveData['PV_Power'])) {
         // --- DIAGNOSE: PM-PHASEN UND WALLBOX-PHASEN ---
         // PM-Netzphasen bleiben reine Grid-Health-Diagnose. Der fuehrende
 // Netzpunkt für Anzeige, Historie und Regelung bleibt EMS Grid_Power.
-// Nur die Wallbox-Phasensumme wird für den WB-Fallback genutzt.
-        $pm_wb_sum   = (float)($liveData['wb_p1']??0) + (float)($liveData['wb_p2']??0) + (float)($liveData['wb_p3']??0);
+// Die EMS-Wallboxsumme bleibt eine unabhängige Bilanzmessung.
+
         $gridVal = (int)($liveData['Grid_Power'] ?? 0);
-        $wbVal_e3dc = abs($pm_wb_sum) > 5 ? (int)round($pm_wb_sum) : (int)($liveData['Wallbox_Power'] ?? $liveData['Wb_Power'] ?? 0);
+        $wbVal_e3dc = liveBoolValue($liveData['Wallbox_Power_Valid'] ?? false)
+            ? e3dcWallboxMeasurementNumber($liveData['Wallbox_Power'] ?? null) : null;
 
         $raw_pv = (int)($liveData['PV_Power'] ?? 0);
         $externalPowerReported = array_key_exists('Ext_PV_Power', $liveData);
@@ -6144,10 +6166,10 @@ if (is_array($liveData) && isset($liveData['PV_Power'])) {
         // Umgestellt: Home = PV + Grid - Bat - Wallbox
         $calcHome = isset($liveData['Home_Power_Balance']) && is_numeric($liveData['Home_Power_Balance'])
             ? (float)$liveData['Home_Power_Balance']
-            : ($raw_pv + $gridVal - $raw_bat - $wbVal_e3dc);
+            : ($wbVal_e3dc === null ? null : $raw_pv + $gridVal - $raw_bat - $wbVal_e3dc);
         $homeDelta = isset($liveData['Home_Power_Delta']) && is_numeric($liveData['Home_Power_Delta'])
             ? (float)$liveData['Home_Power_Delta']
-            : ($raw_home_rscp - $calcHome);
+            : ($calcHome === null ? null : $raw_home_rscp - $calcHome);
         if (!$homePowerValid && $gridPowerValid && $calcHome > 50 && $calcHome < 20000) {
             // Anzeige aktuell halten, den echten Rohwert aber als home_rscp_raw markieren.
             $raw_home = (int)round($calcHome);
@@ -6213,7 +6235,6 @@ if (is_array($liveData) && isset($liveData['PV_Power'])) {
             'age_s' => $houseSocSourceTs > 0 ? max(0, time() - $houseSocSourceTs) : null,
             'domain' => 'house_battery',
         ];
-        $data['wb'] = (float)$wbVal_e3dc;
         if (isset($liveData['Heizstab_Power'])) {
             $data['hs_power'] = (int)$liveData['Heizstab_Power'];
         }
@@ -6228,13 +6249,7 @@ if (is_array($liveData) && isset($liveData['PV_Power'])) {
             if (is_array($openwbData)) {
                 $data['wb_status_fresh'] = true;
                 // Messwerte
-                $owbPower = (float)($openwbData['power_w'] ?? 0);
-                if ($owbPower >= 0) $data['wb'] = $owbPower;  // openWB-Messung hat Vorrang
-                $data['wb_p1'] = (float)($openwbData['phase_power_l1_w'] ?? 0);
-                $data['wb_p2'] = (float)($openwbData['phase_power_l2_w'] ?? 0);
-                $data['wb_p3'] = (float)($openwbData['phase_power_l3_w'] ?? 0);
-                $data['wb_kva'] = liveWallboxApparentKva($openwbData);
-                $data['wb_power_factor'] = liveWallboxPowerFactor($openwbData, $owbPower);
+                $owbPower = $data['wb'];
                 $data['wb_set_amp'] = (float)($openwbData['display_set_amp'] ?? $openwbData['current_set_amp'] ?? $openwbData['amp'] ?? 0);
                 $data['wb_cap_amp'] = (float)($openwbData['cap_amp'] ?? $openwbData['target_amp'] ?? 0);
                 $data['wb_status_amp'] = (float)($openwbData['status_amp'] ?? $openwbData['amp'] ?? 0);
@@ -6325,8 +6340,8 @@ if (is_array($liveData) && isset($liveData['PV_Power'])) {
                     $data['wb_' . $hintKey] = $hintValue;
                 }
                 $data['wb_fault_text'] = $openwbData['fault_text'] ?? '';
-                $data['wb_phases']          = (int)($openwbData['phases_in_use'] ?? 0);
-                $data['wb_phases_actual']   = (int)($openwbData['phases_actual'] ?? 0);
+                $data['wb_reported_phases']          = (int)($openwbData['phases_in_use'] ?? 0);
+                $data['wb_reported_phases_actual']   = (int)($openwbData['phases_actual'] ?? 0);
                 $data['wb_phases_target']   = (int)($openwbData['phases_target'] ?? 0);
                 $data['wb_can_switch_phases'] = (bool)($openwbData['can_switch_phases'] ?? false);
                 $data['wb_phase_switch_capability'] = $openwbData['phase_switch_capability'] ?? '';
@@ -6352,13 +6367,13 @@ if (is_array($liveData) && isset($liveData['PV_Power'])) {
                 $data['wb_soc']             = $wbSocConfirmed ? $wbSocValue : 0.0;
                 $data['wb_soc_source']      = $wbSocSource;
                 $data['wb_soc_rule_confirmed'] = $wbSocConfirmed;
-                $data['wb_charging']        = (bool)($openwbData['charge_state'] ?? false) || $owbPower > 50;
+                $data['wb_charging']        = (bool)($openwbData['charge_state'] ?? false);
                 $data['wb_charge_profile_name'] = trim((string)($openwbData['charge_template_name'] ?? ''));
                 $data['wb_charge_profile_source'] = $data['wb_charge_profile_name'] !== '' ? 'openwb_charge_template' : '';
                 $wbIdentityCurrent = array_key_exists('stable_vehicle_identity_current', $openwbData)
                     ? (bool)$openwbData['stable_vehicle_identity_current']
                     : false;
-                $wbHasCurrentVehicle = !empty($data['wb_plug']) || !empty($data['wb_charging']) || $owbPower > 50;
+                $wbHasCurrentVehicle = !empty($data['wb_plug']) || !empty($data['wb_charging']);
                 $wbSocObservation = wallboxSocDisplayObservation(
                     $openwbData,
                     $wbHasCurrentVehicle
@@ -6419,28 +6434,7 @@ if (is_array($liveData) && isset($liveData['PV_Power'])) {
                     $data['wb_locked'] = $carConnectedRaw;
                     $data['wb_locked_source'] = 'synthesized';
                 }
-                if (isset($wbLiveSession['power_w'])) {
-                    $nativePwr = abs((float)$wbLiveSession['power_w']);
-                    $nativePowerSource = strtolower((string)($wbLiveSession['power_source'] ?? ''));
-                    $nativeLastPowerTs = (int)($wbLiveSession['power_measurement_ts'] ?? $wbLiveSession['last_power_ts'] ?? 0);
-                    $nativePowerAge = $nativeLastPowerTs > 0 ? (time() - $nativeLastPowerTs) : 9999;
-                    $nativePowerFreshReal = (
-                        $nativePowerSource === 'rscp_real'
-                        && $nativePowerAge <= 20
-                    );
-                    $data['wb_live_session_power_source'] = $nativePowerSource;
-                    $data['wb_live_session_power_valid'] = $nativePowerFreshReal;
-
-                    // Nur eine frische reale RSCP-Messung darf eine positive
-                    // kanonische Leistung liefern. Bestätigtes idle bleibt
-                    // dagegen sofort 0 W; Diagnose-Letzwerte werden nie
-                    // zurückprojiziert.
-                    if (!$nativePowerFreshReal) {
-                        $nativePwr = 0.0;
-                    }
-
-                    $data['wb'] = $nativePwr;
-                }
+                // Die Sitzung liefert Energie und Status, keine alternative Istleistung.
                 // RSCP Session-kWh direkt ans Frontend weitergeben (verhindert Integrations-Fehler)
                 if (($wbLiveSession['source'] ?? '') === 'rscp' && $carConnected) {
                     $rscp_session_kwh = $wbLiveSession['session_kwh'] ?? null;
@@ -6557,9 +6551,6 @@ if (is_array($liveData) && isset($liveData['PV_Power'])) {
             $data['grid_p1'] = null;
             $data['grid_p2'] = null;
             $data['grid_p3'] = null;
-        }
-        if (($data['wb_source'] ?? '') !== 'openwb_native') {
-            $data['wb_p1'] = round((float)($liveData['wb_p1'] ?? 0), 2); $data['wb_p2'] = round((float)($liveData['wb_p2'] ?? 0), 2); $data['wb_p3'] = round((float)($liveData['wb_p3'] ?? 0), 2);
         }
         $pviFrequencyAgeS = $mtime > 0 ? max(0, time() - (int)$mtime) : null;
         $pviFrequency = e3dcLiveFrequencyProjection(
@@ -7298,9 +7289,9 @@ $shellyWb2Ip = $confData['config']['shelly_wb2_ip'] ?? '';
 $wbIp = $confData['config']['wb_ip'] ?? '';
 $wb2Ip = $confData['config']['wb2_ip'] ?? '';
 
-// $data['wb'] wurde bereits oben aus liveData (Nativ) befüllt, wir initialisieren es hier nur, falls es noch fehlt
-if (!isset($data['wb'])) $data['wb'] = 0;
-$data['wb2'] = 0;
+// Konfigurierte Punkte wurden bereits an ihren Messbeleg gebunden.
+if (!$wbConfigured) $data['wb'] = 0;
+if (!$wb2Configured) $data['wb2'] = 0;
 $data['wb_configured'] = $wbConfigured;
 $data['wb2_configured'] = $wb2Configured;
 $data['is_external_wb'] = false;
@@ -7331,13 +7322,11 @@ $data['emergency_stop_active'] = e3dcWallboxEmergencyFlagActive();
 $wbNativeFile = '/var/www/html/ramdisk/wallbox_native.json';
 
 if ($wbNativeEnable && ($wbConfigured || $wb2Configured) && file_exists($wbNativeFile)) {
-    $nativeWb = @json_decode(file_get_contents($wbNativeFile), true);
     $nativeWbTs = is_array($nativeWb) && is_numeric($nativeWb['ts'] ?? null)
         ? (float)$nativeWb['ts']
         : 0.0;
     $nativeWbAge = (float)time() - $nativeWbTs;
     if ($nativeWb && $nativeWbTs > 0.0 && $nativeWbAge >= -5.0 && $nativeWbAge < 60.0) {
-        $nativeTotalPower = (float)($nativeWb['total_power_w'] ?? 0);
         $nativeDetails = (isset($nativeWb['wb_details']) && is_array($nativeWb['wb_details'])) ? $nativeWb['wb_details'] : [];
         $data['wb_details'] = array_values(array_filter(
             $nativeDetails,
@@ -7361,12 +7350,6 @@ if ($wbNativeEnable && ($wbConfigured || $wb2Configured) && file_exists($wbNativ
             $nativeWb1StatusContract = liveNativeWallboxStatusContract($nativeWb1);
             $nativeWb1StatusInvalid = !empty($nativeWb1StatusContract['declared'])
                 && (($nativeWb1StatusContract['valid'] ?? null) !== true);
-            $data['wb'] = (float)($nativeWb1['power_w'] ?? 0);
-            $data['wb_p1'] = (float)($nativeWb1['phase_power_l1_w'] ?? 0);
-            $data['wb_p2'] = (float)($nativeWb1['phase_power_l2_w'] ?? 0);
-            $data['wb_p3'] = (float)($nativeWb1['phase_power_l3_w'] ?? 0);
-            $data['wb_kva'] = liveWallboxApparentKva($nativeWb1);
-            $data['wb_power_factor'] = liveWallboxPowerFactor($nativeWb1, $data['wb']);
             $data['wb_set_amp'] = (float)($nativeWb1['display_set_amp'] ?? $nativeWb1['current_set_amp'] ?? $nativeWb1['amp'] ?? 0);
             $data['wb_cap_amp'] = (float)($nativeWb1['cap_amp'] ?? $nativeWb1['target_amp'] ?? 0);
             $data['wb_status_amp'] = (float)($nativeWb1['status_amp'] ?? $nativeWb1['amp'] ?? 0);
@@ -7394,24 +7377,11 @@ if ($wbNativeEnable && ($wbConfigured || $wb2Configured) && file_exists($wbNativ
             }
             $data['wb_state_text'] = (string)($nativeWb1['state'] ?? '');
             $data['wb_state_reason'] = (string)($nativeWb1['state_reason'] ?? '');
-        } elseif ($wbConfigured && !$wb2Configured && $nativeWbCount <= 1 && !$nativeHasMultiSlots) {
-            $data['wb'] = $nativeTotalPower;
-        } elseif ($wbConfigured) {
-            $data['wb'] = 0;
         }
         if ($nativeWb2 !== null) {
             $nativeWb2StatusContract = liveNativeWallboxStatusContract($nativeWb2);
             $nativeWb2StatusInvalid = !empty($nativeWb2StatusContract['declared'])
                 && (($nativeWb2StatusContract['valid'] ?? null) !== true);
-            $detailWb2Power = (float)($nativeWb2['power_w'] ?? 0);
-            if ($detailWb2Power >= 0) {
-                $data['wb2'] = $detailWb2Power;
-            }
-            $data['wb2_p1'] = (float)($nativeWb2['phase_power_l1_w'] ?? 0);
-            $data['wb2_p2'] = (float)($nativeWb2['phase_power_l2_w'] ?? 0);
-            $data['wb2_p3'] = (float)($nativeWb2['phase_power_l3_w'] ?? 0);
-            $data['wb2_kva'] = liveWallboxApparentKva($nativeWb2);
-            $data['wb2_power_factor'] = liveWallboxPowerFactor($nativeWb2, (float)($data['wb2'] ?? 0));
             $data['wb2_set_amp'] = (float)($nativeWb2['display_set_amp'] ?? $nativeWb2['current_set_amp'] ?? $nativeWb2['amp'] ?? 0);
             $data['wb2_cap_amp'] = (float)($nativeWb2['cap_amp'] ?? $nativeWb2['target_amp'] ?? 0);
             $data['wb2_status_amp'] = (float)($nativeWb2['status_amp'] ?? $nativeWb2['amp'] ?? 0);
@@ -7643,21 +7613,16 @@ if ($wbNativeEnable && ($wbConfigured || $wb2Configured) && file_exists($wbNativ
             $data['wb_plug'] = $nativeWb1StatusInvalid ? false : $nativeConnected;
             $data['wb_charging'] = $nativeWb1StatusInvalid
                 ? false
-                : ($nativeCharging || ((float)$data['wb'] > 500));
+                : $nativeCharging;
         }
         if ($wbConfigured && $nativePhases > 0) {
-            $data['detected_phases'] = $nativePhases;
-            $data['wb_phases'] = $nativePhases;
+            $data['reported_phases'] = $nativePhases;
+            $data['wb_reported_phases'] = $nativePhases;
         }
         // KRITISCH: is_external_wb MUSS auf dem konfigurierten wb_native_type basieren,
         // NICHT auf dem Status-String (wb_type = 'Multi (1 WB)' enthaelt kein 'e3dc'!
         $configWbType = normalizeWallboxTypeConfig($confData['config']['wb_native_type'] ?? '');
         $data['wb_native_type'] = $configWbType;
-        $isE3dcMultiConnect = in_array($configWbType, ['e3dc_multi', 'e3dc_multi_connect'], true);
-        if ($isE3dcMultiConnect && (float)($data['wb'] ?? 0) > 50) {
-            $data['wb_source'] = $data['wb_source'] ?? 'e3dc_multi_native';
-            liveResolveE3dcMultiHomeRelation($data, 'wb');
-        }
         $configWb2Type = normalizeWallboxTypeConfig($confData['config']['wb_native_type2'] ?? '');
         if ($configWb2Type === ''
             && $wb2Configured
@@ -7666,11 +7631,6 @@ if ($wbNativeEnable && ($wbConfigured || $wb2Configured) && file_exists($wbNativ
             $data['is_external_wb2'] = true;
         }
         $data['wb2_native_type'] = $configWb2Type;
-        $isE3dcMultiConnect2 = in_array($configWb2Type, ['e3dc_multi', 'e3dc_multi_connect'], true);
-        if ($isE3dcMultiConnect2 && (float)($data['wb2'] ?? 0) > 50) {
-            $data['wb2_source'] = $data['wb2_source'] ?? 'e3dc_multi_native';
-            liveResolveE3dcMultiHomeRelation($data, 'wb2');
-        }
         if ($wbConfigured && strpos($configWbType, 'e3dc') !== 0 && $configWbType !== '' && $configWbType !== 'none') {
             $data['is_external_wb'] = true; // Fremd-WB (openWB, go-e, etc.) -> WB aus Home abziehen
         }
@@ -7695,31 +7655,6 @@ if ($wbNativeEnable && ($wbConfigured || $wb2Configured) && file_exists($wbNativ
     }
 }
 
-if ($wbConfigured && !empty($shellyWbIp) && $shellyWbIp !== '0.0.0.0') {
-    $p = fetchShellyPower($shellyWbIp);
-    if ($p !== false) {
-        $data['wb'] = $p;
-        $data['is_external_wb'] = true;
-    }
-} elseif ($wbConfigured && !empty($wbIp) && $wbIp !== '0.0.0.0') {
-    $extWbFile = '/var/www/html/ramdisk/external_wb.json';
-    if (file_exists($extWbFile)) {
-        $extData = @json_decode(file_get_contents($extWbFile), true);
-        if ($extData && e3dcPayloadContextValid($extData)) {
-            $wb1Data = $extData['wb1'] ?? $extData; // Fallback
-            if (e3dcPayloadContextValid($wb1Data) && isset($wb1Data['ts']) && (time() - $wb1Data['ts'] < 120)) {
-                $mqttWbPower = $wb1Data['power'] ?? 0;
-                if (is_numeric($mqttWbPower) && is_finite((float)$mqttWbPower)) {
-                    $data['wb'] = max(0, (float)$mqttWbPower);
-                    $data['is_external_wb'] = true;
-                    $data['wb_source'] = $wb1Data['source'] ?? 'external_mqtt';
-                    $data['wb_external_topic'] = $wb1Data['topic'] ?? ($confData['config']['wb_topic'] ?? '');
-                }
-            }
-        }
-    }
-}
-
 // Wallbox 2
 $wb2NativeType = strtolower(trim($confData['config']['wb_native_type2'] ?? ''));
 $openwbDataFileWb2 = '/var/www/html/ramdisk/openwb_data_wb2.json';
@@ -7729,15 +7664,7 @@ if (($wb2NativeType === 'openwb' || $wb2NativeType === 'openwb_pro')
     $openwbData2 = @json_decode(file_get_contents($openwbDataFileWb2), true);
     if (is_array($openwbData2)) {
         $data['wb2_status_fresh'] = true;
-        $owb2Power = (float)($openwbData2['power_w'] ?? 0);
-        if ($owb2Power >= 0) {
-            $data['wb2'] = $owb2Power;
-        }
-        $data['wb2_p1'] = (float)($openwbData2['phase_power_l1_w'] ?? 0);
-        $data['wb2_p2'] = (float)($openwbData2['phase_power_l2_w'] ?? 0);
-        $data['wb2_p3'] = (float)($openwbData2['phase_power_l3_w'] ?? 0);
-        $data['wb2_kva'] = liveWallboxApparentKva($openwbData2);
-        $data['wb2_power_factor'] = liveWallboxPowerFactor($openwbData2, $owb2Power);
+        $owb2Power = $data['wb2'];
         $data['wb2_set_amp'] = (float)($openwbData2['display_set_amp'] ?? $openwbData2['current_set_amp'] ?? $openwbData2['amp'] ?? ($data['wb2_set_amp'] ?? 0));
         $data['wb2_cap_amp'] = (float)($openwbData2['cap_amp'] ?? $openwbData2['target_amp'] ?? ($data['wb2_cap_amp'] ?? 0));
         $data['wb2_status_amp'] = (float)($openwbData2['status_amp'] ?? $openwbData2['amp'] ?? ($data['wb2_status_amp'] ?? 0));
@@ -7752,7 +7679,7 @@ if (($wb2NativeType === 'openwb' || $wb2NativeType === 'openwb_pro')
             || isset($openwbData2['lock_state'])
             || isset($openwbData2['plug_locked']) ? 'measured' : 'synthesized';
         $data['wb2_session_kwh'] = round((float)($openwbData2['session_kwh'] ?? 0), 2);
-        $data['wb2_charging'] = (bool)($openwbData2['charge_state'] ?? false) || $owb2Power > 50;
+        $data['wb2_charging'] = (bool)($openwbData2['charge_state'] ?? false);
         $wb2Daily = normalizeOpenwbDailyKwh(
             2,
             (float)($openwbData2['daily_imported_wh'] ?? 0),
@@ -7789,8 +7716,8 @@ if (($wb2NativeType === 'openwb' || $wb2NativeType === 'openwb_pro')
         }
         $data['wb2_fault_text'] = $openwbData2['fault_text'] ?? '';
         $data['wb2_mode'] = $data['wb2_chargemode'];
-        $data['wb2_phases'] = (int)($openwbData2['phases_in_use'] ?? 0);
-        $data['wb2_phases_actual'] = (int)($openwbData2['phases_actual'] ?? 0);
+        $data['wb2_reported_phases'] = (int)($openwbData2['phases_in_use'] ?? 0);
+        $data['wb2_reported_phases_actual'] = (int)($openwbData2['phases_actual'] ?? 0);
         $data['wb2_phases_target'] = (int)($openwbData2['phases_target'] ?? 0);
         $data['wb2_can_switch_phases'] = (bool)($openwbData2['can_switch_phases'] ?? false);
         $data['wb2_phase_switch_capability'] = $openwbData2['phase_switch_capability'] ?? '';
@@ -7858,7 +7785,7 @@ if (($wb2NativeType === 'openwb' || $wb2NativeType === 'openwb_pro')
         $wb2IdentityCurrent = array_key_exists('stable_vehicle_identity_current', $openwbData2)
             ? (bool)$openwbData2['stable_vehicle_identity_current']
             : false;
-        $wb2HasCurrentVehicle = !empty($data['wb2_plug']) || !empty($data['wb2_charging']) || $owb2Power > 50;
+        $wb2HasCurrentVehicle = !empty($data['wb2_plug']) || !empty($data['wb2_charging']);
         $wb2SocObservation = wallboxSocDisplayObservation(
             $openwbData2,
             $wb2HasCurrentVehicle
@@ -7904,110 +7831,13 @@ if (($wb2NativeType === 'openwb' || $wb2NativeType === 'openwb_pro')
         liveSetExactCounter($data, 'e_wb2', $data['wb2_daily_kwh'], $wb2Daily['source'], 90);
     }
 }
-if ($wb2Configured && !empty($shellyWb2Ip) && $shellyWb2Ip !== '0.0.0.0') {
-    $p = fetchShellyPower($shellyWb2Ip);
-    if ($p !== false) {
-        $data['wb2'] = $p;
-        $data['is_external_wb2'] = true;
-    }
-} elseif ($wb2Configured && !empty($wb2Ip) && $wb2Ip !== '0.0.0.0') {
-    $extWbFile = '/var/www/html/ramdisk/external_wb.json';
-    if (file_exists($extWbFile)) {
-        $extData = @json_decode(file_get_contents($extWbFile), true);
-        if ($extData && e3dcPayloadContextValid($extData) && isset($extData['wb2'])) {
-            $wb2Data = $extData['wb2'];
-            if (e3dcPayloadContextValid($wb2Data) && isset($wb2Data['ts']) && (time() - $wb2Data['ts'] < 120)) {
-                $mqttWb2Power = $wb2Data['power'] ?? 0;
-                if (is_numeric($mqttWb2Power) && is_finite((float)$mqttWb2Power)) {
-                    $data['wb2'] = max(0, (float)$mqttWb2Power);
-                    $data['is_external_wb2'] = true;
-                    $data['wb2_source'] = $wb2Data['source'] ?? 'external_mqtt';
-                    $data['wb2_external_topic'] = $wb2Data['topic'] ?? ($confData['config']['wb2_topic'] ?? '');
-                }
-            }
-        }
-    }
-}
-
 $wb1UsesExternalStatus = !empty($data['is_external_wb']);
 
-// Wallbox-Leistung bleibt ausschließlich die kanonische Quellenmessung.
-// Verriegelung, Stecker, Sollstrom, ältere Messwerte und einzelne Phasenwerte
-// dürfen weder Ladeleistung noch Sitzungsenergie fortschreiben. Die
-// Phasenwerte werden danach nur zur Zustandsdiagnose verwendet.
-$wbPhaseDisplaySum = abs((float)($data['wb_p1'] ?? 0)) + abs((float)($data['wb_p2'] ?? 0)) + abs((float)($data['wb_p3'] ?? 0));
-
+// Aktiver Slot folgt ausschließlich dem bekannten Ladestatus, nicht einer Ersatzleistung.
+$data['active_wb_id'] = !empty($data['wb2_charging']) ? 2 : (!empty($data['wb_charging']) ? 1 : 0);
+$wallboxMeasurements = liveApplyWallboxObservationProjection(
+    $data, $nativeWb, $wbNativeEnable, $wallboxConfigured, null, $wallboxConfig, $wallboxMeasurements);
 e3dcApplyWallboxPresenceProjection($data, $wbConfigured, $wb2Configured, $wb2ExplicitlyDisabled);
-
-// Native E3DC-Wallbox: Phasen werden nicht von openWB geliefert, sondern aus den
-// echten L1/L2/L3-Leistungen abgeleitet. Das ueberschreibt auch alte/stale UI-Werte.
-$wbPhaseCount = 0;
-foreach (['wb_p1', 'wb_p2', 'wb_p3'] as $phaseKey) {
-    if (abs((float)($data[$phaseKey] ?? 0)) > 250) {
-        $wbPhaseCount++;
-    }
-}
-if ($wbPhaseCount > 0 && (abs((float)($data['wb'] ?? 0)) > 500 || !empty($data['wb_locked']))) {
-    $data['detected_phases'] = $wbPhaseCount;
-    $data['wb_phases'] = $wbPhaseCount;
-}
-if (empty($data['wb_phases']) && !empty($data['detected_phases'])) {
-    $data['wb_phases'] = (int)$data['detected_phases'];
-}
-$activeWbPhases = 0;
-$activeWbId = 0;
-$wb2PhasePowerSum = abs((float)($data['wb2_p1'] ?? 0)) + abs((float)($data['wb2_p2'] ?? 0)) + abs((float)($data['wb2_p3'] ?? 0));
-$wb2PhaseDisplayActive = !empty($data['wb2_charging'])
-    && (abs((float)($data['wb2'] ?? 0)) > 50 || $wb2PhasePowerSum > 250);
-$wbPhaseDisplayActive = !empty($data['wb_charging'])
-    && (abs((float)($data['wb'] ?? 0)) > 50 || $wbPhaseDisplaySum > 250);
-if ($wb2PhaseDisplayActive) {
-    $activeWbId = 2;
-    $activeWbPhases = (int)($data['wb2_phases'] ?? 0);
-    if ($activeWbPhases <= 0) {
-        foreach (['wb2_p1', 'wb2_p2', 'wb2_p3'] as $phaseKey) {
-            if (abs((float)($data[$phaseKey] ?? 0)) > 250) {
-                $activeWbPhases++;
-            }
-        }
-    }
-    if ($activeWbPhases <= 0) {
-        $activeWbPhases = (int)($data['wb2_phases_actual'] ?? $data['wb2_phases_target'] ?? 0);
-    }
-} elseif ($wbPhaseDisplayActive) {
-    $activeWbId = 1;
-    $activeWbPhases = (int)($data['wb_phases'] ?? $data['detected_phases'] ?? 0);
-    if ($activeWbPhases <= 0) {
-        foreach (['wb_p1', 'wb_p2', 'wb_p3'] as $phaseKey) {
-            if (abs((float)($data[$phaseKey] ?? 0)) > 250) {
-                $activeWbPhases++;
-            }
-        }
-    }
-}
-if ($activeWbPhases > 0) {
-    $data['active_wb_id'] = $activeWbId;
-    $data['active_wb_phases'] = max(1, min(3, $activeWbPhases));
-}
-if (abs((float)($data['wb'] ?? 0)) > 500 && !empty($data['wb_plug']) && ($data['wb_status_valid'] ?? false)) {
-    $data['wb_charging'] = true;
-    $data['charging_active'] = true;
-}
-
-// Externe Legacy-Treiber stellen eventuell kein Verriegelungsbit bereit. Für
-// validierte native E3DC-Telemetrie wird es nie synthetisiert: Eingesteckt,
-// verriegelt und ladend bleiben getrennt.
-if (empty($data['wb_status_valid']) && (!isset($data['wb_locked']) || $data['is_external_wb'])) {
-    $data['wb_locked'] = (abs($data['wb']) > 50);
-    if (($data['wb_locked_source'] ?? null) !== 'measured') $data['wb_locked_source'] = 'synthesized';
-}
-if (isset($data['wb2_plug']) || isset($data['wb2_charging'])) {
-    $data['wb2_locked'] = !empty($data['wb2_plug']) || !empty($data['wb2_charging']) || abs($data['wb2']) > 50;
-    if (($data['wb2_locked_source'] ?? null) !== 'measured') $data['wb2_locked_source'] = 'synthesized';
-} elseif (!isset($data['wb2_locked']) || $data['wb2_locked'] === null || $data['is_external_wb2']) {
-    $data['wb2_locked'] = (abs($data['wb2']) > 50);
-    if (($data['wb2_locked_source'] ?? null) !== 'measured') $data['wb2_locked_source'] = 'synthesized';
-}
 
 // Ein frisches wallbox_native.json belegt nur die Dateifrische. Sobald der
 // darin deklarierte E3DC-Statusvertrag ungültig ist, dürfen Anzeige-Holds und
@@ -8066,34 +7896,14 @@ if (e3dcClimateHasSecondMeter($climateCfgFallback) && !array_key_exists('climate
     $data['home_includes_climate'] = !$climateFallback['power_valid'];
 }
 
-// --- FAIL-SAFE: Verbrauchsanteile (WB/WP) aus dem Hausverbrauch abziehen ---
-// E3DC rechnet oft alle internen Lasten in den "Hausverbrauch" ein.
-// Wir berechnen hier den "sauberen" Hausverbrauch (Licht, Kochen, Steckdosen).
-if (!isset($data['home'])) {
-    $data['home'] = (float)$data['home_raw'];
-}
-
-// 1. Wärmepumpe abziehen (falls sie Teil des Hausverbrauchs ist). Beim E3DC-
-// Leistungsmesser (wp_type=6) entscheidet dieselbe Regel wie im Storage Manager.
-if ($data['wp'] > 0 && e3dcHeatpumpPowerCountsInHome($data, $wpTypeCfg)) {
-    $data['home'] = max(0, $data['home'] - $data['wp']);
-}
-
-// 2. Wallboxen abziehen
-// NUR bei Fremd-Wallboxen und E3DC Multi Connect mit echter separater WB-Leistung:
-// Home_Power enthaelt dort je nach Quelle die WB-Last.
-// Bei nativer E3DC-Single-Wallbox: RSCP liefert Home_Power normalerweise OHNE WB-Anteil.
-if ($data['wb'] > 0 && !empty($data['is_external_wb'])) {
-    $data['home'] = max(0, $data['home'] - $data['wb']);
-}
-if ($data['wb2'] > 0 && !empty($data['is_external_wb2'])) {
-    $data['home'] = max(0, $data['home'] - $data['wb2']);
-}
-if (isset($data['hs_power']) && $data['hs_power'] > 0) {
-    $data['home'] = max(0, $data['home'] - $data['hs_power']);
-}
-if (isset($data['climate_power_w']) && $data['climate_power_w'] > 0) {
-    $data['home'] = max(0, $data['home'] - $data['climate_power_w']);
+// Hausbasis vor Sitzung und Statistik aus genau einem Messvertrag bilden.
+liveApplyWallboxMeasurementDomains($data, $wallboxMeasurements,
+    liveHistorySampleValues($marketSocLiveRaw ?? [])['home_raw'], $wbVal_e3dc ?? null);
+$data['home_non_wallbox_deduction_w'] = ($data['wp'] > 0 && e3dcHeatpumpPowerCountsInHome($data, $wpTypeCfg)
+    ? (float)$data['wp'] : 0.0) + max(0, (float)($data['hs_power'] ?? 0)) + max(0, (float)($data['climate_power_w'] ?? 0));
+if ($data['home'] !== null) {
+    $data['home'] -= $data['home_non_wallbox_deduction_w'];
+    if (!$wallboxMeasurements) $data['home'] = max(0, $data['home']);
 }
 
 // --- SICHERHEITS-FILTER FÜR C++ INITIALISIERUNGS-BUG ---
@@ -8177,8 +7987,11 @@ e3dcApplyWallboxPresenceProjection($data, $wbConfigured, $wb2Configured, $wb2Exp
 
 if ($validData && !$isStandby) {
     $nowTs = time();
-    $currentWbPower = (float)$data['wb'];
-    $currentWb2Power = (float)$data['wb2'];
+    $sessionProjection = $data;
+    liveApplyWallboxObservationProjection($sessionProjection, $nativeWb, $wbNativeEnable,
+        $wallboxConfigured, microtime(true), $wallboxConfig, $wallboxMeasurements);
+    $currentWbPower = $sessionProjection['wb'];
+    $currentWb2Power = $sessionProjection['wb2'];
     $isLocked = (bool)($data['wb_locked'] ?? false);
     $isLocked2 = (bool)($data['wb2_locked'] ?? false);
 
@@ -8231,8 +8044,9 @@ if ($validData && !$isStandby) {
                 $wbState['daily_last_ts'] = $nowTs;
             } else {
                 $dailyDt = $nowTs - (int)($wbState['daily_last_ts'] ?? $wbState['last_ts'] ?? $nowTs);
-                if ($dailyDt > 0 && $dailyDt < 3600 && $currentWbPower > 50.0) {
-                    $wbState['daily_kwh'] = max(0.0, (float)($wbState['daily_kwh'] ?? 0)) + ($currentWbPower * $dailyDt) / 3600000;
+                $previousPower = e3dcWallboxMeasurementNumber($wbState['last_power_w'] ?? null);
+                if ($dailyDt > 0 && $dailyDt < 120 && $currentWbPower !== null && $previousPower !== null) {
+                    $wbState['daily_kwh'] = max(0.0, (float)($wbState['daily_kwh'] ?? 0)) + (($currentWbPower + $previousPower) / 2.0 * $dailyDt) / 3600000;
                 }
                 $wbState['daily_last_ts'] = $nowTs;
                 if (isset($managerSessionKwh[1])) {
@@ -8243,7 +8057,9 @@ if ($validData && !$isStandby) {
                     $wbState['kwh'] = (float)$nativeWbSession - $startKwh;
                 } else {
                     $dt = $nowTs - $wbState['last_ts'];
-                    if ($dt > 0 && $dt < 3600) { $wbState['kwh'] += ($currentWbPower * $dt) / 3600000; }
+                    if ($currentWbPower !== null && $previousPower !== null && $dt > 0 && $dt < 120) {
+                        $wbState['kwh'] += (($currentWbPower + $previousPower) / 2.0 * $dt) / 3600000;
+                    }
                 }
                 $wbState['last_ts'] = $nowTs;
             }
@@ -8273,6 +8089,7 @@ if ($validData && !$isStandby) {
 // Während Grace-Period: Session-kWh unverändert behalten (keine neuen Messungen)
             }
         }
+        $wbState['last_power_w'] = $isLocked ? $currentWbPower : null;
         $wbSessionKwh = $wbState['kwh'];
         liveJsonWriteRuntimeFileAtomic(
             $wbStateFile,
@@ -8321,7 +8138,10 @@ if ($validData && !$isStandby) {
             } else {
                 $dt = $nowTs - $wb2State['last_ts'];
                 if (isset($managerSessionKwh[2])) { $wb2State['kwh'] = $managerSessionKwh[2]; }
-                elseif ($dt > 0 && $dt < 3600) { $wb2State['kwh'] += ($currentWb2Power * $dt) / 3600000; }
+                elseif ($currentWb2Power !== null && isset($wb2State['last_power_w'])
+                    && $dt > 0 && $dt < 120) {
+                    $wb2State['kwh'] += (($currentWb2Power + $wb2State['last_power_w']) / 2.0 * $dt) / 3600000;
+                }
                 $wb2State['last_ts'] = $nowTs;
             }
             if (isset($managerSessionKwh[2])) { $wb2State['kwh'] = $managerSessionKwh[2]; }
@@ -8336,6 +8156,7 @@ if ($validData && !$isStandby) {
                 $wb2State['is_locked'] = false; $wb2State['kwh'] = 0;
             }
         }
+        $wb2State['last_power_w'] = $isLocked2 ? $currentWb2Power : null;
         $wb2SessionKwh = $wb2State['kwh'];
         @file_put_contents($wb2StateFile, json_encode($wb2State));
         @chmod($wb2StateFile, 0664);
@@ -8475,14 +8296,6 @@ if ($mqttHaInboundEnabled && file_exists($mqttHaInboundFile) && (time() - filemt
         $applyHaWallbox = function($haWb, $wbNo, $configured) use (&$data, &$mqttHaAppliedConsumer, $sourceFresh, $getHaValue, $haBool) {
             if (!$configured || !$haWb || !$sourceFresh($haWb)) return;
             $prefix = ($wbNo === 2) ? 'wb2' : 'wb';
-            $haVal = $getHaValue($haWb, 'power_w');
-            if ($haVal !== null && is_numeric($haVal)) {
-                $power = max(0, (float)$haVal);
-                $data[$prefix] = (int)round($power);
-                $data['is_external_' . $prefix] = true;
-                $data[$prefix . '_source'] = 'mqtt_ha';
-                $mqttHaAppliedConsumer = true;
-            }
             $haVal = $getHaValue($haWb, 'plugged');
             if ($haVal !== null) {
                 $data[$prefix . '_plug'] = $haBool($haVal);
@@ -8492,8 +8305,6 @@ if ($mqttHaInboundEnabled && file_exists($mqttHaInboundFile) && (time() - filemt
             $haVal = $getHaValue($haWb, 'charging');
             if ($haVal !== null) {
                 $data[$prefix . '_charging'] = $haBool($haVal);
-            } elseif (($data[$prefix] ?? 0) > 50) {
-                $data[$prefix . '_charging'] = true;
             }
             $haVal = $getHaValue($haWb, 'soc'); if ($haVal !== null) $data[$prefix . '_soc'] = (float)$haVal;
             $haVal = $getHaValue($haWb, 'range_km'); if ($haVal !== null) $data[$prefix . '_range'] = (float)$haVal;
@@ -8526,33 +8337,22 @@ if ($wpPowerTopic !== '' && $data['mqtt_wp_power_w'] === null && $wpTypeCfg === 
 // ebenfalls keinen ausdrücklich deaktivierten Slot projizieren.
 e3dcApplyWallboxPresenceProjection($data, $wbConfigured, $wb2Configured, $wb2ExplicitlyDisabled);
 
-if ($mqttHaAppliedConsumer) {
-    $cleanHome = (float)($data['home_raw'] ?? $data['home'] ?? 0);
-    // Beim E3DC-Leistungsmesser nur abziehen, wenn die WP im E3DC-Hauswert steckt (wie oben).
-    if (e3dcHeatpumpPowerCountsInHome($data, $wpTypeCfg)) {
-        $cleanHome -= max(0, (float)($data['wp'] ?? 0));
-    }
-    $cleanHome -= max(0, (float)($data['hs_power'] ?? 0));
-    $cleanHome -= max(0, (float)($data['climate_power_w'] ?? 0));
-    if (!empty($data['is_external_wb'])) $cleanHome -= max(0, (float)($data['wb'] ?? 0));
-    if (!empty($data['is_external_wb2'])) $cleanHome -= max(0, (float)($data['wb2'] ?? 0));
-    $data['home'] = max(0, $cleanHome);
+// Andere Verbraucher können durch MQTT ergänzt worden sein. Wallboxabzug bleibt identisch.
+liveApplyWallboxMeasurementDomains($data, $wallboxMeasurements,
+    liveHistorySampleValues($marketSocLiveRaw ?? [])['home_raw'], $wbVal_e3dc ?? null);
+$data['home_non_wallbox_deduction_w'] = ($data['wp'] > 0 && e3dcHeatpumpPowerCountsInHome($data, $wpTypeCfg)
+    ? (float)$data['wp'] : 0.0) + max(0, (float)($data['hs_power'] ?? 0)) + max(0, (float)($data['climate_power_w'] ?? 0));
+if ($data['home'] !== null) {
+    $data['home'] -= $data['home_non_wallbox_deduction_w'];
+    if (!$wallboxMeasurements) $data['home'] = max(0, $data['home']);
 }
 
-liveApplyE3dcMultiHomeRelationFromConfig($data, $confData);
-// Die bestehende Verbraucheraufteilung vor den ausschließlich historischen Vorwertfiltern sichern.
-$displayHomeDeduction = is_numeric($data['home_raw'] ?? null) && is_numeric($data['home'] ?? null)
-    ? max(0, (float)$data['home_raw'] - (float)$data['home']) : null;
-// Anzeige: E3DC-Hauswert und Fremd-Wallboxleistung nur aus zeitgleichen Messungen verrechnen.
-liveApplyExternalWallboxHomeSync($data, $liveData ?? null, $nativeWb ?? null);
-stabilizeCleanHomePower($data);
-// Qualitätskennzeichnung ändert weder Messwerte noch Verbraucherbudgets.
-// Auch bei abgeschalteter Anbindung bleibt eine konfigurierte externe Last im Hauswert.
-$houseQuality = $data;
-liveApplyWallboxObservationProjection($houseQuality, $nativeWb ?? null,
-    true, [1 => $wbConfigured, 2 => $wb2Configured]);
-$data['house_includes_unknown_wallbox'] = !empty($houseQuality['house_includes_unknown_wallbox']);
-$data['house_unknown_wallbox_reasons'] = $houseQuality['house_unknown_wallbox_reasons'] ?? [];
+// Synchronisationscache nur als gesonderte Hausanzeige, nie als Messwert.
+if ($wallboxMeasurements) {
+    liveApplyExternalWallboxHomeSync($data, $liveData ?? null, $nativeWb ?? null);
+} else {
+    stabilizeCleanHomePower($data);
+}
 
 // Live-History: letzte 48 Stunden in Ramdisk schreiben (ohne price min/max/slots, mit Haus ohne WP)
 // PERFORMANCE-FIX: Nur alle 60 Sekunden schreiben, um Pi Zero zu entlasten
@@ -8602,20 +8402,24 @@ if ($validData && $historyFrameValid && (time() - $lastWrite) >= 60 && !$isStand
         // externen Wallbox wird genau einmal abgezogen; Zeitversatz zwischen Zähler und Box ist normal und
         // kein Grund für eine Lücke. Ohne gültige Boxprobe (Haus laut Qualitätsprojektion „inkl. unbekannter
         // Wallbox“) bleibt das Haus „Haus inkl. Wallbox“: kein Abzug, kein veralteter Boxwert.
-        $historyExternalWbW = 0.0;
-        if (!empty($data['is_external_wb'])) $historyExternalWbW += max(0, (float)($data['wb'] ?? 0));
-        if (!empty($data['is_external_wb2'])) $historyExternalWbW += max(0, (float)($data['wb2'] ?? 0));
-        if (!empty($data['house_includes_unknown_wallbox'])) $historyExternalWbW = 0.0;
-        if ($historySample['home_raw'] === null) {
-            $historyHome = null;
-        } else {
-            $historyHome = max(0, $historySample['home_raw'] - (float)($wpPowerForStats ?? 0)
-                - (float)($climatePowerForStats ?? 0) - $historyExternalWbW);
+        // Eigener Erfassungszeitpunkt: den gebundenen Beleg nur entwerten, nie erneut auswählen.
+        $historyCapturedAt = microtime(true);
+        $historyProjection = $data;
+        $historyRecords = liveApplyWallboxObservationProjection($historyProjection, $nativeWb, $wbNativeEnable,
+            $wallboxConfigured, $historyCapturedAt, $wallboxConfig, $wallboxMeasurements);
+        $historyDomains = e3dcWallboxMeasurementDomains($historyRecords, $historySample['home_raw'], $wbVal_e3dc ?? null);
+        $historyHome = $historyDomains['house_display_w'];
+        if ($historyHome !== null) {
+            $historyHome -= (float)($wpPowerForStats ?? 0) + (float)($climatePowerForStats ?? 0);
         }
         $historyPvExternal = (float)($data['pv_external_w'] ?? 0);
 
         $historyLine = [
             'ts' => date('c', $historyTs),
+            'wallbox_history_version' => 1,
+            'captured_at_ts' => $historyCapturedAt,
+            'home_base_w' => $historyDomains['house_base_valid'] ? $historyHome : null,
+            'home_base_reason' => $historyDomains['house_base_reason'],
             'pv' => $historySample['pv'],
             'pv_total_w' => $historySample['pv'],
             'pv_e3dc_w' => $historySample['pv'] === null ? null : max(0, $historySample['pv'] - $historyPvExternal),
@@ -8631,8 +8435,9 @@ if ($validData && $historyFrameValid && (time() - $lastWrite) >= 60 && !$isStand
             'pv_external_charge_locked' => !empty($data['pv_external_charge_locked']),
             'pv_external_charge_guard_w' => $data['pv_external_charge_guard_w'] ?? 0,
             'bat' => $historySample['bat'],
-            'house_includes_unknown_wallbox' => !empty($data['house_includes_unknown_wallbox']),
-            'house_unknown_wallbox_reasons' => $data['house_unknown_wallbox_reasons'] ?? [],
+            'house_includes_unknown_wallbox' => $historyDomains['house_includes_unknown_wallbox'],
+            'house_unknown_wallbox_reasons' => $historyDomains['house_includes_unknown_wallbox']
+                ? [$historyDomains['house_base_reason']] : [],
             'home_raw' => $historySample['home_raw'],
             'home_rscp_raw' => $historySample['home_raw'],
             'home_balance' => $data['home_balance'] ?? null,
@@ -8657,8 +8462,8 @@ if ($validData && $historyFrameValid && (time() - $lastWrite) >= 60 && !$isStand
             'wb2_measure_only_reason' => e3dcWallboxMqttMeasureConfigured($wallboxConfig, 2) && !$wb2MeasureOnly ? 'measurement_invalid' : null,
             'wb2_measure_only' => $wb2MeasureOnly,
             'wb2_measure_only_w' => $wb2MeasureOnly ? (float)$measureOnlyExternal['wb2']['power'] : null,
-            'wb' => $data['wb'],   // Wallbox 1
-            'wb2' => $data['wb2'], // Wallbox 2
+            'wb' => $historyProjection['wb'],
+            'wb2' => $historyProjection['wb2'],
             'is_external_wb' => !empty($data['is_external_wb']),
             'is_external_wb2' => !empty($data['is_external_wb2']),
             'wb_home_relation' => $data['wb_home_relation'] ?? '',
@@ -8691,9 +8496,9 @@ if ($validData && $historyFrameValid && (time() - $lastWrite) >= 60 && !$isStand
         'wb_p1' => $data['wb_p1'],
         'wb_p2' => $data['wb_p2'],
         'wb_p3' => $data['wb_p3'],
-        'wb2_p1' => $data['wb2_p1'] ?? 0,
-        'wb2_p2' => $data['wb2_p2'] ?? 0,
-        'wb2_p3' => $data['wb2_p3'] ?? 0,
+        'wb2_p1' => $data['wb2_p1'] ?? null,
+        'wb2_p2' => $data['wb2_p2'] ?? null,
+        'wb2_p3' => $data['wb2_p3'] ?? null,
         'grid_p1' => $data['grid_p1'],
         'grid_p2' => $data['grid_p2'],
         'grid_p3' => $data['grid_p3'],
@@ -8709,6 +8514,40 @@ if ($validData && $historyFrameValid && (time() - $lastWrite) >= 60 && !$isStand
         'Heizleistung Ist' => $data['Heizleistung Ist'] ?? ($wpTypeCfg === 7 ? null : 0),
         'Leistungsaufnahme' => in_array($wpTypeCfg, [4, 7], true) ? ($data['Leistungsaufnahme'] ?? null) : ($data['Leistungsaufnahme'] ?? 0),
     ];
+    foreach ([1 => 'wb', 2 => 'wb2'] as $slot => $prefix) {
+        $record = $historyRecords[$slot] ?? null;
+        // Sitzungsdaten und Tageszähler sind keine Momentanleistung.
+        $historyLine[$prefix . '_session_kwh'] = $data[$prefix . '_session_kwh'] ?? null;
+        $historyLine[$prefix . '_measurement'] = $record;
+        $historyLine[$prefix . '_role'] = $record['role'] ?? 'not_configured';
+        $historyLine[$prefix] = $record === null ? 0.0 : $record['values']['power_w'];
+        $historyLine[$prefix . '_power_valid'] = $record === null || $record['valid'];
+        $historyLine[$prefix . '_power_reason'] = $record['reason'] ?? 'not_configured';
+        if (!empty($historyLine[$prefix . '_measure_only_configured'])) {
+            // Anzeige-MQTT bleibt eine separate Domäne; die Lernzeile enthält
+            // nach wie vor keinen verwalteten Ladepunkt aus diesem Kanal.
+            $sample = $measureOnlyExternal[$slot === 1 ? 'wb1' : 'wb2'] ?? ($slot === 1 ? $measureOnlyExternal : null);
+            $valid = $historyLine[$prefix . '_measure_only']
+                && e3dcWallboxMqttMeasureOnly($wallboxConfig, $measureOnlyExternal, $slot, $historyCapturedAt);
+            $historyLine[$prefix . '_measure_only'] = $valid;
+            if (!$valid) $historyLine[$prefix . '_measure_only_w'] = null;
+            $reason = $valid ? 'known' : 'measurement_invalid';
+            $historyLine[$prefix . '_measure_only_reason'] = $valid ? null : $reason;
+            $historyLine[$prefix . '_measure_only_measurement'] = [
+                'role' => 'measure_only', 'source' => $sample['source'] ?? null,
+                'sample_ts' => isset($sample['ts']) && is_numeric($sample['ts']) ? (float)$sample['ts'] : null,
+                'valid' => $valid, 'reason' => $reason,
+                'known' => ['power_w' => $valid],
+                'values' => ['power_w' => $historyLine[$prefix . '_measure_only_w']],
+            ];
+        }
+        foreach ([1, 2, 3] as $phase) {
+            $historyLine[$prefix . '_p' . $phase] = $record['values']['phase_power_l' . $phase . '_w'] ?? null;
+        }
+    }
+    // Ohne verwalteten Ladepunkt bleibt der bisherige reine Anzeige-/Lernleser
+    // zuständig. Der separate MQTT-Messbeleg ist kein verwalteter Messkanal.
+    if (!$historyRecords) unset($historyLine['wallbox_history_version']);
     // Preise und Tarifstand gehören zur Messzeit, auch bei späterem Anbieterwechsel.
     if ((string)($confData['config']['cost_accounting_quarterhour_enable'] ?? '0') === '1') {
         try {
@@ -8755,6 +8594,13 @@ if ($validData && $historyFrameValid && (time() - $lastWrite) >= 60 && !$isStand
     if (isset($data['e_wb2'])) $historyLine['e_wb2'] = $data['e_wb2'];
     if (isset($data['e_wb_source'])) $historyLine['e_wb_source'] = $data['e_wb_source'];
     if (isset($data['e_wb2_source'])) $historyLine['e_wb2_source'] = $data['e_wb2_source'];
+    foreach (['e_wb' => $openwbData ?? [], 'e_wb2' => $openwbData2 ?? []] as $key => $counterFrame) {
+        if (strpos((string)($historyLine[$key . '_source'] ?? ''), 'openwb_daily_imported') === 0) {
+            $raw = $counterFrame['daily_imported_wh'] ?? null;
+            $historyLine[$key . '_valid'] = is_numeric($raw) && is_finite((float)$raw) && $raw >= 0;
+            if (!$historyLine[$key . '_valid']) $historyLine[$key] = null;
+        }
+    }
     if (isset($data['e_wp'])) $historyLine['e_wp'] = $data['e_wp'];
     if (isset($data['e_wp_source'])) $historyLine['e_wp_source'] = $data['e_wp_source'];
     if (isset($data['climate_daily_kwh']) && is_numeric($data['climate_daily_kwh'])) $historyLine['e_climate'] = $data['climate_daily_kwh'];
@@ -8804,10 +8650,10 @@ if ($validData && $historyFrameValid && (time() - $lastWrite) >= 60 && !$isStand
 
             // --- NEU: Tagesstatistiken (Autarkie, Eigenverbrauch, Verteilung) berechnen ---
             $dailyStats = calculateDailyEnergyStats($kept, ['stiebel_wp_counter' => ($wpTypeCfg === 4)]);
-            if (isset($data['wb_daily_kwh']) && is_numeric($data['wb_daily_kwh'])) {
+            if (empty($dailyStats['sources']['wallbox_history_version']) && isset($data['wb_daily_kwh']) && is_numeric($data['wb_daily_kwh'])) {
                 applyExactWallboxDailyCounter($dailyStats, 1, $data['wb_daily_kwh'], $data['e_wb_source'] ?? 'openwb_daily_imported');
             }
-            if (isset($data['wb2_daily_kwh']) && is_numeric($data['wb2_daily_kwh'])) {
+            if (empty($dailyStats['sources']['wallbox_history_version']) && isset($data['wb2_daily_kwh']) && is_numeric($data['wb2_daily_kwh'])) {
                 applyExactWallboxDailyCounter($dailyStats, 2, $data['wb2_daily_kwh'], $data['e_wb2_source'] ?? 'openwb_daily_imported');
             }
             $savedDeratingToday = (float)($data['saved_derating_today'] ?? 0);
@@ -8886,6 +8732,7 @@ if (file_exists($statsFile)) {
         $data['autarky_day'] = $statsData['autarky_day'] ?? null;
         $data['selfcon_day'] = $statsData['selfcon_day'] ?? null;
         $data['house_consumption_label'] = $statsData['house_consumption_label'] ?? 'Hausverbrauch';
+        $data['house_consumption_short'] = $statsData['house_consumption_short'] ?? $data['house_consumption_label'];
         $data['house_daily_includes_unknown_wallbox'] = !empty($statsData['house_includes_unknown_wallbox']);
         $data['stats'] = $statsData['stats'] ?? null;
         $data['costs'] = $statsData['costs'] ?? null;
@@ -9082,7 +8929,7 @@ if ($owbActiveVehicle && ($owbWbSocConfirmed || $owbDisplayName !== '')) {
         'capacity_kwh'    => $owbCapKwh > 0 ? $owbCapKwh : null,
         'consumption_kwh_100km' => $owbConsumptionKwh100 > 0 ? $owbConsumptionKwh100 : null,
         'is_plugged_in'   => $owbWbPlug,
-        'is_charging'     => $owbWbPlug && (($data['wb'] ?? 0) > 50),
+        'is_charging'     => $owbWbPlug && !empty($data['wb_charging']),
         'soc_source'      => !empty($data['wb_soc_source']) ? $data['wb_soc_source'] : 'ccs_wallbox',
         'soc_rule_confirmed' => $displaySoc !== null && ($data['wb_soc_rule_confirmed'] ?? null) === true,
         'soc_age_contract' => $data['wb_soc_age_contract'] ?? null,
@@ -9851,7 +9698,7 @@ if ($validData) {
     if ($grid < 0 && abs($grid) > $peaks['grid_max_out']) { $peaks['grid_max_out'] = abs($grid); $changed = true; }
 
     // Check Home (Pure Hausverbrauch ohne WP/WB)
-    $home = isset($realHome) ? max(0, $realHome) : max(0, $data['home'] ?? 0);
+    $home = !empty($data['house_includes_unknown_wallbox']) ? null : (isset($realHome) ? max(0, $realHome) : max(0, $data['home'] ?? 0));
     if ($home > 0) {
         if ($home > $peaks['home_max']) { $peaks['home_max'] = $home; $changed = true; }
         if ($home < $peaks['home_min']) { $peaks['home_min'] = $home; $changed = true; }
@@ -11329,7 +11176,8 @@ if (!isset($data['house_battery_soc']) || !is_array($data['house_battery_soc']))
 // Session-/Legacypfade laufen für Bestandsmigration weiter, dürfen aber am
 // Ausgang keinen ausdrücklich deaktivierten Wallbox-Slot wieder projizieren.
 // Zuletzt gilt die zentrale Messprojektion; ältere Caches dürfen null nicht zu 0 verjüngen.
-liveApplyWallboxObservationProjection($data, $nativeWb ?? null, $wbNativeEnable, [1 => $wbConfigured, 2 => $wb2Configured]);
+$wallboxMeasurements = liveApplyWallboxObservationProjection(
+    $data, $nativeWb, $wbNativeEnable, $wallboxConfigured, null, $wallboxConfig, $wallboxMeasurements);
 e3dcApplyWallboxPresenceProjection($data, $wbConfigured, $wb2Configured, $wb2ExplicitlyDisabled);
 
 
@@ -11374,13 +11222,18 @@ foreach ($displayValues as $key => $value) {
 }
 $data['home_power_valid'] = $data['home_raw_valid'];
 $data['grid_power_valid'] = $data['grid_valid'];
-// Ohne gültige Einzelmessung bleibt der Verbraucher im gemessenen Hauswert.
-$data['home'] = $displayValues['home_raw'];
+// Dieselbe Projektion, am Ausgang höchstens entwertet. Keine Bilanz-/Vorwertwahl.
+$displayEms = $displayNumber(['Wallbox_Power', 'WB'], 'Wallbox_Power_Valid');
+if (!liveBoolValue($displaySample['Wallbox_Power_Valid'] ?? false)) $displayEms = null;
+liveApplyWallboxMeasurementDomains($data, $wallboxMeasurements, $displayValues['home_raw'], $displayEms);
 $data['home_source'] = $data['home'] === null ? null : 'native_sample';
 $data['home_held_zero_glitch'] = false;
-if ($data['home'] !== null && $displayHomeDeduction !== null) {
-    // Dieselbe Aufteilung wie im Bestand genau einmal auf den gemessenen Rohwert anwenden.
-    $data['home'] = max(0, $data['home'] - $displayHomeDeduction);
+if (!empty($data['house_includes_unknown_wallbox'])) $data['home_sync_display_w'] = null;
+$data['home_non_wallbox_deduction_w'] = ($data['wp'] > 0 && e3dcHeatpumpPowerCountsInHome($data, $wpTypeCfg)
+    ? (float)$data['wp'] : 0.0) + max(0, (float)($data['hs_power'] ?? 0)) + max(0, (float)($data['climate_power_w'] ?? 0));
+if ($data['home'] !== null) {
+    $data['home'] -= $data['home_non_wallbox_deduction_w'];
+    if (!$wallboxMeasurements) $data['home'] = max(0, $data['home']);
 }
 // Messung erst nach allen Bestands-, Verlaufs- und Lernpfaden für die Anzeige auflegen.
 $data['home_without_measure_only'] = $data['home'];
@@ -11411,4 +11264,6 @@ $data['house_battery_soc'] = [
     'domain' => 'house_battery',
 ];
 
+// Serverzeit beim Senden: Der Browser rechnet die Messfrist auf der Uhr der Anlage, nicht der des Geräts.
+$data['server_now_ts'] = round(microtime(true), 3);
 echo json_encode($data);

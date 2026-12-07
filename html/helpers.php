@@ -2587,6 +2587,7 @@ function e3dcWallboxCoreDecisionText($event) {
     $states = ['idle' => 'Warten', 'hold' => 'Ladeangebot halten',
         'start_wait' => 'Ladebeginn abwarten', 'stop_wait' => 'Ladeende abwarten',
         'protection' => 'Schutzstopp', 'charging' => 'Laden', 'stopped' => 'Ladung beenden',
+        'limited' => 'Ladestrom begrenzt',
         'phase_wait' => 'Phasenwechsel abwarten'];
     $lines = [];
     foreach ($cores as $id => $core) {
@@ -5396,6 +5397,270 @@ function hasWallbox1Config($cfg) {
     return false;
 }
 
+/** Lesender Einzelbeleg entsprechend dem veröffentlichten Wallbox-Messvertrag. */
+function e3dcWallboxMeasurementNumber($value) {
+    return (is_int($value) || is_float($value)) && is_finite((float)$value) ? (float)$value : null;
+}
+
+function e3dcWallboxMeasurementNative($type) {
+    if (!is_string($type)) return false;
+    return in_array(str_replace(['-', ' '], '_', strtolower(trim((string)$type))), [
+        'native', 'e3dc', 'e3dc_easy', 'e3dc_easy_connect', 'e3dc_legacy',
+        'e3dc_efy', 'e3dc_auto', 'e3dc_multi', 'e3dc_multi_connect', 'e3dc_multi_connect_ii'
+    ], true);
+}
+
+// Nur aus der bereits gebundenen und entwerteten Projektion lesen.
+function liveWallboxApparentKva($record) {
+    $va = $record['values']['apparent_power_va'] ?? null;
+    return $va === null ? null : round($va / 1000.0, 2);
+}
+
+function liveWallboxPowerFactor($record) {
+    $factor = $record['values']['power_factor'] ?? null;
+    return $factor === null ? null : round($factor, 2);
+}
+
+function e3dcReadWallboxMeasurement($detail, $now, $binding = []) {
+    $detail = is_array($detail) ? $detail : [];
+    $binding = is_array($binding) ? $binding : [];
+    $legacy = !array_key_exists('measurement', $detail);
+    $record = $detail[$legacy ? 'observation' : 'measurement'] ?? [];
+    $record = is_array($record) ? $record : [];
+    $keys = ['id', 'identity', 'type', 'role'];
+    if ($legacy) {
+        $oldType = $detail['type'] ?? $detail['wb_type'] ?? $detail['driver_variant'] ?? null;
+        $output = is_array($detail['physical_output_contract'] ?? null) ? $detail['physical_output_contract'] : [];
+        $native = ($binding['role'] ?? null) === 'native_separate';
+        $index = $detail['rscp_wb_index'] ?? null;
+        $bound = is_string($binding['identity'] ?? null) && $binding['identity'] !== '' && ($detail['id'] ?? null) === ($binding['id'] ?? null)
+            && (($native && (e3dcWallboxMeasurementNative($oldType) || in_array($oldType, ['e3dc_native', 'e3dc_rscp'], true))
+                && is_int($index) && $binding['identity'] === 'e3dc:wb:' . $index
+                && ($record['source'] ?? null) === 'rscp_same_response')
+                || (!$native && ($output['valid'] ?? null) === true
+                    && ($output['identity'] ?? null) === $binding['identity']
+                    && ($record['source'] ?? null) === 'openwb_simpleapi'));
+        $sourceValid = $bound && ($record['schema_version'] ?? null) === 'wallbox_observation_v1';
+        $record = array_replace($record, $binding, ['time_basis' => 'receive_time', 'freshness' => 'held']);
+    } else {
+        $type = $record['type'] ?? null;
+        $sourceValid = ($record['schema_version'] ?? null) === 'wallbox_measurement_v1'
+            && in_array($record['role'] ?? null, ['native_separate', 'external_in_home', 'measure_only'], true)
+            && (e3dcWallboxMeasurementNative($type) || in_array($type, ['e3dc_native', 'openwb', 'openwb_pro', 'goe'], true))
+            && is_string($record['identity'] ?? null) && $record['identity'] !== ''
+            && is_int($record['id'] ?? null)
+            && (!isset($detail['id']) || $detail['id'] === $record['id']);
+        if ($binding) {
+            foreach ($keys as $key) {
+                if (($record[$key] ?? null) !== ($binding[$key] ?? null)) $sourceValid = false;
+            }
+        }
+    }
+    $sample = e3dcWallboxMeasurementNumber($record['sample_ts'] ?? null);
+    $sample = $sample !== null && $sample > 0 ? $sample : null;
+    $deadline = $sample !== null ? $sample + 10.0 : null;
+    $published = e3dcWallboxMeasurementNumber($record['valid_until_ts'] ?? null);
+    if ($published !== null && $deadline !== null) {
+        $deadline = min($deadline, $published);
+    } elseif (!$legacy) {
+        $deadline = null;
+    }
+
+    $limits = ['power_w' => 27456.0, 'apparent_power_va' => 27456.0, 'power_factor' => 1.0];
+    foreach ([1, 2, 3] as $phase) $limits['phase_power_l' . $phase . '_w'] = 9152.0;
+    foreach ([1, 2, 3] as $phase) $limits['phase_current_l' . $phase . '_a'] = 35.2;
+    $values = [];
+    foreach ($limits as $key => $limit) {
+        $raw = e3dcWallboxMeasurementNumber($record['values'][$key] ?? null);
+        $values[$key] = $raw !== null && $raw >= 0 && $raw <= $limit ? $raw : null;
+    }
+    if ($legacy) $values['apparent_power_va'] = $values['power_factor'] = null;
+    if ((is_string($record['type'] ?? null) && strpos($record['type'], 'e3dc_') === 0) || ($record['role'] ?? null) === 'native_separate') {
+        $phases = [$values['phase_power_l1_w'], $values['phase_power_l2_w'], $values['phase_power_l3_w']];
+        // Die veröffentlichte Summe prüfen, nie eine fehlende Leistung ersetzen.
+        if (in_array(null, $phases, true) || $values['power_w'] === null || $values['power_w'] != array_sum($phases)) {
+            $values['power_w'] = null;
+        }
+    }
+    $now = e3dcWallboxMeasurementNumber($now);
+    $ageValid = $sample !== null && $now !== null && $deadline !== null
+        && $now - $sample >= -2.0 && $now - $sample <= 10.0 && $now <= $deadline;
+    $sourceValid = $sourceValid && is_string($record['source'] ?? null) && $record['source'] !== ''
+        && in_array($record['time_basis'] ?? null, ['receive_time', 'source_progress', 'mqtt_oldest_required'], true);
+    $usable = $sourceValid && $ageValid && ($record[$legacy ? 'valid' : 'sample_valid'] ?? null) === true;
+    $valid = $usable && ($record['valid'] ?? null) === true && $values['power_w'] !== null
+        && in_array($record['freshness'] ?? null, ['fresh', 'held'], true);
+    if (!$valid) $values['power_w'] = null;
+    $reason = !$sourceValid && is_string($record['source'] ?? null) && $record['source'] !== '' ? 'measurement_identity_or_source_unproven'
+        : ($sample !== null && !$ageValid ? 'measurement_expired_or_invalid_time'
+            : ((string)($record['reason'] ?? '') ?: ($valid ? 'fresh' : 'measurement_missing')));
+    if (!$usable) {
+        $values = array_fill_keys(array_keys($limits), null);
+    } elseif (!$valid && $reason === 'fresh') {
+        $reason = 'measurement_power_missing';
+    }
+    $known = $fieldReasons = [];
+    foreach ($values as $key => $value) {
+        $known[$key] = $value !== null;
+        $fieldReasons[$key] = $known[$key] ? 'known' : (!$usable ? $reason : 'channel_missing_or_invalid');
+    }
+    $out = ['schema_version' => 'wallbox_measurement_v1'];
+    foreach ($keys as $key) $out[$key] = ($binding ?: $record)[$key] ?? null;
+    return array_merge($out, [
+        'values' => $values, 'known' => $known, 'field_reasons' => $fieldReasons,
+        'sample_ts' => $sample, 'valid_until_ts' => $deadline, 'valid_for_s' => 10.0,
+        'source' => $sourceValid ? $record['source'] : null,
+        'time_basis' => $sourceValid ? $record['time_basis'] : null,
+        'sample_valid' => $usable, 'valid' => $valid,
+        'freshness' => $valid ? $record['freshness'] : 'unknown', 'reason' => $reason
+    ]);
+}
+
+/** Bindung an einen konfigurierten Slot, einschließlich der engen Altformatmigration. */
+function e3dcWallboxSlotMeasurement($detail, $now, $slot, $kind, $cfg = []) {
+    $detail = is_array($detail) ? $detail : [];
+    $record = is_array($detail['measurement'] ?? null) ? $detail['measurement'] : [];
+    $actualType = $record['type'] ?? null;
+    $kind = str_replace('-', '_', strtolower(trim((string)($kind ?: ($detail['type'] ?? $actualType ?? '')))));
+    if (in_array($kind, ['go_e', 'go_e_charger'], true)) $kind = 'goe';
+    if ($kind === 'openwbpro') $kind = 'openwb_pro';
+    $native = e3dcWallboxMeasurementNative($kind) || $kind === 'e3dc_native';
+    $role = $native ? 'native_separate' : 'external_in_home';
+    $identity = $record['identity'] ?? null;
+    $expectedType = $actualType ?: $kind;
+    if ($native) {
+        $family = strtolower(trim((string)($cfg['wb' . $slot . '_e3dc_device_family'] ?? '')));
+        if (in_array($family, ['efy', 'easy_connect', 'multi_connect', 'multi_connect_ii'], true)) {
+            $expectedType = 'e3dc_' . $family;
+        } elseif (!e3dcWallboxMeasurementNative($actualType) && $actualType !== 'e3dc_native') {
+            $expectedType = $kind;
+        }
+        $index = $detail['rscp_wb_index'] ?? null;
+        foreach (['wb' . $slot . '_rscp_index', 'wb' . $slot . '_multi_index', $slot === 1 ? 'wb_native_rscp_index' : 'wb_native_rscp_index2'] as $key) {
+            $value = $cfg[$key] ?? null;
+            if ($value !== null && $value !== '' && (is_int($value) || is_float($value) || is_bool($value) || (is_string($value) && preg_match('/^\s*[+-]?\d+\s*$/D', $value)))) {
+                $index = max(0, min(15, (int)$value));
+                break;
+            }
+        }
+        if (is_int($index) && $index >= 0) $identity = 'e3dc:wb:' . $index;
+        elseif ($identity === null && is_int($slot) && $slot > 0) $identity = 'e3dc:wb:' . ($slot - 1);
+    } elseif (in_array($kind, ['openwb_pro', 'goe', 'openwb'], true)) {
+        $expectedType = $kind;
+        $address = strtolower(trim((string)($cfg[$slot === 1 ? 'wb_native_ip' : 'wb_native_ip2'] ?? '')));
+        if ($kind !== 'openwb') {
+            if ($address !== '') $identity = 'sha256:' . hash('sha256', $kind . '|' . $address);
+        } else {
+            $output = $detail['physical_output_contract'] ?? null;
+            if (!is_array($output)) $output = $detail['physical_output_identity'] ?? null;
+            if (is_array($output) && ($output['valid'] ?? null) === true) {
+                $identity = $output['identity'] ?? null;
+                $controller = $output['controller_identity'] ?? null;
+                if ($address !== '' && $controller && $controller !== 'sha256:' . hash('sha256', 'openwb-controller|' . $address)) {
+                    $identity = null;
+                }
+                $cp = $cfg['wb' . $slot . '_openwb_cp_id'] ?? null;
+                if (!in_array($cp, [null, '', 'auto', 0, '0'], true)) {
+                    $outputCp = $output['cp_id'] ?? 0;
+                    $integer = static function($value) {
+                        if (is_bool($value) || is_int($value) || (is_float($value) && is_finite($value))
+                            || (is_string($value) && preg_match('/^\s*[+-]?\d+\s*$/D', $value))) return (int)$value;
+                        return null;
+                    };
+                    if ($integer($cp) === null || $integer($outputCp) === null || $integer($cp) !== $integer($outputCp)) $identity = null;
+                }
+            }
+        }
+    } else {
+        $identity = null;
+        $role = 'unknown';
+    }
+    return e3dcReadWallboxMeasurement($detail, $now, [
+        'id' => $slot, 'identity' => $identity, 'type' => $expectedType, 'role' => $role
+    ]);
+}
+
+/** Genau ein Beleg pro konfiguriertem Slot, keine Wahl nach Höhe oder Dateizeit. */
+function e3dcWallboxSlotMeasurements($details, $cfg, $configured, $now) {
+    $result = [];
+    foreach ([1 => 'wb_native_type', 2 => 'wb_native_type2'] as $slot => $key) {
+        if (empty($configured[$slot])) continue;
+        $matches = array_values(array_filter(is_array($details) ? $details : [], static function($detail) use ($slot) {
+            return is_array($detail) && ($detail['id'] ?? null) === $slot;
+        }));
+        $record = e3dcWallboxSlotMeasurement(count($matches) === 1 ? $matches[0] : [], $now, $slot, $cfg[$key] ?? null, $cfg);
+        if (count($matches) > 1) {
+            $record['reason'] = 'measurement_ambiguous_slot';
+            $record['field_reasons'] = array_fill_keys(array_keys($record['values']), $record['reason']);
+        }
+        $result[$slot] = $record;
+    }
+    return $result;
+}
+
+/** Vollständige Messsumme; identische Belege desselben Punkts zählen einmal. */
+function e3dcMeasuredWallboxTotal($records) {
+    if (!$records) return null;
+    $seen = [];
+    foreach ($records as $record) {
+        if (($record['valid'] ?? null) !== true) return null;
+        $key = $record['identity'];
+        $sample = [$record['sample_ts'], $record['values'], $record['role']];
+        if (isset($seen[$key]) && $seen[$key] !== $sample) return null;
+        $seen[$key] = $sample;
+    }
+    return array_sum(array_map(static function($sample) { return $sample[1]['power_w']; }, $seen));
+}
+
+/**
+ * Die drei Leistungsdomänen aus bereits gebundenen Messbelegen.
+ * Haus und EMS kommen aus ihrer eigenen Messung, nicht aus den Einzelbelegen.
+ * Reine Messwallboxen bleiben außerhalb der verwalteten Domänen.
+ */
+function e3dcWallboxMeasurementDomains($records, $home, $ems) {
+    $records = array_filter($records, static function($record) {
+        return ($record['role'] ?? null) !== 'measure_only';
+    });
+    $embedded = [];
+    $classificationComplete = true;
+    $roles = [];
+    foreach ($records as $record) {
+        $role = $record['role'] ?? null;
+        $identity = $record['identity'] ?? null;
+        if (!in_array($role, ['external_in_home', 'native_separate'], true)) {
+            $classificationComplete = false;
+        }
+        if ($identity !== null) {
+            if (isset($roles[$identity]) && $roles[$identity] !== $role) $classificationComplete = false;
+            $roles[$identity] = $role;
+        }
+        if ($role === 'external_in_home') $embedded[] = $record;
+    }
+    $managed = e3dcMeasuredWallboxTotal($records);
+    $external = $classificationComplete ? ($embedded ? e3dcMeasuredWallboxTotal($embedded) : 0.0) : null;
+    $home = e3dcWallboxMeasurementNumber($home);
+    $ems = e3dcWallboxMeasurementNumber($ems);
+    if ($ems !== null && $ems < 0) $ems = null;
+    $net = $home !== null && $external !== null ? $home - $external : null;
+    return [
+        'wallbox_managed_w' => $managed,
+        'wallbox_managed_valid' => $managed !== null,
+        'wallbox_managed_reason' => $managed !== null ? 'known' : 'measurement_missing_or_ambiguous',
+        'wallbox_ems_w' => $ems,
+        'wallbox_external_w' => $external,
+        'wallbox_external_valid' => $external !== null,
+        'wallbox_external_reason' => $external !== null ? 'known' : 'measurement_missing_or_ambiguous',
+        'wallbox_installation_w' => $ems !== null && $external !== null ? $ems + $external : null,
+        'wallbox_installation_valid' => $ems !== null && $external !== null,
+        'wallbox_installation_reason' => $ems === null ? 'ems_measurement_missing' : ($external === null ? 'external_wallbox_measurement_missing' : 'known'),
+        'house_base_w' => $net,
+        'house_base_valid' => $net !== null,
+        'house_base_reason' => $home === null ? 'home_measurement_missing' : ($external === null ? 'external_wallbox_measurement_missing' : 'known'),
+        'house_display_w' => $net ?? $home,
+        'house_includes_unknown_wallbox' => $external === null
+    ];
+}
+
 /** Anzeigenplatzhalter, keine Steuerkonfiguration. */
 function e3dcWallboxMqttMeasureConfigured($cfg, $slot) {
     $second = (int)$slot === 2;
@@ -5423,6 +5688,34 @@ function e3dcWallboxMqttMeasureOnly($cfg, $extData, $slot, $now) {
 
 /** Nur die Darstellung liest die eigenen Messfelder; Lernzeilen bleiben unverändert. */
 function e3dcWallboxMeasureHistoryDisplay($row) {
+    if (e3dcMarkedWallboxHistory($row)) {
+        $measureOnly = false;
+        $complete = true;
+        $deduction = 0.0;
+        foreach (['wb', 'wb2'] as $prefix) {
+            if (empty($row[$prefix . '_measure_only_configured']) && empty($row[$prefix . '_measure_only'])) continue;
+            $measureOnly = true;
+            $value = e3dcWallboxMeasurementNumber($row[$prefix . '_measure_only_w'] ?? null);
+            if (empty($row[$prefix . '_measure_only']) || $value === null || $value < 0) $value = null;
+            $row[$prefix] = $value;
+            $row[$prefix . '_power_valid'] = $value !== null;
+            $row[$prefix . '_role'] = 'measure_only';
+            $row[$prefix . '_source'] = 'external_mqtt_measure_only';
+            $complete = $complete && $value !== null;
+            if ($value !== null) $deduction += $value;
+            unset($row[$prefix . '_measure_only'], $row[$prefix . '_measure_only_w'], $row[$prefix . '_measure_only_configured']);
+        }
+        if ($measureOnly) {
+            if ($complete && isset($row['home_base_w'])) {
+                $row['home_base_w'] -= $deduction;
+                $row['home'] = $row['home_base_w'];
+            } else {
+                $row['home_base_w'] = null;
+                $row['house_includes_unknown_wallbox'] = true;
+            }
+        }
+        return $row;
+    }
     foreach (['wb', 'wb2'] as $prefix) {
         $configured = ($row[$prefix . '_measure_only_configured'] ?? false) === true;
         $valid = ($row[$prefix . '_measure_only'] ?? false) === true;
@@ -11315,6 +11608,11 @@ function e3dcDailyExactBaselines($historyLines, $activeDate, $keys, $options = [
 
 function e3dcHistoryWallboxHomeRelation($row, $consumerKey) {
     if (!is_array($row)) return false;
+    if (e3dcMarkedWallboxHistory($row)) {
+        $role = $row[$consumerKey . '_role'] ?? null;
+        return $role === 'external_in_home' || $role === 'measure_only' ? 'home_includes_wb'
+            : ($role === 'native_separate' ? 'home_excludes_wb' : '');
+    }
     $isWb2 = ((string)$consumerKey === 'wb2');
     $relationKey = $isWb2 ? 'wb2_home_relation' : 'wb_home_relation';
     $relation = strtolower(trim((string)($row[$relationKey] ?? '')));
@@ -11353,6 +11651,7 @@ function e3dcHistoryWallboxHomeRelation($row, $consumerKey) {
 
 function e3dcHistoryRowMarksExternalConsumer($row, $consumerKey) {
     if (!is_array($row)) return false;
+    if (e3dcMarkedWallboxHistory($row)) return in_array($row[$consumerKey . '_role'] ?? null, ['external_in_home', 'measure_only'], true);
     $isWb2 = ((string)$consumerKey === 'wb2');
     $relation = e3dcHistoryWallboxHomeRelation($row, $consumerKey);
     if (in_array($relation, ['home_includes_wb', 'home_includes_wallbox'], true)) return true;
@@ -11394,7 +11693,84 @@ function e3dcHistoryRowHasPowerGap($row) {
     return false;
 }
 
+function e3dcMarkedWallboxHistory($row) {
+    return ($row['wallbox_history_version'] ?? null) === 1;
+}
+
+function e3dcHistoryIntervalLimit($a, $b) {
+    // Das neue Verlaufsformat wird minütlich geschrieben. Eine Unterbrechung bis
+    // 5 Minuten (Update, Neustart, kurzer Verbindungsausfall) wird vom Wert davor
+    // zum Wert danach überbrückt; eine längere Spanne ist eine Messlücke.
+    return e3dcMarkedWallboxHistory($a) || e3dcMarkedWallboxHistory($b) ? 301 : 3600;
+}
+
+/** Zeile mit allen Werten, die die Verteilung auf Haus und Verbraucher braucht. */
+function e3dcHistoryRowSplitKnown($row) {
+    if (e3dcCleanHistoryHomePower($row) === null) return false;
+    foreach (['pv', 'grid', 'bat', 'wb', 'wb2', 'wp', 'climate'] as $key) {
+        $value = e3dcMarkedWallboxHistory($row) && in_array($key, ['wb', 'wb2'], true)
+            ? e3dcMarkedHistoryWallboxPower($row, $key) : e3dcHistoryNumber($row, $key, null);
+        if ($value === null) return false;
+    }
+    return true;
+}
+
+/**
+ * Tagesverlauf im neuen Format: Eine Zeile ohne vollständige Werte zählt für die
+ * Verteilung wie eine fehlende Zeile, wenn die vollständigen Zeilen davor und
+ * danach (am Tagesrand: der Tagesrand) höchstens 5 Minuten auseinanderliegen.
+ * Längere Lücken und Tage ohne vollständige Zeile bleiben unverändert.
+ */
+function e3dcBridgeShortHistoryGaps($historyLines, $activeDate) {
+    $out = [];
+    $pending = [];
+    $first = null;
+    $last = null;
+    $lastKnown = null;
+    foreach ($historyLines as $line) {
+        $row = json_decode($line, true);
+        if (!is_array($row) || !isset($row['ts']) || strpos($row['ts'], $activeDate) !== 0) continue;
+        $ts = strtotime($row['ts']);
+        if ($ts === false) continue;
+        $entry = ['ts' => $ts, 'row' => $row];
+        if ($first === null) $first = $entry;
+        $last = $entry;
+        if (!e3dcHistoryRowSplitKnown($row)) {
+            $pending[] = $line;
+            continue;
+        }
+        $from = $lastKnown ?? $first;
+        if ($pending && $ts - $from['ts'] >= e3dcHistoryIntervalLimit($from['row'], $row)) $out = array_merge($out, $pending);
+        $pending = [];
+        $out[] = $line;
+        $lastKnown = $entry;
+    }
+    if ($pending && ($lastKnown === null
+        || $last['ts'] - $lastKnown['ts'] >= e3dcHistoryIntervalLimit($lastKnown['row'], $last['row']))) {
+        $out = array_merge($out, $pending);
+    }
+    return $out;
+}
+
+/** Leistung einer markierten Verlaufszeile, nicht aus dem Status oder aus der Bilanz ergänzt. */
+function e3dcMarkedHistoryWallboxPower($row, $prefix) {
+    $role = $row[$prefix . '_role'] ?? null;
+    if ($role === 'not_configured') return 0.0;
+    if (!in_array($role, ['native_separate', 'external_in_home', 'measure_only'], true)
+        || ($row[$prefix . '_power_valid'] ?? null) !== true) return null;
+    return e3dcWallboxMeasurementNumber($row[$prefix] ?? null);
+}
+
 function e3dcCleanHistoryHomePower($row) {
+    if (e3dcMarkedWallboxHistory($row)) {
+        if (!empty($row['house_includes_unknown_wallbox']) || ($row['home_power_valid'] ?? true) === false) return null;
+        foreach (['wb', 'wb2'] as $prefix) {
+            $role = $row[$prefix . '_role'] ?? null;
+            if (!in_array($role, ['native_separate', 'external_in_home', 'measure_only', 'not_configured'], true)) return null;
+            if (in_array($role, ['external_in_home', 'measure_only'], true) && e3dcMarkedHistoryWallboxPower($row, $prefix) === null) return null;
+        }
+        return e3dcHistoryNumber($row, 'home_base_w', null);
+    }
     if (!is_array($row)) return 0.0;
     $home = isset($row['home']) && is_numeric($row['home'])
         ? (float)$row['home']
@@ -11544,17 +11920,39 @@ function e3dcDailyBalanceInputs($historyLines, $activeDate, $options = []) {
     $lastTs = null;
     $heaterIntegral = 0.0;
     $heaterComplete = true;
+    $homeIntegral = 0.0;
+    $homeComplete = true;
+    $marked = false;
+    $unknownSeconds = 0.0;
+    $integralKeys = array_merge($keys, ['hs', 'home']);
+    $lastValid = [];
+    $integrated = [];
+    $firstTs = null;
+    // Messlücke einer Größe; beim Haus zählen die Sekunden für den Hinweis.
+    $gap = function($key, $seconds) use (&$complete, &$homeComplete, &$heaterComplete, &$unknownSeconds) {
+        if ($key === 'home') {
+            $homeComplete = false;
+            $unknownSeconds += $seconds;
+        } elseif ($key === 'hs') {
+            $heaterComplete = false;
+        } else {
+            $complete[$key] = false;
+        }
+    };
     foreach ($historyLines as $line) {
         $row = json_decode($line, true);
         if (!is_array($row) || !isset($row['ts']) || substr($row['ts'], 0, 10) !== $activeDate) continue;
         $ts = strtotime($row['ts']);
         if ($ts === false) continue;
+        if ($firstTs === null) $firstTs = $ts;
         if ($previous === null && !empty($options['require_day_start'])
             && $ts - (new DateTimeImmutable($activeDate, new DateTimeZone('Europe/Berlin')))->getTimestamp() >= 3600) {
             $complete = array_fill_keys($keys, false);
             $heaterComplete = false;
+            $homeComplete = false;
         }
         $lastTs = $ts;
+        $marked = $marked || e3dcMarkedWallboxHistory($row);
         $externalPv = $externalPv || !empty($row['pv_external_topology_present'])
             || e3dcHistoryNumber($row, 'pv_external_w', 0.0) > 0.0;
         $power = [];
@@ -11562,7 +11960,8 @@ function e3dcDailyBalanceInputs($historyLines, $activeDate, $options = []) {
             $powerKey = $key === 'pv' && array_key_exists('pv_total_w', $row) ? 'pv_total_w' : $key;
             if (strpos($key, 'grid_') === 0) $powerKey = 'grid';
             if (strpos($key, 'bat_') === 0) $powerKey = 'bat';
-            $value = e3dcHistoryNumber($row, $powerKey, null);
+            $value = e3dcMarkedWallboxHistory($row) && in_array($key, ['wb', 'wb2'], true)
+                ? e3dcMarkedHistoryWallboxPower($row, $key) : e3dcHistoryNumber($row, $powerKey, null);
             if (array_key_exists('rscp_sample_valid', $row) && !$row['rscp_sample_valid']) $value = null;
             if (strpos($key, 'grid_') === 0 && array_key_exists('grid_power_valid', $row) && !$row['grid_power_valid']) $value = null;
             if (array_key_exists($key . '_power_valid', $row) && !$row[$key . '_power_valid']) $value = null;
@@ -11576,6 +11975,8 @@ function e3dcDailyBalanceInputs($historyLines, $activeDate, $options = []) {
             $power[$key] = $value;
             $counterKey = 'e_' . $key;
             $counter = e3dcHistoryNumber($row, $counterKey, null);
+            if (e3dcMarkedWallboxHistory($row) && in_array($key, ['wb', 'wb2'], true)
+                && trim((string)($row[$counterKey . '_source'] ?? '')) === '') $counter = null;
             if (array_key_exists('rscp_sample_valid', $row) && !$row['rscp_sample_valid']) $counter = null;
             if (array_key_exists($counterKey . '_valid', $row) && !$row[$counterKey . '_valid']) $counter = null;
             if ($counter === null || !is_finite($counter) || $counter < 0.0 || $counter >= 2000.0) continue;
@@ -11590,23 +11991,65 @@ function e3dcDailyBalanceInputs($historyLines, $activeDate, $options = []) {
             }
         }
         $power['hs'] = e3dcHistoryNumber($row, 'hs', null);
+        $power['home'] = e3dcCleanHistoryHomePower($row);
         if ($previous !== null) {
             $dt = $ts - $previous['ts'];
+            $limit = e3dcHistoryIntervalLimit($row, $previous['row']);
             if ($dt > 0) $intervals++;
-            if ($dt > 0 && $dt < 3600 && $power['hs'] !== null && $previous['power']['hs'] !== null) {
-                $heaterIntegral += max(0.0, ($power['hs'] + $previous['power']['hs']) / 2.0) * $dt / 3600000.0;
-            } else {
-                $heaterComplete = false;
-            }
-            foreach ($keys as $key) {
-                if ($dt <= 0 || $dt >= 3600 || $power[$key] === null || $previous['power'][$key] === null) {
-                    $complete[$key] = false;
-                    continue;
+            if ($limit < 3600) {
+                // Neues Format: je Größe vom letzten gültigen Wert zum nächsten gültigen
+                // Wert; fehlende Zeilen und Zeilen ohne gültigen Wert bis 5 Minuten werden
+                // so überbrückt, eine längere Spanne ist eine Messlücke.
+                foreach ($integralKeys as $key) {
+                    if ($power[$key] === null) continue;
+                    $span = $ts - ($lastValid[$key][0] ?? $firstTs);
+                    if (isset($lastValid[$key]) && $span > 0 && $span < $limit) {
+                        $energy = ($lastValid[$key][1] + $power[$key]) / 2.0 * $span / 3600000.0;
+                        if ($key === 'home') $homeIntegral += $energy;
+                        elseif ($key === 'hs') $heaterIntegral += max(0.0, $energy);
+                        else $integral[$key] += $energy;
+                        $integrated[$key] = true;
+                    } elseif ($span >= $limit) {
+                        $gap($key, $span);
+                    }
                 }
-                $integral[$key] += ($power[$key] + $previous['power'][$key]) / 2.0 * $dt / 3600000.0;
+            } else {
+                if ($dt > 0 && $dt < $limit && $power['home'] !== null && $previous['power']['home'] !== null) {
+                    $homeIntegral += ($power['home'] + $previous['power']['home']) / 2.0 * $dt / 3600000.0;
+                    $integrated['home'] = true;
+                } else {
+                    $homeComplete = false;
+                }
+                if ($dt > 0 && $dt < $limit && $power['hs'] !== null && $previous['power']['hs'] !== null) {
+                    $heaterIntegral += max(0.0, ($power['hs'] + $previous['power']['hs']) / 2.0) * $dt / 3600000.0;
+                    $integrated['hs'] = true;
+                } else {
+                    $heaterComplete = false;
+                }
+                foreach ($keys as $key) {
+                    if ($dt <= 0 || $dt >= $limit || $power[$key] === null || $previous['power'][$key] === null) {
+                        $complete[$key] = false;
+                        continue;
+                    }
+                    $integral[$key] += ($power[$key] + $previous['power'][$key]) / 2.0 * $dt / 3600000.0;
+                    $integrated[$key] = true;
+                }
             }
         }
-        $previous = ['ts' => $ts, 'power' => $power];
+        foreach ($integralKeys as $key) {
+            if ($power[$key] !== null) $lastValid[$key] = [$ts, $power[$key]];
+        }
+        $previous = ['ts' => $ts, 'power' => $power, 'row' => $row];
+    }
+    if ($previous !== null && e3dcMarkedWallboxHistory($previous['row'])) {
+        // Tagesrand: Ohne Wert danach bleibt eine Spanne bis 5 Minuten offen; eine
+        // Größe ohne eine einzige belegte Spanne ist nicht gemessen (nie 0).
+        $limit = e3dcHistoryIntervalLimit($previous['row'], $previous['row']);
+        foreach ($integralKeys as $key) {
+            $span = $lastTs - ($lastValid[$key][0] ?? $firstTs);
+            if ($span >= $limit) $gap($key, $span);
+            elseif (empty($integrated[$key])) $gap($key, 0);
+        }
     }
     $values = [];
     $sources = [];
@@ -11614,7 +12057,8 @@ function e3dcDailyBalanceInputs($historyLines, $activeDate, $options = []) {
     foreach ($keys as $key) {
         $measured = $intervals > 0 && $complete[$key];
         $counter = $exact[$key];
-        if ($exactAt[$key] !== null && $lastTs - $exactAt[$key] >= 3600) $counter = null;
+        $counterAgeLimit = $marked && in_array($key, ['wb', 'wb2'], true) ? 120 : 3600;
+        if ($exactAt[$key] !== null && $lastTs - $exactAt[$key] >= $counterAgeLimit) $counter = null;
         // Zusatz-PV ist in e_pv je nach vorhandenen DB-PM-Zählern enthalten.
         // Das Gesamtleistungsintegral ist eindeutig; niemals blind addieren.
         if ($key === 'pv' && $externalPv) {
@@ -11623,9 +12067,14 @@ function e3dcDailyBalanceInputs($historyLines, $activeDate, $options = []) {
             continue;
         }
         if (in_array($key, ['wb', 'wb2'], true) && $counter !== null) {
+            if ($marked && !$measured && ($exactSource[$key] === '' || e3dcWallboxExactCounterNeedsIntegralGuard($exactSource[$key]))) {
+                $counter = null;
+            }
             $sanity = null;
-            $counter = e3dcSanitizeWallboxExactCounter($counter, $integral[$key], $exactSource[$key], $sanity);
-            $wallboxExactAccepted[$key] = $sanity === null;
+            // Das Teilintegral einer Lücke ist keine obere Schranke für einen unabhängigen Zähler.
+            $guardIntegral = $marked && !$measured ? 0.0 : $integral[$key];
+            $counter = e3dcSanitizeWallboxExactCounter($counter, $guardIntegral, $exactSource[$key], $sanity);
+            $wallboxExactAccepted[$key] = $counter !== null && $sanity === null;
             if (($sanity['action'] ?? '') === 'reject_without_integral') $counter = null;
         }
         // Ältere Verläufe führen nicht verfügbare Zähler als konstante Null.
@@ -11637,13 +12086,45 @@ function e3dcDailyBalanceInputs($historyLines, $activeDate, $options = []) {
         } elseif ($measured) {
             $values[$key] = $integral[$key];
             $sources[$key] = 'power_integral';
+        } elseif ($marked && in_array($key, ['wb', 'wb2', 'wp', 'climate'], true) && !empty($integrated[$key])) {
+            // Der gemessene Teil bleibt beim Verbraucher, der Rest steckt im Hausverbrauch.
+            $values[$key] = $integral[$key];
+            $sources[$key] = 'power_integral_partial';
         } else {
             $values[$key] = null;
             $sources[$key] = 'measurement_missing_or_incomplete';
         }
     }
+    if ($marked && $intervals === 0) $complete = array_fill_keys($keys, false);
     return ['values' => $values, 'sources' => $sources, 'integral_complete' => $complete,
+        'marked' => $marked, 'home_integral' => $intervals > 0 && $homeComplete ? $homeIntegral : null,
+        'unknown_seconds' => $unknownSeconds, 'integral' => $integral,
         'wallbox_exact_sources' => $exactSource, 'wallbox_exact_accepted' => $wallboxExactAccepted];
+}
+
+/** Hausverbrauch aus der Tagesbilanz: Quellen minus einzeln gemessene Verbraucher. */
+function e3dcDailyHomeFromBalance($values, &$reason) {
+    $home = 0.0;
+    foreach (['pv' => 1, 'grid_in' => 1, 'grid_out' => -1, 'bat_out' => 1, 'bat_in' => -1] as $key => $sign) {
+        if ($values[$key] === null) {
+            $reason = 'balance_source_missing_' . $key;
+            return null;
+        }
+        $home += $sign * $values[$key];
+    }
+    foreach (['wb', 'wb2', 'wp', 'climate'] as $key) {
+        if ($values[$key] !== null) $home -= $values[$key];
+    }
+    if (max(0.0, $values['grid_out'] - $values['bat_out'])
+        + max(0.0, $values['bat_in'] - $values['grid_in']) > $values['pv'] + 0.05) {
+        $reason = 'energy_balance_inconsistent_sources';
+        return null;
+    }
+    if ($home < -0.05) {
+        $reason = 'energy_balance_negative';
+        return null;
+    }
+    return max(0.0, $home);
 }
 
 function e3dcApplyDailyConsumerEnergy(&$stats, $key, $energy) {
@@ -12063,6 +12544,12 @@ function calculateDailyEnergyStats($historyLines, $options = []) {
     if (!$activeDate) $activeDate = date('Y-m-d');
 
     $balance = e3dcDailyBalanceInputs($historyLines, $activeDate, $options);
+    $markedDay = $balance['marked'];
+    $splitComplete = true;
+    $priceComplete = true;
+    $markedGridCost = 0.0;
+    $markedGridIntegral = 0.0;
+    $pvSourceComplete = true;
 
     $stats = [
         'pv_home_kwh' => 0, 'pv_bat_kwh' => 0, 'pv_wb_kwh' => 0, 'pv_wb2_kwh' => 0, 'pv_wp_kwh' => 0, 'pv_climate_kwh' => 0, 'pv_grid_kwh' => 0,
@@ -12082,7 +12569,7 @@ function calculateDailyEnergyStats($historyLines, $options = []) {
         }
     }
 
-    foreach ($historyLines as $ln) {
+    foreach ($markedDay ? e3dcBridgeShortHistoryGaps($historyLines, $activeDate) : $historyLines as $ln) {
         $d = json_decode($ln, true);
         if (!$d || !isset($d['ts']) || strpos($d['ts'], $activeDate) !== 0) continue;
 
@@ -12101,11 +12588,41 @@ function calculateDailyEnergyStats($historyLines, $options = []) {
         }
         // Eine Lücke (null) bei PV, Netz oder Akku ist keine Probe: Die Zeile zählt für die
         // Verteilung wie eine fehlende Zeile; ältere Zeilen ohne diese Schlüssel bleiben lesbar.
-        if (e3dcHistoryRowHasPowerGap($d)) continue;
+        if (!$markedDay && e3dcHistoryRowHasPowerGap($d)) continue;
         $ts = strtotime($d['ts']);
         if ($lastTs !== null) {
             $dt = $ts - $lastTs; // in Sekunden
-            if ($dt > 0 && $dt < 3600) {
+            $markedInterval = e3dcMarkedWallboxHistory($d) || e3dcMarkedWallboxHistory($lastRow);
+            $limit = e3dcHistoryIntervalLimit($d, $lastRow);
+            if ($markedDay) {
+                $gridNow = e3dcHistoryNumber($d, 'grid', null);
+                $gridPrev = e3dcHistoryNumber($lastRow, 'grid', null);
+                $priceNow = e3dcHistoryNumber($d, 'price_ct', null);
+                $pricePrev = e3dcHistoryNumber($lastRow, 'price_ct', null);
+                if ($dt > 0 && $dt < $limit && $gridNow !== null && $gridPrev !== null && $priceNow !== null && $pricePrev !== null) {
+                    $gridEnergy = (max(0.0, $gridNow) + max(0.0, $gridPrev)) / 2.0 * $dt / 3600000.0;
+                    $markedGridIntegral += $gridEnergy;
+                    $markedGridCost += $gridEnergy * ($priceNow + $pricePrev) / 2.0 / 100.0;
+                } else $priceComplete = false;
+                $known = $dt > 0 && $dt < $limit && e3dcHistoryRowSplitKnown($d) && e3dcHistoryRowSplitKnown($lastRow);
+                if (!$known) {
+                    // PV-Quellen sind von der Aufteilung der Verbraucher unabhängig.
+                    $pvNow = e3dcHistoryNumber($d, 'pv_total_w', e3dcHistoryNumber($d, 'pv', null));
+                    $pvPrev = e3dcHistoryNumber($lastRow, 'pv_total_w', e3dcHistoryNumber($lastRow, 'pv', null));
+                    $extNow = e3dcHistoryNumber($d, 'pv_external_w', null);
+                    $extPrev = e3dcHistoryNumber($lastRow, 'pv_external_w', null);
+                    if ($dt > 0 && $dt < $limit && $pvNow !== null && $pvPrev !== null && $extNow !== null && $extPrev !== null) {
+                        $pvEnergy = max(0.0, ($pvNow + $pvPrev) / 2.0) * $dt / 3600000.0;
+                        $extEnergy = min($pvEnergy, max(0.0, ($extNow + $extPrev) / 2.0) * $dt / 3600000.0);
+                        $stats['pv_external_kwh'] += $extEnergy;
+                        $stats['pv_e3dc_kwh'] += $pvEnergy - $extEnergy;
+                    } else $pvSourceComplete = false;
+                    $splitComplete = false;
+                    $lastTs = $ts; $lastRow = $d;
+                    continue;
+                }
+            }
+            if ($dt > 0 && $dt < $limit) {
                 $dtHours = $dt / 3600;
 
                 $pNow = $d['price_ct'] ?? null;
@@ -12147,7 +12664,7 @@ function calculateDailyEnergyStats($historyLines, $options = []) {
                 $climate = max(0, (e3dcHistoryNumber($d, 'climate', 0.0) + e3dcHistoryNumber($lastRow, 'climate', 0.0)) / 2);
 
                 // Gesamtbilanz enthält beide Wallbox-Messpunkte und alle Lasten.
-                $home = max(0.0, $pv + $grid - $bat - $wb - $wb2 - $wp - $climate);
+                if (!$markedInterval) $home = max(0.0, $pv + $grid - $bat - $wb - $wb2 - $wp - $climate);
 
                 $grid_in = max(0, $grid); $grid_out = max(0, -$grid);
                 $bat_in = max(0, $bat);
@@ -12236,6 +12753,7 @@ function calculateDailyEnergyStats($historyLines, $options = []) {
                 // Verteilung Netzbezug
                 $grid_to_bat = max(0, $bat_in - $pv_excess);
                 $grid_to_loads = max(0, $grid_in - $grid_to_bat);
+                if ($markedInterval) $grid_to_loads = min($grid_to_loads, max(0.0, $remainingLoadsAfterPv - $bat_to_loads));
 
                 $stats['grid_bat_kwh'] += ($grid_to_bat * $dtHours) / 1000;
                 $stats['cost_total'] += ($grid_in * $dtHours / 1000) * $price_ct;
@@ -12322,6 +12840,7 @@ function calculateDailyEnergyStats($historyLines, $options = []) {
     }
 
     // --- EXAKTE ZÄHLER (C++) ANWENDEN & VERTEILUNGEN SKALIEREN ---
+    if (!$markedDay) {
     $integratedExternalPv = $stats['pv_external_kwh'];
     $integratedE3dcPv = $stats['pv_e3dc_kwh'];
     $integratedPvTotal = (float)($stats['total_pv'] ?? 0.0);
@@ -12407,31 +12926,11 @@ function calculateDailyEnergyStats($historyLines, $options = []) {
         $stats['pv_external_kwh'] = $integratedExternalPv;
         $stats['pv_e3dc_kwh'] = $integratedE3dcPv;
     }
-    $cleanExactHome = 0.0;
     $homeReason = 'energy_balance';
-    foreach (['pv' => 1, 'grid_in' => 1, 'grid_out' => -1, 'bat_out' => 1, 'bat_in' => -1] as $key => $sign) {
-        if ($balance['values'][$key] === null) {
-            $cleanExactHome = null;
-            $homeReason = 'balance_source_missing_' . $key;
-            break;
-        }
-        $cleanExactHome += $sign * $balance['values'][$key];
-    }
+    $cleanExactHome = e3dcDailyHomeFromBalance($balance['values'], $homeReason);
     foreach (['wb', 'wb2', 'wp', 'climate'] as $key) {
-        $energy = $balance['values'][$key];
-        e3dcApplyDailyConsumerEnergy($stats, $key, $energy);
-        if ($cleanExactHome !== null && $energy !== null) $cleanExactHome -= $energy;
+        e3dcApplyDailyConsumerEnergy($stats, $key, $balance['values'][$key]);
     }
-    if ($cleanExactHome !== null && max(0.0, $stats['total_grid_out'] - $stats['total_bat_out'])
-        + max(0.0, $stats['total_bat_in'] - $stats['total_grid_in']) > $stats['total_pv'] + 0.05) {
-        $cleanExactHome = null;
-        $homeReason = 'energy_balance_inconsistent_sources';
-    }
-    if ($cleanExactHome !== null && $cleanExactHome < -0.05) {
-        $cleanExactHome = null;
-        $homeReason = 'energy_balance_negative';
-    }
-    if ($cleanExactHome !== null) $cleanExactHome = max(0.0, $cleanExactHome);
     e3dcApplyDailyConsumerEnergy($stats, 'home', $cleanExactHome);
     $stats['total_home'] = $cleanExactHome;
 
@@ -12487,6 +12986,32 @@ function calculateDailyEnergyStats($historyLines, $options = []) {
     e3dcFinalizePvSourceDestinations($stats);
 
     $stats['total_consumption'] = ($stats['pv_home_kwh'] + $stats['grid_home_kwh'] + $stats['bat_home_kwh']) + ($stats['pv_wb_kwh'] + $stats['grid_wb_kwh'] + $stats['bat_wb_kwh']) + ($stats['pv_wb2_kwh'] + $stats['grid_wb2_kwh'] + $stats['bat_wb2_kwh']) + ($stats['pv_wp_kwh'] + $stats['grid_wp_kwh'] + $stats['bat_wp_kwh']) + ($stats['pv_climate_kwh'] + $stats['grid_climate_kwh'] + $stats['bat_climate_kwh']);
+
+    } else {
+        $wallboxExactSanity = [];
+        $cleanExactHome = $balance['home_integral'];
+        $homeReason = $cleanExactHome === null ? 'home_measurement_incomplete' : 'power_integral';
+        if ($cleanExactHome === null && $balance['unknown_seconds'] > 0) {
+            // Lücke über 5 Minuten: Haus aus den E3DC-Tageszählern; was ein Verbraucher in
+            // der Lücke bezog, steckt im Hausverbrauch (Haus inkl. Verbraucher, einmal gezählt).
+            $cleanExactHome = e3dcDailyHomeFromBalance($balance['values'], $homeReason);
+            if ($cleanExactHome !== null) $homeReason = 'energy_balance_gap';
+        }
+        foreach (['pv', 'grid_in', 'grid_out', 'bat_in', 'bat_out'] as $key) {
+            $stats['total_' . $key] = $balance['values'][$key] ?? 0.0;
+        }
+        $stats['pv_total_source'] = $balance['sources']['pv'];
+        $stats['pv_source_rest_kwh'] = max(0.0, $stats['total_pv'] - $stats['pv_e3dc_kwh'] - $stats['pv_external_kwh']);
+        // Die Quellenaufteilung beschreibt die belegten Zeitintervalle. Ein
+        // unabhängiger Zähler hat eine andere Auflösung und bleibt eine eigene
+        // Tagesenergiemenge; er skaliert oder entwertet die Intervalle nicht.
+        foreach (['wb', 'wb2', 'wp', 'climate', 'pv', 'grid_in', 'grid_out', 'bat_in', 'bat_out'] as $key) {
+            if ($balance['values'][$key] === null || !$balance['integral_complete'][$key]) $splitComplete = false;
+        }
+        $stats['total_consumption'] = ($cleanExactHome ?? 0.0);
+        foreach (['wb', 'wb2', 'wp', 'climate'] as $key) $stats['total_consumption'] += $balance['values'][$key] ?? 0.0;
+        e3dcFinalizePvSourceDestinations($stats);
+    }
 
     // Autarkie & Eigenverbrauch
     $totalPv = max(0.001, $stats['total_pv']);
@@ -12583,7 +13108,7 @@ function calculateDailyEnergyStats($historyLines, $options = []) {
             ? min(round($stats['cost_total'] / $totalGridIn, 1), 100)
             : ($stats['count_price'] > 0 ? round($stats['sum_price'] / $stats['count_price'], 1) : 0)
     ];
-    if ($finalExact['e_wb'] > 0 || $finalExact['e_wb2'] > 0) {
+    if (!$markedDay && ($finalExact['e_wb'] > 0 || $finalExact['e_wb2'] > 0)) {
         if (!isset($res['sources']) || !is_array($res['sources'])) $res['sources'] = [];
         if ($finalExact['e_wb'] > 0) {
             $res['sources']['wb_daily_kwh'] = round($finalExact['e_wb'], 3);
@@ -12607,7 +13132,7 @@ function calculateDailyEnergyStats($historyLines, $options = []) {
         }
     }
     // Nur eine akzeptierte Tageszählung löst den Minutenhinweis für diese Box auf.
-    if ($unknownWallbox && $externalWallboxes) {
+    if (!$markedDay && $unknownWallbox && $externalWallboxes) {
         $unknownWallbox = false;
         foreach ($externalWallboxes as $box => $_) {
             if (($balance['sources'][$box] ?? '') !== 'daily_counter'
@@ -12618,16 +13143,27 @@ function calculateDailyEnergyStats($historyLines, $options = []) {
             }
         }
     }
+    if ($markedDay) {
+        // Nur eine nicht überbrückte Lücke im Hausverbrauch (über 5 Minuten) ergibt einen Hinweis.
+        $unknownWallboxMinutes = (int)round($balance['unknown_seconds'] / 60.0);
+        $unknownWallbox = $unknownWallboxMinutes > 0;
+        if (!$unknownWallbox) $unknownWallboxReasons = [];
+    }
+    $houseLabel = 'Haus inkl. Wallbox (unbekannt, ' . $unknownWallboxMinutes . ' Min. ohne Messwert)';
     $res['house_unknown_wallbox_minutes'] = $unknownWallboxMinutes;
     $res['house_includes_unknown_wallbox'] = $unknownWallbox;
     $res['house_unknown_wallbox_reasons'] = array_keys($unknownWallboxReasons);
-    $res['house_consumption_label'] = $unknownWallbox ? 'Haus inkl. Wallbox (unbekannt, ' . $unknownWallboxMinutes . ' Min. ohne Messwert)' : 'Hausverbrauch';
+    // Langer Text für Tooltip und Auswertungen, kurzer Text für die Kachel.
+    $res['house_consumption_label'] = $unknownWallbox ? $houseLabel : 'Hausverbrauch';
+    $res['house_consumption_short'] = $unknownWallbox ? 'Haus (' . $unknownWallboxMinutes . ' Min. Lücke)' : 'Hausverbrauch';
     $res['sources']['home_energy_source'] = $homeReason;
     $res['sources']['home_includes_unmeasured_consumers'] = [];
     foreach (['home' => $cleanExactHome] + array_intersect_key($balance['values'], array_flip(['wb', 'wb2', 'wp', 'climate'])) as $key => $energy) {
         if ($key !== 'home') {
             $res['sources'][$key . '_energy_source'] = $balance['sources'][$key];
-            if ($energy === null) $res['sources']['home_includes_unmeasured_consumers'][] = $key;
+            if ($energy === null || $balance['sources'][$key] === 'power_integral_partial') {
+                $res['sources']['home_includes_unmeasured_consumers'][] = $key;
+            }
         }
         if ($energy !== null) continue;
         $res['stats']['total_' . $key . '_kwh'] = null;
@@ -12676,6 +13212,54 @@ function calculateDailyEnergyStats($historyLines, $options = []) {
         }
         foreach (['pv_bat_kwh', 'grid_bat_kwh'] as $field) {
             $res['stats'][$field] = $cleanExactHome === null ? null : $stats[$field];
+        }
+    }
+    if ($markedDay) {
+        $res['sources']['wallbox_history_version'] = 1;
+        foreach (['wb', 'wb2'] as $key) {
+            if ($balance['sources'][$key] !== 'daily_counter') continue;
+            $res['sources'][$key . '_daily_kwh'] = $balance['values'][$key];
+            $res['sources'][$key . '_daily_source'] = $balance['wallbox_exact_sources'][$key];
+        }
+        if (!$pvSourceComplete) {
+            foreach (['pv_e3dc', 'pv_external', 'pv_source_rest'] as $source) {
+                $res['stats'][$source . '_kwh'] = null;
+                $res['stats'][$source . '_pct'] = null;
+            }
+        }
+        $res['sources']['power_integral_complete'] = $balance['integral_complete'];
+        $res['sources']['power_integral_complete']['home'] = $cleanExactHome !== null;
+        $res['sources']['interval_split_complete'] = $splitComplete;
+        $res['sources']['interval_split_basis'] = 'power_integral';
+        $res['sources']['interval_energy_kwh'] = ['home' => $cleanExactHome];
+        foreach ($balance['integral'] as $key => $integral) {
+            $res['sources']['interval_energy_kwh'][$key] = $balance['integral_complete'][$key] ? $integral : null;
+        }
+        foreach (['home' => $cleanExactHome] + array_intersect_key($balance['values'], array_flip(['wb', 'wb2', 'wp', 'climate'])) as $key => $value) {
+            $res['stats']['total_' . $key . '_kwh'] = $value === null || !empty($options['unrounded_energy']) ? $value : round($value, 2);
+        }
+        if (!$splitComplete) {
+            foreach ($res['stats'] as $key => $value) {
+                if (preg_match('/^(pv|grid|bat)_(external_|e3dc_)?(home|wb2?|wp|climate|bat|grid)_(kwh|pct)$/', $key)) $res['stats'][$key] = null;
+            }
+            foreach (['home', 'wb', 'wb2', 'wp', 'climate', 'bat'] as $key) {
+                $res['costs'][$key] = null;
+                if ($key !== 'bat') $res['costs']['save_' . $key] = null;
+            }
+            $res['costs']['save_total'] = null;
+            $res['autarky_day'] = null;
+        }
+        $costKnown = $priceComplete && $balance['integral_complete']['grid_in'];
+        $res['sources']['price_energy_source'] = $costKnown ? 'power_integral' : 'interval_price_or_measurement_missing';
+        $res['costs']['total'] = $costKnown ? round($markedGridCost, 2) : null;
+        if ($costKnown && $markedGridIntegral > 0.001) $res['costs']['avg_price'] = round($markedGridCost * 100.0 / $markedGridIntegral, 1);
+        if (!$costKnown) {
+            $res['costs']['avg_price'] = null;
+            foreach (['home', 'wb', 'wb2', 'wp', 'climate', 'bat'] as $key) {
+                $res['costs'][$key] = null;
+                if ($key !== 'bat') $res['costs']['save_' . $key] = null;
+            }
+            $res['costs']['save_total'] = null;
         }
     }
     // Kostenintervalle brauchen ausschließlich die bestehende Summenbilanz.
@@ -12843,6 +13427,14 @@ function e3dcArchiveLiveDisplay(&$row, $live) {
               'cost_home' => 'cost_home', 'cost_wb2' => 'cost_wb2'] as $key => $field) $row[$key] = $selected[$field];
     $row['wb'] = $row['wb1'] === null || $row['wb2'] === null ? null : $row['wb1'] + $row['wb2'];
     $row['cost_wb'] = $selected['cost_wb'] === null || $selected['cost_wb2'] === null ? null : $selected['cost_wb'] + $selected['cost_wb2'];
+    if (!empty($live['sources']['wallbox_history_version'])) {
+        $row['wallbox_history_marked'] = 1;
+        foreach (['pv', 'grid_in', 'grid_out', 'bat_in', 'bat_out', 'wp', 'climate'] as $key) {
+            $row[$key] = $live['stats']['total_' . $key . '_kwh'] ?? null;
+        }
+        foreach (['total', 'wp', 'climate'] as $key) $row['cost_' . $key] = $live['costs'][$key] ?? null;
+        $row['house_unknown_wallbox_minutes'] = $live['house_unknown_wallbox_minutes'] ?? null;
+    }
 }
 
 function saveDailyStats($date, $data, $action = 'save') {
@@ -13103,9 +13695,38 @@ function e3dcMarketSocTrajectoryForDisplay($plan, $live, $nowMs = null) {
         || ($t['valid_until'] ?? null) !== ($plan['valid_until'] ?? null)
         || strtotime($t['valid_from']) * 1000 != $t['valid_from_ts_ms']
         || strtotime($t['valid_until']) * 1000 != $t['valid_until_ts_ms']) return $fail('market_plan_binding_invalid');
-    if ($nowMs < $t['valid_from_ts_ms'] || $nowMs >= $t['valid_until_ts_ms']) return $fail('market_plan_expired');
+    // Der Halt ist ein beobachteter Reglerzustand, kein neuer Marktvertrag.
+    $done = null;
+    foreach (is_array($t['selected_actions'] ?? null) ? $t['selected_actions'] : [] as $a) {
+        if (($a['origin'] ?? null) === 'grid_done_hold') { $done = $a; break; }
+    }
+    $doneEnd = $done['end_ts_ms'] ?? null;
+    $doneFreshUntil = null;
+    if ($done !== null && $finite($doneEnd) && $nowMs < $doneEnd) {
+        // Der Regler ersetzt die Datei atomar; ein geöffneter, noch frischer
+        // Vorgänger bleibt während eines Schreibzyklus ein gültiger Ist-Beleg.
+        $raw = @file_get_contents('/var/www/html/ramdisk/storage_manager_state.json', false, null, 0, 1048576);
+        $state = is_string($raw) ? json_decode($raw, true) : null;
+        $stateTs = $state['ts'] ?? null;
+        $stateEnd = $state['market_grid_job_done_window_end_ts'] ?? $state['market_late_fill_window_end_ts'] ?? null;
+        if (($state['state'] ?? null) !== 'market_grid_done_hold' || !$finite($stateTs)
+            || !$finite($state['mode'] ?? null) || $state['mode'] != 0
+            || (isset($state['market_late_fill_window_end_ts']) && (!$finite($state['market_late_fill_window_end_ts'])
+                || $state['market_late_fill_window_end_ts'] != $stateEnd))
+            || !$finite($stateEnd) || $stateTs <= 0 || $stateTs * 1000 > $nowMs + 60000
+            || $nowMs - $stateTs * 1000 > 120000
+            || floor($stateEnd) != $stateEnd
+            || $stateEnd != $doneEnd || $stateEnd <= $nowMs)
+            return $fail('no_market_actions');
+        $doneFreshUntil = $stateTs * 1000 + 120000;
+    }
+    // Wie der Regler überbrückt die Anzeige nur die 20 s am Slotwechsel.
+    // Alle übrigen Bindungs-, Revisions- und Ist-Prüfungen bleiben wirksam.
+    $doneRefresh = $doneFreshUntil !== null && $nowMs >= $t['valid_until_ts_ms']
+        && $nowMs < $t['valid_until_ts_ms'] + 20000;
+    if ($nowMs < $t['valid_from_ts_ms'] || ($nowMs >= $t['valid_until_ts_ms'] && !$doneRefresh)) return $fail('market_plan_expired');
     if (!$finite($plan['generated_at_ts_ms'] ?? null)
-        || $nowMs - $plan['generated_at_ts_ms'] > 900000 || $plan['generated_at_ts_ms'] > $nowMs + 1000) return $fail('market_plan_stale');
+        || $nowMs - $plan['generated_at_ts_ms'] > ($doneRefresh ? 920000 : 900000) || $plan['generated_at_ts_ms'] > $nowMs + 1000) return $fail('market_plan_stale');
     $capacity = $t['battery_capacity_wh']; $reserve = $t['reserve_soc_pct']; $eta = $t['charge_efficiency'];
     if ($capacity <= 0 || $reserve < 0 || $reserve > 100 || $eta <= 0 || $eta > 1
         || min($t['max_charge_w'], $t['max_discharge_w']) < 0
@@ -13142,7 +13763,10 @@ function e3dcMarketSocTrajectoryForDisplay($plan, $live, $nowMs = null) {
     if ($binding['created_ts'] != ($market['created_ts'] ?? null)
         || $binding['start_ts'] > $t['integration_start_ts_ms'] || $binding['end_ts'] <= $t['integration_start_ts_ms']) return $fail('market_contract_inactive');
     $contract = $market['active_contract'] ?? null;
-    if ($binding['action'] === 'future_grid_charge') {
+    if ($binding['action'] === 'grid_done_hold') {
+        if ($contract !== null || $done === null || $binding['start_ts'] != $t['integration_start_ts_ms']
+            || $binding['end_ts'] != $t['horizon_end_ts_ms']) return $fail('market_contract_invalid');
+    } elseif ($binding['action'] === 'future_grid_charge') {
         // Lokale Anzeigebindung für spätere Aufträge, kein aktiver Vertrag.
         if ($contract !== null || $binding['start_ts'] != $t['integration_start_ts_ms']
             || $binding['end_ts'] != $t['horizon_end_ts_ms']
@@ -13204,7 +13828,10 @@ function e3dcMarketSocTrajectoryForDisplay($plan, $live, $nowMs = null) {
             if (!$finite($a[$key] ?? null)) return $fail('market_selection_invalid');
         if ($a['start_ts_ms'] < $previousEnd || $a['end_ts_ms'] <= $a['start_ts_ms']
             || $a['end_ts_ms'] > $t['horizon_end_ts_ms'] || $a['power_w'] < 0) return $fail('market_selection_invalid');
-        $policyKey = $a['action'] === 'grid_charge' ? 'storage_grid_charge' : 'storage_hold';
+        $policyKey = $a['action'] === 'grid_charge' || $a['origin'] === 'grid_done_hold'
+            ? 'storage_grid_charge' : 'storage_hold';
+        if ($a['origin'] === 'grid_done_hold' && ($a['phase'] !== 'hold' || $a['start_ts_ms'] != $t['integration_start_ts_ms']
+            || $a['power_w'] != 0 || $a['end_ts_ms'] != $doneEnd)) return $fail('market_selection_invalid');
         if (($market['consumer_policy'][$policyKey] ?? null) !== true) return $fail('market_action_disabled');
         foreach (['phase', 'action', 'origin', 'contract_id'] as $key) $material[] = (string)$a[$key];
         foreach (['start_ts_ms', 'end_ts_ms', 'power_w', 'window_start_ts', 'window_end_ts', 'target_ts_ms', 'target_soc_pct'] as $key) {
@@ -13268,6 +13895,10 @@ function e3dcMarketSocTrajectoryForDisplay($plan, $live, $nowMs = null) {
     if ($projected === null) return $fail('live_soc_outside_trajectory');
     // Drei Prozentpunkte erlauben Messauflösung und kurze Prognoseabweichung.
     if (abs($soc - $projected) > 3.0) return $fail('live_soc_mismatch');
+    if ($doneFreshUntil !== null) {
+        $t['grid_done_hold_fresh_until_ts_ms'] = $doneFreshUntil;
+        $t['grid_done_hold_refresh_until_ts_ms'] = min($t['valid_until_ts_ms'], $market['valid_until_ts']) + 20000;
+    }
     $t['live_soc_check'] = ['source_ts_ms' => $sampleMs, 'actual_soc_pct' => $soc,
         'projected_soc_pct' => $projected, 'tolerance_pct' => 3.0, 'max_age_s' => 300];
     return $t;

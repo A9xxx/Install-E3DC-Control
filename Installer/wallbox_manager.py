@@ -175,8 +175,7 @@ def _simple_core_detail_fields(c_data):
             sentence="Box reagiert nicht auf den Stopp; bitte Ladepunkt prüfen")
     active = bool((c_data or {}).get("_simple_core_enabled"))
     sample = (c_data or {}).get('_status_current', (c_data or {}).get('last_valid')) or {}
-    power = simple_core.number(sample.get('phase_power_sum_w') if sample.get('phase_power_sample_valid') is True
-        else sample.get('real_power_w', sample.get('power_w')))
+    power = _bound_wallbox_measurement(c_data or {}, sample, time.time())["values"]["power_w"]
     if (not (c_data or {}).get('_simple_core_user_off')
             and status.get('reason') not in ('emergency_stop', 'observe')
             and sample.get('driver_status_valid') is True
@@ -193,7 +192,7 @@ def _simple_core_detail_fields(c_data):
         text = (_native_abort_error_sentence(c_data, error) if error else
                 '' if status.get('reason') in ('no_vehicle', 'observe') else
                 'Box gesperrt' if abort.get('abort_active') is True else
-                'Box freigegeben' if abort.get('abort_active') is False else 'Zustand der Box unbekannt')
+                'Box freigegeben' if abort.get('abort_active') is False else 'Zustand der Box nicht lesbar')
         if error == 'native_stop_ineffective':
             # Der tatsächliche Stoppgrund bestimmt die gemeinsame Einmalflanke.
             reason = ((c_data or {}).get('_simple_core_status') or {}).get('reason')
@@ -219,8 +218,11 @@ def _simple_core_detail_fields(c_data):
                     "budget_timeout", "source", "share_w", "soc_valid", "mode")}},
             "simple_core_active": active,
             "simple_core_sentence": sentence,
-            "simple_core_reason": str(status.get("reason") or "cycle_pending") if active else None,
+            "simple_core_reason": str(simple_core.limit_display_reason(status) or "cycle_pending") if active else None,
             "simple_core_state": status.get("state", "idle") if active else None,
+            "simple_core_limit_cause": status.get("limit_cause") if active and status.get("reason") == "electrical_limit" else None,
+            "simple_core_action": status.get("action") if active else None,
+            "simple_core_grid_charge_reserved_a": status.get("grid_charge_reserved_a") if active else None,
             "simple_core_house_phase_a": status.get("house_phase_a") if active else None,
             "simple_core_house_phase_source": status.get("house_phase_source") if active else None,
             "simple_core_box_acknowledgements": status.get("box_acknowledgements") if active else None,
@@ -282,6 +284,10 @@ def _simple_core_cycle(c_data, snapshot, *, now_ts, last_change_ts, chargers=Non
             now_ts=now_ts, status=c_data.get("_status_current"), config=c_data.get("_openwb_pro_config"))
         state = c_data.setdefault("_simple_core_state", {})
     was_acknowledged = state.get("stop_acknowledged")
+    # Ein Eingriff an der Box (anderer gemeldeter Sollstrom) wird zurückgestellt,
+    # nicht gestoppt (R-WB-41); der Kern kennt ihn deshalb vor seiner Entscheidung.
+    deviation = _confirmed_wallbox_current_deviation(c_data, snapshot, now_ts=now_ts)
+    snapshot["setpoint_deviation"] = deviation is not None
     decision = simple_core.decide(snapshot, state, mono, previous_snapshot=c_data.get("_simple_core_input"))
     if was_acknowledged and not state.get("stop_acknowledged") and decision["action"] != "stop":
         c_data.pop("_wallbox_stop_episode", None)
@@ -294,7 +300,6 @@ def _simple_core_cycle(c_data, snapshot, *, now_ts, last_change_ts, chargers=Non
             and decision["state"] != "protection"):
         decision["sentence"] = "Schneller Start nach dem Anstecken"
         offer.update(stage="superseded", reason="vehicle_plugged")
-    deviation = _confirmed_wallbox_current_deviation(c_data, snapshot, now_ts=now_ts)
     repeat_amp = None
     if deviation is not None and decision["action"] == "none" and decision["reason"] in (
             "budget", "grid_correction", "support_hold", "phase_hold", "support_ended"):
@@ -348,15 +353,21 @@ def _simple_core_cycle(c_data, snapshot, *, now_ts, last_change_ts, chargers=Non
         c_data["_simple_core_status"] = dict(decision, active=True)
         action = decision["action"]
     phase_house = snapshot.get("house_phase_a")
+    grid_charge_reserved = snapshot.get("grid_charge_reserved_a")
     ack_state = snapshot.get("box_acknowledgements", {})
     if phase_house is not None:
         label = "Haus inkl. Verbraucher" if any(value.get("acknowledged") is None for value in ack_state.values()) else "Hauslast"
         decision["sentence"] += "; " + label + " je Phase " + "/".join("%.1f" % value for value in phase_house) + " A"
+    if grid_charge_reserved is not None and any(value > 0 for value in grid_charge_reserved):
+        reserved_text = ("%.1f" % grid_charge_reserved[0] if len(set(grid_charge_reserved)) == 1
+                         else "/".join("%.1f" % value for value in grid_charge_reserved))
+        decision["sentence"] += ", für Akku-Netzladen freigehalten " + reserved_text + " A je Phase"
     if ack_state:
         decision["sentence"] += "; Boxquittung " + ", ".join("WB%s=%s" % (key,
             "ja" if value.get("acknowledged") is True else "ausstehend" if value.get("acknowledged") is False else "unbekannt") for key, value in sorted(ack_state.items()))
     c_data["_simple_core_status"].update(sentence=decision["sentence"],
-        house_phase_a=phase_house, house_phase_source=snapshot.get("house_phase_source"), box_acknowledgements=ack_state)
+        house_phase_a=phase_house, grid_charge_reserved_a=grid_charge_reserved,
+        house_phase_source=snapshot.get("house_phase_source"), box_acknowledgements=ack_state)
     # Der frische Ruhezustand schließt denselben gespeicherten Zielstopp
     # ab. Dieser vorhandene Nachlesepfad gibt dabei keinen Gerätebefehl aus.
     if (action == "none" and decision["reason"] == "target_reached"
@@ -381,11 +392,12 @@ def _simple_core_cycle(c_data, snapshot, *, now_ts, last_change_ts, chargers=Non
             "force_state": (2 if native else 0) if action == "start" or phase_resume else None,
             "reason": "simple_core_start" if action == "start" else "simple_core_current"}
         binding = _wallbox_running_minimum_reduction(c_data, command, c_id=cid)
-        if binding:
-            with command_gate.minimum_hold_reduction_scope(charger, binding):
+        with command_gate.core_limit_audit_scope(charger, decision.get("limit_cause")):
+            if binding:
+                with command_gate.minimum_hold_reduction_scope(charger, binding):
+                    receipt = _execute_wallbox_current_with_receipt(c_data, command, c_id=cid)
+            else:
                 receipt = _execute_wallbox_current_with_receipt(c_data, command, c_id=cid)
-        else:
-            receipt = _execute_wallbox_current_with_receipt(c_data, command, c_id=cid)
         if receipt is not None:
             executed = receipt["amp"]
             if repeat_amp is not None and executed == repeat_amp:
@@ -395,8 +407,13 @@ def _simple_core_cycle(c_data, snapshot, *, now_ts, last_change_ts, chargers=Non
                 diagnostics["corrections"] = len(corrections)
             if executed >= snapshot["min_amp"]:
                 simple_core.acknowledge(state, decision, mono, executed)
-            else:
+            elif not (native and (state.get("native_edges") or {}).get("electrical_stop_pending")):
                 simple_core.acknowledge(state, dict(action="stop"), mono)
+            # Die reguläre Absicht wurde vor dem Geräteausgang geschrieben.
+            # Nur den neu entstandenen Quittungsmarker sofort nachpublizieren,
+            # ohne alte Messwerte oder die Absichtszeit zu erneuern.
+            if (state.get("current_ack") or {}).get("sent_ts") == mono:
+                _storage_intent_publisher.update_point_ack(cid, _wallbox_current_ack_fields(c_data))
             c_data["current_set_amp"] = executed
             c_data["is_charging"] = bool(state.get("session_active"))
             if action == "start" and executed >= snapshot["min_amp"]:
@@ -434,7 +451,7 @@ def _simple_core_cycle(c_data, snapshot, *, now_ts, last_change_ts, chargers=Non
     if confirmed or old_anchors != tuple(state.get(key) for key in ("invalid_since", "soc_invalid_since")):
         _save_wallbox_phase_state([c_data])
     if decision["reason"] != "cycle_wait":
-        log_key = (decision["state"], decision["reason"], action)
+        log_key = (decision["state"], simple_core.limit_display_reason(decision), action)
         previous_log_key = state.get("log_key")
         state["log_key"] = log_key
         if previous_log_key != log_key or (confirmed and action != "stop_confirmed"):
@@ -1408,11 +1425,7 @@ def _wallbox_transient_grid_pm_output_hold_contract(
     minimum_budget_w = minimum_amp * 230.0 * float(observed_phases)
     # Die Box lädt bestätigt: Ladeflag oder gemessene Leistung aus demselben
     # frischen Readback.
-    status_power_w = max(
-        _cfg_float(st.get("real_power_w"), 0.0),
-        _cfg_float(st.get("power_w"), 0.0),
-        _cfg_float(st.get("phase_power_sum_w"), 0.0),
-    )
+    status_power_w = _wb_status_real_power(st)
     charging_confirmed = bool(st.get("charging") is True or status_power_w > 500.0)
     positive_readback = bool(
         family != "unsupported"
@@ -3323,7 +3336,7 @@ from Wallbox.modes import (
 )
 from Wallbox.runtime_state import WallboxRuntimeState
 from market_economics import current_market_consumer_release
-from data_models import LIVE_SAMPLE_MAX_AGE_S, live_power_plausibility
+from data_models import LIVE_SAMPLE_MAX_AGE_S, live_power_plausibility, read_wallbox_measurement
 
 
 WALLBOX_MANAGER_OWNER_LOCK_FILE = WALLBOX_MANAGER_LOCK_PATH
@@ -3922,6 +3935,20 @@ def _predump_wallbox_gate_states(
     return candidate_active, execution_active
 
 
+# Obergrenze des Ruhetakts unter der Messfrist (10 s ab der Messung): Bis die nächste Messung im
+# Dashboard ankommt, vergehen Pause und Zyklusarbeit bis zum Schreiben (Feld bis 0,8 s), der
+# Kurzcache der Live-Daten (1 s), die 2-s-Abrufpause des Dashboards und zweimal die Abrufdauer;
+# mit 4 s bleibt die Messung dort auch im ungünstigen Takt gültig.
+WALLBOX_IDLE_SLEEP_MAX_S = 4.0
+
+
+def wallbox_idle_sleep_s(config):
+    """Ruhetakt ohne aktive Kante: ``wb_idle_poll_s`` (Standard 4 s), 2 s bis ``WALLBOX_IDLE_SLEEP_MAX_S``."""
+
+    idle_s = _cfg_float((config or {}).get("wb_idle_poll_s"), 4.0)
+    return max(2.0, min(WALLBOX_IDLE_SLEEP_MAX_S, idle_s))
+
+
 def wallbox_loop_sleep_s(
     config,
     *,
@@ -3974,8 +4001,7 @@ def wallbox_loop_sleep_s(
     )
     if active_edge:
         return 2.0
-    idle_s = _cfg_float((config or {}).get("wb_idle_poll_s"), 6.0)
-    return max(2.0, min(10.0, idle_s))
+    return wallbox_idle_sleep_s(config)
 
 
 def _cfg_float(value, default=0.0):
@@ -6271,11 +6297,7 @@ def _openwb_pro_effective_w_per_amp(status, phases=None, current_amp=0.0):
         ),
     )
     nominal_w_per_amp = 230.0 * float(phase_count)
-    real_power_w = max(
-        0.0,
-        _local_float(st.get("phase_power_sum_w", 0.0), 0.0),
-        _local_float(st.get("real_power_w", 0.0), 0.0),
-    )
+    real_power_w = _wb_status_real_power(st)
     offered_amp = max(
         _local_float(st.get("offered_current_raw", 0.0), 0.0),
         _local_float(st.get("evse_current", 0.0), 0.0),
@@ -6544,11 +6566,8 @@ def _openwb_pro_committed_transition_waits_for_charge_contract(
     readback_ts = _cfg_float(st.get("driver_status_last_ok_ts"), 0.0)
     if readback_ts > 100_000_000_000.0:
         readback_ts /= 1000.0
-    real_power_w = max(
-        _cfg_float(st.get("real_power_w"), 0.0),
-        _cfg_float(st.get("phase_power_sum_w"), 0.0),
-        _cfg_float(st.get("power_w"), 0.0),
-    )
+    # Ein Messwert je Ladepunkt: der Messbeleg (unbekannt zählt nicht als Last).
+    real_power_w = _wb_status_real_power(st)
     status_fresh = bool(
         st.get("driver_status_valid") is True
         and st.get("driver_status_stale") is not True
@@ -6880,11 +6899,8 @@ def _openwb_pro_planned_cold_start_command(
         _cfg_float(st.get("evse_current"), 0.0),
         _cfg_float(st.get("amp"), 0.0),
     )
-    real_power_w = max(
-        _cfg_float(st.get("real_power_w"), 0.0),
-        _cfg_float(st.get("phase_power_sum_w"), 0.0),
-        _cfg_float(st.get("power_w"), 0.0),
-    )
+    # Ein Messwert je Ladepunkt: der Messbeleg (unbekannt zählt nicht als Last).
+    real_power_w = _wb_status_real_power(st)
     transition = data.get("_wallbox_phase_transition_reservation")
     # Eine Quelle der Startausnahme für Kaltstart, Startfenster und Latch,
     # beide gebundenen Verträge mit derselben Zeitbasis.
@@ -7099,11 +7115,8 @@ def _openwb_pro_start_wakeup_tick_command(
         _cfg_float(st.get("amp"), 0.0),
     )
     manager_amp = max(0.0, _cfg_float(data.get("current_set_amp"), 0.0))
-    real_power_w = max(
-        _cfg_float(st.get("real_power_w"), 0.0),
-        _cfg_float(st.get("phase_power_sum_w"), 0.0),
-        _cfg_float(st.get("power_w"), 0.0),
-    )
+    # Ein Messwert je Ladepunkt: der Messbeleg (unbekannt zählt nicht als Last).
+    real_power_w = _wb_status_real_power(st)
     connected = openwb_pro_session.status_connected(st)
     status_fresh = _wallbox_status_fresh(st)
     sequence = data.get("_openwb_pro_phase_sequence")
@@ -7465,12 +7478,7 @@ def _openwb_pro_current_first_satisfied_contract(
         0.0,
         _cfg_float(data.get("current_set_amp"), 0.0),
     )
-    real_power_w = max(
-        _cfg_float(stable_hw_power_w, 0.0),
-        _cfg_float(st.get("real_power_w"), 0.0),
-        _cfg_float(st.get("phase_power_sum_w"), 0.0),
-        _cfg_float(st.get("power_w"), 0.0),
-    )
+    real_power_w = max(_cfg_float(stable_hw_power_w, 0.0), _wb_status_real_power(st))
     sequence = data.get("_openwb_pro_phase_sequence")
     sequence_active = bool(
         isinstance(sequence, dict)
@@ -8194,7 +8202,7 @@ def _simple_core_idle_phases(status, box, contract, measured_phases):
     reservation = cd.get("_wallbox_phase_transition_reservation") or {}
     if sequence:
         return measured_phases or _valid_phase_count(reservation.get("from_phases"), 0)
-    watts = simple_core.number(st.get("real_power_w", st.get("power_w")))
+    watts = wallbox_decision.status_measured_power(st)
     effective = _valid_phase_count(phase.get("effective_phases"), 0)
     restart = cd.get("_openwb_pro_phase_restart_authorized") or {}
     sequence_end = simple_core.number(restart.get("authorized_ts")) or 0.0
@@ -9758,37 +9766,51 @@ def _wallbox_runtime_topology_contract(
     return result
 
 
-def _deduplicated_measured_wallbox_power(statuses):
-    """Summiert Messleistung; exakt identische physische Ausgänge nur einmal."""
+def _wallbox_known_session_carries_gap(box, status):
+    """Eine bekannte Sitzung trägt über einen unbekannten Status.
 
-    unbound_power_w = 0.0
-    power_by_identity = {}
+    Ersetzt den früheren EMS-Ersatzwert: kein Steck-, Lade- oder Wattersatz,
+    sondern die vorhandene Datenfrist des Regelkerns (Mindeststrom, nach 60 s
+    Datenstopp). Ein gültiger Status entscheidet selbst, auch über eine
+    bestätigte Trennung.
+    """
+    st = status if isinstance(status, dict) else {}
+    if st.get("driver_status_valid") is True and not st.get("driver_status_stale", False):
+        return False
+    data = box if isinstance(box, dict) else {}
+    # Bekannt ist die Sitzung, solange der Kern sie führt oder der letzte gültige
+    # Status „gesteckt“ meldete, höchstens über dieselbe Datenfrist wie im Kern
+    # (``simple_core.DATA_TIMEOUT_S``); erst ein gültiger Status kann die
+    # Trennung belegen.
+    last = data.get("last_valid") if isinstance(data.get("last_valid"), dict) else {}
+    last_ok = _cfg_float(last.get("driver_status_last_ok_ts"), 0.0)
+    last_age = time.time() - last_ok if last_ok > 0 else math.inf
+    return bool(((data.get("_simple_core_state") or {}).get("session_active"))
+                or (_wb_status_connected(last) and 0.0 <= last_age <= simple_core.DATA_TIMEOUT_S))
+
+
+def _deduplicated_measured_wallbox_power(statuses, now_ts=None):
+    """Summe der Messbelege aller Ladepunkte, jede physische Box genau einmal.
+
+    Messwert und Ladestatus sind getrennte Belege: Die Summe enthält auch die
+    echte 0 W einer nicht ladenden Box; ``charging_active`` kommt allein aus
+    dem Ladestatus. Ein Ladepunkt ohne gültigen Beleg macht die Summe unbekannt
+    (``None``), nie 0 W.
+    """
+
+    now = time.time() if now_ts is None else float(now_ts)
+    records = []
     charging_active = False
     for item in statuses or []:
         if not isinstance(item, dict):
             continue
         status = item.get("status")
-        if not _wb_status_real_charging(status):
-            continue
-        charging_active = True
-        power_w = max(0.0, float(_wb_status_real_power(status) or 0.0))
-        output = (
-            status.get("physical_output_contract")
-            if isinstance(status, dict)
-            else None
-        )
-        if not isinstance(output, dict) or output.get("valid") is not True:
-            unbound_power_w += power_w
-            continue
-        identity = str(output.get("identity") or "")
-        controller = str(output.get("controller_identity") or "")
-        endpoint_kind = str(output.get("endpoint_kind") or "")
-        if not identity or not controller or not endpoint_kind:
-            unbound_power_w += power_w
-            continue
-        key = (controller, endpoint_kind, identity)
-        power_by_identity[key] = max(power_by_identity.get(key, 0.0), power_w)
-    return unbound_power_w + sum(power_by_identity.values()), charging_active
+        if _wb_status_real_charging(status):
+            charging_active = True
+        records.append(_bound_wallbox_measurement(item, status, now))
+    if not records:
+        return 0.0, charging_active
+    return wallbox_decision.measured_wallbox_total(records), charging_active
 
 
 def _openwb_phase_switch_capability(charger_class_name, status=None, config=None):
@@ -10067,9 +10089,11 @@ def _wallbox_stop_readback_confirmed(status):
         or str(st.get("driver_status_source") or "").startswith("rscp_")
         or "alg_seen" in st
     )
+    # Eine Null bestätigt nur ein gültiger Messbeleg, nie eine unbekannte Leistung.
+    measured_w = wallbox_decision.status_measured_power(st)
     return bool(
         not _wb_status_real_charging(st)
-        and _wb_status_real_power(st) <= 50.0
+        and measured_w is not None and measured_w <= 50.0
         # E3DC meldet auch im Stillstand einen statischen 6-A-Rahmen. Der
         # frische ALG-/Leistungszustand ist dort der Stop-Readback; die 6 A
         # sind kein fortgesetztes Ladeangebot.
@@ -10455,7 +10479,15 @@ def _observe_generic_wallbox_plug_episode(
         )
         candidate["confirmed"] = confirmed
         data["_wallbox_disconnect_candidate"] = candidate
+        was_disconnect_confirmed = data.get("_wallbox_disconnect_confirmed") is True
         data["_wallbox_disconnect_confirmed"] = confirmed
+        if confirmed:
+            data.get("_simple_core_state", {}).get("native_edges", {}).pop("electrical_stop_pending", None)
+            if not was_disconnect_confirmed and isinstance(data.get("_manual_pause_resume_pending"), dict):
+                # Eine neue bestätigte Trennung beendet den wartenden Auftrag.
+                # Die spätere bewusste Entsperrung ohne Fahrzeug bleibt möglich.
+                data.pop("_manual_pause_resume_pending", None)
+                data.pop("_native_owned_pause_session", None)
         return {
             "action": "disconnect_confirmed" if confirmed else "disconnect_candidate",
             "rotated": False,
@@ -10996,6 +11028,8 @@ def _apply_webui_emergency_stop_episode(chargers, flag_path, state_path=None, no
         # Not-Aus beendet auch eine zuvor eigene Pause, wenn die Box
         # bereits gesperrt ist und deshalb kein weiterer Ausgang nötig ist.
         data.pop('_native_owned_pause_session', None)
+        if isinstance(data.get('_manual_pause_resume_pending'), dict):
+            data.pop('_manual_pause_resume_pending', None)
         c_id = int(data.get("id", 0) or 0)
         charger = data.get("charger")
         claimed, claim_reason = _claim_webui_emergency_episode(
@@ -13789,9 +13823,7 @@ def _bind_external_wallbox_share_hold(chargers, stale):
     """Eine Messlücke im gemeinsamen Hausbudget sperrt positive Kanten."""
     for box in chargers or []:
         status = box.get("last_valid") or {}
-        running = bool(status.get("charging") is True or max(
-            abs(_cfg_float(status.get("power_w"), 0.0)),
-            abs(_cfg_float(status.get("phase_power_sum_w"), 0.0))) >= 100.0)
+        running = bool(status.get("charging") is True or _wb_status_real_power(status) >= 100.0)
         box["_external_house_share_hold"] = {
             "active": bool(stale),
             "hold_amp": max(0.0, _cfg_float(box.get("current_set_amp"), 0.0)) if running else 0.0,
@@ -14114,12 +14146,9 @@ def _native_abort_context(box):
     state = box.setdefault('_simple_core_state', {}).setdefault('native_edges', {})
     context = e3dc_session.native_edge_contract(sample, state, time.monotonic(),
         _native_plug_session(box),
-        charge_proof=_e3dc_native_verified_active_charge(box),
-        power_w=(simple_core.number(status.get('phase_power_sum_w'))
-                 if status.get('phase_power_sample_valid') is True
-                 and sample.get('abort_fresh') else None))
-    quiet_power = simple_core.number(status.get('phase_power_sum_w') if status.get('phase_power_sample_valid') is True
-        else status.get('real_power_w', status.get('power_w')))
+        power_w=(wallbox_decision.status_measured_power(status)
+                 if sample.get('abort_fresh') else None))
+    quiet_power = wallbox_decision.status_measured_power(status)
     if (status_fresh and not _wb_status_connected(status)
             and quiet_power is not None and 0 <= quiet_power <= 250):
         if state.get('error') in ('native_stop_ineffective', 'native_start_ineffective'):
@@ -14127,10 +14156,10 @@ def _native_abort_context(box):
             state.pop('error_logged', None)
             context['abort_error'] = None
         box.pop('_wallbox_stop_ineffective', None)
-    if context.get('abort_fallback') and not state.get('fallback_logged'):
+    if context.get('abort_active') is None and not state.get('abort_unreadable_logged'):
         logger.warning('WB%s Zustand der Box nicht lesbar', box.get('id', '?'),
                        extra={'e3dc_no_throttle': True})
-        state['fallback_logged'] = True
+        state['abort_unreadable_logged'] = True
     error = context.get('abort_error')
     if error and state.get('error_logged') != error:
         sentence = _native_abort_error_sentence(box, error)
@@ -14176,7 +14205,7 @@ def _native_stop_permission(box, reason, context=None):
         return bool(str(reason) in ('manual_pause', 'emergency_stop', 'electrical_limit')
             and event.get('action') == 'stop' and event.get('mono') is not None
             and time.monotonic() - event['mono'] >= 2 * _NATIVE_E3DC_STOP_EFFECT_WINDOW_S
-            and context.get('abort_fresh') is True and context.get('abort_active') is not True
+            and context.get('abort_fresh') is True and context.get('abort_active') is False
             and _e3dc_native_verified_active_charge(box)
             and not state.get('user_stop_consumed'))
     if context.get('abort_restart_seen') and str(reason) in (
@@ -14234,8 +14263,14 @@ def _wallbox_stop_repeat_blocker(box):
     fresh = bool(fresh and 0.0 <= now-sample <= 15.0)
     charging = bool(charging and fresh)
     last_edge = episode["last_edge_ts"]
-    power = simple_core.number(status.get("real_power_w", status.get("power_w")))
-    if fresh and sample > last_edge and not charging and power is not None and power <= 250:
+    # Ruheprobe nur aus einer neuen Messprobe nach der Stoppkante; eine
+    # gehaltene Probe von vorher bestätigt nichts.
+    _measurement = wallbox_decision.status_measurement(status, now)
+    power = _measurement["values"]["power_w"] if _measurement["valid"] is True else None
+    measured_after_edge = bool(simple_core.number(_measurement.get("sample_ts")) is not None
+        and _measurement["sample_ts"] > last_edge)
+    if (fresh and sample > last_edge and measured_after_edge and not charging
+            and power is not None and power <= 250):
         box.pop("_wallbox_stop_ineffective", None)
         if (box.get("_simple_core_status") or {}).get("reason") == "native_stop_ineffective":
             box["_simple_core_status"] = dict(active=True, state="protection",
@@ -14322,6 +14357,14 @@ def _guard_e3dc_native_driver_edge(box, command, *, charger=None, c_id=None, rea
     )
     verified_active_charge = _e3dc_native_verified_active_charge(data)
     abort = _native_abort_context(data)
+    if force_state == 2 and (abort.get('abort_fresh') is not True
+            or type(abort.get('abort_active')) is not bool):
+        # Ohne Bit ist auch ein Startauftrag noch nicht quittierbar.
+        # Ein reiner Strombefehl darf ihn nicht als ausgeführt verbuchen.
+        decision = {"action": "start_toggle_blocked", "execute": False,
+                    "reason": "native_abort_wait", "ts": time.time()}
+        data["_e3dc_edge_guard_decision"] = decision
+        return dict(cmd, force_state=None), decision
     is_stop = force_state == 1 or cmd.get('method') == 'emergency_stop'
     if is_stop and not _native_stop_permission(data, reason or cmd.get('reason'), abort):
         decision = {"action": "stop_repeat_blocked", "execute": False,
@@ -14407,6 +14450,7 @@ def _openwb_pro_fresh_connected_output_status(
         data,
         raw_status,
         now_ts=now_ts,
+        measurement_now_ts=time.time(),
         stale_guard_s=0.0,
     )
     raw_fresh = bool(
@@ -14563,11 +14607,8 @@ def _openwb_pro_phase_output_capability_gate(
 def _openwb_pro_status_connected_idle(box, charger=None):
     st = _openwb_pro_driver_status(box, charger)
     connected = bool(st.get("plug_state") or st.get("car") == 2)
-    real_power_w = max(
-        _cfg_float(st.get("real_power_w"), 0.0),
-        _cfg_float(st.get("phase_power_sum_w"), 0.0),
-        _cfg_float(st.get("power_w"), 0.0),
-    )
+    # Ein Messwert je Ladepunkt: der Messbeleg (unbekannt zählt nicht als Last).
+    real_power_w = _wb_status_real_power(st)
     charging = bool(st.get("charging") or st.get("charge_state") or real_power_w > 500.0)
     return connected, charging, real_power_w
 
@@ -22391,14 +22432,8 @@ def _wallbox_measurement_output_blocker(box, command, *, now_ts=None):
     """Ohne Messung nur ausdrücklich begründete Schutzbefehle durchlassen."""
     status = box.get("_status_current", box.get("last_valid")) or {}
     now = time.time() if now_ts is None else float(now_ts)
-    observation = _wallbox_status_service.observation(status)
-    sample = _cfg_float(status.get("driver_status_last_ok_ts"), 0.0)
-    measured = bool(
-        observation.get("valid") is True
-        and observation.get("values", {}).get("power_w") is not None
-        and observation["values"]["power_w"] >= 0
-        and sample > 0.0 and 0.0 <= now - sample <= 15.0
-    )
+    # Derselbe Messbeleg wie überall (10 s ab Originalzeit), keine eigene Frist.
+    measured = _bound_wallbox_measurement(box, status, now)["valid"] is True
     # Schutzklassifikation gilt auch bei gültiger Messung bis zum Transport.
     command.pop("protection_reason", None)
     command.pop("protection", None)
@@ -22426,14 +22461,38 @@ def _wallbox_measurement_output_blocker(box, command, *, now_ts=None):
     return "" if measured else "wallbox_measurement_unavailable"
 
 
+def _wallbox_measurement_gap_own_phase_over(box, live, config):
+    """Phase der Box über dem Anschluss, für eine Box ohne frische Messung.
+
+    Dieselbe Grenze wie die Überlastuhr des Phasenschutzes (Anschluss je
+    Phase, die Reserve begrenzt nur die Summe der Wallboxen), nur auf den
+    Phasen der Box: eingetragene Lage mit der zuletzt gemeldeten Phasenzahl,
+    sonst alle drei. Eine fehlende Phase wird nicht aus dem Netzsaldo ersetzt.
+    """
+    limits = _wallbox_grid_import_phase_limits(config)
+    if limits is None:
+        return False
+    reserves = _phase_reserve_vector(config) or (0.0, 0.0, 0.0)
+    grid_max = tuple(a+b for a, b in zip(limits, reserves))
+    status = box.get("_status_current", box.get("last_valid")) or {}
+    # Die Treiber melden die Phasenzahl als ``phases_actual``/``phases_in_use``.
+    phases = (wallbox_decision.valid_phase_count(status.get("phases_actual"), 0)
+        or wallbox_decision.valid_phase_count(status.get("phases_in_use"), 0) or None)
+    rotation = _wallbox_phase_rotation(config, box.get("id"), phases)
+    own = rotation[:phases] if rotation and phases else range(3)
+    raw = [_wallbox_live_finite(live.get(key)) for key in ("grid_p1", "grid_p2", "grid_p3")]
+    return any(raw[index] is not None and raw[index]/230 > grid_max[index] + 1e-6 for index in own)
+
+
 def _apply_wallbox_measurement_gap_protection(box, live, config, *, now_ts):
     """Hausanschluss und Notstrom bleiben bei gestörter externer Lesung wirksam."""
     missing = _wallbox_measurement_output_blocker(box, {"method": "set_current", "reason": "normal"}, now_ts=now_ts)
     charger = box.get("charger")
     if charger is not None:
         status = box.get("_status_current") or {}
+        measurement = _bound_wallbox_measurement(box, status, now_ts)
         charger._manager_measurement_fresh_until = (
-            _cfg_float(status.get("driver_status_last_ok_ts"), 0.0) + 15.0 if not missing else 0.0)
+            _cfg_float(measurement.get("valid_until_ts"), 0.0) if not missing else 0.0)
     if not missing:
         box.pop("_measurement_gap_protection", None)
         return
@@ -22444,11 +22503,10 @@ def _apply_wallbox_measurement_gap_protection(box, live, config, *, now_ts):
     stamp = _cfg_float(snapshot.get("_ts"), 0.0)
     if not (stamp > 0 and 0 <= now_ts-stamp <= LIVE_SAMPLE_MAX_AGE_S ):
         return
-    grid_w = _wallbox_live_finite(snapshot.get("Grid_Power"))
     reason = ""
     if snapshot.get("ems_emergency_power_status_valid") is True and snapshot.get("ems_emergency_power_status") in (1, 4):
         reason = "emergency_power_measurement_gap"
-    elif snapshot.get("Grid_Power_Valid") is not False and grid_w is not None and _wallbox_grid_import_settle_hard_limit(config, snapshot, grid_w) == "house_connection_limit":
+    elif _wallbox_measurement_gap_own_phase_over(box, snapshot, config):
         reason = "house_connection_measurement_gap"
     if not reason:
         box.pop("_measurement_gap_protection", None)
@@ -23083,11 +23141,7 @@ def _execute_wallbox_driver_command(c_data, command, c_id=None, reason=""):
         if method in ("trigger_cp_interrupt", "cp_interrupt"):
             now_guard_ts = time.time()
             status_now = _openwb_pro_driver_status(box, charger)
-            status_power_w = max(
-                _cfg_float(status_now.get("real_power_w"), 0.0),
-                _cfg_float(status_now.get("phase_power_sum_w"), 0.0),
-                _cfg_float(status_now.get("power_w"), 0.0),
-            )
+            status_power_w = _wb_status_real_power(status_now)
             if _openwb_pro_phase_wait_active(
                 box,
                 status_now,
@@ -23103,11 +23157,7 @@ def _execute_wallbox_driver_command(c_data, command, c_id=None, reason=""):
             wakeup_allowed_after = float(box.get("_openwb_pro_start_wakeup_allowed_after", 0.0) or 0.0)
             if wakeup_allowed_after > time.time():
                 status_now = _openwb_pro_driver_status(box, charger)
-                status_power_w = max(
-                    _cfg_float(status_now.get("real_power_w"), 0.0),
-                    _cfg_float(status_now.get("phase_power_sum_w"), 0.0),
-                    _cfg_float(status_now.get("power_w"), 0.0),
-                )
+                status_power_w = _wb_status_real_power(status_now)
                 if status_power_w <= 500.0:
                     return False
             sequence = box.get("_openwb_pro_phase_sequence")
@@ -23609,8 +23659,7 @@ def _execute_wallbox_driver_command(c_data, command, c_id=None, reason=""):
                     action='stop' if native_dispatch_outcome_after.get('force_state') == 1 else 'start',
                     now=native_dispatch_outcome_after['wire_attempt_mono'],
                     wire_receipt=dispatch_state == 'confirmed',
-                    edge_seq=native_dispatch_outcome_after['abort_edge_seq'],
-                    fallback=(box.get('_native_abort_context') or {}).get('abort_fallback'))
+                    edge_seq=native_dispatch_outcome_after['abort_edge_seq'])
                 if command_reason == 'manual_pause':
                     box['_native_owned_pause_session'] = _native_plug_session(box)
             ok = _return_executed(driver_result)
@@ -23876,6 +23925,24 @@ def _release_wallbox_to_default_once(c_data, max_amp, reason="mode0", *, current
     now_ts = time.time()
     raw_max_amp = _cfg_float(max_amp, 0.0)
     native = e3dc_session.is_e3dc_native_charger(c_data.get("charger"))
+    pending = c_data.get("_manual_pause_resume_pending")
+    native_resume = pending if (native and reason == "manual_pause_resume"
+                                and isinstance(pending, dict)) else None
+    abort = _native_abort_context(c_data) if native_resume is not None else None
+    if native_resume is not None:
+        # Die einmalige Rückgabe ist erst mit frischem Bit und bestätigtem
+        # Grundrahmen abgeschlossen. Ein versuchter Impuls wird nicht wiederholt.
+        if abort.get("abort_active") is None:
+            return False
+        if abort.get("abort_active") is False and "default_frame_ok" in native_resume:
+            if native_resume["default_frame_ok"]:
+                c_data["_mode0_default_release_ok"] = True
+                c_data.pop("_manual_pause_resume_pending", None)
+                c_data.pop("_native_owned_pause_session", None)
+                return True
+            return False
+        if native_resume.get("consumed") and abort.get("abort_active") is True:
+            return False
     if native and reason in ("mode0_user_switch", "manual_pause_resume"):
         cycle_config = current_config
         if not isinstance(cycle_config, dict) or "_house_fuse" not in cycle_config:
@@ -23896,6 +23963,8 @@ def _release_wallbox_to_default_once(c_data, max_amp, reason="mode0", *, current
             raw_max_amp = math.floor(min(raw_max_amp, min(limits)))
         max_amp = raw_max_amp
     if not math.isfinite(raw_max_amp) or raw_max_amp < 6.0:
+        if native_resume is not None:
+            c_data.pop("_manual_pause_resume_pending", None)
         c_data["_mode0_default_release_attempted"] = True
         c_data["_mode0_default_release_sent"] = False
         c_data["_mode0_default_release_ok"] = False
@@ -23918,17 +23987,14 @@ def _release_wallbox_to_default_once(c_data, max_amp, reason="mode0", *, current
         and int(c_data.get("_mode0_default_release_amp", 0) or 0) == int(max_amp)
         and str(c_data.get("_mode0_default_release_reason", "")) == str(reason)
     )
-    if same_default:
+    if same_default and native_resume is None:
         return False
     native_binding = None
-    if reason == 'manual_pause_resume' and e3dc_session.is_e3dc_native_charger(c_data.get('charger')):
-        abort = _native_abort_context(c_data)
-        owned = c_data.get('_native_owned_pause_session')
-        session = _native_plug_session(c_data)
-        if owned and owned == session and abort.get('abort_start_allowed'):
-            native_binding = dict(schema='native_owned_pause_release_v1',
-                session_id=session, owned_session=owned, consumed=False,
-                user_off=bool(c_data.get('_manual_pause_active') or c_data.get('_user_lock_active')))
+    if native_resume is not None and abort.get("abort_start_allowed"):
+        if c_data.get("_native_owned_pause_session") != native_resume["owned_session"]:
+            c_data.pop("_manual_pause_resume_pending", None)
+            return False
+        native_binding = native_resume
     if reason == "manual_pause_resume" and openwb_pro_session.is_openwb_pro_charger(c_data.get("charger")):
         c_data["_openwb_pro_pause_resume_request"] = {
             "schema": OPENWB_PRO_MODE0_REQUEST_SCHEMA,
@@ -23945,11 +24011,21 @@ def _release_wallbox_to_default_once(c_data, max_amp, reason="mode0", *, current
                 reason="mode0_user_switch" if reason in ("manual_pause_resume", "manual_pause_unplug") else reason,
                 binding=native_binding):
             ok = _release_wallbox_to_default(c_data.get("charger"), max_amp, c_data=c_data,
-                send_default_frame=reason != "manual_pause_unplug")
-        if native_binding and native_binding.get('consumed'):
-            c_data.pop('_native_owned_pause_session', None)
+                send_default_frame=reason != "manual_pause_unplug" and not (
+                    native_resume is not None and "default_frame_ok" in native_resume))
+    frame_ok = bool(ok)
+    if native_resume is not None:
+        if native_binding is None:
+            # Die Box ist bereits frisch freigegeben: nur den Grundrahmen
+            # zurückgeben, niemals eine Freigabeflanke auf Verdacht erzeugen.
+            native_resume["default_frame_ok"] = frame_ok
+        frame_ok = bool(native_resume.get("default_frame_ok"))
+        ok = frame_ok and abort.get("abort_active") is False
+        if ok:
+            c_data.pop("_manual_pause_resume_pending", None)
+            c_data.pop("_native_owned_pause_session", None)
     c_data["_mode0_default_release_attempted"] = True
-    c_data["_mode0_default_release_sent"] = bool(ok)
+    c_data["_mode0_default_release_sent"] = frame_ok
     c_data["_mode0_default_release_ok"] = bool(ok)
     c_data["_mode0_default_release_amp"] = int(max_amp)
     c_data["_mode0_default_release_reason"] = str(reason)
@@ -24821,18 +24897,21 @@ def _openwb_pro_mode0_zero_readback_contract(status):
     required = (
         "offered_current_raw",
         "evse_current",
-        "real_power_w",
-        "phase_power_sum_w",
-        "phase_current_l1_a",
-        "phase_current_l2_a",
-        "phase_current_l3_a",
     )
+    # Leistung und Phasenströme allein aus dem gültigen, frischen Messbeleg derselben
+    # Box; ein vor der Nullkante gehaltener Beleg quittiert die Null nicht.
+    measurement = wallbox_decision.status_measurement(st)
+    measured = (measurement.get("values") if measurement.get("valid") is True
+                and measurement.get("freshness") == "fresh"
+                and measurement.get("role") == "external_in_home" else {})
+    measured_keys = ("power_w", "phase_current_l1_a", "phase_current_l2_a", "phase_current_l3_a")
     if (
         not st
         or st.get("connect_php_payload_valid") is not True
         or st.get("driver_status_plausible") is not True
         or st.get("driver_status_glitch") is True
         or any(st.get(key) is None for key in required)
+        or any(measured.get(key) is None for key in measured_keys)
     ):
         return result
     try:
@@ -24841,14 +24920,11 @@ def _openwb_pro_mode0_zero_readback_contract(status):
             abs(float(st.get("evse_current"))),
             abs(float(st.get("amp", 0.0))),
         )
-        power_w = max(
-            abs(float(st.get("real_power_w"))),
-            abs(float(st.get("phase_power_sum_w"))),
-        )
+        power_w = abs(float(measured["power_w"]))
         phase_current_a = max(
-            abs(float(st.get("phase_current_l1_a"))),
-            abs(float(st.get("phase_current_l2_a"))),
-            abs(float(st.get("phase_current_l3_a"))),
+            abs(float(measured["phase_current_l1_a"])),
+            abs(float(measured["phase_current_l2_a"])),
+            abs(float(measured["phase_current_l3_a"])),
         )
     except (TypeError, ValueError, OverflowError):
         result["blocker"] = "zero_readback_non_numeric"
@@ -25151,7 +25227,16 @@ def _advance_openwb_pro_mode0_handoff(
                 "attempted": True,
                 "raw_status": raw_status,
             }
-            zero_readback = _openwb_pro_mode0_zero_readback_contract(raw_status)
+            # Der direkte Readback umgeht den regulären Statusdienst. Für die
+            # Nullquittung wird dieselbe Rohprobe mit ihrer Bindung und
+            # Originalzeit einmal normalisiert (keine zweite Abfrage); auf einer
+            # Kopie, damit der spätere normale Statusdurchlauf unberührt bleibt.
+            readback_box = {"id": box.get("id"), "charger": charger,
+                            "_physical_output_blocked": box.get("_physical_output_blocked"),
+                            "_measurement_last_good": deepcopy(box.get("_measurement_last_good"))}
+            readback = _wallbox_status_service.status_or_stale(
+                readback_box, deepcopy(raw_status), now_ts=time.time(), stale_guard_s=0)
+            zero_readback = _openwb_pro_mode0_zero_readback_contract(readback)
             result["zero_readback"] = zero_readback
             success = zero_readback.get("confirmed") is True
             receipt_prefix = "readback"
@@ -25531,6 +25616,35 @@ def _apply_wallbox_force_start_request(c_data, chargers, c_id, now_ts=None, publ
     return finish(saved, "force_start_applied" if saved else "state_commit_failed")
 
 
+def _bound_wallbox_measurement(box, status, now_ts):
+    """Liest ausschließlich den Beleg des konfigurierten physischen Ladepunkts."""
+    charger = box.get("charger")
+    binding_fn = getattr(charger, "measurement_binding", None)
+    binding = binding_fn() if callable(binding_fn) else {}
+    if not isinstance(binding, dict) or binding.get("id") != box.get("id"):
+        binding = {}
+    if not binding:
+        return read_wallbox_measurement({}, now_ts)
+    if box.get("_physical_output_blocked") or getattr(charger, "_physical_output_blocked", False):
+        binding = dict(binding, role="measure_only")
+    return read_wallbox_measurement(status, now_ts, binding=binding)
+
+
+def _wallbox_current_ack_fields(box):
+    """Nur den vorhandenen Quittungsmarker in die Zeitbasis der Absicht übersetzen."""
+    mark = (box.get("_simple_core_state") or {}).get("current_ack") or {}
+    sent = simple_core.number(mark.get("sent_ts"))
+    age = time.monotonic() - sent if sent is not None else None
+    ack_state = "unklar"
+    if mark.get("measurement_followed") is True and mark.get("meter_after_ack") is True:
+        ack_state = "folgt"
+    elif (age is not None and 0 <= age < simple_core.CURRENT_ACK_SETTLE_S
+          and (mark.get("acknowledged") is not True or mark.get("measurement_followed") is True)):
+        ack_state = "ausstehend"
+    return dict(current_ack_state=ack_state,
+                current_ack_sent_ts=time.time() - age if age is not None and age >= 0 else None)
+
+
 def _wallbox_intent_storage_points(config, chargers, statuses, modes, *,
                                    grid_ids=(), slot_ids=(), predump_ids=(),
                                    manual_pause=None):
@@ -25563,7 +25677,10 @@ def _wallbox_intent_storage_points(config, chargers, statuses, modes, *,
                        "active": _wb_status_connected(status) and not paused,
                        "car_active": _wb_status_connected(status) and not paused,
                        "charging_active": _wb_status_real_charging(status), "manual_pause": paused,
-                       "power_w": status.get("power_w", status.get("power"))})
+                       "power_w": _bound_wallbox_measurement(box, status, time.time())["values"]["power_w"]})
+        points[-1].update(_wallbox_current_ack_fields(box))
+        if isinstance(status.get("measurement"), dict):
+            points[-1]["measurement"] = status["measurement"]
     return points
 
 
@@ -25678,13 +25795,25 @@ def _update_wallbox_manual_pause_transition(chargers, pauses, modes, *, locks=No
             box.pop("_wallbox_stop_episode", None)
             box.pop("_wallbox_stop_ineffective", None)
         if paused:
+            if isinstance(box.get("_manual_pause_resume_pending"), dict):
+                box.pop("_manual_pause_resume_pending", None)
+                if box.get("_user_lock_active"):
+                    # Die neue Sperre darf keinen älteren Fortsetzen-Auftrag erben.
+                    box.pop("_native_owned_pause_session", None)
             box["_manual_pause_in_mode0"] = (int(modes.get(cid, 0)) == 0)
             # Jede Nutzer-Aus-Episode (Pause, Sperre, Not-Aus) erlaubt beim Freigeben wieder genau eine Grundeinstellung.
             _reset_mode0_default_release(box)
         if box.get("_manual_pause_active") and not paused:
             in_mode0 = box.pop("_manual_pause_in_mode0", False)
             if in_mode0 and int(modes.get(cid, 0)) == 0:
-                box["_manual_pause_resume_pending"] = box.get("_manual_pause_resume_pending") or "manual_pause_resume"
+                owned = box.get("_native_owned_pause_session")
+                session = _native_plug_session(box)
+                if (e3dc_session.is_e3dc_native_charger(box.get("charger"))
+                        and owned and owned == session):
+                    box["_manual_pause_resume_pending"] = dict(schema="native_owned_pause_release_v1",
+                        session_id=session, owned_session=owned, consumed=False, user_off=False)
+                else:
+                    box["_manual_pause_resume_pending"] = box.get("_manual_pause_resume_pending") or "manual_pause_resume"
             else:
                 box.pop("_manual_pause_resume_pending", None)
             _resume_wallbox_user_stop(box, "manual_pause")
@@ -25703,12 +25832,20 @@ def _apply_wallbox_manual_pause(c_data, paused, status, *, now_ts, max_amp, mode
     charger_class_name = charger.__class__.__name__
     c_data["_manual_pause_active"] = bool(paused)
     if not paused:
-        resume_reason = c_data.pop("_manual_pause_resume_pending", False)
-        if (resume_reason and int(mode) == 0
-                and str(c_id) not in _load_mode0_default_release_requests()):
-            _release_wallbox_to_default_once(c_data, max_amp,
-                reason="manual_pause_unplug" if resume_reason == "manual_pause_unplug" else "manual_pause_resume",
-                current_config=current_config)
+        resume_reason = c_data.get("_manual_pause_resume_pending")
+        if isinstance(resume_reason, dict):
+            if (int(mode) != 0 or c_data.get("_user_lock_active")
+                    or resume_reason["session_id"] != _native_plug_session(c_data)
+                    or str(c_id) in _load_mode0_default_release_requests()):
+                c_data.pop("_manual_pause_resume_pending", None)
+            else:
+                _release_wallbox_to_default_once(c_data, max_amp,
+                    reason="manual_pause_resume", current_config=current_config)
+        elif c_data.pop("_manual_pause_resume_pending", False):
+            if int(mode) == 0 and str(c_id) not in _load_mode0_default_release_requests():
+                _release_wallbox_to_default_once(c_data, max_amp,
+                    reason="manual_pause_unplug" if resume_reason == "manual_pause_unplug" else "manual_pause_resume",
+                    current_config=current_config)
         c_data.pop("_manual_pause_in_mode0", None)
         return False
     c_data["_manual_pause_in_mode0"] = (int(mode) == 0)
@@ -27278,7 +27415,7 @@ def _send_wallbox_stop_command(
             return False
     if not native and c_data.get("_simple_core_enabled") and (c_data.get("_simple_core_state") or {}).get("stop_acknowledged"):
         status = c_data.get("_status_current") or {}
-        power = simple_core.number(status.get("real_power_w", status.get("power_w")))
+        power = wallbox_decision.status_measured_power(status)
         if (_wallbox_status_fresh_at(status, now_ts=time.time(), max_age_s=15.0)
                 and power is not None and power <= 250
                 and not _wb_status_real_charging(status)
@@ -27535,6 +27672,8 @@ def _send_wallbox_stop_command(
             _stop_text, _stop_state = simple_core.stop_display(reason_code)
             c_data["_simple_core_status"] = dict(active=True, state=_stop_state,
                 reason=reason_code, sentence=_stop_text)
+            if reason_code == "electrical_limit":
+                c_data["_simple_core_status"].update(limit_cause="house_connection", action="stop")
         _save_wallbox_phase_state([c_data])
     c_data["_last_manager_zero_anchor_ts"] = now_value
     c_data["_last_manager_zero_anchor_reason"] = reason_code
@@ -27984,7 +28123,7 @@ def _native_rscp_session_energy(previous, status, *, session_start_ts, now_ts):
             "session_kwh_lower_bound", "session_kwh_reason", "energy_integration")}
     state = dict(prev.get("energy_integration") or {})
     old_value = _wallbox_live_finite(prev.get("session_kwh"))
-    power = _wallbox_live_finite(st.get("real_power_w"))
+    power = wallbox_decision.status_measured_power(st)
     if (power is not None and power < 0.0) or st.get("phase_power_rscp_type_complete") is False:
         power = None
     flowed = bool(state.get("power_seen") or (power is not None and power > 0.0)
@@ -28100,10 +28239,7 @@ def _native_rscp_session_transition(previous, status, *, now_ts=None):
         else:
             charge_truth = "unknown"
 
-    try:
-        measured_power_w = float(st.get("real_power_w", 0.0) or 0.0)
-    except (TypeError, ValueError, OverflowError):
-        measured_power_w = 0.0
+    measured_power_w = _wb_status_real_power(st)
     if not math.isfinite(measured_power_w) or measured_power_w < 0.0:
         measured_power_w = 0.0
 
@@ -33356,16 +33492,13 @@ def _openwb_pro_start_window_contract(
             _cfg_float(st.get("offered_current_raw"), 0.0),
             _cfg_float(st.get("evse_current"), 0.0),
         )
-        power_rb = max(
-            _cfg_float(st.get("real_power_w"), 0.0),
-            _cfg_float(st.get("phase_power_sum_w"), 0.0),
-            _cfg_float(st.get("power_w"), 0.0),
-            _cfg_float(stable_hw_power_w, 0.0),
-        )
+        power_rb = max(_wb_status_real_power(st), _cfg_float(stable_hw_power_w, 0.0))
+        _rb_measurement = wallbox_decision.status_measurement(st)
+        _rb_values = _rb_measurement["values"] if _rb_measurement["valid"] is True else {}
         i_rb_max = max(
-            _cfg_float(st.get("phase_current_l1_a"), 0.0),
-            _cfg_float(st.get("phase_current_l2_a"), 0.0),
-            _cfg_float(st.get("phase_current_l3_a"), 0.0),
+            _cfg_float(_rb_values.get("phase_current_l1_a"), 0.0),
+            _cfg_float(_rb_values.get("phase_current_l2_a"), 0.0),
+            _cfg_float(_rb_values.get("phase_current_l3_a"), 0.0),
         )
         energy_wh = None
         for key in ("session_kwh", "kwh", "session_energy_kwh"):
@@ -33674,69 +33807,30 @@ def _openwb_pro_session_phase_latch_phases(c_data):
 
 
 def _external_wallbox_house_share_w(chargers, now_ts=None, *, max_age_s=10.0, state=None):
-    """Frische Ladeleistung der Nicht-E3DC-Ladepunkte im Hauswert.
+    """Vollständiger externer Hausanteil aus gebundenen Einzelbelegen.
 
-    Nur frische gültige Einzelmessungen teilen den Hauswert auf. Bei einer
-    Messlücke bleibt die Last vollständig im Hauswert; Altwerte dienen nur
-    der Diagnose. Rückgabe ``(share_w, status_gap, by_id)``; unbekannte
-    Leistungen stehen in ``by_id`` als None. Ungültiger Status sperrt
-    Start/Anhebung; ein frischer Teilstatus nutzt den gesamten Hauswert.
+    Unbekannte Leistung verbleibt im Hauswert. Die Zeit des erneuten Lesens
+    ersetzt die Originalzeit weder für den Messwert noch für die Diagnose.
     """
-
-    now_value = time.time() if now_ts is None else float(now_ts)
+    now = time.time() if now_ts is None else float(now_ts)
     memory = state if isinstance(state, dict) else {}
-    share_w = 0.0
-    stale = False
-    by_id = {}
+    records, by_id = [], {}
     for entry in chargers or []:
-        if isinstance(entry, dict) and "status" in entry and "charger" in entry:
-            charger = entry.get("charger")
-            status = entry.get("status")
-            cid = entry.get("id")
-        elif isinstance(entry, dict):
-            charger = entry.get("charger")
-            status = entry.get("last_valid")
-            cid = entry.get("id")
-        else:
+        if not isinstance(entry, dict):
             continue
-        class_name = charger.__class__.__name__ if charger is not None else ""
-        if class_name not in ("OpenWBProCharger", "OpenWBCharger", "GoECharger"):
+        charger = entry.get("charger")
+        if charger.__class__.__name__ not in ("OpenWBProCharger", "OpenWBCharger", "GoECharger"):
             continue
-        st = status if isinstance(status, dict) else {}
-        age_s = _cfg_float(st.get("driver_status_age_s"), 0.0)
-        status_fresh = bool(
-            _wallbox_status_fresh_at(st, now_ts=now_value, max_age_s=max_age_s)
-            and st.get("driver_status_plausible") is not False
-            and 0.0 <= age_s <= float(max_age_s)
-        )
-        fresh = bool(
-            status_fresh
-            and (not isinstance(st.get("observation_values"), dict)
-                 or type(st["observation_values"].get("power_w")) in (int, float))
-            and any(type(st.get(k)) in (int, float) and math.isfinite(st[k])
-                    for k in ("power_w", "phase_power_sum_w", "real_power_w"))
-        )
-        try:
-            key = int(cid or 0)
-        except (TypeError, ValueError):
-            key = 0
-        if fresh:
-            measured = max(
-                abs(_cfg_float(st.get("power_w"), 0.0)),
-                abs(_cfg_float(st.get("phase_power_sum_w"), 0.0)),
-                abs(_cfg_float(st.get("real_power_w"), 0.0)),
-            )
-            value = measured if measured >= 100.0 else 0.0
-            memory[key] = {"w": value, "ts": now_value}
-        else:
-            value = None
-            # Frischer Teilstatus darf mit dem vollständigen Hauswert aus PV
-            # geregelt werden; die fehlende Leistung gibt keine Akkustützung frei.
-            stale = bool(stale or not status_fresh)
-        by_id[key] = value
+        status = entry.get("status") if "status" in entry else entry.get("last_valid")
+        record = _bound_wallbox_measurement(entry, status, now)
+        cid = entry.get("id")
+        value = record["values"]["power_w"]
+        records.append(record)
+        by_id[cid] = value
         if value is not None:
-            share_w += value
-    return float(share_w), bool(stale), by_id
+            memory[cid] = {"w": value, "ts": record["sample_ts"]}
+    share = wallbox_decision.measured_wallbox_total(records) if records else 0.0
+    return share, share is None, by_id
 
 
 _START_WINDOW_PHASE_DOWN_SUPPORT_KEY = "_start_window_phase_down_support"
@@ -34578,9 +34672,9 @@ def _wallbox_intent_car_energy_fields(config, chargers, statuses, modes,
         limits_valid = bool(possible and maximum is not None and maximum >= minimum)
         min_w = minimum * min(possible) * 230.0 if limits_valid else None
         max_w = maximum * max(possible) * 230.0 if limits_valid else None
-        power = number(status.get("real_power_w", status.get("power_w"))) if fresh else None
-        if isinstance(status.get("observation_values"), dict):
-            power = number(status["observation_values"].get("power_w")) if fresh else None
+        measurement = _bound_wallbox_measurement(box, status, now)
+        power = measurement["values"]["power_w"]
+        sample_ts = measurement["sample_ts"]
         # Messbeleg: ab 500 W ein, nach 45 s gültig unter 300 W aus.
         # Die Nenn-Mindestleistung ist ausdrücklich keine Messschwelle.
         episode = str(box.get("_openwb_pro_plug_session_id") or box.get("_wallbox_plug_episode_id")
@@ -34590,18 +34684,23 @@ def _wallbox_intent_car_energy_fields(config, chargers, statuses, modes,
             charge = {}
         confirmed_ts = number(charge.get("confirmed_ts"))
         disconnected = bool(fresh and _wallbox_disconnect_runtime_reset_authorized(box, status))
-        # Eine unbestätigte Steckprobe ist kein Ausfall einer gültigen Leistungsmessung.
-        measurement_power = power
-        if connected_known and not connected:
-            # Eine Einzelprobe rotiert die Steck-Episode noch nicht.
-            power = None
+        # Steck-/Pausenzustand und Messwert sind verschiedene Belege.
         reset_on_gap = not wallbox_type_is_e3dc(cfg.get("wb_native_type" if cid == 1 else "wb_native_type2"))
         previous_latch = {"active": bool(charge.get("active")),
                           "idle_since": charge.get("below_since_ts"),
                           "last_valid_ts": charge.get("last_valid_ts"), "ts": charge.get("ts")}
-        latch = measured_charge_state(previous_latch,
-            power_w=measurement_power if power is None and charge else power, now_s=now,
-            disconnected=disconnected or paused or full, reset_on_gap=reset_on_gap)
+        previous_sample = number(charge.get("last_valid_ts"))
+        sample_new = (power is not None and measurement["freshness"] == "fresh"
+                      and (previous_sample is None or sample_ts > previous_sample))
+        if disconnected or paused or full or power is None:
+            latch = measured_charge_state(previous_latch, power_w=None, now_s=now,
+                disconnected=disconnected or paused or full, reset_on_gap=reset_on_gap)
+        elif sample_new:
+            latch = measured_charge_state(previous_latch, power_w=power, now_s=sample_ts,
+                reset_on_gap=reset_on_gap)
+        else:
+            # Die gehaltene Probe ist weder ein neuer Ladebeginn noch ein Zeitfortschritt.
+            latch = previous_latch
         running, below, last_valid = latch["active"], latch["idle_since"], latch["last_valid_ts"]
         target_a = number(box.get("current_set_amp"))
         previous_target_a = number(charge.get("current_target_a"))
@@ -34612,10 +34711,10 @@ def _wallbox_intent_car_energy_fields(config, chargers, statuses, modes,
         wants_more = bool(running and power is not None and target_a is not None
                           and previous_target_a is not None and target_a > previous_target_a)
         seen = bool(charge.get("confirmed_in_session"))
-        if disconnected or paused or full or (reset_on_gap and measurement_power is None):
+        if disconnected or paused or full or (reset_on_gap and power is None):
             seen, confirmed_ts = False, None
-        elif power is not None and power >= 500:
-            seen, confirmed_ts = True, now
+        elif sample_new and power >= 500:
+            seen, confirmed_ts = True, sample_ts
         elif power is None and (last_valid is None or not 0 <= now-last_valid <= 600):
             seen, confirmed_ts = False, None
         offer_w = None
@@ -34623,7 +34722,6 @@ def _wallbox_intent_car_energy_fields(config, chargers, statuses, modes,
         offer_elapsed = number(charge.get("idle_offer_elapsed_s")) or 0.0
         idle_offer_since = number(charge.get("idle_offer_since_ts"))
         interrupted_since = number(charge.get("offer_interruption_since_ts"))
-        previous_ts = number(charge.get("ts"))
         offer_valid = False
         if seen and power is not None and power < 300 and min_w is not None:
             live = read_live_data(max_age_s=10) or {}
@@ -34650,13 +34748,14 @@ def _wallbox_intent_car_energy_fields(config, chargers, statuses, modes,
         if not seen or (power is not None and power >= 300):
             offer_elapsed, idle_offer_since, interrupted_since = 0.0, None, None
         elif offer_valid:
-            gap = now-previous_ts if previous_ts is not None else 0.0
+            gap = sample_ts-previous_sample if sample_new and previous_sample is not None else 0.0
             if (gap < 0 or gap > 120 or
                     (interrupted_since is not None and now-interrupted_since > 120)):
                 offer_elapsed, idle_offer_since = 0.0, None
-            elif charge.get("offer_sample_valid") is True:
+            elif sample_new and charge.get("offer_sample_valid") is True:
                 offer_elapsed += gap
-            idle_offer_since = now if idle_offer_since is None else idle_offer_since
+            if sample_new and idle_offer_since is None:
+                idle_offer_since = sample_ts
             interrupted_since = None
             if offer_elapsed >= 3600:
                 seen = False
@@ -34670,7 +34769,8 @@ def _wallbox_intent_car_energy_fields(config, chargers, statuses, modes,
             "confirmed_ts": confirmed_ts, "plug_session_id": episode,
             "idle_offer_since_ts": idle_offer_since, "idle_offer_elapsed_s": offer_elapsed,
             "offer_interruption_since_ts": interrupted_since,
-            "offer_sample_valid": offer_valid, "current_target_a": target_a, "ts": now,
+            "offer_sample_valid": offer_valid, "current_target_a": target_a,
+            "ts": latch.get("ts"),
         }
         row = {
             "wb_id": cid, "wb_mode_active": normalize_wb_mode(modes.get(cid, MODE_OFF)),
@@ -37461,10 +37561,11 @@ def _fresh_non_native_idle_zero_confirmed(status):
         measured_currents.append(abs(value))
     if not measured_currents:
         return False
+    measured_w = wallbox_decision.status_measured_power(st)
     return bool(
         max(measured_currents) <= 0.5
         and not _wb_status_real_charging(st)
-        and _wb_status_real_power(st) <= 100.0
+        and measured_w is not None and measured_w <= 100.0
     )
 
 
@@ -41476,8 +41577,8 @@ def _release_native_e3dc_obsolete_budget_stop(
             and _wb_status_connected(st)
             and not _wb_status_real_charging(st)
             and not bool(st.get("charging"))
-            and st.get("power_w") is not None
-            and 0.0 <= _cfg_float(st.get("power_w"), float("nan")) <= 250.0
+            and wallbox_decision.status_measured_power(st) is not None
+            and 0.0 <= wallbox_decision.status_measured_power(st) <= 250.0
             and 0.0 <= now_value - sample_ts <= 10.0
             and sample_ts > created_ts > 0.0
             and abs(_cfg_float(data.get("current_set_amp"), float("nan"))) <= 0.001
@@ -42643,14 +42744,20 @@ def _wallbox_battery_not_discharging(live):
     return None if power is None else power >= -100.0
 
 
-def _simple_core_measured_power_w(box, status):
-    """Dieselbe lokale Wirkleistungsmessung für Hausabzug und Belegung."""
-    total = simple_core.number(box.get("power_w"))
-    powers = tuple(simple_core.number(status.get("phase_power_l%d_w" % p)) for p in (1, 2, 3))
-    if (all(value is not None and value >= 0 for value in powers)
-            and (sum(powers) > 0 or total is None or total <= 0)):
-        return sum(powers)
-    return total
+def _simple_core_measurement_values(box):
+    """Kanäle des gültigen Messbelegs der Box; ohne gültigen Beleg leer."""
+    measurement = (box or {}).get("measurement")
+    if not isinstance(measurement, dict) or measurement.get("valid") is not True:
+        return {}
+    values = measurement.get("values")
+    return values if isinstance(values, dict) else {}
+
+
+def _simple_core_measured_power_w(box, status=None):
+    """Dieselbe lokale Wirkleistung für Hausabzug und Belegung: allein der
+    Messbeleg des Ladepunkts, unbekannt bleibt unbekannt."""
+    del status
+    return simple_core.number(_simple_core_measurement_values(box).get("power_w"))
 
 
 def _simple_core_offer_idle(box, status, phase_busy):
@@ -42665,20 +42772,22 @@ def _simple_core_offer_idle(box, status, phase_busy):
     return simple_core.offer_idle(dict(
         charging=_wb_status_real_charging(st), connected=_wb_status_connected(st),
         status_valid=bool(st.get("driver_status_valid") is True and not st.get("driver_status_stale", True)),
-        power_w=st.get("real_power_w", st.get("power_w")),
+        power_w=_bound_wallbox_measurement(box, st, time.time())["values"]["power_w"],
         phase_in_progress=bool(phase_busy), native=native,
         abort_active=(sample if isinstance(sample, dict) else {}).get("abort_active")),
         box.setdefault("_simple_core_state", {}), time.monotonic(), budget=True)
 
 
-def _simple_core_measured_local_a(box, status):
-    """Dieselbe Messquelle; ohne RMS-Ströme aus der Wirkleistung, ohne Marge."""
+def _simple_core_measured_local_a(box, status=None):
+    """Dieselbe Messquelle (Messbeleg); ohne RMS-Ströme aus der Wirkleistung, ohne Marge."""
+    del status
     watts = simple_core.measured_grid_power([box])
-    local = tuple(simple_core.number(status.get("phase_current_l%d_a" % p)) for p in (1, 2, 3))
+    values = _simple_core_measurement_values(box)
+    local = tuple(simple_core.number(values.get("phase_current_l%d_a" % p)) for p in (1, 2, 3))
     if (all(value is not None and value >= 0 for value in local)
             and (sum(local) > 0 or watts is None or watts <= 0)):
         return local
-    powers = tuple(simple_core.number(status.get("phase_power_l%d_w" % p)) for p in (1, 2, 3))
+    powers = tuple(simple_core.number(values.get("phase_power_l%d_w" % p)) for p in (1, 2, 3))
     if (all(value is not None and value >= 0 for value in powers)
             and (sum(powers) > 0 or watts is None or watts <= 0)):
         return tuple(value/230 for value in powers)
@@ -42706,6 +42815,7 @@ def _simple_core_house_phase_limits(config, live, grid_power_w, boxes, statuses,
     boxes = [dict(box, power_w=_simple_core_measured_power_w(box, statuses.get(box["id"]) or {}))
         for box in boxes]
     house_state["source"] = "phases_missing"
+    house_state["phase_limits_without_grid_charge"] = None
     house_state["acknowledgements"] = {box["id"]: dict(acknowledged=None, reason="phases_missing") for box in boxes}
     limits = _wallbox_grid_import_phase_limits(config)
     if limits is None:
@@ -42723,6 +42833,9 @@ def _simple_core_house_phase_limits(config, live, grid_power_w, boxes, statuses,
     limits = tuple(max(0.0, a-b) for a, b in zip(limits, unknown))
     house_state["unknown_a"] = unknown
     house_state["phase_overload"] = None
+    house_state["phase_over_connection"] = None
+    house_state["phase_over_strong"] = None
+    house_state["meter_sample_mono"] = None
     raw = [simple_core.number(live.get(key)) for key in ("grid_p1", "grid_p2", "grid_p3")]
     meter_stamp = simple_core.number(live.get("_ts"))
     if live_snapshot_fresh is None:
@@ -42744,19 +42857,26 @@ def _simple_core_house_phase_limits(config, live, grid_power_w, boxes, statuses,
     wall_now, mono_now = time.time(), time.monotonic()
     # Getragene Überschreitung je Phase: Strom am Zähler gegen den Anschluss.
     # Bis 30 s und bis zum 1,3-fachen gilt sie als getragen, darüber stoppt
-    # der Phasenschutz eine Box, die schon auf dem Mindeststrom steht.
+    # der Phasenschutz eine Box, die schon auf dem Mindeststrom steht. Die Uhr
+    # läuft auf der Originalzeit der Zählerprobe: Eine unveränderte Zählerdatei
+    # ist keine neue Messung und verlängert die Überschreitung nicht.
     over_since = house_state.setdefault("over_since", [None, None, None])
-    overload = []
+    overload, over_connection, over_strong = [], [], []
     for phase in range(3):
         amp = raw[phase]/230
+        strong = amp > simple_core.TOLERATED_OVERLOAD_FACTOR*grid_max[phase] + 1e-6
         if amp <= grid_max[phase] + 1e-6:
             over_since[phase] = None
         elif over_since[phase] is None:
-            over_since[phase] = mono_now
+            over_since[phase] = meter_stamp
         overload.append(bool(over_since[phase] is not None and (
-            amp > simple_core.TOLERATED_OVERLOAD_FACTOR*grid_max[phase] + 1e-6
-            or mono_now-over_since[phase] >= simple_core.TOLERATED_OVERLOAD_S)))
+            strong or meter_stamp-over_since[phase] >= simple_core.TOLERATED_OVERLOAD_S)))
+        over_connection.append(over_since[phase] is not None)
+        over_strong.append(strong)
     house_state["phase_overload"] = overload
+    house_state["phase_over_connection"] = over_connection
+    house_state["phase_over_strong"] = over_strong
+    house_state["meter_sample_mono"] = mono_now-(wall_now-meter_stamp)
     # Der Auftrag ersetzt nur den im PM enthaltenen Akku-Istanteil.
     replacement = grid_charge_phase_replacement_w(live, grid_charge_phase_budget, time.time())
     raw = [watts + extra for watts, extra in zip(raw, replacement)]
@@ -42791,7 +42911,8 @@ def _simple_core_house_phase_limits(config, live, grid_power_w, boxes, statuses,
         # Netzpunkt und Eigenanteil werden in derselben Einheit verrechnet.
         # Liegen alle drei Phasenleistungen der Box vor, teilen sie die Messsumme auf die Phasen auf; ein einzelner
         # Stromaussetzer verschiebt den Eigenanteil dann nicht. Sonst gilt das Verhältnis der Phasenströme.
-        powers = tuple(simple_core.number(status.get("phase_power_l%d_w" % p)) for p in (1, 2, 3))
+        powers = tuple(simple_core.number(_simple_core_measurement_values(box).get("phase_power_l%d_w" % p))
+                       for p in (1, 2, 3))
         shares = powers if all(value is not None and value >= 0 for value in powers) and sum(powers) > 0 else local
         total_share = sum(shares)
         local_w = tuple(watts*value/total_share for value in shares) if total_share > 0 else tuple(
@@ -42807,12 +42928,18 @@ def _simple_core_house_phase_limits(config, live, grid_power_w, boxes, statuses,
         else:
             projected = wallbox_phase_balancing.rotate_local_to_pcc(local_w, rotation)
         state = box.get("core_state") or {}
-        stamp = simple_core.number(status.get("native_status_sample_ts", status.get("driver_status_last_ok_ts")))
-        if (not box.get("observe_only") and box.get("status_valid") is True
-                and stamp is not None and 0 <= wall_now - stamp <= LIVE_SAMPLE_MAX_AGE_S):
+        # Originalzeit der Messprobe: Eine gehaltene Probe ist keine neue
+        # Messung und quittiert deshalb keinen später gesendeten Befehl.
+        stamp = simple_core.number((box.get("measurement") or {}).get("sample_ts"))
+        fresh = ((box.get("measurement") or {}).get("valid") is True
+                 and stamp is not None and 0 <= wall_now - stamp <= LIVE_SAMPLE_MAX_AGE_S)
+        if not box.get("observe_only") and fresh:
             measured_parts = [a + b for a, b in zip(measured_parts, projected)]
             measurement_stamp = min(measurement_stamp, stamp)
         sample_mono = mono_now-(wall_now-stamp) if stamp is not None else None
+        if fresh:
+            # Bezug der Folgeprüfung für den nächsten Befehl (``simple_core.acknowledge``).
+            state["measured_local_a"] = dict(a=[float(value) for value in local], ts=sample_mono)
         acknowledged = simple_core.acknowledge_measurement(state, local, sample_mono, mono_now)
         acknowledgement[box["id"]] = dict(acknowledged=acknowledged,
             reason="measurement_acknowledged" if acknowledged else "command_pending")
@@ -42821,6 +42948,10 @@ def _simple_core_house_phase_limits(config, live, grid_power_w, boxes, statuses,
         meter_mono = mono_now-(wall_now-meter_stamp)
         meter_after_ack = bool(not mark or (ack_sample is not None
             and meter_mono is not None and meter_mono > ack_sample))
+        if mark:
+            # Derselbe vorhandene Beleg wie für den Phasenrahmen: Eine neue
+            # Boxprobe allein quittiert noch kein zeitversetztes Zählerbild.
+            mark["meter_after_ack"] = meter_after_ack
         target_local = simple_core._current_vector(simple_core.number(state.get("output_amp")), mark.get("phases"))
         target_rotation = _wallbox_phase_rotation(config, box["id"], mark.get("phases")) if target_local is not None else None
         target_w = tuple(value*230 for value in target_local) if target_local is not None else None
@@ -42838,10 +42969,20 @@ def _simple_core_house_phase_limits(config, live, grid_power_w, boxes, statuses,
     house_state["managed_vehicle_phases"] = dict(ts=measurement_stamp, phase_w=measured_parts)
     house_state["acknowledgements"] = acknowledgement
     held = house_state.setdefault("house_a", [None, None, None])
+    measured = house_state.setdefault("house_without_grid_charge_a", [None, None, None])
+    reserved = house_state.setdefault("grid_charge_reserved_a", [None, None, None])
     for phase in range(3):
         house = (raw[phase]-box_parts[phase]-unknown_parts)/230
         if held[phase] is None or house >= held[phase] or all_acknowledged[phase]:
             held[phase] = house
+            # Den gehaltenen Wert mit genau derselben Quittungsbrücke zerlegen.
+            # Der Akku-Zuschlag ist keine zusätzliche gemessene Hauslast.
+            reserved[phase] = replacement[phase]/230
+            measured[phase] = house - reserved[phase]
+    if all(value is not None for value in measured):
+        house_state["phase_limits_without_grid_charge"] = tuple(
+            max(0.0, min(limit, maximum-max(0.0, house)))
+            for limit, maximum, house in zip(limits, grid_max, measured))
     house_state["source"] = "measured_phases"
     return tuple(max(0.0, min(limit, maximum-max(0.0, house)))
         for limit, maximum, house in zip(limits, grid_max, held))
@@ -43076,6 +43217,14 @@ def run():
     _active_chargers = []  # Wird unten befuellt
     wb_session_checkpoint_runtime = {}
     latest_wb_session = {}
+    try:
+        with open(STATUS_OUTPUT_FILE, encoding="utf-8") as measurement_file:
+            measurement_restore = {
+                item.get("id"): item for item in json.load(measurement_file).get("wb_details", [])
+                if isinstance(item, dict)
+            }
+    except (OSError, ValueError, AttributeError, TypeError):
+        measurement_restore = {}
 
     def _graceful_shutdown(signum, frame):
         import sys as _sys
@@ -43877,10 +44026,13 @@ def run():
                             _driver_reason = c.state.get("driver_status_reason")
                             if _driver_reason and c.state.get("driver_status_valid") is False:
                                 _raw_status = {"driver_status_valid": False, "driver_status_reason": _driver_reason}
+                        if c_id in measurement_restore:
+                            c_data["_measurement_restore_detail"] = measurement_restore.pop(c_id)
                         st = _wallbox_driver_status_or_stale(
                             c_data,
                             _raw_status,
                             now_ts=_status_now,
+                            measurement_now_ts=time.time(),
                             stale_guard_s=_wallbox_status_stale_guard_s(config),
                         )
                         c_data["_status_current"] = st
@@ -43993,8 +44145,7 @@ def run():
                                 if openwb_pro_session.is_openwb_pro_charger(c)
                                 else (
                                     _wb_status_real_charging(st)
-                                    or float(st.get("power_w", 0.0) or 0.0) > 100.0
-                                    or float(st.get("real_power_w", 0.0) or 0.0) > 100.0
+                                    or _wb_status_real_power(st) > 100.0
                                     or float(st.get("session_kwh", 0.0) or 0.0) > 0.005
                                 )
                             )
@@ -44567,6 +44718,11 @@ def run():
                         _st = _v.get('status')
                         if _wb_status_connected(_st):
                             system_connected = True
+                        elif _wallbox_known_session_carries_gap(
+                                next((cd for cd in chargers if cd.get('id') == _v.get('id')), None), _st):
+                            # Unbekannter Status ist keine Trennung: Die bekannte
+                            # Sitzung läuft in die vorhandene Datenfrist des Kerns.
+                            system_connected = True
                         if _wb_status_real_charging(_st):
                             charging_active_any = True
                             for _cd in chargers:
@@ -44636,45 +44792,10 @@ def run():
                         effective_public_wb_mode = _select_effective_public_wb_mode(wb_charge_mode, _active_ids)
                         effective_wb_mode = controller_mode(effective_public_wb_mode, grid_allowed=False)
 
-                    e3dc_live_wb_fallback_w = 0.0
-                    try:
-                        e3dc_live_wb_fallback_w = abs(float(live.get("Wallbox_Power", 0.0) or 0.0))
-                    except Exception:
-                        e3dc_live_wb_fallback_w = 0.0
-                    e3dc_multi_live_fallback_active = False
-                    if not charging_active_any and e3dc_live_wb_fallback_w > 500.0:
-                        for _v in valid_chargers_status:
-                            _cd = next((cd for cd in chargers if cd.get("id") == _v.get("id")), None)
-                            if not _cd or not _is_e3dc_shared_rscp_charger(
-                                _cd.get("charger"), _v.get("status")
-                            ):
-                                continue
-                            _st = _v.get("status") if isinstance(_v.get("status"), dict) else {}
-                            _st = dict(_st)
-                            _st.update({
-                                "plug_state": True,
-                                "charging": True,
-                                "charge_state": True,
-                                "power_w": e3dc_live_wb_fallback_w,
-                                "real_power_w": e3dc_live_wb_fallback_w,
-                                "e3dc_live_power_fallback": True,
-                                "state_text": "E3DC Live-Fallback",
-                            })
-                            if float(_st.get("phase_power_sum_w", 0.0) or 0.0) <= 50.0:
-                                _st["phase_power_sum_w"] = e3dc_live_wb_fallback_w
-                            _v["status"] = _st
-                            _cd["is_charging"] = True
-                            if int(_cd.get("current_set_amp", 0) or 0) <= 0:
-                                # Die E3DC-Gesamtleistung belegt eine Last, aber
-                                # keinen RMS-Strom und keine Phasenzahl. Sie darf
-                                # daher nur einen konservativen 6-A-Halteanker,
-                                # niemals eine Hochregel-Freigabe erzeugen.
-                                _cd["current_set_amp"] = 6
-                            system_connected = True
-                            charging_active_any = True
-                            total_current_wb_consumption = max(total_current_wb_consumption, e3dc_live_wb_fallback_w)
-                            e3dc_multi_live_fallback_active = True
-                            break
+                    # Die E3DC-Gesamtleistung der Wallboxen ist eine Anlagengröße
+                    # (EMS-Summe), kein Messwert eines einzelnen Ladepunkts und kein
+                    # Steck- oder Ladebeleg. Eine bekannte Sitzung trägt über die
+                    # vorhandene 60-s-Datenfrist des Regelkerns.
 
                     # Globaler UI Status (Basis). Die Anzeige nutzt nur die
                     # oeffentlichen Modi; alte C++-Nummern bleiben intern.
@@ -44691,9 +44812,6 @@ def run():
                         "wb_rule_path": effective_wb_mode,
                         "wb_control_mode": effective_wb_mode,
                     }
-                    if e3dc_multi_live_fallback_active:
-                        ui_state["wb_power_source"] = "e3dc_live_fallback"
-                        ui_state["status_msg"] = f"{_mode_label} (E3DC Live-Fallback)"
 
                     # WebUI NOT-AUS: absoluter Vorrang vor jeder PV-/Preis-/Fuzzy-Regelung.
                     # Das Flag wird von Wallbox.php gesetzt. Der Manager bleibt aktiv und
@@ -44724,37 +44842,17 @@ def run():
                             },
                         })
                         # Messung und Stoppabsicht getrennt halten. Ein nicht
-                        # bestätigter Stopp darf keine gemessene Last verdecken.
-                        _emergency_samples = {
-                            item.get("id"): item.get("status")
-                            for item in valid_chargers_status
-                        }
-                        _emergency_power_valid = bool(chargers) and all(
-                            isinstance(_emergency_samples.get(cd.get("id")), dict)
-                            and _emergency_samples[cd.get("id")].get("driver_status_valid") is True
-                            and not any(_emergency_samples[cd.get("id")].get(key, False)
-                                        for key in ("driver_status_stale", "driver_status_degraded", "driver_status_glitch"))
-                            for cd in chargers
-                        )
-                        _emergency_live_valid = bool(
-                            e3dc_multi_live_fallback_active
-                            and live_snapshot_fresh and not live_sample_invalid
-                            and math.isfinite(e3dc_live_wb_fallback_w)
-                        )
-                        if _emergency_live_valid:
-                            ui_state["total_power_w"] = e3dc_live_wb_fallback_w
-                            ui_state["charging_active"] = e3dc_live_wb_fallback_w > 500.0
-                        if e3dc_multi_live_fallback_active:
-                            _emergency_power_valid = _emergency_live_valid
-                        ui_state["total_power_valid"] = _emergency_power_valid or _emergency_live_valid
-                        ui_state["total_power_source"] = "driver_status" if _emergency_power_valid else "status_invalid"
-                        if _emergency_live_valid:
-                            ui_state["total_power_source"] = "e3dc_live_fallback"
-                            ui_state["wb_power_source"] = "e3dc_live_fallback"
-                        elif not _emergency_power_valid:
-                            ui_state["total_power_w"] = None
+                        # bestätigter Stopp verdeckt keine gemessene Last: Die
+                        # Summe kommt allein aus den Messbelegen der Ladepunkte.
+                        _emergency_power_valid = bool(chargers) and total_current_wb_consumption is not None
+                        ui_state["total_power_w"] = total_current_wb_consumption if _emergency_power_valid else None
+                        ui_state["total_power_valid"] = _emergency_power_valid
+                        # Quelle ist immer der Messbeleg; ob er gilt, sagt total_power_valid
+                        # (gleich wie die Projektion im Statusschreiber).
+                        ui_state["total_power_source"] = "wallbox_measurement"
+                        if not _emergency_power_valid:
                             ui_state["charging_active"] = None
-                            ui_state["wb_power_source"] = "status_invalid"
+                            ui_state["wb_power_source"] = "measurement_unknown"
                         # Das Budget wird erst hinter dem Not-Aus gelesen.
                         # Im Not-Aus treffen die Budgetflags keine Aussage.
                         _budget_stale, _budget_timeout = False, False
@@ -44918,69 +45016,21 @@ def run():
                     battery_soc       = get_float(live, "SOC")
                     battery_power_raw = get_float(live, "Battery_Power")
                     pv_power_raw      = get_float(live, "PV_Power")
-                    live_wallbox_power_raw = get_float(live, "Wallbox_Power", 0.0)
-                    wb_actual_power   = live_wallbox_power_raw
+                    # Istleistung der geregelten Ladepunkte: allein die Summe ihrer
+                    # Messbelege, jede physische Box genau einmal. Fehlt ein Beleg,
+                    # ist die Summe unbekannt (``None``), nie 0 W und nie die
+                    # E3DC-Gesamtsumme der Wallboxen (die bleibt Anlagengröße).
+                    wb_actual_power = total_current_wb_consumption
                     wb_phase_count_live = _wallbox_live_native_phase_count(live)
                     ext_pv_power_raw  = get_float(live, "Ext_PV_Power", 0.0)
                     ac_power_limit_live_w = get_float(live, "ac_power_limit_w", 0.0)
-                    wb_power_source = "live_data"
+                    wb_power_source = "wallbox_measurement" if wb_actual_power is not None else "measurement_unknown"
                     native_type_1 = str(config.get("wb_native_type", "")).strip().lower()
                     native_type_2 = str(config.get("wb_native_type2", "")).strip().lower()
                     multi_connect_configured = (
                         native_type_1 == "e3dc_multi"
                         or native_type_2 == "e3dc_multi"
                     )
-                    if multi_connect_configured:
-                        # E3DC Multi Connect liefert im Live-Backend gelegentlich
-                        # stale Summenwerte. Primaer zaehlen deshalb die direkt
-                        # abgefragten RSCP-Status-/Phasenwerte. Wenn diese keinen
-                        # Ladepunkt durchreichen, aber der E3DC-Livekanal frisch
-                        # echte Wallboxleistung meldet, nutzen wir das nur als
-                        # Messwert-Fallback, nicht als Steckstatus-Erfindung bei 0 W.
-                        if charging_active_any and abs(live_wallbox_power_raw) > 500.0:
-                            wb_actual_power = abs(live_wallbox_power_raw)
-                            wb_power_source = "e3dc_live_fallback"
-                        else:
-                            wb_actual_power = 0.0
-                            wb_power_source = "multi_rscp"
-
-                    for _wb_path, _wb_key, _wb_label in (
-                        (os.path.join(RAMDISK_DIR, "wallbox_native.json"), "total_power_w", "wallbox_native"),
-                        (os.path.join(RAMDISK_DIR, "openwb_data.json"), "power_w", "openwb_http"),
-                    ):
-                        if multi_connect_configured and _wb_label != "wallbox_native":
-                            continue
-                        _wb_data = read_recent_json(_wb_path)
-                        _wb_power = get_float(_wb_data, _wb_key, 0.0)
-                        if _wb_label == "wallbox_native":
-                            # Schutz gegen stale Multi-Connect Summenwerte:
-                            # Wenn laut Status kein Fahrzeug verbunden ist und
-                            # die WB-Details kein aktives Laden zeigen, darf
-                            # total_power_w nicht als echte Last zaehlen.
-                            _wb_native_charging = bool(_wb_data.get("charging_active", False))
-                            _wb_details = _wb_data.get("wb_details") or []
-                            _wb_detail_active = False
-                            for _d in _wb_details:
-                                try:
-                                    _st = str(_d.get("state", "")).strip().lower()
-                                    _pp = abs(float(_d.get("phase_power_sum_w", 0.0) or 0.0))
-                                    _ch = bool(_d.get("charging", False))
-                                except Exception:
-                                    _st = ""
-                                    _pp = 0.0
-                                    _ch = False
-                                if _ch or _st in ("lade", "charging") or _pp > 500.0:
-                                    _wb_detail_active = True
-                                    break
-                            if (not _wb_native_charging) and (not _wb_detail_active):
-                                _wb_power = 0.0
-                        if abs(_wb_power) > abs(wb_actual_power):
-                            wb_actual_power = _wb_power
-                            wb_power_source = _wb_label
-
-                    if not charging_active_any:
-                        wb_actual_power = 0.0
-                        wb_power_source = "status_not_charging"
 
                     # --- Config-Parameter ---
                     def _sf(v, d):
@@ -45051,7 +45101,7 @@ def run():
                                 break
                     except Exception:
                         pass
-                    if wb_phase_count_live and abs(wb_actual_power) > 500:
+                    if wb_phase_count_live and wb_actual_power is not None and abs(wb_actual_power) > 500:
                         detected_phases = wb_phase_count_live
                     elif multi_connect_configured:
                         try:
@@ -45106,7 +45156,7 @@ def run():
                     wb_min_amp_cfg = int(_sf(config.get("wbminladestrom", 6), 6.0))
                     for _cd in chargers:
                         if _cd.get("current_set_amp", 0) == wb_min_amp_cfg and _cd.get("is_charging", False):
-                            if 1000 < wb_actual_power < 5500:
+                            if wb_actual_power is not None and 1000 < wb_actual_power < 5500:
                                 wb_min_power_meas = wb_actual_power
                                 break
 
@@ -45483,7 +45533,10 @@ def run():
                     for _v in valid_chargers_status:
                         try:
                             _st = _v.get('status') or {}
-                            if _wb_status_connected(_st) or bool(_st.get('charging', False)):
+                            if (_wb_status_connected(_st) or bool(_st.get('charging', False))
+                                    or _wallbox_known_session_carries_gap(
+                                        next((cd for cd in chargers if cd.get('id') == _v.get('id')), None), _st)):
+                                # Unbekannter Status ist keine Trennung (gleiche Regel wie oben).
                                 connected_charger_ids.add(int(_v.get('id')))
                         except Exception:
                             pass
@@ -45891,10 +45944,10 @@ def run():
                     external_share_w, external_share_stale, _external_share_by_id = (
                         _external_house_share
                     )
-                    ui_state["home_external_wallbox_w"] = (None if any(
-                        value is None for value in _external_share_by_id.values()) else round(external_share_w, 1))
+                    ui_state["home_external_wallbox_w"] = (
+                        round(external_share_w, 1) if external_share_w is not None else None)
                     ui_state["home_external_wallbox_stale"] = bool(external_share_stale)
-                    if external_share_w > 0.0 and home_w_control is not None:
+                    if external_share_w is not None and external_share_w > 0.0 and home_w_control is not None:
                         home_w = max(0.0, home_w_control - external_share_w)
                     ui_state["home_external_wallbox_stale"] = bool(external_share_stale)
                     _bind_external_wallbox_share_hold(chargers, external_share_stale)
@@ -46295,7 +46348,7 @@ def run():
                         _sf(config.get("wb_target_low_power_3p_ready_w", 4800), 4800.0),
                     )
                     target_wbminsoc_low_power_start_ready = bool(
-                        wb_actual_power > 500.0
+                        (wb_actual_power is not None and wb_actual_power > 500.0)
                         or target_wbminsoc_low_power_real_surplus_w >= max(
                             750.0,
                             target_wbminsoc_low_power_min_w - 250.0,
@@ -46321,7 +46374,8 @@ def run():
                     _forecast_auto_can_start_or_hold = bool(
                         free_for_limbs_w >= _forecast_auto_min_w
                         or (
-                            (wb_actual_power > 500.0 or any(int(_c.get("current_set_amp", 0) or 0) > 0 for _c in chargers))
+                            ((wb_actual_power is not None and wb_actual_power > 500.0)
+                             or any(int(_c.get("current_set_amp", 0) or 0) > 0 for _c in chargers))
                             and raw_iaval_w > -_forecast_auto_min_w
                         )
                     )
@@ -46433,9 +46487,11 @@ def run():
                             + max(0.0, target_wbminsoc_discharge_target_w - current_battery_discharge_w),
                         )
                         if target_wbminsoc_discharge_pull_w > 0:
+                            # Unbekannte Istleistung hebt die Grenze nicht an.
                             target_wbminsoc_discharge_pull_limit_w = max(
                                 target_wbminsoc_low_power_min_w,
-                                wb_actual_power + target_wbminsoc_discharge_pull_w,
+                                (wb_actual_power if wb_actual_power is not None else 0.0)
+                                + target_wbminsoc_discharge_pull_w,
                             )
                     forecast_auto_limit_w = 0.0
                     forecast_auto_battery_assist = bool(
@@ -46461,7 +46517,9 @@ def run():
                                     for entry in valid_chargers_status
                                 )
                             ),
-                            bat_discharge_w=bat_discharge_w, wb_power_w=wb_actual_power,
+                            bat_discharge_w=bat_discharge_w,
+                            # Unbekannte Istleistung gilt hier nicht als laufende Ladung.
+                            wb_power_w=wb_actual_power if wb_actual_power is not None else 0.0,
                             statuses=valid_chargers_status, expected_status_count=len(chargers),
                             min_amp=max(1.0, _cfg_float(config.get("wbminladestrom"), 6.0)),
                             pv_budget_w=pv_only_allowed_w,
@@ -46542,7 +46600,9 @@ def run():
                             eba_cap_w = _eba_cap_base_w * _eba_cap_factor + battery_power_raw - grid_power_budget_w * 2.0
                             if eba_i_power_w > eba_cap_w:
                                 eba_i_power_w = eba_cap_w
-                    if effective_wb_mode in (4, 9, 10, 11) and battery_power_raw is not None:
+                    # Ohne bekannte Istleistung bleibt der bisherige Mittelwert stehen.
+                    if (effective_wb_mode in (4, 9, 10, 11) and battery_power_raw is not None
+                            and wb_actual_power is not None):
                         for _c in chargers:
                             _prev_iaval = float(_c.get('iAvalPower', 0.0) or 0.0)
                             _prev_wb_w = float(_c.get('_eba_prev_wb_power_w', wb_actual_power) or 0.0)
@@ -47309,11 +47369,15 @@ def run():
                             if _predump_support:
                                 _support = (_budget.get("battery_support_authorized")
                                     if _budget_ok and _storage_wallbox_budget_contract.get("valid") is True else None)
+                            # Ein Messbeleg je Ladepunkt: Leistung, Phasenkanäle und
+                            # Messalter kommen allein aus ihm (10-s-Frist ab Originalzeit).
+                            _measurement_now = time.time()
+                            _measurement = _bound_wallbox_measurement(_box, _status, _measurement_now)
                             _core_prepared_rows.append(dict(id=_id, mode=_mode, phases=_phases,
                                 status_valid=bool(_status.get("driver_status_valid") is True and not _status.get("driver_status_stale", True)),
-                                status_age_s=(time.time()-simple_core.number(_status.get("native_status_sample_ts", _status.get("driver_status_last_ok_ts"))))
-                                    if simple_core.number(_status.get("native_status_sample_ts", _status.get("driver_status_last_ok_ts"))) is not None else None,
-                                power_w=_status.get("real_power_w", _status.get("power_w")),
+                                status_age_s=(_measurement_now - _measurement["sample_ts"]) if _measurement["valid"] else None,
+                                power_w=_measurement["values"]["power_w"],
+                                measurement=_measurement,
                                 min_amp=_charger_min_amp(config, _id, 6), max_amp=_max,
                                 hardware_max_amp=_hardware_max, max_amp_by_phase=_max_by_phase,
                                 step_amp=_current_step_amp_for_charger(_box["charger"]),
@@ -47360,6 +47424,7 @@ def run():
                                 _row["status"], _row.get("phase_in_progress"))
                     except Exception as _house_error:
                         _core_house_state.update(source="phases_missing", valid=False,
+                            phase_limits_without_grid_charge=None,
                             error=type(_house_error).__name__, acknowledgements={
                                 row["id"]: dict(acknowledged=None, reason="house_input_failed")
                                 for row in _core_energy_boxes})
@@ -47625,13 +47690,27 @@ def run():
                                 _pcc = _openwb_pro_one_phase_cap_contract(_box, config, _row["id"], _row["hardware_max_amp"],
                                     live=live, live_data_fresh=live_snapshot_fresh,
                                     live_sample_invalid=live_sample_invalid, charger_status=_row["status"], now_ts=time.time())
+                            _row["device_max_amp_by_phase"] = {}
+                            _row["max_amp_without_grid_charge_by_phase"] = {}
                             for _candidate in set((_row["phases"], 1, 3)) - {0, None}:
                                 _vehicle = _vehicle_current_capability(_box, _row["id"], _candidate, status=_row["status"])
                                 _caps = [_row["hardware_max_amp"]]
                                 if _vehicle.get("active") is True:
                                     _caps.append(_cfg_float(_vehicle.get("cap_amp"), _row["hardware_max_amp"]))
+                                # Das Gerätemaximum vom zusätzlichen PCC-Deckel trennen.
+                                _device_cap = _independent_cap = min(_caps)
                                 if _candidate == 1 and _pcc is not None:
+                                    _user_cap = simple_core.number(_pcc.get("user_limit_a"))
+                                    if _user_cap is not None:
+                                        _device_cap = min(_device_cap, _user_cap)
+                                    _pcc_independent = simple_core.number(_pcc.get("cap_without_phase_frame_a"))
+                                    if (_pcc_independent is None or not _pcc.get("dynamic")
+                                            or (_pcc.get("ramp") or {}).get("limited_by_ramp")):
+                                        _pcc_independent = _pcc["cap_amp"]
+                                    _independent_cap = min(_independent_cap, _pcc_independent)
                                     _caps.append(_pcc["cap_amp"])
+                                _row["device_max_amp_by_phase"][_candidate] = _device_cap
+                                _row["max_amp_without_grid_charge_by_phase"][_candidate] = _independent_cap
                                 _row["max_amp_by_phase"][_candidate] = min(_caps)
                             _row["max_amp"] = _row["max_amp_by_phase"].get(_row["phases"], _row["hardware_max_amp"])
                         for _row in _core_energy_boxes:
@@ -47652,7 +47731,8 @@ def run():
                         _core_energy = wallbox_distribution.distribute(_core_energy_boxes,
                             _authorized_wallbox_budget_w,
                             _storage_wallbox_budget_contract.get("budget_pv_w") if _storage_wallbox_budget_contract.get("budget_pv_valid") else None,
-                            _core_house_limits, int(wb_dist_mode))
+                            _core_house_limits, int(wb_dist_mode),
+                            phase_limits_without_grid_charge=_core_house_state.get("phase_limits_without_grid_charge"))
                         for _box in chargers:
                             _box["_simple_core_energy"] = _core_energy[_box["id"]]
                             # Nur Diagnose: vorhandene Quellenkennung zur Anzeige durchreichen.
@@ -49194,7 +49274,9 @@ def run():
                     ui_state["wb_budget_curve_w"] = int(max(0.0, display_wb_budget_curve_w))
                     ui_state["wallbox_curve_reserve_w"] = int(max(0.0, wallbox_curve_reserve_w))
                     ui_state["wb_effective_budget_w"] = int(max(0.0, allowed_w))
-                    ui_state["wb_effective_extra_w"] = int(max(0.0, allowed_w - max(0.0, wb_actual_power)))
+                    ui_state["wb_effective_extra_w"] = (
+                        int(max(0.0, allowed_w - max(0.0, wb_actual_power)))
+                        if wb_actual_power is not None else None)
                     ui_state["pv_surplus_w"]      = pv_netto_surplus_w
                     ui_state["grid_w_raw"]        = round(grid_power_measured, 0) if grid_power_measured is not None else None
                     ui_state["grid_w_budget"]     = round(grid_power_budget_w, 0) if math.isfinite(grid_power_budget_w) else None
@@ -49212,7 +49294,7 @@ def run():
                     ui_state["openwb_pro_export_sink_available"] = bool(openwb_pro_export_sink_available)
                     ui_state["live_glitch_reasons"] = live_plausibility.get("reasons") if isinstance(live_plausibility.get("reasons"), list) else []
                     ui_state["budget_live_sample_invalid"] = bool(_budget_live_sample_invalid)
-                    ui_state["wb_power_for_calc"] = round(wb_actual_power, 0)
+                    ui_state["wb_power_for_calc"] = round(wb_actual_power, 0) if wb_actual_power is not None else None
                     ui_state["wb_power_source"]   = wb_power_source
                     ui_state["wb_min_pwr"]        = int(wb_min_power_meas)
                     ui_state["fuzzy_delta"]       = round(fuzzy_delta, 2)
@@ -49562,7 +49644,7 @@ def run():
                     if (
                         bev_full_blocked_connected
                         and not charging_active_any
-                        and abs(wb_actual_power) <= 500
+                        and wb_actual_power is not None and abs(wb_actual_power) <= 500
                         and not phase_transition_pending_any
                     ):
                         cap_amp = 0
@@ -49665,7 +49747,7 @@ def run():
                         and not manual_pause_blocks_storage_intent
                         and (
                             charging_active_any
-                            or abs(wb_actual_power) > 500
+                            or (wb_actual_power is not None and abs(wb_actual_power) > 500)
                         )
                     )
                     openwb_primary_pv_feed_requested = False
@@ -49869,8 +49951,12 @@ def run():
                                 wbminsoc_floor_raise_guard_active
                             ),
                         ),
-                        # home_w ist bereits der Hausverbrauch ohne Wallboxbezug.
-                        "house_baseline_w": int(max(0.0, float(home_w or 0.0))),
+                        # home_w ist der Hausverbrauch ohne Wallboxbezug; fehlt ein externer
+                        # Messanteil, ist die Hausbasis unbekannt (null, R-SP-14).
+                        "house_baseline_w": (
+                            None if external_share_stale
+                            else int(max(0.0, float(home_w or 0.0)))
+                        ),
                         "wbminsoc_runtime_raise_previous_soc": (
                             wbminsoc_runtime_change.get("previous_soc")
                         ),
@@ -49910,7 +49996,8 @@ def run():
                         "wbminsoc_discharge_pull_limit_w": int(max(0.0, target_wbminsoc_discharge_pull_limit_w)),
                         "car_active": car_active_for_intent,
                         "charging_active": bool(wb_real_charging_for_intent),
-                        "wb_power_w": 0.0 if manual_pause_blocks_storage_intent else float(wb_actual_power),
+                        "wb_power_w": (0.0 if manual_pause_blocks_storage_intent
+                                       else float(wb_actual_power) if wb_actual_power is not None else None),
                         "cap_amp": float(cap_amp),
                         "start_requested": bool(wb_start_requested),
                         # Ein gehaltenes Angebot ohne Abnahme ist für die
@@ -50032,8 +50119,11 @@ def run():
                         ui_state["charging_active"] = False
                         ui_state["set_amp"] = 0
                         ui_state["cap_amp"] = 0
-                        ui_state["total_power_w"] = 0
-                        ui_state["wb_power_for_calc"] = 0
+                        # Kein Fahrzeug ist ein Steckzustand, keine Messung:
+                        # die Leistung bleibt der Messbeleg (echte 0 oder unbekannt).
+                        ui_state["total_power_w"] = total_current_wb_consumption
+                        ui_state["wb_power_for_calc"] = (
+                            round(wb_actual_power, 0) if wb_actual_power is not None else None)
                         ui_state["wb_power_source"] = "no_vehicle"
                         write_wallbox_decision_snapshot(ui_state, config, {
                             "intent_reason": intent_reason,
@@ -50120,7 +50210,8 @@ def run():
                                         c_data,
                                         c_data.get("last_valid"),
                                     )
-                        time.sleep(10)
+                        idle_loop_sleep = wallbox_idle_sleep_s(config)
+                        time.sleep(idle_loop_sleep)
                         continue
 
                     if battery_departure_blocked_ids:
@@ -50229,7 +50320,8 @@ def run():
                                 "storage_state": _budget_state,
                             })
                             write_status(ui_state)
-                            time.sleep(10)
+                            idle_loop_sleep = wallbox_idle_sleep_s(config)
+                            time.sleep(idle_loop_sleep)
                             continue
 
                     logger.debug(
@@ -50319,7 +50411,8 @@ def run():
                             "storage_state": _budget_state,
                         })
                         write_status(ui_state)
-                        time.sleep(10)
+                        idle_loop_sleep = wallbox_idle_sleep_s(config)
+                        time.sleep(idle_loop_sleep)
                         continue
 
                     # ================================================================
@@ -52320,6 +52413,19 @@ def run():
                                 "driver_status_glitch", False
                             )
                         )
+                        # R-WB-27: Die letzte
+                        # gültige Antwort der Box gilt wie ihr Messbeleg höchstens
+                        # 10 s ab Originalzeit weiter; ein einzelner fehlender
+                        # Abruf beendet die Statusgültigkeit nicht. Gehalten wird
+                        # nur die Kopie der letzten guten Antwort (Gnadenfrist des
+                        # Statusdienstes, nicht „stale“); ein künstlicher
+                        # Nullstatus oder eine gestörte Antwort hält nichts.
+                        if (not _loop_status_fresh
+                                and isinstance(_loop_charger_status, dict)
+                                and _loop_charger_status.get("driver_status_stale") is False
+                                and not _loop_charger_status.get("driver_status_glitch", False)):
+                            _loop_status_fresh = _bound_wallbox_measurement(
+                                c_data, _loop_charger_status, now_ts)["valid"] is True
                         _loop_phase_reservation = c_data.get(
                             "_wallbox_phase_transition_reservation"
                         )
@@ -52702,11 +52808,15 @@ def run():
                             _core_rotation = _wallbox_phase_rotation(config, c_id, _core_phases)
                             _core_overload = _core_house_state.get("phase_overload") if (
                                 _core_house_state.get("source") == "measured_phases") else None
+                            _core_own = (_core_rotation[:_core_phases] if _core_rotation and _core_phases else range(3))
                             if isinstance(_core_overload, list) and len(_core_overload) == 3:
-                                _core_overload = any(_core_overload[index] for index in (
-                                    _core_rotation[:_core_phases] if _core_rotation and _core_phases else range(3)))
+                                _core_overload = any(_core_overload[index] for index in _core_own)
                             else:
                                 _core_overload = None
+                            _core_measured = _core_house_state.get("source") == "measured_phases"
+                            _core_over = [(lambda flags: any(flags[index] for index in _core_own)
+                                    if _core_measured and isinstance(flags, list) and len(flags) == 3 else None)(
+                                _core_house_state.get(key)) for key in ("phase_over_connection", "phase_over_strong")]
                             _core_single_house_cap = min(_core_house_limits[index]
                                 for index in (_core_rotation[:_core_phases] if _core_rotation and _core_phases else range(3)))
                             _core_snapshot = {
@@ -52719,28 +52829,42 @@ def run():
                                 # autorisierter Mindesthaltung. Eine pauschale Teilung
                                 # durch die Boxanzahl würde den Anteil nochmals verteilen.
                                 "house_fuse_cap_amp": _core_energy_row.get("house_fuse_cap_amp"),
+                                "house_cap_without_grid_charge_amp": _core_energy_row.get("house_cap_without_grid_charge_amp"),
+                                "device_max_amp": (_core_row.get("device_max_amp_by_phase") or {}).get(_core_phases),
+                                "max_amp_without_grid_charge": (_core_row.get("max_amp_without_grid_charge_by_phase") or {}).get(_core_phases),
                                 # Sinkt in diesem Takt eine andere Box, hält diese ihren Sollstrom
                                 # bis zur gemeinsamen Zuteilung (kein Überschwingen).
                                 "others_sinking": _core_energy_row.get("others_sinking"),
                                 # Überschreitung am Anschluss auf den Phasen der Box länger als
                                 # 30 s oder über dem 1,3-fachen; None ohne gültige Phasenwerte.
                                 "phase_overload": _core_overload,
+                                # Aktuelle Zählerprobe auf den Phasen der Box über dem Anschluss bzw.
+                                # über dem 1,3-Fachen und ihre Originalzeit (Uhr des Kerns) für den
+                                # Stopp einer nicht befolgten Absenkung; None ohne gültige Phasenwerte.
+                                "phase_over_connection": _core_over[0],
+                                "phase_over_strong": _core_over[1],
+                                "meter_sample_ts": (_core_house_state.get("meter_sample_mono") if _core_measured else None),
                                 # Anschlussrahmen ohne die eigenen Wallboxen auf den Phasen
                                 # der Box: Trägt er ihren Mindeststrom nicht, bleibt das
                                 # Angebot eines ruhenden Autos nicht stehen.
                                 "connection_frame_amp": _core_single_house_cap,
-                                # Nur Diagnose: Der Kern liest beide Werte nicht.
+                                # Nur Diagnose: Rahmen und getrennte Beiträge der Hauslast und des Akku-Vorhalts.
                                 "house_frame_a": _core_house_limits,
                                 "reservation_scale": _core_energy_row.get("reservation_scale"),
-                                "house_phase_a": _core_house_state.get("house_a"),
+                                "house_phase_a": (_core_house_state.get("house_without_grid_charge_a")
+                                    if all(value is not None for value in _core_house_state.get("house_without_grid_charge_a", [None])) else None),
+                                "grid_charge_reserved_a": (_core_house_state.get("grid_charge_reserved_a")
+                                    if all(value is not None for value in _core_house_state.get("grid_charge_reserved_a", [None])) else None),
                                 "house_phase_source": _core_house_state.get("source"),
                                 "grid_pm_source": (live or {}).get("grid_pm_source"),
                                 "box_acknowledgements": _core_house_state.get("acknowledgements", {}),
                                 "current_acknowledged": (_core_house_state.get("acknowledgements", {}).get(c_id) or {}).get("acknowledged"),
                                 "share_w": _core_share,
                                 "offered_amp": _fresh_wallbox_reported_current_amp(_core_status),
-                                "power_w": _core_status.get("real_power_w", _core_status.get("power_w")),
-                                "charging": hw_charging, "connected": charger_connected,
+                                "power_w": _bound_wallbox_measurement(c_data, _core_status, now_ts)["values"]["power_w"],
+                                "charging": hw_charging,
+                                # Ohne frischen Status ist der Steckzustand unbekannt, nicht „ausgesteckt“.
+                                "connected": charger_connected if _loop_status_fresh else None,
                                 "unplug_offer_active": bool(not charger_connected
                                     and isinstance(c_data.get(_OPENWB_PRO_UNPLUG_OFFER_KEY), dict)),
                                 "plug_session_id": _core_session,
@@ -52794,11 +52918,11 @@ def run():
                                 if (_box.get("_simple_core_energy") or {}).get("source") != "grid":
                                     continue
                                 _status = _status_by_id.get(_box["id"]) or {}
-                                _sample = simple_core.number(_status.get("native_status_sample_ts", _status.get("driver_status_last_ok_ts")))
+                                _grid_measurement = _bound_wallbox_measurement(_box, _status, now_ts)
                                 _grid_boxes.append(dict(id=_box["id"],
                                     status_valid=bool(_status.get("driver_status_valid") is True and not _status.get("driver_status_stale", True)),
-                                    status_age_s=now_ts-_sample if _sample is not None else None,
-                                    power_w=_status.get("real_power_w", _status.get("power_w")),
+                                    status_age_s=(now_ts - _grid_measurement["sample_ts"]) if _grid_measurement["valid"] else None,
+                                    power_w=_grid_measurement["values"]["power_w"],
                                     current_acknowledged=(_core_house_state.get("acknowledgements", {}).get(_box["id"]) or {}).get("acknowledged")))
                             _core_snapshot["grid_w"], _core_snapshot["grid_box_settling"] = simple_core.permitted_grid_import(
                                 _core_snapshot["grid_w"], _grid_boxes, time.monotonic())
@@ -53186,7 +53310,8 @@ def run():
                             # 3p/Max springen. Start und Phasenwahl laufen wie
                             # eine ruhige PV-Kurve; nahe wbminSoC wird die
                             # Speicherstuetzung vor dem harten Floor reduziert.
-                            direct_w = max(0.0, wb_actual_power + max(0.0, free_for_limbs_w))
+                            direct_w = max(0.0, (wb_actual_power if wb_actual_power is not None else 0.0)
+                                           + max(0.0, free_for_limbs_w))
                             assist_w = max(0.0, min(max_discharge_w, max(0.0, wb_storage_extra_w)))
                             if target_wbminsoc_taper_for_wb:
                                 assist_w = wbminsoc_tapered_discharge_w
@@ -62204,7 +62329,9 @@ def run():
                         import paho.mqtt.publish as publish
                         bridge_topic = config.get("wb_topic", "openWB/lp/1/W")
                         if not bridge_topic: bridge_topic = "openWB/lp/1/W"
-                        publish.single(bridge_topic, str(int(total_current_wb_consumption)), hostname="127.0.0.1", keepalive=60)
+                        # Unbekannte Summe wird nicht als 0 W weitergegeben.
+                        if total_current_wb_consumption is not None:
+                            publish.single(bridge_topic, str(int(total_current_wb_consumption)), hostname="127.0.0.1", keepalive=60)
                     except: pass
 
                     if loop_fault_state:

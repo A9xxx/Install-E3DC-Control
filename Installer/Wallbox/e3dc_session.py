@@ -83,12 +83,12 @@ def is_e3dc_native_charger(charger: Any) -> bool:
     )
 
 
-def native_edge_contract(sample, state, now, session_id, *, charge_proof=False, power_w=None):
-    """Ein Flankentor für Bitregel und den Rückfall ohne Bit.
+def native_edge_contract(sample, state, now, session_id, *, power_w=None):
+    """Ein Flankentor für die frisch bestätigte Bitregel.
 
-    Reihenfolge kommt vom Treiber, Fristen sind monoton. Fahrzeugleistung
-    bestätigt niemals eine Umschaltflanke. Sie dient nur dem freigegebenen
-    Rückfall und der Wirkungsüberwachung nach bestätigtem Abbruch.
+    Reihenfolge kommt vom Treiber, Fristen sind monoton. Ein Ladebeleg
+    erlaubt keine Umschaltflanke; Leistung dient der Wirkungsüberwachung
+    nach bestätigtem Abbruch.
     Die Steckepisode wird zur Laufzeit nie geleert, sondern nur rotiert.
     Daher übernimmt die erste Kennung den Zustand des leeren Startfensters.
     """
@@ -103,11 +103,10 @@ def native_edge_contract(sample, state, now, session_id, *, charge_proof=False, 
     if request != state.get('request_seq') and fresh:
         previous = state.get('previous_abort')
         state['request_seq'] = request
-        state['unknown_samples'] = state.get('unknown_samples', 0) + 1 if value is None else 0
         if previous is True and value is False and state.get('own_stop_confirmed'):
             state['restart_seen'] = True
         if type(value) is bool:
-            state.pop('fallback_logged', None)
+            state.pop('abort_unreadable_logged', None)
             if previous is not value:
                 state.pop('error', None)
                 state.pop('error_logged', None)
@@ -131,7 +130,6 @@ def native_edge_contract(sample, state, now, session_id, *, charge_proof=False, 
             and sample.get('abort_request_mono', now) - event['mono'] >= _NATIVE_E3DC_STOP_EFFECT_WINDOW_S):
         state['error'] = 'native_start_ineffective'
     allowed = False
-    fallback = bool(fresh and value is None and state.get('unknown_samples', 0) > 1)
     if fresh and value is False:
         if event.get('action') != 'stop':
             allowed = True
@@ -142,25 +140,23 @@ def native_edge_contract(sample, state, now, session_id, *, charge_proof=False, 
             # Eine verlorene Antwort ist kein Beweis einer verlorenen Flanke.
             # Erst eine danach angefragte Bitprobe nach der Mindestwartezeit
             # erlaubt die einzige Wiederholung.
-            allowed = bool(not event.get('fallback') and not event.get('wire_receipt') and event.get('attempts', 1) < 2 and after >= _NATIVE_E3DC_STOP_EFFECT_WINDOW_S)
+            allowed = bool(not event.get('wire_receipt') and event.get('attempts', 1) < 2 and after >= _NATIVE_E3DC_STOP_EFFECT_WINDOW_S)
             if not allowed and after >= _NATIVE_E3DC_STOP_EFFECT_WINDOW_S and (event.get('wire_receipt') or event.get('attempts', 1) >= 2):
                 state['error'] = 'native_stop_ineffective'
-    elif fallback and charge_proof and event.get('action') != 'stop':
-        allowed = True
     return dict(abort_active=value, abort_fresh=fresh, abort_stop_allowed=allowed,
-                abort_stop_confirmed=confirmed, abort_fallback=fallback,
+                abort_stop_confirmed=confirmed,
                 abort_restart_seen=bool(state.get('restart_seen')),
                 abort_error=state.get('error'), abort_start_allowed=bool(fresh and value is True))
 
 
-def note_native_edge(state, *, action, now, wire_receipt, edge_seq, fallback=False):
+def note_native_edge(state, *, action, now, wire_receipt, edge_seq):
     """Auch ein mehrdeutiger Ausgang gehört zum laufenden Ereignis."""
     if action == 'stop' and state.get('error') == 'native_stop_ineffective':
         state['user_stop_consumed'] = True
     previous = state.get('event') or {}
     attempts = previous.get('attempts', 0) if action == 'stop' and not state.get('restart_seen') and previous.get('action') == 'stop' else 0
     state['event'] = dict(action=action, mono=now, wire_receipt=bool(wire_receipt),
-                          edge_seq=edge_seq, attempts=attempts + 1, fallback=bool(fallback))
+                          edge_seq=edge_seq, attempts=attempts + 1)
     state.pop('confirmed_mono', None)
     state.pop('high_power_since', None)
     state['own_stop_confirmed'] = False

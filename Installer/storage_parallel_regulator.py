@@ -1424,7 +1424,9 @@ class ParallelStorageRegulator:
         grid_ema_w = _safe_int(active_state.get("grid_ema_w", grid_w), grid_w)
         home_w = max(0, _safe_int(active_state.get("home_ema_w", live.get("Home_Power")), 0))
         bat_w = _safe_int(active_state.get("bat_w", live.get("Battery_Power")), 0)
-        wallbox_w = abs(_safe_float(live.get("Wallbox_Power"), 0.0))
+        wallbox_value = live.get("Wallbox_Managed_Power")
+        wallbox_known = type(wallbox_value) in (int, float) and math.isfinite(wallbox_value) and wallbox_value >= 0
+        wallbox_w = float(wallbox_value) if wallbox_known else 0.0
         wp_w = max(0, _safe_int(live.get("WP_Power", live.get("Heatpump_Power")), 0))
         i_fc_w = max(0, _safe_int(active_state.get("iFc_w"), 0))
         i_min_lade_w = max(0, _safe_int(active_state.get("iMinLade_w"), 0))
@@ -1661,7 +1663,9 @@ class ParallelStorageRegulator:
         pv_after_fixed_w = max(0, pv_w - fixed_load_w)
         house_deficit_w = max(0, fixed_load_w - pv_w)
         price_curve_need_w = max(i_fc_w, i_min_lade_w)
-        price_export_w = max(0, -grid_ema_w, pv_w - fixed_load_w - int(wallbox_w))
+        ems_w = live.get("Wallbox_Live_Power")
+        price_export_w = (max(0, -grid_ema_w, pv_w - fixed_load_w - int(ems_w))
+            if type(ems_w) in (int, float) and math.isfinite(ems_w) and ems_w >= 0 else max(0, -grid_ema_w))
         # Auch ein negativer Netzpunkt kann aus Batterieentladung entstehen.
         # Nur der Exportrest ohne diesen Anteil darf eine PV-Nachladung tragen.
         curve_battery_discharge_w = max(0, -bat_w)
@@ -2123,7 +2127,7 @@ class ParallelStorageRegulator:
             wb_intent_fresh
             and wb_intent.get("bev_full_blocked")
             and not wb_intent.get("charging_active")
-            and _safe_float(wb_intent.get("wb_power_w"), 0.0) <= 250.0
+            and wallbox_known and wallbox_w <= 250.0
         )
         wb_intent_cap_amp = _safe_int(
             wb_intent.get("cap_amp", wb_intent.get("set_amp")),
@@ -2131,7 +2135,7 @@ class ParallelStorageRegulator:
         )
         wb_intent_physical_charge_active = bool(
             wb_intent.get("charging_active")
-            or _safe_float(wb_intent.get("wb_power_w"), 0.0) > 250
+            or (wallbox_known and wallbox_w > 250)
         )
         wb_intent_authorized_start_active = bool(
             not wb_intent_bev_full_blocked

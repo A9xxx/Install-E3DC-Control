@@ -925,15 +925,43 @@ def build_market_soc_trajectory(plan, live=None):
         contract = market.get("active_contract")
         if contract is not None and (not isinstance(contract, dict) or not isinstance(contract.get("action"), str)):
             return unavailable("market_contract_invalid")
+        # Der Regler hält auch ohne Marktvertrag. Nur die Anzeige liest
+        # diesen Ist-Zustand, nicht die Fensterreferenz der Marktentscheidung.
+        done_end = None
+        if ((market.get("consumer_policy") or {}).get("storage_grid_charge") is True
+                and (contract is None or contract.get("action") == "hold_discharge")):
+            done_end = read_market_grid_done_hold_end_ts(now_s=generated / 1000.0)
+            if done_end is not None and done_end > number(plan.get("horizon_end_ts_ms")):
+                done_end = None
         hold_wh = horizon.get("hold_wh")
         hold_readable = isinstance(hold_wh, (int, float)) and not isinstance(hold_wh, bool) and math.isfinite(hold_wh)
+        # Ein verworfenes aktuelles Halten ist kein Beleg für einen späteren
+        # Beginn desselben Halteblocks. Nur eine nachweislich folgende
+        # Akkuversorgung im Fahrplan trennt ihn von einem späteren Haltefenster.
+        current_hold_rejected = contract is None and hold_readable and hold_wh > 0.001
+        if current_hold_rejected:
+            economics = market.get("economics")
+            if (market.get("active") is False and market.get("reason") == "normal_forecast_control"
+                    and isinstance(economics, dict) and economics.get("hold_profit_ok") is False
+                    and horizon.get("replacement_total_wh") == 0):
+                # Im verworfenen Abschnitt gilt der Standardverlauf. Zuteilungen
+                # aus Nachladebelegen bleiben im bisherigen Nachladepfad.
+                first_supply = next((i for i, item in enumerate(schedule)
+                    if item["battery_pv_supply_wh"] > 0), len(schedule))
+                schedule = schedule[max(1, first_supply):]
+            else:
+                schedule = []
         horizon_only = (bool(schedule) and hold_readable
-            and (contract is None or contract.get("action") == "hold_discharge")
-            and (hold_wh <= 0.001 or (contract or {}).get("action") == "hold_discharge"))
+            and (contract is None or contract.get("action") == "hold_discharge"))
         if not horizon_only:
             schedule = []
-        future_only = not horizon_only and contract is None
-        if future_only:
+        done_only = done_end is not None and not horizon_only and contract is None
+        future_only = not horizon_only and contract is None and not done_only
+        if done_only:
+            contract = {"start_ts": generated, "end_ts": plan.get("horizon_end_ts_ms")}
+            forecast = {}
+            action = "grid_done_hold"
+        elif future_only:
             # Belegte spätere Aufträge brauchen keine aktuelle Speicheraktion.
             contract = {"start_ts": generated, "end_ts": plan.get("horizon_end_ts_ms")}
             forecast = {}
@@ -1017,12 +1045,18 @@ def build_market_soc_trajectory(plan, live=None):
         efficiency = 1.0
         grid_budget_wh = 0.0
         target_soc = 100.0
-        if action in ("hold_horizon", "future_grid_charge"):
+        if done_end is not None:
+            selected.append({"action": "hold_economic", "phase": "hold", "origin": "grid_done_hold",
+                "start_ts_ms": generated, "end_ts_ms": done_end, "contract_id": contract_id,
+                "power_w": 0.0})
+        if action in ("hold_horizon", "future_grid_charge", "grid_done_hold"):
             efficiency = number((market.get("economics") or {}).get("roundtrip_efficiency_pct")) / 100.0
         elif action == "hold_discharge":
-            selected.append({"action": "hold_economic", "phase": "hold", "origin": "hold_discharge",
-                "start_ts_ms": start, "end_ts_ms": end, "contract_id": contract_id,
-                "power_w": 0.0})
+            hold_start = max(start, done_end or start)
+            if hold_start < end:
+                selected.append({"action": "hold_economic", "phase": "hold", "origin": "hold_discharge",
+                    "start_ts_ms": hold_start, "end_ts_ms": end, "contract_id": contract_id,
+                    "power_w": 0.0})
         else:
             job = forecast.get("grid_charge_job") or {}
             if job.get("active") is not True or forecast.get("grid_charge_job_basis") != "executable":
@@ -1035,8 +1069,17 @@ def build_market_soc_trajectory(plan, live=None):
             if power < 300 or grid_budget_wh <= 0 or not 0 < efficiency <= 1 or not soc <= target_soc <= 100:
                 return unavailable("grid_charge_job_invalid")
             jobs = [dict(job, charge_efficiency=efficiency, target_end_soc_pct=target_soc)]
-        if action in ("grid_charge", "hold_horizon", "future_grid_charge"):
+        if action in ("grid_charge", "hold_discharge", "hold_horizon", "future_grid_charge", "grid_done_hold"):
             jobs.extend(future_projection_jobs(jobs[0] if jobs else None))
+        if done_end is not None:
+            jobs = [job for job in jobs if job["window_start_ts"] >= done_end]
+        if horizon_only and jobs and (market.get("active_contract") or {}).get("action") == "hold_discharge":
+            # Die Haltevorschau verteilt nur den heutigen Akkuinhalt und kennt kein Nachladen. Ist ein späteres
+            # Nachladen belegt, gilt der Haltevertrag bis zu seinem Ende, danach dieselbe Rechnung wie ohne
+            # Vertrag (Grundlinie und Fenster). Ohne belegtes Nachladen bleibt die Haltevorschau.
+            fallback = dict(plan, market_plan=dict(market, forecast=dict(market.get("forecast") or {},
+                hold_horizon=dict(horizon, valid=False))))
+            return build_market_soc_trajectory(fallback, live)
         if future_only:
             jobs = [job for job in jobs
                 if generated < job["window_start_ts"] < plan["horizon_end_ts_ms"]]
@@ -1110,7 +1153,8 @@ def build_market_soc_trajectory(plan, live=None):
                 segment_efficiency = 1.0
                 hours = (seg_end - seg_start) / 3600000.0
                 if chosen:
-                    power = max(0.0, base_power)
+                    power = (forecast_by_start[base_start]["base_power_w"]
+                        if chosen["origin"] == "grid_done_hold" else max(0.0, base_power))
                     segment = next((item for item in projected
                         if item["start_ts_ms"] <= seg_start < item["end_ts_ms"]), None)
                     if segment:
@@ -1120,7 +1164,7 @@ def build_market_soc_trajectory(plan, live=None):
                         grid_power = segment["grid_wh"] / segment_hours
                         segment_efficiency = segment["charge_efficiency"]
                 # Schedule enthält bereits den Restanteil der ersten Viertelstunde.
-                if allocation and (chosen is None or (horizon_only and chosen["phase"] == "hold")):
+                if allocation and (chosen is None or (horizon_only and chosen["phase"] == "hold" and chosen["origin"] != "grid_done_hold")):
                     if chosen and horizon_only and chosen["phase"] == "hold":
                         power = 0.0
                     elif base_power < 0:
@@ -1145,8 +1189,10 @@ def build_market_soc_trajectory(plan, live=None):
             expected = base_end
         if not slots or expected != plan.get("horizon_end_ts_ms"):
             return unavailable("market_projection_endpoint_missing")
-        if horizon_only and not selected:
-            # Ohne zurückgehaltene Energie den bestehenden Vertragspfad rechnen.
+        if horizon_only and (not any(item["origin"] != "grid_done_hold" for item in selected)
+                or (current_hold_rejected and not any(item["origin"] == "hold_horizon" for item in selected))):
+            # Ohne späteres Halten bleibt bei verworfenem aktuellem Halten
+            # der bestehende Vertragspfad (auch für belegte Ladefenster und den Regler-Halt).
             fallback = dict(plan, market_plan=dict(market, forecast=dict(market.get("forecast") or {},
                 hold_horizon=dict(horizon, valid=False))))
             return build_market_soc_trajectory(fallback, live)
@@ -1234,6 +1280,34 @@ def read_market_observed_charge_w(path=None, now_s=None):
             return None
         return value_w
     except Exception:
+        return None
+
+
+def read_market_grid_done_hold_end_ts(path=None, now_s=None):
+    """Beleg des tatsächlichen Halts nach dem Netzladen, nur für die Prognose."""
+    state = _read_storage_manager_state(path)
+    if not state or state.get("state") != "market_grid_done_hold":
+        return None
+    if isinstance(state.get("mode"), bool) or state.get("mode") != STORAGE_MANAGER_MODE_AUTO:
+        return None
+    try:
+        reference_s = float(time.time() if now_s is None else now_s)
+        state_ts = state.get("ts")
+        end_ms = state.get("market_grid_job_done_window_end_ts")
+        late_end = state.get("market_late_fill_window_end_ts")
+        if end_ms is None:
+            end_ms = late_end
+        if late_end is not None and late_end != end_ms:
+            return None
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                for v in (state_ts, end_ms)):
+            return None
+        if (state_ts <= 0 or state_ts > reference_s + WINDOW_REFERENCE_CLOCK_TOLERANCE_MS / 1000.0
+                or reference_s - state_ts > MARKET_RUNNING_GRID_STATE_MAX_AGE_S
+                or end_ms <= reference_s * 1000.0 or end_ms != int(end_ms)):
+            return None
+        return int(end_ms)
+    except (ValueError, TypeError, OverflowError):
         return None
 
 
@@ -6291,10 +6365,19 @@ class StorageSimulator:
         wallbox_floor_soc_active = bool(
             wallbox_target_soc is not None and wallbox_target_soc < config_target_soc - 0.1
         )
+        def _pv_day_window_power_w(p):
+            # Nur das Zeitfenster der Ladekurve folgt dem Licht ohne Schneemeldung.
+            # Die Energierechnung verwendet weiterhin die geschaltete Prognose.
+            if p.get("pv_snow_switch_active") is True:
+                unswitched = p.get("pv_snow_unswitched_kwh")
+                if type(unswitched) in (int, float) and math.isfinite(unswitched) and unswitched >= 0:
+                    return unswitched * 1000.0
+            return p.get("predicted_kwh", p.get("pv_estimate", 0)) * 1000.0
+
         # Tagesabschluss wie bei der späteren Kurventagwahl; ein bereits
         # veröffentlichter Endanker hat Vorrang vor einer verkürzten Prognose.
         _d1_pv_slots = [p for p in pv_tl if midnight_today <= p["start_timestamp"] < midnight_today + 86400000
-                        and p.get("predicted_kwh", p.get("pv_estimate", 0))*1000.0 > 100]
+                        and _pv_day_window_power_w(p) > 100]
         if _d1_pv_slots:
             _d1_start = _d1_pv_slots[0]["start_timestamp"]
             if _d1_start > midnight_today + 28800000:
@@ -7188,7 +7271,7 @@ class StorageSimulator:
                 start_ts = None
                 end_ts = None
                 for p in day_pv:
-                    if (p.get("predicted_kwh", p.get("pv_estimate", 0)) * 1000.0) > 100:
+                    if _pv_day_window_power_w(p) > 100:
                         start_ts = p["start_timestamp"]
                         break
                 # Wenn die Wetter-API vergangene Stunden des aktuellen Tages
@@ -7197,7 +7280,7 @@ class StorageSimulator:
                 if cap_late_start and start_ts and start_ts > day_ms + 28800000:
                     start_ts = day_ms + 25200000
                 for p in reversed(day_pv):
-                    if (p.get("predicted_kwh", p.get("pv_estimate", 0)) * 1000.0) > 100:
+                    if _pv_day_window_power_w(p) > 100:
                         end_ts = p["start_timestamp"]
                         break
                 return start_ts, end_ts, day_pv

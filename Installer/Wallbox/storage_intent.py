@@ -43,6 +43,27 @@ class StorageIntentPublisher:
                 self.logger.debug("Wallbox-Storage-Intent konnte nicht geschrieben werden: %s", exc)
             return False
 
+    def update_point_ack(self, charger_id, fields):
+        """Nach Geräteausgang nur den Quittungsmarker der letzten Absicht ergänzen."""
+        # Die vorhandene Veröffentlichung ist die Quelle, nicht ein zweiter
+        # Zustand im Prozess. Der ursprüngliche Zeitstempel bleibt erhalten.
+        try:
+            with open(self.path, encoding="utf-8") as handle:
+                previous = json.load(handle)
+        except (OSError, ValueError):
+            return False
+        if (not isinstance(previous, dict) or type(previous.get("ts")) not in (int, float)
+                or not math.isfinite(previous["ts"]) or previous["ts"] <= 0):
+            return False
+        points = previous.get("wallbox_storage_points")
+        if not isinstance(points, list):
+            return False
+        updated = [dict(p, **fields) if isinstance(p, dict) and p.get("id") == charger_id else p for p in points]
+        if updated == points:
+            return False
+        return self.publish(dict(previous, wallbox_storage_points=updated), now_ts=previous["ts"],
+                            source=previous.get("source", "wallbox_manager"))
+
 
 def storage_curve_d1_active(plan):
     """Das abgesenkte Abendziel gilt nur mit übereinstimmendem Zielvertrag."""

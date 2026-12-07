@@ -1551,6 +1551,18 @@ function installCenterRedactedConfig() {
     foreach ($config as $key => $value) {
         $redacted[$key] = installCenterRedactConfigValue((string)$key, $value);
     }
+    // Die Liste der PV-Flächen ist als Objekt gespeichert; der Konfigurationsleser
+    // übernimmt nur Einzelwerte. Sie kommt deshalb gezielt aus der Datei und
+    // durch dieselbe Bereinigung (Kennungen pseudonymisiert, Resource-IDs maskiert).
+    if (!array_key_exists('pv_forecast_topology_config', $redacted)) {
+        $raw = e3dcReadRegularFileBound('/var/www/html/data/e3dc_v4.json', 1048576);
+        $data = is_string($raw) ? json_decode($raw, true) : null;
+        foreach (is_array($data) ? $data : [] as $key => $value) {
+            if (strtolower((string)$key) === 'pv_forecast_topology_config' && is_array($value)) {
+                $redacted['pv_forecast_topology_config'] = installCenterRedactConfigValue('pv_forecast_topology_config', $value);
+            }
+        }
+    }
     return [
         '_privacy_note' => 'Automatisch bereinigte Config: Passwörter, PINs, Tokens, Kontonamen, E-Mail-Adressen und Standortwerte wurden maskiert; Seriennummern sowie Fahrzeug-, Geräte- und Anlagenkennungen wurden pseudonymisiert.',
         'config' => $redacted

@@ -645,6 +645,10 @@ class LuxtronikChannelController:
         soc_start_allowed = bool(soc_valid and minimum_soc is not None and soc >= minimum_soc)
         soc_low = bool(ctx.get("e3dc_valid") is True and soc_valid and minimum_soc is not None
                        and soc < max(5.0, minimum_soc - 5.0))
+        # Beleg der Tarifentscheidung „Akku speist die WP nicht“: Für den laufenden
+        # Tarifauftrag gilt die Akkuschwelle dann nicht. Den Tarifstart sperrt allein
+        # das SoC-Tor der Tarifentscheidung; ohne Freigabe entsteht kein Tarifwunsch.
+        tariff_soc_free = tariff.get("battery_not_feeding") is True
 
         return_target = number(self.checkpoint["channels"]["ww"].get("pre_boost_target_c"))
         return_source = "pre_boost_readback"
@@ -659,6 +663,8 @@ class LuxtronikChannelController:
         ww_baseline_written_in_gap = False
         for name in CHANNELS:
             state = self.checkpoint["channels"][name]
+            channel_soc_low = bool(soc_low and not (
+                tariff_soc_free and state["owner"] == "tariff" and state["possible_effect"]))
             if (wp_holiday and not state["possible_effect"] and state["state"] in (
                     "ruecknahme_offen", "ruecknahme_gesendet")):
                 self.holiday_since_ts.setdefault(name, max(now, self.checkpoint["updated_ts"]))
@@ -793,11 +799,11 @@ class LuxtronikChannelController:
             # Nach Nutzer-Aus gilt wie bei direkten Geräten ausschließlich die
             # allgemeine Verdichter-Mindestlaufzeit, nie die Pre-Dump-Haltefrist.
             channel_minimum_run = (episode.get("min_runtime_min", minimum_run / 60.0) * 60.0
-                                   if soc_low and automatic and not user_off else minimum_run)
+                                   if channel_soc_low and automatic and not user_off else minimum_run)
             boost_left_s = 0.0
             # Die Laufzeit entscheidet erst bei entfallener Voraussetzung
             # über die Rücknahme, nicht während eines weiter gültigen Angebots.
-            if not (user_off or not automatic) and runtime_owned and (soc_low or channel_hard or desired[name] is None
+            if not (user_off or not automatic) and runtime_owned and (channel_soc_low or channel_hard or desired[name] is None
                     or any(desired[name][key] != state[key] for key in ("owner", "target_c"))):
                 sent = number(state.get("sent_ts"))
                 started = (number(self.runtime_observation.get("started")) if runtime_gap_hold
@@ -826,9 +832,9 @@ class LuxtronikChannelController:
                         and (runtime_current and ctx.get("wp_compressor_running_now") is True or runtime_gap_hold)
                         and sent is not None and started is not None
                         and 0 < started <= now and sent <= now):
-                    boost_left_s = max(0.0, channel_minimum_run - (now - (started if soc_low else max(sent, started))))
+                    boost_left_s = max(0.0, channel_minimum_run - (now - (started if channel_soc_low else max(sent, started))))
                 ww_cycle_hold = bool(
-                    name == "ww" and not soc_low and not hardware_block and automatic and not user_off
+                    name == "ww" and not channel_soc_low and not hardware_block and automatic and not user_off
                     and protection_reason != "emergency_reserve"
                     and (ctx.get("heatpump_channel_stop_allowed") or {}).get("ww") is False
                 )
@@ -854,12 +860,12 @@ class LuxtronikChannelController:
             # Automatische Zusatzfreigaben beginnen erst ab Min SoC. Bereits
             # eigene Kanäle werden unter der Stoppschwelle nur bis zu ihren
             # belegten Fristen gehalten; alle übrigen Schutzteile bleiben vorrangig.
-            if (desired[name] and not state["possible_effect"]
-                    and (soc_low or desired[name]["owner"] in ("pv", "price", "tariff", "timer") and not soc_start_allowed)):
+            if (desired[name] and not state["possible_effect"] and desired[name]["owner"] != "tariff"
+                    and (soc_low or desired[name]["owner"] in ("pv", "price", "timer") and not soc_start_allowed)):
                 desired[name] = None
                 hold[name] = {"reason": "automatic_soc_start_blocked", "until_ts": None}
             soc_withdrawal = False
-            if automatic and not user_off and soc_low and state["possible_effect"] and (ctx.get("WP_TAKT_PROTECT") or soc > 0):
+            if automatic and not user_off and channel_soc_low and state["possible_effect"] and (ctx.get("WP_TAKT_PROTECT") or soc > 0):
                 soc_start = started if runtime_owned else last_start
                 soc_running = bool(runtime_current and ctx.get("wp_compressor_running_now") is True or runtime_gap_hold)
                 soc_runtime_left = (max(0.0, channel_minimum_run - (now - soc_start))

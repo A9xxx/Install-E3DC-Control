@@ -55,7 +55,9 @@ HISTORY_FIELDS = frozenset(('ts', 'soc', 'pv', 'pv_total_w', 'pv_external_w',
     'wb_source', 'wb2_source', 'wb_daily_source', 'wb2_daily_source',
     'wb_measure_only', 'wb_measure_only_w', 'wb2_measure_only', 'wb2_measure_only_w',
     'wb_measure_only_configured', 'wb2_measure_only_configured',
-    'wb_measure_only_reason', 'wb2_measure_only_reason'))
+    'wb_measure_only_reason', 'wb2_measure_only_reason',
+    'wallbox_history_version', 'home_base_w', 'house_includes_unknown_wallbox',
+    'wb_role', 'wb2_role'))
 
 
 def read_history(paths, after=None, before=None, deadline=None):

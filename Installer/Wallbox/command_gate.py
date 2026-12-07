@@ -8,6 +8,7 @@ Prozess verlässt.
 from __future__ import annotations
 
 import contextlib
+from contextvars import ContextVar
 import json
 import os
 import time
@@ -21,6 +22,7 @@ ALLOWED_REPEAT_AUDIT_S = 300.0
 BLOCKED_REPEAT_AUDIT_S = 300.0
 _LAST_ALLOWED_AUDIT: Dict[str, float] = {}
 _LAST_BLOCKED_AUDIT: Dict[str, float] = {}
+_CORE_LIMIT_AUDIT = ContextVar("wallbox_core_limit_audit", default=(None, None))
 
 _STORAGE_HARD_BLOCK_ATTR = "_storage_power_budget_hard_block"
 _STORAGE_HARD_BLOCK_REASON_ATTR = "_storage_power_budget_hard_block_reason"
@@ -990,6 +992,16 @@ def _rotate_audit_if_needed(path: str) -> None:
         pass
 
 
+@contextlib.contextmanager
+def core_limit_audit_scope(charger, cause):
+    """Bezeichnet nur den Treiberaufruf, nie den parallelen Heartbeat der Box."""
+    token = _CORE_LIMIT_AUDIT.set((charger, cause))
+    try:
+        yield
+    finally:
+        _CORE_LIMIT_AUDIT.reset(token)
+
+
 def audit_event(charger: Any, *, action: str, decision: str, reason: str = "", payload: Any = None, owner: str = "") -> None:
     if decision == "blocked":
         try:
@@ -1015,6 +1027,11 @@ def audit_event(charger: Any, *, action: str, decision: str, reason: str = "", p
         "reason": str(reason or ctx.get("reason") or ""),
         "payload": _compact_payload(payload),
     }
+    audit_charger, cause = _CORE_LIMIT_AUDIT.get()
+    if audit_charger is not charger:
+        cause = None
+    if cause is not None:
+        entry["core_limit_cause"] = cause
     if entry["decision"] in {"allowed", "blocked"}:
         signature = json.dumps(
             {
@@ -1025,6 +1042,7 @@ def audit_event(charger: Any, *, action: str, decision: str, reason: str = "", p
                 "decision": entry["decision"],
                 "reason": entry["reason"],
                 "payload": entry["payload"],
+                **({"core_limit_cause": cause} if cause is not None else {}),
             },
             ensure_ascii=False,
             sort_keys=True,

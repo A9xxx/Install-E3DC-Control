@@ -1358,7 +1358,8 @@ def validate_storage_config(
                 reserve_message = 'Die eigene Notstromreserve %.2f %% liegt unter der Gerätereserve %.2f %%; der höhere Wert bleibt wirksam. Im Config-Editor unter „Speicher & Konfiguration“ das Feld „Fallback-Reserve (%%)“ prüfen.' % (reserve_cfg, reserve_live)
             else:
                 reserve_severity = "info"
-                reserve_message = "Die eigene Notstromreserve von %.2f %% liegt über den %.2f %% des E3DC und bleibt wirksam; bei Bedarf die Reserve im Gerät angleichen." % (reserve_cfg, reserve_live)
+                reserve_message = ("Die eigene Notstromreserve von %.2f %% liegt über den %.2f %% des E3DC und bleibt wirksam; bei Bedarf die Reserve im Gerät angleichen. "
+                                   "Sie sperrt darunter nur die Entladung und lädt nicht nach: Ohne PV-Überschuss sinkt der Akku durch den Eigenverbrauch des Speichers langsam darunter; die Reserve im Gerät lädt der E3DC selbst nach." % (reserve_cfg, reserve_live))
             if reserve_details.get("normalised"):
                 reserve_message += '' if reserve_severity == 'warning' else ' Die Gerätereserve wurde auf die Gesamtspeicherkapazität normalisiert.'
     storage["ep_reserve_pct"] = _entry(

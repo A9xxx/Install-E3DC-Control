@@ -5,12 +5,22 @@ Updates werden ausschließlich über den Installer ausgeführt. Ein manuelles
 Nutzerinstallation ist für den regulären Ziel-Updater weder Voraussetzung noch
 Updateautorität.
 
-Der aktuelle Stable-Stand ist `v5.6.0`. Das Dashboard startet ausschließlich
+Der aktuelle Stable-Stand ist `v5.6.1`. Das Dashboard startet ausschließlich
 den root-eigenen Systemjob ohne freie Argumente. Die einzige Ausnahme ist
 die tokengebundene Driftfreigabe. Dieser installiert den neuesten
 veröffentlichten Stable-Stand oder repariert dieselbe Version. Der
 Stable-Versionscheck ist nur eine Anzeige und keine Startfreigabe. Freie Pfade,
 Release-Tags, Neuinstallationen und Rückfälle bleiben im Web gesperrt.
+
+5.6.1 ist ein Korrektur- und Funktionsupdate zu 5.6.0 (Wallboxmessung nur aus
+der Box, Phasenschutz bei nicht folgender Box, Tariffenster-Heizen bei ladendem
+oder gehaltenem Akku). Bestehende Installationen aktualisieren wie gewohnt über
+**System Update** bzw. das [Docker-Update](#docker-update). Während des Updates
+kein Fahrzeug anstecken. Die Wallboxleistung aus einem Shelly-Zähler oder aus
+Home Assistant zählt ab 5.6.1 nicht mehr; eine reine Messwallbox bleibt über
+„Wallbox-Leistung per MQTT“ mit dem Wallbox-Typ „Keine“ möglich. Ein fester
+Docker-Pin wird bewusst auf `E3DC_IMAGE_TAG=v5.6.1` geändert. Einzelheiten
+stehen in den [Release Notes](../RELEASE_NOTES.md).
 
 5.6.0 ist ein Funktions- und Korrekturupdate zu 5.5.9 (Hausanschluss ohne
 Leistungsfaktor-Zuschlag, Wallboxen sinken statt zu stoppen, Schneeschalter je

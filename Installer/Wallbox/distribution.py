@@ -30,12 +30,38 @@ def fresh(box):
 
 
 def measured_phase_currents(box):
-    """Dieselbe RMS-Quellenwahl wie im lokalen Messvektor des Managers."""
-    status = box.get('status') or {}
-    local = tuple(core.number(status.get('phase_current_l%d_a' % p)) for p in (1, 2, 3))
+    """Dieselbe RMS-Quellenwahl wie im lokalen Messvektor des Managers (Messbeleg)."""
+    measurement = box.get('measurement') if isinstance(box.get('measurement'), dict) else {}
+    values = (measurement.get('values') or {}) if measurement.get('valid') is True else {}
+    local = tuple(core.number(values.get('phase_current_l%d_a' % p)) for p in (1, 2, 3))
     watts = core.measured_grid_power([box])
     return (all(value is not None and value >= 0 for value in local)
            and (sum(local) > 0 or watts is None or watts <= 0))
+
+
+_ALLOCATOR_CURRENT_KEYS = ('charging_current', 'actual_charging_current', 'real_current_a', 'current_a')
+
+
+def _measured_status(box):
+    """Status für den Zuteiler: Istströme allein aus dem Messbeleg.
+
+    Ohne RMS-Ströme gelten wie im lokalen Messvektor des Managers die
+    Phasenleistungen derselben Probe (W/230). Fehlt ein gültiger Beleg,
+    bleiben die Ströme unbekannt; der Zuteiler belegt dann den Höchststrom.
+    Steck-, Lade- und Gültigkeitsfelder bleiben.
+    """
+    status = dict(box.get('status') or {})
+    measurement = box.get('measurement') if isinstance(box.get('measurement'), dict) else {}
+    values = (measurement.get('values') or {}) if measurement.get('valid') is True else {}
+    currents = [core.number(values.get('phase_current_l%d_a' % p)) for p in (1, 2, 3)]
+    if any(value is None for value in currents):
+        powers = [core.number(values.get('phase_power_l%d_w' % p)) for p in (1, 2, 3)]
+        currents = [value/230 if value is not None else None for value in powers]
+    for phase, value in zip((1, 2, 3), currents):
+        status['phase_current_l%d_a' % phase] = value
+    for key in _ALLOCATOR_CURRENT_KEYS:
+        status.pop(key, None)
+    return status
 
 
 def reservation_scale(box, target_phases=None):
@@ -83,7 +109,7 @@ def occupied_amp(box, scale=1.0, target_phases=None):
     return max(measured, sent)/scale
 
 
-def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0):
+def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0, *, phase_limits_without_grid_charge=None):
     """Aktuelle Kombination und höchstens ein neues Ziel je Kombination.
 
     Veraltete Boxen stecken bereits im Phasenrahmen. Frische Boxen ohne
@@ -141,7 +167,7 @@ def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0):
                 vector = phase_vector(occupied*scales[cid], counts[cid], rotations[cid])
                 observer = [a+b for a, b in zip(observer, vector)]
             floors[cid] = ((minimum or 0.0) if zero_confirmed else max(minimum or 0.0, occupied)) if following else occupied if target != actual else (minimum or 0.0) if box.get('charging') and is_fresh else 0.0
-            statuses.append(dict(id=cid, status=dict(box.get('status') or {})))
+            statuses.append(dict(id=cid, status=_measured_status(box)))
             modes[cid] = box.get('mode', 0) if box.get('eligible') and is_fresh else 0
             maxima[cid], minima[cid], steps[cid] = maximum or 0.0, minimum or 6.0, box.get('step_amp', 1.0)
             # Mindeststrom während der Folge ist elektrische Belegung.
@@ -211,6 +237,11 @@ def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0):
             own_phases = counts[cid] if following or box.get('autonomous_can_switch') else box.get('phases')
             indexes = [p for p, value in enumerate(phase_vector(1, own_phases, box.get('rotation'))) if value]
             physical = max(0.0, min(phase_limits[p]-occupied[p] for p in indexes))/scales[cid]
+            # Nur Auskunft: dieselbe Phasenlage, Belegung und Skalierung,
+            # jedoch ohne den Zuschlag für den Akku-Netzladeauftrag.
+            physical_without_grid_charge = (max(0.0, min(
+                phase_limits_without_grid_charge[p]-occupied[p] for p in indexes))/scales[cid]
+                if phase_limits_without_grid_charge is not None else None)
             # Bis zum Nullsetzen gilt der Anteil auf den Ist-Phasen als
             # Strombefehl. Die Kandidatenbelegung bleibt davon unberührt.
             command_amp = amp
@@ -238,6 +269,7 @@ def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0):
                     max(minima[cid] if box.get('charging') else 0.0, (share or 0.0)/(230*actual))), steps[cid])
             result[cid] = dict(shares[cid], target_phases=target, cap_amp=amp,
                 house_fuse_cap_amp=physical, reservation_scale=scales[cid],
+                house_cap_without_grid_charge_amp=physical_without_grid_charge,
                 others_sinking=any(sinking[other['id']] for other in boxes if other['id'] != cid),
                 phase_grant=bool(amp >= minima[cid] and watts+1e-6 >= need),
                 sentence='Gemeinsame Verteilung: %dp, Anteil %.0f W, Zuteilung %g A' % (target or 0, share or 0.0, amp),

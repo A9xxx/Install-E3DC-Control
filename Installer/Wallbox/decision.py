@@ -8,7 +8,13 @@ bleiben.
 
 import math
 import re
+import time
 from typing import Any, Dict, Iterable, Optional
+
+try:
+    from Installer.data_models import read_wallbox_measurement
+except ModuleNotFoundError:  # pragma: no cover - fallback for direct Installer-path imports
+    from data_models import read_wallbox_measurement
 
 try:
     from .modes import MODE_BATTERY_DEPARTURE, MODE_OFF, MODE_PRICE, MODE_TARGET, mode_label, normalize_wb_mode, storage_floor_mode
@@ -29,6 +35,40 @@ E3DC_MANUFACTURER_SOLAR_SOURCE = "configured_family_plus_manufacturer_documented
 E3DC_AUTONOMOUS_SOLAR_SOURCES = frozenset({EFY_WBCHAR6_AUTONOMOUS_SOURCE, E3DC_MANUFACTURER_SOLAR_SOURCE})
 EFY_WBCHAR6_PROVENANCE = "field_verified_legacy"
 E3DC_AUTONOMOUS_SOLAR_PROVENANCES = frozenset({EFY_WBCHAR6_PROVENANCE, "manufacturer_documented"})
+
+
+def status_measurement(status, now_ts=None):
+    """Messbeleg aus einem Ladepunktstatus, beim Lesen gegen die 10-s-Frist geprüft.
+
+    Ein Status ohne Beleg ist unbekannt; Alt- oder Anzeigezahlen im Status
+    sind kein Ersatz.
+    """
+    now = _safe_float(now_ts, 0.0)
+    now = time.time() if now <= 0 else now
+    record = status.get("measurement") if isinstance(status, dict) else None
+    return read_wallbox_measurement({"measurement": record if isinstance(record, dict) else {}}, now)
+
+
+def status_measured_power(status, now_ts=None):
+    """Gemessene Leistung des Ladepunkts oder ``None`` bei unbekannt."""
+    record = status_measurement(status, now_ts)
+    return record["values"]["power_w"] if record["valid"] is True else None
+
+
+def measured_wallbox_total(records):
+    """Vollständige Summe bereits gelesener Belege; kein Maximum je Identität."""
+    if not records:
+        return None
+    seen = {}
+    for record in records:
+        if record.get("valid") is not True:
+            return None
+        key = record["identity"]
+        sample = (record["sample_ts"], record["values"], record["role"])
+        if key in seen and seen[key] != sample:
+            return None
+        seen[key] = sample
+    return sum(sample[1]["power_w"] for sample in seen.values())
 
 
 def _safe_float(value: Any, default: float = 0.0) -> float:
@@ -1443,30 +1483,21 @@ def charge_observation_contract(
     enabled = st.get("enabled")
     disabled = enabled is False
 
-    phase_values = []
-    for key in ("phase_power_l1_w", "phase_power_l2_w", "phase_power_l3_w"):
-        try:
-            phase_values.append(max(0.0, float(st.get(key, 0.0) or 0.0)))
-        except (TypeError, ValueError):
-            phase_values.append(0.0)
-    phase_sum_w = sum(phase_values)
-    try:
-        reported_phase_sum_w = max(0.0, float(st.get("phase_power_sum_w", 0.0) or 0.0))
-    except (TypeError, ValueError):
-        reported_phase_sum_w = 0.0
-    phase_sum_w = max(phase_sum_w, reported_phase_sum_w)
+    # Ein Messwert je Ladepunkt: Leistung und Phasenleistungen kommen allein
+    # aus dem Messbeleg des Status, ohne Zahlenmaximum aus Anzeige- oder
+    # Summenfeldern. Ohne gültigen Beleg ist die Leistung unbekannt.
+    measurement = status_measurement(st, now if now > 0 else None)
+    power_known = measurement.get("valid") is True
+    measured_values = measurement.get("values") if power_known else {}
+    phase_values = [max(0.0, _safe_float(measured_values.get(key), 0.0))
+                    for key in ("phase_power_l1_w", "phase_power_l2_w", "phase_power_l3_w")]
+    raw_power_w = max(0.0, _safe_float(measured_values.get("power_w"), 0.0)) if power_known else 0.0
+    phase_sum_w = sum(phase_values) if any(phase_values) else raw_power_w
     measured_phases = sum(1 for value in phase_values if value > 250.0)
     if measured_phases <= 0 and bool(st.get("phase_power_verified", False)) and phase_sum_w > threshold_w:
         measured_phases = 1
-    phase_power_verified = bool(st.get("phase_power_verified", False) and phase_sum_w > threshold_w and measured_phases >= 1)
-
-    reported_power_w = 0.0
-    for key in ("real_power_w", "power_w"):
-        try:
-            reported_power_w = max(reported_power_w, float(st.get(key, 0.0) or 0.0))
-        except (TypeError, ValueError):
-            pass
-    raw_power_w = max(reported_power_w, phase_sum_w)
+    phase_power_verified = bool(power_known and st.get("phase_power_verified", False)
+                                and phase_sum_w > threshold_w and measured_phases >= 1)
 
     flags = _alg_flags(st)
     alg_seen = flags is not None or bool(st.get("alg_seen", False))
@@ -1529,6 +1560,12 @@ def charge_observation_contract(
         truth = "charging"
         source = "alg_power" if alg_charging else ("device_working_power" if device_working else "hardware_power")
         power_w = raw_power_w
+    elif hardware_charging and not power_known:
+        # Unbekannte Leistung widerlegt das Ladebit nicht: Die Sitzung bleibt,
+        # die Leistung bleibt unbekannt (kein Messwert, keine Null).
+        truth = "charging"
+        confidence = "status_only"
+        source = "hardware_flag_measurement_unknown"
     elif energy_increasing and hardware_charging:
         truth = "charging"
         confidence = "meter_delta"
@@ -1558,6 +1595,8 @@ def charge_observation_contract(
         "phase_power_verified": bool(phase_power_verified),
         "measured_phases": int(measured_phases),
         "power_w": float(power_w if is_charging else 0.0),
+        "power_known": bool(power_known),
+        "measured_power_w": float(raw_power_w) if power_known else None,
         "raw_power_w": float(raw_power_w),
         "phase_power_sum_w": float(phase_sum_w),
         "phantom_power_w": float(phantom_power_w if not is_charging else 0.0),
@@ -1572,16 +1611,15 @@ def charge_observation_contract(
 
 
 def status_real_power(status: Optional[Dict[str, Any]]) -> float:
-    """Liefert gemessene Wallbox-Leistung, niemals aus dem Sollstrom abgeleitet."""
+    """Gemessene Wallbox-Leistung allein aus dem Messbeleg, auch ohne Ladebit.
 
-    if not status:
-        return 0.0
-    contract = status.get("charge_contract") if isinstance(status.get("charge_contract"), dict) else None
-    if contract is None:
-        contract = charge_observation_contract(status)
-    if str(contract.get("truth") or "") != "charging":
-        return 0.0
-    return max(0.0, _safe_float(contract.get("power_w"), 0.0))
+    Unbekannt ergibt 0.0 nur für Aktiv-Vergleiche („mehr als X W“). Eine
+    Null bestätigt ausschließlich ``status_measured_power`` (``None`` bei
+    unbekannt).
+    """
+
+    power = status_measured_power(status)
+    return max(0.0, power) if power is not None else 0.0
 
 
 def status_real_charging(status: Optional[Dict[str, Any]]) -> bool:

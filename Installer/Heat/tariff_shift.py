@@ -254,15 +254,17 @@ def decide(config, evidence, state, *, now):
         blockers.append('ww_duration_missing')
     if window['valid'] and duration is not None:
         reserve = 600.
-        # Reserve wird von der Endzeit abgezogen, nicht danach addiert.
-        result['latest_ww_start_ts'] = window['end_ts'] - duration - reserve
-        result['start_ts'] = (max(window['start_ts'], result['latest_ww_start_ts']) if target == 'ww' else now)
+        # Spätester WW-Start: Lauf plus Reserve und die Mindestdauer passen noch vor
+        # das Fensterende. Geplant wird eine Reserve früher, damit ein Takt den Start trifft.
+        result['latest_ww_start_ts'] = window['end_ts'] - max(duration + reserve, (minimum or 0.) * 60)
+        result['start_ts'] = (max(window['start_ts'], result['latest_ww_start_ts'] - reserve)
+                              if target == 'ww' else now)
         if target == 'ww' and hz_need and minimum is not None:
             result['start_ts'] = max(window['start_ts'], result['start_ts'] - minimum * 60)
         if now < result['start_ts']:
             blockers.append('planned_start_pending')
     running = old.get('active_target') == target and old.get('request_id')
-    if target == 'ww' and not running and window['valid'] and duration is not None and now > window['end_ts'] - duration - 600:
+    if target == 'ww' and not running and window['valid'] and duration is not None and now > result['latest_ww_start_ts']:
         blockers.append('ww_duration_does_not_fit_window')
     if minimum is not None and minimum >= 10:
         run_s = max(600., minimum * 60, (number(cfg.get('wp_min_runtime_min', 30)) or 0.) * 60)

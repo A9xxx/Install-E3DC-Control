@@ -261,33 +261,26 @@ class LiveDataSnapshot:
 class WallboxDetailSnapshot:
     raw: Dict[str, Any] = field(default_factory=dict)
     charger_id: int = 0
-    power_w: float = 0.0
-    connected: bool = False
-    charging: bool = False
+    power_w: Optional[float] = None
+    connected: Optional[bool] = None
+    charging: Optional[bool] = None
     phases: int = 0
+    measurement: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, data: Optional[Dict[str, Any]]) -> "WallboxDetailSnapshot":
+    def from_dict(cls, data: Optional[Dict[str, Any]], *, now_s=None, binding=None) -> "WallboxDetailSnapshot":
         raw = dict(data or {})
-        power_w = max(
-            0.0,
-            safe_float(
-                raw.get(
-                    "power_w",
-                    raw.get("real_power_w", raw.get("phase_power_sum_w", 0.0)),
-                ),
-                0.0,
-            ),
-        )
-        connected = bool(raw.get("plug", raw.get("plug_state", raw.get("connected", False))))
-        charging = bool(raw.get("charging", raw.get("charge_state", False))) or power_w > 250.0
+        measurement = read_wallbox_measurement(raw, time.time() if now_s is None else now_s, binding=binding)
+        connected = raw.get("plug", raw.get("plug_state", raw.get("connected")))
+        charging = raw.get("charging", raw.get("charge_state"))
         return cls(
             raw=raw,
             charger_id=safe_int(raw.get("id", raw.get("charger_id", 0)), 0),
-            power_w=power_w,
-            connected=connected,
-            charging=charging,
+            power_w=measurement["values"]["power_w"],
+            connected=connected if type(connected) is bool else None,
+            charging=charging if type(charging) is bool else None,
             phases=safe_int(raw.get("phases_in_use", raw.get("physical_phases", 0)), 0),
+            measurement=measurement,
         )
 
 
@@ -295,31 +288,29 @@ class WallboxDetailSnapshot:
 class WallboxStatusSnapshot:
     raw: Dict[str, Any] = field(default_factory=dict)
     details: List[WallboxDetailSnapshot] = field(default_factory=list)
-    total_power_w: float = 0.0
+    total_power_w: Optional[float] = None
     charging_active: bool = False
     connected_count: int = 0
 
     @classmethod
-    def from_dict(cls, data: Optional[Dict[str, Any]]) -> "WallboxStatusSnapshot":
+    def from_dict(cls, data: Optional[Dict[str, Any]], *, now_s=None) -> "WallboxStatusSnapshot":
         raw = dict(data or {})
         raw_details = raw.get("wb_details") if isinstance(raw.get("wb_details"), list) else []
         details = [
-            WallboxDetailSnapshot.from_dict(item)
-            for item in raw_details
-            if isinstance(item, dict)
+            WallboxDetailSnapshot.from_dict(item, now_s=now_s)
+            for item in raw_details if isinstance(item, dict)
         ]
-        detail_power_w = sum(item.power_w for item in details if item.charging or item.power_w > 50.0)
-        total_power_w = max(0.0, safe_float(raw.get("total_power_w"), detail_power_w))
-        if detail_power_w > 50.0:
-            total_power_w = detail_power_w
-        charging_active = bool(raw.get("charging_active", False)) or any(item.charging for item in details)
-        connected_count = sum(1 for item in details if item.connected)
+        identities = [item.measurement.get("identity") for item in details]
+        total_power_w = (sum(item.power_w for item in details)
+                         if details and len(details) == len(raw_details)
+                         and len(set(identities)) == len(identities)
+                         and all(item.power_w is not None for item in details) else None)
         return cls(
             raw=raw,
             details=details,
             total_power_w=total_power_w,
-            charging_active=charging_active,
-            connected_count=connected_count,
+            charging_active=bool(raw.get("charging_active")) or any(item.charging is True for item in details),
+            connected_count=sum(1 for item in details if item.connected is True),
         )
 
     def to_legacy_dict(self) -> Dict[str, Any]:
@@ -427,3 +418,211 @@ def wallbox_type_is_e3dc(value):
     """Gemeinsame Messpunktzuordnung einschließlich der Konfigurationsaliase."""
     return str(value or "").strip().lower().replace("-", "_").replace(" ", "_") in E3DC_WALLBOX_TYPES
 
+
+
+WALLBOX_MEASUREMENT_SCHEMA = "wallbox_measurement_v1"
+WALLBOX_MEASUREMENT_MAX_AGE_S = LIVE_SAMPLE_MAX_AGE_S
+WALLBOX_MEASUREMENT_FIELDS = ("power_w",) + tuple(
+    f"phase_{kind}_l{phase}_{unit}" for kind, unit in (("power", "w"), ("current", "a"))
+    for phase in (1, 2, 3)
+)
+WALLBOX_MEASUREMENT_DISPLAY_FIELDS = ("apparent_power_va", "power_factor")
+
+
+def _measurement_finite(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def wallbox_measurement_values(values, *, native=False):
+    """Normalisiert nur Istkanäle einer einzigen Probe, keine Ersatzwerte."""
+    values = values if isinstance(values, dict) else {}
+    result = {}
+    for key in WALLBOX_MEASUREMENT_FIELDS:
+        value = values.get(key)
+        limit = 9152.0 if key.startswith("phase_power") else 35.2 if key.startswith("phase_current") else 3 * 9152.0
+        result[key] = float(value) if _measurement_finite(value) and 0 <= value <= limit else None
+    for key in WALLBOX_MEASUREMENT_DISPLAY_FIELDS:
+        value = values.get(key)
+        limit = 1.0 if key == "power_factor" else 3 * 9152.0
+        result[key] = float(value) if _measurement_finite(value) and 0 <= value <= limit else None
+    if native:
+        phases = [result[f"phase_power_l{i}_w"] for i in (1, 2, 3)]
+        result["power_w"] = sum(phases) if all(v is not None for v in phases) else None
+    return result
+
+
+def read_wallbox_measurement(detail, now_s, *, binding=None):
+    """Liest den Einzelbeleg ohne Messhalt, Dateizeit oder Ersatzwert.
+
+    binding ist die bekannte Ladepunktbindung (id, identity, type, role);
+    nur damit lässt sich eine alte Beobachtung eindeutig übernehmen.
+    """
+    detail = detail if isinstance(detail, dict) else {}
+    record = detail.get("measurement")
+    legacy = "measurement" not in detail
+    record = record if isinstance(record, dict) else {}
+    identity = binding if isinstance(binding, dict) else {}
+    if legacy:
+        record = detail.get("observation")
+        record = record if isinstance(record, dict) else {}
+        old_output = detail.get("physical_output_contract")
+        old_output = old_output if isinstance(old_output, dict) else {}
+        old_type = detail.get("type", detail.get("wb_type", detail.get("driver_variant")))
+        native = identity.get("role") == "native_separate"
+        old_index = detail.get("rscp_wb_index")
+        bound = bool(identity.get("identity") and detail.get("id") == identity.get("id") and (
+            (native and (wallbox_type_is_e3dc(old_type) or old_type in ("e3dc_native", "e3dc_rscp")) and type(old_index) is int
+             and identity["identity"] == f"e3dc:wb:{old_index}"
+             and record.get("source") == "rscp_same_response")
+            or (not native and old_output.get("valid") is True
+                and old_output.get("identity") == identity["identity"]
+                and record.get("source") == "openwb_simpleapi")
+        ))
+        # Die alte Statuszeit ist weder für MQTT noch für einen
+        # sourcespezifischen Progress- oder Ersatzwert ein Originalbeleg.
+        source_valid = bound and record.get("schema_version") == "wallbox_observation_v1"
+        record = dict(record, **identity, time_basis="receive_time", freshness="held")
+    else:
+        source_valid = (record.get("schema_version") == WALLBOX_MEASUREMENT_SCHEMA
+                        and record.get("role") in ("native_separate", "external_in_home", "measure_only")
+                        and (wallbox_type_is_e3dc(record.get("type"))
+                             or record.get("type") in ("e3dc_native", "openwb", "openwb_pro", "goe"))
+                        and isinstance(record.get("identity"), str) and bool(record["identity"])
+                        and type(record.get("id")) is int
+                        and (detail.get("id") is None or detail.get("id") == record.get("id"))
+                        and (not identity or all(record.get(k) == identity.get(k)
+                                               for k in ("id", "identity", "type", "role"))))
+    sample = record.get("sample_ts")
+    sample_ok = _measurement_finite(sample) and sample > 0
+    deadline = sample + WALLBOX_MEASUREMENT_MAX_AGE_S if sample_ok else None
+    old_deadline = record.get("valid_until_ts")
+    # Der alte Vertrag darf enger, aber nie weiter als zehn Sekunden gelten.
+    if _measurement_finite(old_deadline) and sample_ok:
+        deadline = min(deadline, old_deadline)
+    elif not legacy:
+        deadline = None
+    values = wallbox_measurement_values(record.get("values"))
+    if legacy:
+        # Alte Beobachtungen enthalten keinen gebundenen VA-/LF-Kanal.
+        for key in WALLBOX_MEASUREMENT_DISPLAY_FIELDS:
+            values[key] = None
+    if str(record.get("type") or "").startswith("e3dc_") or record.get("role") == "native_separate":
+        phases = [values[f"phase_power_l{i}_w"] for i in (1, 2, 3)]
+        # Der Leser prüft die bereits ausgewählte PM-Summe, ersetzt sie nicht.
+        if any(v is None for v in phases) or values["power_w"] != sum(phases):
+            values["power_w"] = None
+    age_valid = bool(sample_ok and _measurement_finite(now_s)
+                     and published_measurement_valid({"observation": {
+        "valid": True, "sample_ts": sample, "valid_until_ts": deadline,
+        "valid_for_s": WALLBOX_MEASUREMENT_MAX_AGE_S}}, now_s, WALLBOX_MEASUREMENT_MAX_AGE_S))
+    source_valid = bool(source_valid and isinstance(record.get("source"), str) and record["source"] and record.get("time_basis") in (
+        "receive_time", "source_progress", "mqtt_oldest_required"))
+    usable = source_valid and age_valid and (record.get("valid") is True if legacy else record.get("sample_valid") is True)
+    valid = (usable and record.get("valid") is True and values["power_w"] is not None
+             and record.get("freshness") in ("fresh", "held"))
+    if not valid:
+        values["power_w"] = None
+    reason = ("measurement_identity_or_source_unproven" if not source_valid and record.get("source") else
+              "measurement_expired_or_invalid_time" if sample_ok and not age_valid else
+              str(record.get("reason") or ("fresh" if valid else "measurement_missing")))
+    if not usable:
+        values = dict.fromkeys(WALLBOX_MEASUREMENT_FIELDS + WALLBOX_MEASUREMENT_DISPLAY_FIELDS)
+    elif not valid and reason == "fresh":
+        reason = "measurement_power_missing"
+    known = {key: value is not None for key, value in values.items()}
+    return {
+        "schema_version": WALLBOX_MEASUREMENT_SCHEMA,
+        **{key: (identity or record).get(key) for key in ("id", "identity", "type", "role")},
+        "values": values, "known": known,
+        "field_reasons": {key: "known" if flag else (reason if not usable else "channel_missing_or_invalid")
+                          for key, flag in known.items()},
+        "sample_ts": sample if sample_ok else None,
+        "valid_until_ts": deadline, "valid_for_s": WALLBOX_MEASUREMENT_MAX_AGE_S,
+        "source": record.get("source") if source_valid else None,
+        "time_basis": record.get("time_basis") if source_valid else None,
+        "sample_valid": usable, "valid": valid,
+        "freshness": (record.get("freshness", "held") if valid else "unknown"),
+        "reason": reason,
+    }
+
+
+def wallbox_slot_measurement(detail, now_s, *, slot=None, kind=None, cfg=None):
+    """Bindet die publizierte Identität an den konfigurierten Ladepunkt.
+
+    Die Statusflags sind keine Messquelle. Die Manager-seitige feste
+    Ausgangsbindung bleibt bei automatisch erkannten Indizes maßgeblich.
+    """
+    import hashlib
+
+    detail = detail if isinstance(detail, dict) else {}
+    cfg = cfg or {}
+    slot = detail.get("id") if slot is None else slot
+    record = detail.get("measurement")
+    record = record if isinstance(record, dict) else {}
+    actual_type = record.get("type")
+    if kind is None and slot in (1, 2):
+        kind = cfg.get("wb_native_type" if slot == 1 else "wb_native_type2")
+    kind = str(kind or detail.get("type") or actual_type or "").strip().lower().replace("-", "_")
+    if kind in ("go_e", "go_e_charger"):
+        kind = "goe"
+    if kind in ("openwbpro", "openwb_pro"):
+        kind = "openwb_pro"
+    native = wallbox_type_is_e3dc(kind) or kind == "e3dc_native"
+    role = "native_separate" if native else "external_in_home"
+    identity = record.get("identity")
+    expected_type = actual_type or kind
+    if native:
+        # Der native Konfigurationstyp bezeichnet den Transport. Die
+        # tatsächlich gebundene Gerätefamilie kann davon abweichen.
+        # Ist eine Familie ausdrücklich vorgegeben, bindet auch sie.
+        family = str(cfg.get(f"wb{slot}_e3dc_device_family") or "").strip().lower()
+        if family in ("efy", "easy_connect", "multi_connect", "multi_connect_ii"):
+            expected_type = "e3dc_" + family
+        elif not (wallbox_type_is_e3dc(actual_type) or actual_type == "e3dc_native"):
+            expected_type = kind
+        index = detail.get("rscp_wb_index")
+        for key in (f"wb{slot}_rscp_index", f"wb{slot}_multi_index",
+                    "wb_native_rscp_index" if slot == 1 else "wb_native_rscp_index2"):
+            if cfg.get(key) not in (None, ""):
+                try:
+                    index = max(0, min(15, int(cfg[key])))
+                    break
+                except (ValueError, TypeError):
+                    pass
+        if type(index) is int and index >= 0:
+            identity = f"e3dc:wb:{index}"
+        elif identity is None and type(slot) is int and slot > 0:
+            identity = f"e3dc:wb:{slot-1}"
+    elif kind in ("openwb_pro", "goe"):
+        expected_type = kind
+        address = str(cfg.get("wb_native_ip" if slot == 1 else "wb_native_ip2") or "").strip().lower()
+        if address:
+            identity = "sha256:" + hashlib.sha256(f"{kind}|{address}".encode()).hexdigest()
+    elif kind == "openwb":
+        expected_type = kind
+        output = detail.get("physical_output_contract")
+        if not isinstance(output, dict):
+            output = detail.get("physical_output_identity")
+        if isinstance(output, dict) and output.get("valid") is True:
+            identity = output.get("identity")
+            address = str(cfg.get("wb_native_ip" if slot == 1 else "wb_native_ip2") or "").strip().lower()
+            controller = output.get("controller_identity")
+            if address and controller and controller != "sha256:" + hashlib.sha256(
+                    f"openwb-controller|{address}".encode()).hexdigest():
+                identity = None
+            configured_cp = cfg.get(f"wb{slot}_openwb_cp_id")
+            if configured_cp not in (None, "", "auto", 0, "0"):
+                try:
+                    if int(configured_cp) != int(output.get("cp_id", 0)):
+                        identity = None
+                except (ValueError, TypeError):
+                    identity = None
+    else:
+        role = "unknown"
+        identity = None
+    return read_wallbox_measurement(detail, now_s, binding={
+        "id": slot, "identity": identity, "type": expected_type, "role": role,
+    })

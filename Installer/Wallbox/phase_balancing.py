@@ -1326,6 +1326,7 @@ def openwb_pro_one_phase_current_cap(
             "imbalance_excess_a": imbalance_excess,
             "base_without_wallbox_a": foreign_load,
             "available_target_amp": cap_safety,
+            "cap_without_phase_frame_a": _legal_cap(min(requested_limit, cap_imbalance)),
         }
     )
     return result

@@ -84,13 +84,34 @@ def _clock(value, state):
     return wall, state.get("last_ts", wall) + mono - old_mono, current, False
 
 
+def heatpump_grid_stop_threshold(owners, max_power_w, tariff_window_open=False):
+    """Grenze des Netzbezug-Stopps in diesem Zyklus, ein Wert statt eines zweiten Tors.
+
+    Im Tariffenster gilt die eingetragene WP-Höchstleistung, nie weniger als die
+    Grundgrenze: solange ausschließlich Tarifaufträge den WP-Ausgang führen, und
+    ohne Besitzer bei offenem Tariffenster (Tarifstart bei schon laufender WP).
+    Führt ein anderer Auftrag allein oder mit, fehlt die Besitzerliste oder die
+    Höchstleistung, gilt die Grundgrenze.
+    """
+    power = _number(max_power_w)
+    if not isinstance(owners, (list, tuple)) or power is None:
+        return GRID_STOP_THRESHOLD_W
+    tariff_only = bool(owners) and all(owner == "tariff" for owner in owners)
+    window_start = not owners and tariff_window_open is True
+    if tariff_only or window_start:
+        return max(GRID_STOP_THRESHOLD_W, power)
+    return GRID_STOP_THRESHOLD_W
+
+
 def heatpump_grid_stop(previous, observation, source, *, clock_sample, config):
     """Frischer Netzbezug mit Entprellung; Hausanschluss wirkt sofort.
 
     Der Zustand ist flüchtig. Lücke, Zeitrücksprung oder Neustart verdienen die
     Frist neu. Wiederlesen derselben Proben erzeugt keine zusätzlichen Sekunden.
     Ohne frische WP-Einzelmessung zählt der Gesamtbezug abzüglich Messband.
-    Ein Wechsel dieser Grundlage beginnt die Frist neu.
+    Ein Wechsel dieser Grundlage beginnt die Frist neu. Die Grenze gilt je Zyklus
+    aus den wirksamen Besitzern des WP-Ausgangs und dem Tariffenster desselben
+    Zyklus (``owners`` und ``tariff_window`` der Beobachtung).
     """
     prev, obs, src, cfg = map(_dict, (previous, observation, source, config))
     clock = _dict(clock_sample)
@@ -121,7 +142,9 @@ def heatpump_grid_stop(previous, observation, source, *, clock_sample, config):
     if grid_fresh and wp_fresh:
         counted = min(power, counted)
     clock_ok = bool(clock.get("valid") is True and mono is not None and clock.get("boot_id"))
-    high = bool(grid_fresh and counted > GRID_STOP_THRESHOLD_W and clock_ok)
+    threshold = heatpump_grid_stop_threshold(obs.get("owners"), cfg.get("wp_pv_max_power_w"),
+                                             obs.get("tariff_window") is True)
+    high = bool(grid_fresh and counted > threshold and clock_ok)
     continuous = bool(high and prev.get("high") is True
         and prev.get("basis") == basis
         and prev.get("boot_id") == clock.get("boot_id")
@@ -137,6 +160,7 @@ def heatpump_grid_stop(previous, observation, source, *, clock_sample, config):
     debounced = bool(high and elapsed >= GRID_STOP_DEBOUNCE_S)
     return dict(stop=bool(house or debounced), house_connection_limit=bool(house),
         grid_stop=debounced, valid=grid_fresh, basis=basis, counted_w=counted, elapsed_s=elapsed,
+        threshold_w=threshold,
         reason="house_connection_limit" if house
             else ("wp_grid_import_sustained" if wp_fresh
                   else "grid_import_sustained_without_wp_measurement") if debounced

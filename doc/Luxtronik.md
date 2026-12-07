@@ -93,7 +93,7 @@ des Wh-Kontingents und auch bei gesperrter Unterstützung aus Netz oder Akku
 Laufzeit und der zehnminütigen Haltezeit des Sollwerts. Das ist keine pauschale
 Zusage für alle Abschaltpfade. Inselbetrieb, Hausanschlussgrenze, Gerätefehler und die SoC-Sicherheitsabschaltung
 wirken sofort. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen
-WP-Netzanteil über 2.500 W, begrenzt auf min(WP-Leistung, Netzbezug minus 200 W). Ohne frische WP-Einzelmessung (fehlend, ungültig oder älter als 45 Sekunden) zählt der gesamte Netzbezug abzüglich 200 W. Die Frist beträgt auch dann 30 Sekunden zusammenhängend mit frischen Netzwerten; ein Wechsel der Messgrundlage beginnt sie neu. Nutzer-Aus
+WP-Netzanteil über 2.500 W, begrenzt auf min(WP-Leistung, Netzbezug minus 200 W). Im Tariffenster gilt für Tarifaufträge und den Tarifstart stattdessen der eingetragene elektrische Profilwert, mindestens 2.500 W. Ohne frische WP-Einzelmessung (fehlend, ungültig oder älter als 45 Sekunden) zählt der gesamte Netzbezug abzüglich 200 W. Die Frist beträgt auch dann 30 Sekunden zusammenhängend mit frischen Netzwerten; ein Wechsel der Messgrundlage beginnt sie neu. Nutzer-Aus
 und Notstromreserve nehmen den PV-Auftrag zurück; ein laufender Verdichter
 beendet seine Mindestlaufzeit, für Heizung und Warmwasser gleich. An der
 Notstromreserve sperrt der Speicher die Entladung; die Restlaufzeit kommt aus
@@ -276,9 +276,12 @@ Verdichter behält seine Mindestlaufzeit. Eine gesperrte Quelle verhindert
 weitere Unterstützung. Inselbetrieb, Hausanschlussgrenze, Gerätefehler, eine
 gestörte Uhr und fehlende oder veraltete Luxtronik-Statusdaten wirken sofort. Die unabhängige
 Sicherheitsabschaltung (Ladestand unter `min_soc` minus 5 Prozentpunkte oder
-30 Sekunden zusammenhängend frischer WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) über 2.500 W) greift,
-sobald gültige Daten sie belegen; der SoC-Teil wirkt sofort;
-ein fehlender Ladestand zählt nicht als 0 %. Die Fehlermeldung im Protokoll nennt den Grund: Datei fehlt, Alter in
+30 Sekunden zusammenhängend frischer WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) über 2.500 W, im Tariffenster für Tarifaufträge und den
+Tarifstart über dem eingetragenen elektrischen Profilwert, mindestens 2.500 W) greift,
+sobald gültige Daten sie belegen; der SoC-Teil greift ohne Wartezeit, ein
+laufender Verdichter behält bei aktivem Taktschutz aber seine Mindestlaufzeit;
+ein fehlender Ladestand zählt nicht als 0 %. Für Tarifaufträge mit Beleg der
+Speicherregelung gilt der SoC-Teil nicht (Abschnitt „Tariffenster-Heizen“). Die Fehlermeldung im Protokoll nennt den Grund: Datei fehlt, Alter in
 Sekunden oder ungültiger Vertrag.
 
 ### Netzboost (experimentell)
@@ -351,7 +354,7 @@ Die Bearbeitung erfolgt am einfachsten über das **Web-Interface** (Config Edito
 | :--- | :--- | :--- |
 | `luxtronik_ip` | IP-Adresse der Wärmepumpe im lokalen Netzwerk. | `0.0.0.0` (nicht konfiguriert) |
 | `grid_start_limit` | Negativ eintragen (Einspeisung). Für die Zuteilung zählt der Betrag der benötigten Freigabe aus dem freien Verbraucherbudget nach Akkuladung, nicht die Einspeisung am Netzpunkt. Die PV-Pause nutzt hingegen das Vorzeichen: Ihr laufender Ende-Timer wird bei Netzleistung über `grid_start_limit + 500 W` zurückgesetzt. Bei `+4500` erst über 5000 W Netzbezug, bei `-4500` sobald die Einspeisung unter 4000 W fällt. Die Zuteilung benötigt mindestens 1500 W. Ein kleinerer Betrag ermöglicht keinen Start. Verbraucherprioritäten gelten weiterhin. Kein Ersatz für die maximale elektrische Geräteaufnahme. | `-3500` |
-| `min_soc` | Mindest-Ladestand der Hausbatterie für neue Boost-Starts. Die physische Notstromreserve wird zusätzlich geschützt. | `80` |
+| `min_soc` | Mindest-Ladestand der Hausbatterie für neue Boost-Starts. Im Tariffenster gilt er nicht, solange die Speicherregelung belegt, dass der Akku die Wärmepumpe nicht speist (Abschnitt „Tariffenster-Heizen“). Die physische Notstromreserve wird zusätzlich geschützt; an ihr sperrt die Speicherregelung die Akkuentladung, ein Tarifauftrag läuft dann aus dem Netz. | `80` |
 | `manual_boost_min_soc` | Mindest-Ladestand der Hausbatterie für den Start eines manuellen Boosts. Sinkt er während eines laufenden Boosts darunter, endet der Boost regulär nach Mindestlaufzeit und Signalhaltezeit; unter `min_soc` minus 5 Prozentpunkte greift die sofortige Sicherheitsabschaltung. Ein Start setzt deshalb einen Ladestand von mindestens `manual_boost_min_soc` und mindestens `min_soc` minus 5 Prozentpunkte voraus. Das reguläre Ende kann nur eintreten, wenn `manual_boost_min_soc` über `min_soc` minus 5 Prozentpunkte liegt; sonst beendet die Sicherheitsabschaltung den Boost vorher. Ein fehlender Ladestand zählt nicht als 0 %. | `25` |
 | `heizgrenze_temp` | Außentemperatur-Grenze in °C zwischen Sommer- und Winterbetrieb. | `10.0` |
 | `wws` | Warmwasser-Sollwert im Boost-Modus im Sommer. | `50.0` |
@@ -878,9 +881,12 @@ Warmwasser Vorrang. Es verwendet das vorhandene WW-Boost-Ziel der Saison. Die Pl
 am Sollwert abgeschlossenen WW-Läufe. Ab drei Läufen gilt deren oberes Quartil.
 Bis dahin gilt der einstellbare Vorlauf von 90 Minuten; dieser vorsichtige
 Ausgangswert ist an die tatsächliche Anlage anzupassen. Zusätzlich bleiben zehn
-Minuten Reserve vor Fensterende. Wenn anschließend Heizen nötig ist, beginnt WW
-um die Mindestdauer früher, damit dafür Zeit bleibt. Ein verspäteter WW-Start,
-bei dem die erwartete Dauer nicht mehr passt, ist gesperrt. Eine tatsächliche
+Minuten Reserve vor Fensterende. Der späteste WW-Start lässt bis Fensterende
+Platz für die erwartete Dauer plus Reserve, mindestens aber für die
+Mindest-Angebotszeit. Geplant wird der Start zehn Minuten vor diesem spätesten
+Zeitpunkt, damit ihn ein Regeltakt sicher trifft. Wenn anschließend Heizen
+nötig ist, beginnt WW um die Mindestdauer früher, damit dafür Zeit bleibt. Ein
+verspäteter WW-Start, bei dem die erwartete Dauer nicht mehr passt, ist gesperrt. Eine tatsächliche
 Fertigstellung kann die Prognose nicht garantieren.
 
 Heizen folgt erst nach der bestätigten WW-Rücknahme und nutzt das vorhandene
@@ -905,7 +911,11 @@ Warmwasser ist ausgenommen. Fehlende neue Werte gelten als Laufzeitstandard und
 werden durch die Installer-Startdefaults nicht nachträglich persistiert.
 Der normale WW-Timer bleibt die Grundstellung. Schutzbedingungen, Nutzer-Aus,
 Ferienmodus, Quellentemperatur, Notstromreserve, Hausanschluss und
-Wiedereinschaltsperre haben Vorrang.
+Wiedereinschaltsperre haben Vorrang. Ausnahme an der Notstromreserve: Ist sie
+in E3DC-Control eingetragen, sperrt die Speicherregelung dort nur die
+Akkuentladung, und ein Tarifauftrag startet und läuft aus dem Netz (siehe
+unten). Hält der E3DC die Reserve selbst, endet der Tarifauftrag an der
+Reserve wie bisher.
 
 Der Speicher kann im aktiven Auftrag seine Entladung für die frisch gemessene
 WP-Leistung begrenzen. Der Tarifboost hängt nicht von der Lastspitzenkappung ab
@@ -915,6 +925,54 @@ kein zusätzliches Akku-Netzladen an. Fehlt die
 Einzelmessung, bleibt die E3/DC-Bilanz maßgeblich; es wird kein Ersatzwert für den
 Akku-Halt angesetzt. Ein passender PV-Boost kann das identische, bestätigte
 Tarifziel ohne erneute Sollwertschreibung übernehmen.
+
+Belegt die Speicherregelung, dass der Akku die Wärmepumpe nicht speist, gilt
+der Mindest-Ladestand `min_soc` für den Tarifauftrag nicht, weder beim Start
+noch während des Laufs. Belege sind ein Akku, der lädt, ruht oder mit einer
+Entladegrenze von 0 W gehalten wird (`storage_holds_battery`), der Reserve-Halt
+an der Notstromreserve (`reserve_discharge_locked`, siehe unten) und eine frisch
+gemessene WP-Leistung im Fenster (`measured_heatpump_hold`). Dieser Beleg gilt
+schon vor dem Start; ab dem Start nimmt der Tarif-Halt die gemessene Leistung
+aus der Akkuentladung heraus. Der Beleg ist höchstens 30 Sekunden alt; die Diagnose der Tarifentscheidung zeigt
+ihn als `battery_not_feeding`. Fehlt er, etwa ohne WP-Einzelmessung, wenn die
+Lastspitzenkappung den Akku führt oder ihr aktueller Kontext fehlt, gilt
+`min_soc` wie bei den übrigen Boost-Arten: kein neuer Start unter `min_soc`;
+unter `min_soc` minus 5 Prozentpunkte endet ein laufender Auftrag nach der
+Mindestlaufzeit des Verdichters. Endet der Beleg während des Laufs, gilt
+dasselbe. Inselbetrieb, Hausanschluss, die Netzbezugsgrenze
+der Sicherheitsabschaltung und Nutzer-Aus bleiben unverändert wirksam.
+PV-Boost, Preis-Boost, Timer, manueller Boost und Netzboost behalten die
+Schwelle.
+
+An der Notstromreserve sperrt die Speicherregelung die Akkuentladung mit einer
+Entladegrenze von 0 W. Für einen Tarifauftrag ist dieser Reserve-Halt der
+Beleg, dass der Akku die Wärmepumpe nicht speist (`reserve_discharge_locked`):
+Die Wärmepumpe startet und läuft im Fenster aus dem Netz und aus PV. Der
+Reserve-Halt bleibt unverändert bestehen; der Tarifauftrag ändert die
+Entladegrenze nicht. Steigt der Ladestand über die Freigabeschwelle der
+Reserve, gelten die übrigen Belege. Der Reserve-Halt gilt nur als Beleg, wenn
+die Notstromreserve in E3DC-Control eingetragen ist (`ep_reserve_pct`). Hält
+der E3DC die Reserve mit seiner eigenen Notstromreserve selbst (Feld leer oder
+0), gibt E3DC-Control die Entladegrenze frei; dann fehlt dieser Beleg: An der
+Reserve startet wie bisher kein Tarifauftrag, und ein laufender Auftrag endet
+beim Erreichen der Reserve wie bisher. Inselbetrieb nimmt den Auftrag sofort
+zurück.
+
+Im Tariffenster läuft die Wärmepumpe gewollt aus dem Netz. Die Grenze des
+Netzbezug-Stopps liegt deshalb beim eingetragenen elektrischen Profilwert
+(`wp_pv_max_power_w`), mindestens bei 2.500 W, solange ausschließlich
+Tarifaufträge die Wärmepumpe führen. Dasselbe gilt im offenen Fenster mit
+Tarifmodus `active`, solange noch kein Auftrag die Wärmepumpe führt: Läuft die
+Wärmepumpe bei Fensterbeginn schon von sich aus mit mehr als 2,5 kW aus dem
+Netz, sperrt der Netzbezug-Stopp den Tarifstart erst oberhalb des Profilwerts.
+Außerhalb des Fensters, im Modus `shadow` oder `off`, ohne gültigen Profilwert
+und sobald ein anderer Auftrag die Wärmepumpe allein oder mit führt, bleibt die
+Grenze bei 2.500 W. E3DC-Control bestimmt sie in jedem Zyklus aus den
+wirksamen Aufträgen und dem Fenster; der Netzbezug-Stopp greift erst, wenn der
+gezählte WP-Netzanteil 30 Sekunden zusammenhängend darüber liegt. Endet das
+Fenster bei laufendem Tarifauftrag, gilt die höhere Grenze bis zur Rücknahme
+weiter, und der Verdichter behält seine Mindestlaufzeit. Die
+Hausanschlussgrenze wirkt als Summe und je Phase unverändert sofort.
 
 ### Einstellungen
 
@@ -953,11 +1011,20 @@ nicht. Fehlt der aktuelle Kappungskontext bei eingeschalteter Kappung, entfällt
 der Tarif-Halt; der bestehende Speichervertrag bleibt erhalten. Es gibt keine
 zusätzliche Leistungsobergrenze für die Wärmepumpe.
 Ist die Kappung selbst der geschützte Speicherbesitzer, bleibt der Tarifboost
-freigegeben; nur der Tarif-Halt entfällt (`peak_shaving_owner`). Andere
-geschützte Speicherbesitzer sperren weiterhin neue Tarifaufträge. Eine reine
+freigegeben; nur der Tarif-Halt entfällt (`peak_shaving_owner`). Lädt oder
+ruht der Akku nach der Speicherentscheidung, oder hält sie ihn mit einer
+Entladegrenze von 0 W (etwa Preis-Netzladen oder Halten nach dem Netzladen),
+speist der Akku die Wärmepumpe nicht. Der Tarifboost bleibt dann unabhängig
+vom Speicherbesitzer freigegeben; die Speicherentscheidung bleibt unverändert,
+es entfällt nur der Tarif-Halt (`storage_holds_battery`). Ein anderer
+geschützter Speicherbesitzer, der den Akku entladen darf, sperrt neue
+Tarifaufträge weiterhin. Die Wärmepumpe zählt beim Akku-Netzladen wie jede
+Hauslast zur gemessenen Phasenlast; der Hausanschluss je Phase bleibt
+maßgeblich. Eine reine
 Speicherbelegung beendet einen laufenden Auftrag erst nach dem bestehenden
-Mindestlaufzeitschutz; Notstrom, Reserve, Nutzer-Aus und Sicherheitsvetos
-bleiben sofort wirksam.
+Mindestlaufzeitschutz; Inselbetrieb, Nutzer-Aus und Sicherheitsvetos bleiben
+sofort wirksam. An der Notstromreserve gilt der Reserve-Halt als Beleg (siehe
+oben).
 Der Kappungskontext gehört zur selben Live-Stichprobe, ist höchstens zehn
 Sekunden alt und gehört zum Viertelstundenintervall dieser Stichprobe. Ein
 Zyklus unmittelbar nach der Intervallgrenze verwendet daher noch denselben

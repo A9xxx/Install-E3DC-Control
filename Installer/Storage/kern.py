@@ -81,10 +81,18 @@ class Verbraucher:
     intent_revision: str | None = None
     vorab_angemeldet: bool = False   # Zusätzliche Quelle, normales Recht bleibt erhalten.
 
+    ladepunkt_id: str | None = None
+    deckelprobe: Messwert | None = None
+
     def watt(self, jetzt: float) -> float | None:
         """Deckelmessung mit unverändertem Quellzeitstempel, keine Freigabe."""
-        frist = (UEBERBRUECKUNG_S if self.im_haus and self.art in (
-            "waermepumpe", "wallbox_extern") else LIVE_FRIST_S)
+        if self.art.startswith("wallbox_"):
+            fresh = self.leistung.zahl(jetzt, 0, LEISTUNG_MAX_W)
+            if fresh is not None:
+                return fresh
+            probe = self.deckelprobe or self.leistung
+            return probe.zahl(jetzt, 0, LEISTUNG_MAX_W, frist=UEBERBRUECKUNG_S)
+        frist = UEBERBRUECKUNG_S if self.im_haus and self.art == "waermepumpe" else LIVE_FRIST_S
         return self.leistung.zahl(jetzt, 0, LEISTUNG_MAX_W, frist=frist)
 
 
@@ -290,6 +298,7 @@ class Eingang:
     kurvenformung: Kurvenformung | None = None
     spitze: Spitze | None = None
     last: Lastkappe | None = None
+    native_anlage: Messwert | None = None
 
 
 @dataclass(frozen=True)
@@ -465,7 +474,22 @@ def _hausbasis(e: Eingang) -> float | None:
         w = v.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W)
         if v.im_haus and v.laeuft and w is not None and not waerme_hauslast(v):
             enthalten += w
-    return max(0.0, haus - enthalten)
+    return haus - enthalten
+
+
+def hauslast_fuer_rechte_w(haus_w: float | None) -> float | None:
+    """Hauslast, aus der ein Recht entsteht: das Haus ohne herausgerechnete Verbraucher, nie unter 0.
+
+    Zwei Werte, eine Quelle: Der Bilanzwert „Haus ohne Auto“ behält sein
+    Vorzeichen (eine früher eintreffende Boxmessung kann ihn negativ machen;
+    Bilanz und Diagnose zeigen das). Wo daraus ein Recht entsteht
+    (PV-Überschuss, Rahmen für steuerbare Verbraucher, PV-Rahmen der Wallbox,
+    Aufteilung), zählt das Haus nie unter 0. Geklemmt wird der Hausanteil nach
+    allen herausgerechneten Verbrauchern; getrennt gemessene Verbraucher, die
+    eine Stelle als Last zählt, kommen danach mit ihrem Messwert hinzu.
+    Unbekannt bleibt unbekannt; ein positiver Wert bleibt unverändert (auch im Typ).
+    """
+    return None if haus_w is None else max(0, haus_w)
 
 
 def _restlast_nachfuehren(wert: float, e: Eingang, z: Zustand, zuordnung: tuple) -> float:
@@ -502,6 +526,8 @@ def _als_hauslast(anteil) -> bool:
 
 
 def _akkuanteil(v, e, soc, reserve, gesperrt, modus, kurve_ok, entlade_max, hausbedarf, zone):
+    if v.art.startswith("wallbox_") and v.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) is None:
+        return VerbraucherBudget(v, Anteil(None, False, "WALLBOX_MESSUNG_UNBEKANNT"))
     grund = ("gesperrt" if v.gesperrt else "reserve" if gesperrt or reserve is None else
         "netzgedeckt" if v.netzgedeckt else
         "netzladen_gewollt" if v.netzladen_gewollt else
@@ -571,8 +597,9 @@ def _rohbilanz(e: Eingang) -> Eingang:
     pv = e.pv.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W)
     netz = e.netz.zahl(e.jetzt_s, -LEISTUNG_MAX_W, LEISTUNG_MAX_W)
     akku = e.akku.zahl(e.jetzt_s, -LEISTUNG_MAX_W, LEISTUNG_MAX_W)
-    nativ = tuple(p.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W)
-                  for p in e.verbraucher if p.art == "wallbox_nativ" and not p.im_haus)
+    nativ = ((e.native_anlage.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W),)
+             if e.native_anlage is not None else tuple(p.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W)
+                  for p in e.verbraucher if p.art == "wallbox_nativ" and not p.im_haus))
     haus = (replace(e.haus, wert=max(0.0, pv + netz - akku - sum(nativ)))
             if None not in (pv, netz, akku) and None not in nativ else
             replace(e.haus, wert=None, gueltig=False, grund="BILANZQUELLE_UNGUELTIG"))
@@ -801,7 +828,8 @@ def _pv_ladeleistung(a, e, z, laden, akku):
     pv = e.pv.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W)
     haus = e.haus.zahl(e.jetzt_s, HAUS_MIN_W, LEISTUNG_MAX_W)
     netz = e.netz.zahl(e.jetzt_s, -LEISTUNG_MAX_W, LEISTUNG_MAX_W)
-    nativ = [v.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) for v in e.verbraucher if v.art == "wallbox_nativ"]
+    nativ = ([e.native_anlage.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W)] if e.native_anlage is not None else
+        [v.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) for v in e.verbraucher if v.art == "wallbox_nativ"])
     if None in (pv, haus, netz, akku, laden) or None in nativ:
         return None
     angebot = max(0.0, pv - haus - sum(nativ))
@@ -1021,6 +1049,8 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
                            abgedeckt=False, rahmen=rahmen)
 
     haus = _hausbasis(e)
+    # Bilanz und Diagnose behalten das Vorzeichen; Angebot und PV-Anteile nur aus der Hauslast für Rechte.
+    haus_recht = hauslast_fuer_rechte_w(haus)
     pv = e.pv.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W)
     rate = 0.0
     modus = "FREI"
@@ -1039,7 +1069,7 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
         if vorher in ("FREI", "KURVE") and modus != vorher:
             zeit = z.kandidat_s + dt if z.kandidat == modus and dt else 0.0
             energie = (z.kandidat_wh if z.kandidat == modus and dt else 0.0)
-            angebot = (max(0.0, pv - haus) if faellig and pv is not None and haus is not None
+            angebot = (max(0.0, pv - haus_recht) if faellig and pv is not None and haus is not None
                        else ((o.budget.pv_w.wert_w or 0.0) + (o.budget.akkuanspruch_w or 0.0)
                              if (o.budget.pv_w.wert_w or 0.0) > 0 else 0.0)
                        if not faellig else 0.0)
@@ -1194,8 +1224,16 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
         anspruch = ladegrenze
     if ladesperre:
         anspruch = 0.0
-    pv_anteil = (Anteil(None, False, "PV_ODER_HAUS_UNGUELTIG") if pv is None or haus is None
-                 else Anteil(max(0.0, pv - haus - anspruch), True, "PV_NACH_HAUS_UND_ANSPRUCH"))
+    nativ = e.native_anlage.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) if e.native_anlage is not None else None
+    # Native Punkte belegen ihren Anteil im Zuteiler. Ohne einen nativen
+    # Verbraucher bleibt die separate Anlagenlast fest gebucht; aus ihr
+    # wird nie durch Subtraktion eine weitere Box hergeleitet.
+    native_fest = nativ if nativ is not None and not any(v.art == "wallbox_nativ" for v in e.verbraucher) else 0.0
+    pv_frei = (None if e.native_anlage is not None and nativ is None else
+        pv - haus_recht - anspruch - native_fest
+        if pv is not None and haus is not None else None)
+    pv_anteil = (Anteil(None, False, "PV_ODER_HAUS_UNGUELTIG") if pv_frei is None else
+        Anteil(max(0.0, pv_frei), True, "PV_NACH_HAUS_UND_ANSPRUCH"))
     hausbedarf = (max(0.0, haus - pv) + HAUS_AUFSCHLAG_W if haus is not None and pv is not None else None)
     # Ein Aufruf: Der Produktvertrag liefert Band und PV-Rahmen.
     boxen = [v for v in e.verbraucher if v.art.startswith("wallbox_")]
@@ -1212,7 +1250,7 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
             max(boeden) if boeden else None),
         soc_hysteresis_pct=h.hysterese_pct, restart_above_pct=h.neustart_pct,
         wallbox_w=box_w, wallbox_measurement_valid=bool(boxwerte and None not in boxwerte),
-        residual_w=(pv - haus - sum(v.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) or 0
+        residual_w=(pv - haus - native_fest - sum(v.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) or 0
             for v in e.verbraucher if v.laeuft and not waerme_hauslast(v))
             if pv is not None and haus is not None else 0),
         previous=z.haltezone, now_s=e.jetzt_s)
@@ -1222,10 +1260,19 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
     if zone["active"]:
         # Produktregel: Im Band keine vorrangige Kurvenladung.
         anspruch = 0.0
-        pv_anteil = Anteil(max(0.0, pv - haus), True, "PV_HALTEZONE")
+        pv_anteil = (Anteil(None, False, "EMS_ANLAGENMESSUNG_UNBEKANNT")
+            if e.native_anlage is not None and nativ is None else
+            Anteil(max(0.0, pv - haus_recht - native_fest), True, "PV_HALTEZONE"))
     elif pv_gehalten:
-        pv_anteil = o.budget.pv_w
-        anspruch = o.budget.akkuanspruch_w
+        # Die normale Optimierungstaktung bleibt erhalten. Nur der
+        # abgelaufene Messbeleg kann keine alte Leistungsgutschrift tragen.
+        box_unbekannt = any(v.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) is None
+                            for v in boxen)
+        if not pv_anteil.gueltig or box_unbekannt:
+            pv_gehalten = False
+        else:
+            pv_anteil = o.budget.pv_w
+            anspruch = o.budget.akkuanspruch_w
     anteile = tuple(_vorab_anteil(v, e, soc, reserve, aktiv or nur_geraet,
         modus, kurve_ok, entlade_max, hausbedarf, zone, code == "PLAN_VORAB", rate)
         for v in e.verbraucher)
@@ -1345,11 +1392,13 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
     # Kappe des gehaltenen PV-Anteils gegen die aktuelle Hardware zwischen Takten.
     rahmen_w = (min(pv_anteil.wert_w + batterie.wert_w, pv + entlade_max)
         if pv_anteil.gueltig else None)
+    basis_unbekannt = any(v.art == "wallbox_extern" and
+        v.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) is None for v in e.verbraucher)
     budget = Budget(pv_anteil, batterie,
-        o.budget.house_base_w if pv_gehalten else haus,
+        None if basis_unbekannt else o.budget.house_base_w if pv_gehalten else haus,
         anspruch, rahmen_w, anteile, zone,
-        house_base_quelle=("gehaltene_optimierung:" if pv_gehalten
-            else "aktuelle_verbraucherbereinigung:") + e.haus.quelle)
+        house_base_quelle="Haus inkl. Verbraucher" if basis_unbekannt else
+            ("gehaltene_optimierung:" if pv_gehalten else "aktuelle_verbraucherbereinigung:") + e.haus.quelle)
     if vorab and not aktiv:
         budget = replace(budget, vorab_rate_w=rate if code == "PLAN_VORAB" else None,
             vorab_boden_pct=_vorab_boden(reserve, a.ziel_pct))

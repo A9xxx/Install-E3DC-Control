@@ -1,9 +1,15 @@
 """Treiberstatusprüfung und ausfallsichere Behandlung veralteter Daten."""
 
 try:
-    from Installer.data_models import published_measurement_valid, STATUS_STALE_DEFAULT_S
+    from Installer.data_models import (
+        published_measurement_valid, STATUS_STALE_DEFAULT_S, read_wallbox_measurement,
+        WALLBOX_MEASUREMENT_SCHEMA, WALLBOX_MEASUREMENT_MAX_AGE_S, wallbox_measurement_values,
+    )
 except ModuleNotFoundError:
-    from data_models import published_measurement_valid, STATUS_STALE_DEFAULT_S
+    from data_models import (
+        published_measurement_valid, STATUS_STALE_DEFAULT_S, read_wallbox_measurement,
+        WALLBOX_MEASUREMENT_SCHEMA, WALLBOX_MEASUREMENT_MAX_AGE_S, wallbox_measurement_values,
+    )
 
 
 import math
@@ -132,6 +138,8 @@ class StatusService:
         if not isinstance(detail, dict):
             return detail
         detail["observation"] = self.observation(status)
+        if isinstance(status, dict) and isinstance(status.get("measurement"), dict):
+            detail["measurement"] = status["measurement"]
         if not isinstance(status, dict):
             return detail
         for key in self.diagnostic_keys:
@@ -236,7 +244,7 @@ class StatusService:
         absent = [key for key, value in values.items() if value is None]
         hint = ""
         if not fresh or values["power_w"] is None:
-            hint = "Wallbox ohne Daten – Unterhalb der Hausakku-Untergrenze bleibt die Speicherentladung für die Wallbox begrenzt. Verbindung bzw. Sicherung der Wallbox prüfen. Externe Last bei Bedarf im Config-Editor unter „Tarif & Strompreise“ → „Geplante Lastfenster“ absichern."
+            hint = "Wallbox ohne Daten – Ohne Messwert regelt der Hausakku wie ohne diese Wallbox; die Notstromreserve bleibt geschützt. Verbindung bzw. Sicherung der Wallbox prüfen. Externe Last bei Bedarf im Config-Editor unter „Tarif & Strompreise“ → „Geplante Lastfenster“ absichern."
             if _native_status_present(sample):
                 hint = "Die Wallbox kann derzeit nicht gelesen werden. Deshalb wird keine Akkustützung für das Fahrzeug freigegeben."
             reason_code = str(sample.get("driver_status_reason") or "").lower()
@@ -279,7 +287,7 @@ class StatusService:
         return {
             "schema_version": "wallbox_observation_v1", "valid": fresh, "hint": hint,
             "data_outage": {"active": bool(hint) and not _native_status_present(sample), "since_ts": number("wallbox_data_outage_since_ts"),
-                            "regulation": "Unterhalb der Hausakku-Untergrenze bleibt die Speicherentladung für die Wallbox begrenzt" if hint and not _native_status_present(sample) else None},
+                            "regulation": "Ohne Messwert regelt der Hausakku wie ohne diese Wallbox; die Notstromreserve bleibt geschützt" if hint and not _native_status_present(sample) else None},
             "source": str(sample.get("driver_status_source") or sample.get("wb_status_source") or "driver_readback"),
             "reason": str(sample.get("driver_status_reason") or "status_unavailable") if not fresh else ("partial_measurement" if absent else "fresh"),
             "sample_ts": number("driver_status_last_ok_ts"),
@@ -323,7 +331,91 @@ class StatusService:
             status["phases_target"] = 0
         return status
 
-    def status_or_stale(self, c_data, raw_status, *, now_ts=None, stale_guard_s=45.0):
+    def status_or_stale(self, c_data, raw_status, *, now_ts=None, stale_guard_s=45.0,
+                        measurement_now_ts=None):
+        now = time.time() if now_ts is None else float(now_ts)
+        measurement_now = now if measurement_now_ts is None else measurement_now_ts
+        measurement = self._measurement(c_data, raw_status, measurement_now)
+        status = self._legacy_status_or_stale(c_data, raw_status, now_ts=now, stale_guard_s=stale_guard_s)
+        # Alte Statusfelder und die alte observation bleiben bis zur gemeinsamen
+        # Umstellung der Regel-Leser unverändert.
+        if measurement is not None:
+            status["measurement"] = measurement
+        return status
+
+    @staticmethod
+    def _measurement(box, raw_status, now):
+        """Einziger Halt des Originalbelegs; unabhängig vom alten Statuscache."""
+        box = box if isinstance(box, dict) else {}
+        driver = box.get("charger")
+        binding_fn = getattr(driver, "measurement_binding", None)
+        if not callable(binding_fn):
+            return None
+        binding = binding_fn()
+        if not isinstance(binding, dict):
+            return None
+        if box.get("_physical_output_blocked") or getattr(driver, "_physical_output_blocked", False):
+            binding["role"] = "measure_only"
+        previous = box.get("_measurement_last_good")
+        if isinstance(previous, dict) and any(previous.get(k) != binding.get(k) for k in ("id", "identity", "type", "role")):
+            box.pop("_measurement_last_good", None)
+            previous = None
+        if previous is None:
+            restored = box.pop("_measurement_restore_detail", None)
+            if isinstance(restored, dict):
+                previous = read_wallbox_measurement(restored, now, binding=binding)
+                if previous["valid"]:
+                    box["_measurement_last_good"] = previous
+                elif not previous.get("source"):
+                    previous = None
+        if isinstance(previous, dict):
+            previous = read_wallbox_measurement({"measurement": previous}, now, binding=binding)
+        probe = raw_status.get("_measurement_probe") if isinstance(raw_status, dict) else None
+        reason = (raw_status or {}).get("driver_status_reason") if isinstance(raw_status, dict) else None
+        reason = reason or "measurement_response_missing"
+        candidate = None
+        if isinstance(probe, dict):
+            reason = probe.get("reason") or "measurement_response_missing"
+            same_binding = bool(binding.get("identity") and all(
+                probe.get(k) == binding.get(k) for k in ("id", "identity", "type")))
+            values = wallbox_measurement_values(probe.get("values"), native=binding.get("type", "").startswith("e3dc_"))
+            candidate = {**probe, **binding, "schema_version": WALLBOX_MEASUREMENT_SCHEMA,
+                         "values": values, "sample_valid": same_binding and reason in ("fresh", "goe_power_unit_unproven")
+                         and any(value is not None for key, value in values.items()
+                                 if key not in ("apparent_power_va", "power_factor")),
+                         "valid": same_binding and reason == "fresh" and values["power_w"] is not None,
+                         "freshness": "fresh"}
+            sample = candidate.get("sample_ts")
+            candidate["valid_until_ts"] = sample + WALLBOX_MEASUREMENT_MAX_AGE_S if type(sample) in (int, float) and math.isfinite(sample) else None
+            candidate["valid_for_s"] = WALLBOX_MEASUREMENT_MAX_AGE_S
+            candidate = read_wallbox_measurement({"measurement": candidate}, now, binding=binding)
+            if candidate["valid"] and (not previous or previous.get("sample_ts") is None
+                                       or candidate["sample_ts"] > previous["sample_ts"]
+                                       or (not previous["valid"] and previous["sample_ts"] > now + 2)):
+                box["_measurement_last_good"] = candidate
+                return candidate
+            if not same_binding:
+                reason = "measurement_identity_mismatch"
+            elif candidate["valid"]:
+                reason = "measurement_original_time_unchanged"
+            elif reason == "fresh":
+                reason = candidate["reason"] if values["power_w"] is not None else "measurement_power_missing"
+        if previous is not None:
+            # Bei einer Teilantwort bleibt die frühere ganze Probe erhalten.
+            previous["reason"] = reason
+            previous["freshness"] = "held" if previous["valid"] else "unknown"
+            if previous["valid"] or candidate is None or not candidate["sample_valid"]:
+                return previous
+        if candidate is not None and same_binding:
+            # Auch eine unbestätigte Originalzeit oder ein fehlender Kanal
+            # behalten den bekannten Messweg und den Fehlergrund.
+            return candidate
+        return read_wallbox_measurement({"measurement": {
+            **binding, "schema_version": WALLBOX_MEASUREMENT_SCHEMA,
+            "valid": False, "reason": reason, "freshness": "unknown",
+        }}, now, binding=binding)
+
+    def _legacy_status_or_stale(self, c_data, raw_status, *, now_ts=None, stale_guard_s=45.0):
         now_value = time.time() if now_ts is None else float(now_ts)
         box = c_data if isinstance(c_data, dict) else {}
         if raw_status is None:

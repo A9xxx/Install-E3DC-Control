@@ -14,6 +14,8 @@ e3dc-update-bootstrap
 **/.local_rules.md
 AGENTS.md
 **/AGENTS.md
+CLAUDE.md
+**/CLAUDE.md
 *.md
 **/*.md
 !README.md

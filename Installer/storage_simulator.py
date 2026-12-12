@@ -136,7 +136,6 @@ PV_META_FILE = os.path.join(RAMDISK_DIR, "pv_forecast_meta.json")
 ML_PRED_FILE = os.path.join(RAMDISK_DIR, "ml_prediction.json")
 EPEX_DATA_FILE = os.path.join(RAMDISK_DIR, "epex_daten.json")
 ECO_SCORE_FILE = os.path.join(RAMDISK_DIR, "eco_score.json")
-PRICE_BOOST_PLAN_FILE = os.path.join(RAMDISK_DIR, "price_boost_plan.json")
 WEATHER_ALERTS_FILE = os.path.join(RAMDISK_DIR, "weather_alerts.json")
 WEATHER_FORECAST_FILE = os.path.join(RAMDISK_DIR, "weather_forecast.json")
 LIVE_HISTORY_FILE = os.path.join(RAMDISK_DIR, "live_history.txt")
@@ -817,8 +816,7 @@ def build_market_soc_trajectory(plan, live=None):
     def unavailable(reason):
         # Ein aktiver Speicher-Override erklärt auch das Fehlen einer Marktaktion.
         # Sicherheits- und Datenfehler behalten ihren eigenen Vorrang.
-        if reason == "no_market_actions" and ((plan.get("cheap_grid_charge") or {}).get("active")
-                or (plan.get("storm_grid_charge") or {}).get("active")):
+        if reason == "no_market_actions" and (plan.get("storm_grid_charge") or {}).get("active"):
             reason = "storage_override_active"
         result["reason_code"] = reason
         result.update(complete=False, slots=[], selected_actions=[])
@@ -999,6 +997,9 @@ def build_market_soc_trajectory(plan, live=None):
                 return unavailable("market_contract_invalid")
             policy = market.get("consumer_policy") or {}
             action = contract.get("action")
+            if action == "negative_price_absorb":
+                # Die Negativpreis-Aufnahme ist eine eigene Speicherführung, keine projizierte Marktaktion.
+                return unavailable("storage_override_active")
             if action not in ("hold_discharge", "grid_charge"):
                 return unavailable("no_market_actions")
             if policy.get("storage_hold" if action == "hold_discharge" else "storage_grid_charge") is not True:
@@ -1009,7 +1010,7 @@ def build_market_soc_trajectory(plan, live=None):
                 return unavailable("market_contract_invalid")
         # Andere aktive Speicherpfade haben Vorrang vor der Marktregelung.
         # Ihre Kombination wäre eine neue Entscheidung, keine Projektion.
-        if (plan.get("cheap_grid_charge") or {}).get("active") or (plan.get("storm_grid_charge") or {}).get("active"):
+        if (plan.get("storm_grid_charge") or {}).get("active"):
             return unavailable("storage_override_active")
         capacity = number(plan.get("battery_capacity"))
         soc = number(plan.get("current_soc"))
@@ -2599,7 +2600,6 @@ class StorageSimulator:
         adaptive_headroom,
         anchor_registry,
         direct_marketing,
-        cheap_grid_charge=None,
         storm_grid_charge=None,
         market_plan=None,
     ):
@@ -2620,9 +2620,10 @@ class StorageSimulator:
         adaptive = adaptive_headroom if isinstance(adaptive_headroom, dict) else {}
         registry = anchor_registry if isinstance(anchor_registry, dict) else {}
         direct = direct_marketing if isinstance(direct_marketing, dict) else {}
-        cheap = cheap_grid_charge if isinstance(cheap_grid_charge, dict) else {}
         storm = storm_grid_charge if isinstance(storm_grid_charge, dict) else {}
         market = market_plan if isinstance(market_plan, dict) else {}
+        market_contract = market.get("active_contract") if isinstance(market.get("active_contract"), dict) else {}
+        negative_absorb_active = str(market_contract.get("action") or "") == "negative_price_absorb"
         direct_flags = direct.get("flags") if isinstance(direct.get("flags"), dict) else {}
         direct_blocked = direct.get("blocked_reasons") if isinstance(direct.get("blocked_reasons"), list) else []
         direct_economics = direct.get("economics") if isinstance(direct.get("economics"), dict) else {}
@@ -2751,7 +2752,7 @@ class StorageSimulator:
                 7,
                 "Direktvermarktung und Arbitrage",
                 "direct_marketing",
-                bool(direct.get("active") or direct_flags.get("commands_allowed") or cheap.get("active") or storm.get("active")),
+                bool(direct.get("active") or direct_flags.get("commands_allowed") or negative_absorb_active or storm.get("active")),
                 (
                     "commands_allowed"
                     if _truthy(direct_flags.get("commands_allowed"))
@@ -2772,13 +2773,13 @@ class StorageSimulator:
                         or direct_economics.get("grid_profit_ok")
                         or direct_economics.get("pv_shift_profit_ok")
                     ),
-                    "cheap_grid_charge_active": bool(cheap.get("active")),
+                    "negative_price_absorb_active": negative_absorb_active,
                     "storm_grid_charge_active": bool(storm.get("active")),
                     "market_plan_active": bool(market.get("active")),
                     "market_grid_profit_ok": bool(market_economics.get("grid_profit_ok")),
                 },
                 blockers=direct_blocked,
-                exports=["direct_marketing", "market_plan", "cheap_grid_charge", "storm_grid_charge"],
+                exports=["direct_marketing", "market_plan", "storm_grid_charge"],
             ),
         }
         return {
@@ -5521,112 +5522,6 @@ class StorageSimulator:
         except Exception as e:
             logger.warning('_check_awattar_full Fehler: %s' % e)
             return 1, 'Fehler: %s' % e, 0.0
-
-    def _cheap_grid_charge_plan(self, timeline, current_soc, target_timeline):
-        """
-        Preis-Boost: Netzladen nur so weit erlauben, dass die prognostizierte PV
-        danach weiterhin in den Speicher passt. EPEX liefert nur das Zeitfenster;
-        diese Funktion entscheidet die zulaessige SoC-Menge.
-        """
-        def _empty(reason):
-            return {
-                "active": False, "reason": reason, "target_soc": current_soc,
-                "charge_w": 0, "hysteresis_pct": 0.5, "window_end": 0,
-                "future_pv_wh": 0, "pv_space_target_soc": current_soc
-            }
-
-        try:
-            if str(self.v4_config.get("cheap_grid_boost_enable", 0)).strip().lower() not in ("1", "true", "yes", "on"):
-                return _empty("Preis-Boost deaktiviert")
-            if not os.path.exists(PRICE_BOOST_PLAN_FILE):
-                return _empty("kein price_boost_plan")
-            plan = json.load(open(PRICE_BOOST_PLAN_FILE, encoding="utf-8"))
-            if not plan.get("enabled") or not plan.get("active"):
-                return _empty("kein aktives Billigfenster")
-            if not plan.get("allow", {}).get("battery", True):
-                return _empty("Batterie-Preisboost deaktiviert")
-
-            active_window = plan.get("active_window") or {}
-            now_ms = int(time.time() * 1000)
-            win_start = int(active_window.get("start_timestamp", 0) or 0)
-            win_end = int(active_window.get("end_timestamp", 0) or 0)
-            if not (win_start <= now_ms < win_end):
-                return _empty("Billigfenster nicht aktuell")
-
-            limits = plan.get("limits", {})
-            max_soc = min(
-                self.target_soc,
-                self._safe_float(limits.get("battery_max_soc", 80.0), 80.0)
-            )
-            pv_buffer_pct = self._safe_float(limits.get("pv_buffer_pct", 2.0), 2.0)
-            hyst = max(0.2, self._safe_float(limits.get("soc_hysteresis_pct", 0.5), 0.5))
-            user_max_w = self._safe_float(limits.get("battery_max_w", 0.0), 0.0)
-            charge_w_max = min(self.max_charge_w, user_max_w) if user_max_w > 0 else self.max_charge_w
-
-            if charge_w_max < 300:
-                return _empty("Keine ausreichende belegte Ladeleistung für Preis-Boost")
-            if max_soc <= current_soc + hyst:
-                return _empty("Max-SoC bereits erreicht")
-
-            if target_timeline:
-                day_end = int(target_timeline[-1].get("ts", now_ms + 86400000))
-            else:
-                day_end = now_ms + 86400000
-
-            future_pv_wh = 0.0
-            for slot in timeline:
-                ts = int(slot.get("ts", 0) or 0)
-                if ts < win_end or ts > day_end:
-                    continue
-                surplus_w = float(slot.get(
-                    "surplus_w",
-                    float(slot.get("pv_w", 0) or 0)
-                    - float(slot.get("home_w", 0) or 0)
-                    - float(slot.get("wp_w", 0) or 0)
-                    - float(slot.get("climate_w", 0) or 0)
-                    - _slot_planned_load_w(slot)
-                ) or 0)
-                future_pv_wh += max(0.0, surplus_w) * 0.25
-
-            future_pv_pct = (future_pv_wh / max(1.0, self.capacity_wh)) * 100.0
-            pv_space_target_soc = self.target_soc - future_pv_pct - pv_buffer_pct
-            target_soc = min(max_soc, self.target_soc, max(current_soc, pv_space_target_soc))
-            target_soc = round(max(0.0, min(100.0, target_soc)), 1)
-
-            if target_soc <= current_soc + hyst:
-                return {
-                    "active": False,
-                    "reason": (
-                        "PV-Freiraum ausreichend: SoC %.1f%%, erlaubtes Netz-Ziel %.1f%%"
-                        % (current_soc, target_soc)
-                    ),
-                    "target_soc": target_soc,
-                    "charge_w": 0,
-                    "hysteresis_pct": hyst,
-                    "window_end": win_end,
-                    "future_pv_wh": round(future_pv_wh, 0),
-                    "pv_space_target_soc": round(pv_space_target_soc, 1),
-                }
-
-            reason = (
-                "Preis-Boost aktiv: Ziel %.1f%%, danach %.0fWh PV-Freiraum reserviert"
-                % (target_soc, future_pv_wh)
-            )
-            return {
-                "active": True,
-                "reason": reason,
-                "target_soc": target_soc,
-                "charge_w": int(charge_w_max),
-                "hysteresis_pct": hyst,
-                "window_end": win_end,
-                "future_pv_wh": round(future_pv_wh, 0),
-                "pv_space_target_soc": round(pv_space_target_soc, 1),
-                "price_limit_ct": plan.get("price_limit_ct"),
-                "active_window": active_window,
-            }
-        except Exception as e:
-            logger.warning("Preis-Boost Plan Fehler: %s" % e)
-            return _empty("Fehler: %s" % e)
 
     @staticmethod
     def _copy_forecast_quantile_axis(target, source, axis):
@@ -9561,7 +9456,6 @@ class StorageSimulator:
                 epex_tl, current_soc, self.target_soc, self.v4_config)
             logger.info('CheckaWATTar (simple): mode=%d %s' % (awattar_mode, awattar_reason))
 
-        cheap_grid_charge = self._cheap_grid_charge_plan(timeline, current_soc, target_timeline)
         _previous_direct_marketing_policy = None
         _previous_direct_marketing_market_windows = None
         try:
@@ -9698,17 +9592,12 @@ class StorageSimulator:
             awattar_mode = 2
             awattar_reason = storm_grid_charge.get("reason", awattar_reason)
             logger.info("Unwetterwächter Speicher-Netzladen: %s" % awattar_reason)
-        elif cheap_grid_charge.get("active"):
-            awattar_mode = 2
-            awattar_reason = cheap_grid_charge.get("reason", awattar_reason)
-            logger.info("Preis-Boost Speicher: %s" % awattar_reason)
 
         _hardening_contracts = self._build_hardening_contracts(
             target_curve_meta,
             adaptive_headroom,
             _anchor_registry,
             direct_marketing,
-            cheap_grid_charge,
             storm_grid_charge,
             market_plan,
         )
@@ -10069,7 +9958,6 @@ class StorageSimulator:
                 "awattar_mode":    awattar_mode,
                 "awattar_reason":  awattar_reason,
                 "awattar_price":   awattar_price,
-                "cheap_grid_charge": cheap_grid_charge,
                 "market_plan": market_plan,
                 "direct_marketing": direct_marketing,
                 "storm_guard": storm_guard,

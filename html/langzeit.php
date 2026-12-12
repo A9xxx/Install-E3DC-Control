@@ -622,6 +622,8 @@ if (file_exists($dbPath)) {
         foreach (['dailyData' => ['day', 10], 'dailyDataDesc' => ['day', 10], 'monthlyData' => ['month', 7], 'yearlyData' => ['year', 4]] as $list => [$key, $length]) {
             foreach ($$list as &$row) {
                 if (empty($row['wallbox_history_marked'])) unset($row['wallbox_history_marked']);
+                $row['house_unknown_wallbox_label'] = e3dcHouseConsumptionLabel(true,
+                    $length === 10 && isset($row['house_unknown_wallbox_minutes']) ? (int)$row['house_unknown_wallbox_minutes'] : null);
                 $row['climate_meters'] = e3dcClimateStatsBreakdown($db, (string)$row[$key], $length);
                 if ($length === 10 && $row[$key] === date('Y-m-d')) {
                     $current = e3dcClimateDailyBreakdown($row[$key]);
@@ -1325,7 +1327,7 @@ document.addEventListener("DOMContentLoaded", function() {
             tr.innerHTML = `
                 <td class="fw-bold text-start">${lzPeriodLabel(d)}${d.incomplete ? '<div class="small text-warning">unvollständig</div>' : ''}</td>
                 <td>${lzKwh(d.pv_total ?? d.pv)}</td>
-	                <td>${lzKwh(d.home)}${d.split_days > 0 && d.unsplit_days > 0 ? '<div class="small text-muted">Haus enthält an ' + d.unsplit_days + ' Tagen die Wallbox</div>' : ''}${d.house_includes_unknown_wallbox ? '<div class="small text-warning">' + (currentViewMode === 'day' && d.house_unknown_wallbox_minutes != null ? 'Haus inkl. Wallbox (unbekannt, ' + d.house_unknown_wallbox_minutes + ' Min. ohne Messwert)' : 'Haus inkl. Wallbox (unbekannt)') + '</div>' : ''}</td>
+	                <td>${lzKwh(d.home)}${d.split_days > 0 && d.unsplit_days > 0 ? '<div class="small text-muted">Haus enthält an ' + d.unsplit_days + ' Tagen die Wallbox</div>' : ''}${d.house_includes_unknown_wallbox ? '<div class="small text-warning">' + lzAttr(d.house_unknown_wallbox_label) + '</div>' : ''}</td>
 	                <td>${lzKwh(d.wp)}</td>
 	                <td>${lzKwh(d.climate)}${lzClimateBreakdownHtml(d)}</td>
 	                <td>${lzKwh(d.wb1)}</td>

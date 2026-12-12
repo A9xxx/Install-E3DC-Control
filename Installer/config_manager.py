@@ -106,13 +106,12 @@ V4_BLOCK_TARIFF = {
     'peak_shaving_grid_recharge_enable', 'peak_shaving_recharge_max_w',
     'peak_shaving_control_margin_w', 'peak_shaving_hysteresis_w',
     'peak_shaving_soc_hysteresis_pct', 'peak_shaving_max_sample_gap_s',
-    # Negativpreis-Boost/Kompatibilität: bisherige Preisfenster erkennen, Verbraucher optional freigeben.
-    'cheap_grid_boost_enable', 'cheap_grid_price_limit_ct',
-    'cheap_grid_min_duration_min',
+    # Negativpreis-Boost: Zusatz im Marktpfad, Verbraucher einzeln freigeben.
+    'cheap_grid_boost_enable',
     'cheap_grid_battery_enable', 'cheap_grid_wallbox_enable',
     'cheap_grid_heatpump_enable', 'cheap_grid_heater_enable',
     'cheap_grid_battery_max_soc', 'cheap_grid_battery_max_w',
-    'cheap_grid_pv_buffer_pct', 'cheap_grid_soc_hysteresis_pct',
+    'cheap_grid_pv_buffer_pct',
     'heat_policy_runtime_enable', 'ems_budget_runtime_enable',
     'heat_heater_grid_boost_enable', 'heat_heater_grid_boost_ack',
     'heat_heater_grid_boost_requires_deficit',
@@ -121,7 +120,7 @@ V4_BLOCK_TARIFF = {
     'heat_wp_daily_kwh',
     # Preisbasierte Speicherregelung: gemeinsame Marktökonomie ohne Direktvermarktungszwang.
     # Ladeprofil (economic|balanced|comfort|custom) und Komfort-Preislimit.
-    'market_charge_profile', 'market_price_limit_ct',
+    'market_charge_profile', 'market_price_limit_ct', 'market_comfort_max_soc_pct',
     'market_min_margin_pct', 'market_safety_correction_ct_per_kwh',
     'market_degradation_ct_per_kwh', 'market_roundtrip_efficiency_pct',
     'market_grid_charge_min_job_wh', 'market_grid_charge_min_job_pct',
@@ -206,7 +205,7 @@ V4_BLOCK_STORAGE = {
     'storage_dispatch_activation_candidate_fingerprint',
     'storage_dispatch_runtime_budget_ms',
     'einspeiselimit',            # Einspeise-Limit W (für PV-Derating)
-    'storage_curve_target_mode', 'storage_curve_sliding_horizon_enable',
+    'storage_curve_target_mode',
     # Prognose-100 später Vollstand nur mit Grund (0 = nie) und Kurvenende-Puffer (30–120 min).
     'storage_forecast100_late_full_guard_enable', 'storage_curve_end_guard_min',
     'storage_dc_first_charge_limit_enable',
@@ -287,7 +286,6 @@ V4_BLOCK_STORAGE = {
     'storage_auto_limit_heartbeat_enable', 'storage_auto_limit_heartbeat_s',
     # Versteckter Rückweg der Schreibbremse (Standard 1); nur Inventar.
     'storage_curve_frame_write_brake_enable',
-    'storage_curve_sliding_horizon_min_open_s',
     'storage_curve_latest_charge_freeze_s', 'storage_curve_latest_charge_replan_margin_s',
     'storage_curve_shortfall_late_catchup_enter_w',
     'storage_decision_history_enable', 'storage_decision_history_max_bytes',
@@ -333,6 +331,8 @@ V4_BLOCK_WALLBOX = {
     # global und je Wallbox; ohne Inventar-Eintrag entfernt cleanup_v4_config() ihn.
     'wb_e3dc_direct_phase_control_enable', 'wb1_e3dc_direct_phase_control_enable',
     'wb2_e3dc_direct_phase_control_enable',
+    # Experimentell (Standard aus): Zielladen einer beobachteten openWB in der Prognose, nur Anzeige.
+    'wb_openwb_plan_forecast_enable',
     'wb1_e3dc_device_family', 'wb2_e3dc_device_family',
     'wb_e3dc_observe_mode',
     'wb_native_mode', 'wb_native_eco', 'wbmaxladestrom',

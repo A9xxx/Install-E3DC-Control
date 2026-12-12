@@ -64,7 +64,6 @@ V4_CONFIG_FILE = os.path.join(DATA_DIR, 'e3dc_v4.json')
 
 EPEX_OUTPUT_FILE = os.path.join(RAMDISK_DIR, "epex_daten.json")
 ECO_SCORE_FILE   = os.path.join(RAMDISK_DIR, "eco_score.json")
-PRICE_BOOST_PLAN_FILE = os.path.join(RAMDISK_DIR, "price_boost_plan.json")
 EPEX_CACHE_FILE = os.path.join(DATA_DIR, "epex_daten_last.json")
 MARKET_VALUE_SOLAR_FILE = os.path.join(RAMDISK_DIR, "market_value_solar.json")
 TIBBER_API_URL = "https://api.tibber.com/v1-beta/gql"
@@ -73,8 +72,7 @@ ENTSOE_API_ENDPOINTS = (
     "https://external-api.tp.entsoe.eu/api",
 )
 ENTSOE_DE_LU_DOMAIN = "10Y1001A1001A82H"
-PRICE_BOOST_PUBLISH_INTERVAL_S = 30 * 60
-PRICE_BOOST_PLAN_MAX_AGE_S = PRICE_BOOST_PUBLISH_INTERVAL_S + 15 * 60
+MARKET_PUBLISH_INTERVAL_S = 30 * 60
 
 # Importieren des Installers darf weder Ramdisk-Verzeichnisse noch Logdateien
 # erzeugen. Die Laufzeit initialisiert beides erst im tatsächlichen Dienstprozess.
@@ -160,9 +158,6 @@ def write_json_atomic(path, payload, indent=None):
     os.replace(temp_file, path)
 
 
-MARKET_CONSUMERS = ("battery", "wallbox", "heatpump", "heater")
-
-
 def _path_is_within(path, base_dir):
     """Liefert nur dann True, wenn der Pfad unterhalb des erwarteten Laufzeitverzeichnisses liegt."""
     try:
@@ -190,7 +185,7 @@ def market_safety_context(config):
     if not stat.S_ISREG(config_info.st_mode) or config_info.st_nlink != 1:
         return False, "config_file_not_regular"
 
-    for path in (EPEX_OUTPUT_FILE, ECO_SCORE_FILE, PRICE_BOOST_PLAN_FILE, MARKET_VALUE_SOLAR_FILE):
+    for path in (EPEX_OUTPUT_FILE, ECO_SCORE_FILE, MARKET_VALUE_SOLAR_FILE):
         if not _path_is_within(path, RAMDISK_DIR):
             return False, "ramdisk_path_outside_context"
     for path in (V4_CONFIG_FILE, EPEX_CACHE_FILE):
@@ -214,32 +209,17 @@ def _evaluate_market_safety_gate(config, safety_gate=None):
     return False, "safety_context_invalid"
 
 
-def disabled_market_plan(config, reason, now_ms=None):
-    """Erstellt bei ungültigen Eingangsdaten den einzig zulässigen Marktvertrag."""
-    supported = supports_spot_market_prices(config)
-    generated_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+def market_publish_status(reason, source=""):
+    """Kurzer Status der Veröffentlichung; die Verbraucherfreigabe steht allein im Marktvertrag des Speicherplans."""
     return {
-        "ts": generated_ms,
-        "valid_until_ts_ms": generated_ms,
-        "enabled": False,
-        "supported": supported,
-        "unsupported_reason": "" if supported else "Negativpreis-Boost ist nur für echte Börsenpreistarife verfügbar",
-        "active": False,
-        "context_valid": False,
-        "release_valid": False,
-        "disabled_reason": str(reason or "market_input_invalid"),
-        "price_limit_ct": None,
-        "min_duration_min": None,
-        "active_window": None,
-        "windows": [],
-        "allow": {consumer: False for consumer in MARKET_CONSUMERS},
-        "consumer_releases": {consumer: False for consumer in MARKET_CONSUMERS},
-        "limits": {},
+        "published": not reason,
+        "disabled_reason": str(reason or ""),
+        "source_status": str(source or ""),
     }
 
 
 def publish_disabled_market_state(config, reason):
-    """Ersetzt alle verbraucherseitigen Marktartefakte atomar durch einen gesperrten Zustand."""
+    """Ersetzt alle verbraucherseitigen Marktartefakte atomar durch einen leeren Zustand."""
     if (
         not os.path.isabs(RAMDISK_DIR)
         or not os.path.isdir(RAMDISK_DIR)
@@ -247,17 +227,13 @@ def publish_disabled_market_state(config, reason):
         or any(not _path_is_within(path, RAMDISK_DIR) for path in (
             EPEX_OUTPUT_FILE,
             ECO_SCORE_FILE,
-            PRICE_BOOST_PLAN_FILE,
         ))
     ):
         raise OSError("consumer-facing market paths are not safe for closure")
-    plan = disabled_market_plan(config, reason)
-    # Der Plan wird zuerst gesperrt, damit ein Teilschreibvorgang nie eine alte Freigabe behält.
-    write_json_atomic(PRICE_BOOST_PLAN_FILE, plan, indent=2)
     write_json_atomic(ECO_SCORE_FILE, [], indent=2)
     write_json_atomic(EPEX_OUTPUT_FILE, [], indent=2)
     update_market_value_solar_monitor(config or {})
-    return plan
+    return market_publish_status(reason or "market_input_invalid")
 
 
 def publish_market_state(config, data, safety_gate=None, cache_write=True, source="provider"):
@@ -276,34 +252,16 @@ def publish_market_state(config, data, safety_gate=None, cache_write=True, sourc
         reason = "eco_score_empty"
         return False, [], publish_disabled_market_state(config, reason), reason
 
-    boost_plan = generate_price_boost_plan(data, scores, config)
-    if not isinstance(boost_plan, dict):
-        reason = "price_plan_invalid"
-        return False, [], publish_disabled_market_state(config, reason), reason
-
-    # Schließt eine ältere Freigabe, bevor die zugehörigen Datendateien ersetzt
-    # werden. Der endgültige Plan wird bewusst zuletzt veröffentlicht.
-    write_json_atomic(PRICE_BOOST_PLAN_FILE, disabled_market_plan(config, "publishing"), indent=2)
     try:
         write_json_atomic(EPEX_OUTPUT_FILE, data)
         write_json_atomic(ECO_SCORE_FILE, scores, indent=2)
         if cache_write:
             persist_price_cache(data)
-        boost_plan = dict(boost_plan)
-        boost_plan["context_valid"] = True
-        boost_plan["release_valid"] = True
-        boost_plan["source_status"] = str(source or "provider")
-        boost_plan["consumer_releases"] = {
-            consumer: bool(boost_plan.get("enabled") and boost_plan.get("active")
-                           and (boost_plan.get("allow") or {}).get(consumer, False))
-            for consumer in MARKET_CONSUMERS
-        }
-        write_json_atomic(PRICE_BOOST_PLAN_FILE, boost_plan, indent=2)
         update_market_value_solar_monitor(config)
     except Exception:
         publish_disabled_market_state(config, "market_publish_error")
         raise
-    return True, scores, boost_plan, ""
+    return True, scores, market_publish_status("", source or "provider"), ""
 
 
 def publish_configured_tariff_state(config, safety_gate=None):
@@ -326,31 +284,16 @@ def publish_configured_tariff_state(config, safety_gate=None):
     if not scores:
         reason = "configured_tariff_axis_empty"
         return False, [], publish_disabled_market_state(config, reason), reason
-    boost_plan = generate_price_boost_plan([], scores, config)
 
-    write_json_atomic(PRICE_BOOST_PLAN_FILE, disabled_market_plan(config, "publishing"), indent=2)
     try:
         # Ohne externe Quelle existiert bewusst kein Marktpreisvertrag.
         write_json_atomic(EPEX_OUTPUT_FILE, [], indent=2)
         write_json_atomic(ECO_SCORE_FILE, scores, indent=2)
-        boost_plan = dict(boost_plan)
-        boost_plan["context_valid"] = True
-        boost_plan["release_valid"] = True
-        boost_plan["source_status"] = "configured_tariff"
-        boost_plan["consumer_releases"] = {
-            consumer: bool(
-                boost_plan.get("enabled")
-                and boost_plan.get("active")
-                and (boost_plan.get("allow") or {}).get(consumer, False)
-            )
-            for consumer in MARKET_CONSUMERS
-        }
-        write_json_atomic(PRICE_BOOST_PLAN_FILE, boost_plan, indent=2)
         update_market_value_solar_monitor(config)
     except Exception:
         publish_disabled_market_state(config, "configured_tariff_publish_error")
         raise
-    return True, scores, boost_plan, ""
+    return True, scores, market_publish_status("", "configured_tariff"), ""
 
 def price_data_has_future_slots(data, min_horizon_s=3600):
     if not isinstance(data, list):
@@ -424,7 +367,7 @@ def restore_cached_prices(config, safety_gate=None):
         logger.warning("EPEX-Cache ist zu alt und wird nicht wiederhergestellt.")
         return False
 
-    published, _scores, _boost_plan, reason = publish_market_state(
+    published, _scores, _publish_status, reason = publish_market_state(
         config,
         data,
         safety_gate=safety_gate,
@@ -1385,176 +1328,6 @@ def generate_configured_tariff_score(tariff_slots):
     return scores
 
 
-def generate_price_boost_plan(price_data, eco_scores, config):
-    """
-    Berechnet günstige Preisfenster für explizit freigegebene Verbraucher.
-    Die Freigabe ist ausschließlich für echte Börsenpreisslots zulässig.
-    Wiederkehrende Tarifzeiten wie Octopus Heat sind kein Negativpreisvertrag.
-    """
-    def safe_float(val, default_val):
-        try:
-            if val is None or str(val).strip() == "":
-                return default_val
-            if isinstance(val, str):
-                val = val.replace(',', '.')
-            return float(val)
-        except (ValueError, TypeError):
-            return default_val
-
-    def safe_bool(val, default=False):
-        if isinstance(val, bool):
-            return val
-        if val is None:
-            return default
-        return str(val).strip().lower() in ("1", "true", "yes", "on")
-
-    stromtarif_typ = str(config.get("stromtarif_typ", "static")).strip().lower()
-    supported_tariff = supports_spot_market_prices(config)
-    enabled = supported_tariff and safe_bool(config.get("cheap_grid_boost_enable", 0), False)
-    price_limit_ct = safe_float(config.get("cheap_grid_price_limit_ct", 0.0), 0.0)
-    min_duration_min = int(safe_float(config.get("cheap_grid_min_duration_min", 15), 15))
-    now_ms = int(time.time() * 1000)
-
-    score_by_ts = {}
-    for score in eco_scores or []:
-        try:
-            score_by_ts[int(score.get("start_timestamp", 0))] = score
-        except Exception:
-            continue
-
-    market_intervals = []
-    for raw in price_data or []:
-        try:
-            interval_start = int(raw.get("start_timestamp", 0))
-            interval_end = int(raw.get("end_timestamp", interval_start + 900000))
-            market_value = float(raw.get("marketprice"))
-        except (TypeError, ValueError):
-            continue
-        if interval_start > 0 and interval_end > interval_start:
-            market_intervals.append((interval_start, interval_end, market_value))
-
-    if uses_configured_schedule_tariff(config):
-        plan_slots = recurring_tariff_slots(config, now_ms=now_ms)
-    else:
-        plan_slots = list(price_data or [])
-
-    slots = []
-    for raw in plan_slots:
-        try:
-            st = int(raw.get("start_timestamp", 0))
-            en = int(raw.get("end_timestamp", st + 900000))
-            score = score_by_ts.get(st, {})
-        except (TypeError, ValueError):
-            continue
-
-        if st < now_ms - 3600000 or st > now_ms + 48 * 3600000:
-            continue
-
-        market_price = None
-        for interval_start, interval_end, market_value in market_intervals:
-            if interval_start <= st < interval_end:
-                market_price = market_value
-                break
-
-        billing_raw = score.get("billing_price")
-        if billing_raw is None:
-            billing_raw = raw.get("billing_price_ct")
-        if billing_raw is None and uses_configured_schedule_tariff(config):
-            billing_raw = configured_billing_price_for_timestamp(config, now_ts=st / 1000.0)
-        if billing_raw is None and market_price is not None:
-            billing_raw = market_price / 10.0
-        try:
-            billing_price = float(billing_raw)
-        except (TypeError, ValueError):
-            continue
-
-        cheap_slot = False
-        if enabled:
-            # Der Sonderpfad ist kein allgemeines Günstigpreisfenster. 0
-            # bedeutet strikt negativer Abrechnungspreis; ein negativerer
-            # Nutzerwert darf die Freigabe weiter verschärfen.
-            effective_negative_limit = min(0.0, price_limit_ct)
-            cheap_slot = billing_price < 0.0 and billing_price <= effective_negative_limit
-
-        slots.append({
-            "start_timestamp": st,
-            "end_timestamp": en,
-            "market_price": None if market_price is None else round(market_price, 2),
-            "billing_price": round(billing_price, 2),
-            "price_source": str(raw.get("price_source") or score.get("price_source") or ""),
-            "cheap": bool(cheap_slot),
-        })
-
-    slots.sort(key=lambda s: s["start_timestamp"])
-    windows = []
-    current = None
-    for slot in slots:
-        if slot["cheap"]:
-            if current and slot["start_timestamp"] <= current["end_timestamp"] + 1000:
-                current["end_timestamp"] = max(current["end_timestamp"], slot["end_timestamp"])
-                current["slots"].append(slot)
-            else:
-                current = {
-                    "start_timestamp": slot["start_timestamp"],
-                    "end_timestamp": slot["end_timestamp"],
-                    "slots": [slot],
-                }
-                windows.append(current)
-        else:
-            current = None
-
-    min_duration_ms = max(1, min_duration_min) * 60000
-    clean_windows = []
-    for win in windows:
-        duration_ms = win["end_timestamp"] - win["start_timestamp"]
-        if duration_ms < min_duration_ms:
-            continue
-        prices = [s["billing_price"] for s in win["slots"]]
-        market_prices = [s["market_price"] for s in win["slots"] if s["market_price"] is not None]
-        clean_windows.append({
-            "start_timestamp": win["start_timestamp"],
-            "end_timestamp": win["end_timestamp"],
-            "duration_min": int(round(duration_ms / 60000.0)),
-            "slot_count": len(win["slots"]),
-            "min_billing_price": round(min(prices), 2),
-            "avg_billing_price": round(sum(prices) / len(prices), 2),
-            "min_market_price": round(min(market_prices), 2) if market_prices else None,
-        })
-
-    active_window = None
-    for win in clean_windows:
-        if win["start_timestamp"] <= now_ms < win["end_timestamp"]:
-            active_window = win
-            break
-
-    return {
-        "ts": now_ms,
-        "valid_until_ts_ms": now_ms + PRICE_BOOST_PLAN_MAX_AGE_S * 1000,
-        "publish_interval_s": PRICE_BOOST_PUBLISH_INTERVAL_S,
-        "enabled": enabled,
-        "supported": supported_tariff,
-        "unsupported_reason": "" if supported_tariff else "Negativpreis-Boost ist nur für echte Börsenpreistarife verfügbar",
-        "tariff_axis": "configured_recurring" if uses_configured_schedule_tariff(config) else "market",
-        "timezone": TARIFF_TIMEZONE_NAME if uses_configured_schedule_tariff(config) else None,
-        "active": active_window is not None,
-        "price_limit_ct": price_limit_ct,
-        "min_duration_min": min_duration_min,
-        "active_window": active_window,
-        "windows": clean_windows,
-        "allow": {
-            "battery": safe_bool(config.get("cheap_grid_battery_enable", 1), True),
-            "wallbox": safe_bool(config.get("cheap_grid_wallbox_enable", 0), False),
-            "heatpump": safe_bool(config.get("cheap_grid_heatpump_enable", 0), False),
-            "heater": safe_bool(config.get("cheap_grid_heater_enable", 0), False),
-        },
-        "limits": {
-            "battery_max_soc": safe_float(config.get("cheap_grid_battery_max_soc", 80.0), 80.0),
-            "battery_max_w": safe_float(config.get("cheap_grid_battery_max_w", 0.0), 0.0),
-            "pv_buffer_pct": safe_float(config.get("cheap_grid_pv_buffer_pct", 2.0), 2.0),
-            "soc_hysteresis_pct": safe_float(config.get("cheap_grid_soc_hysteresis_pct", 0.5), 0.5),
-        }
-    }
-
 def run():
     _initialize_runtime()
     logger.info("Starte EPEX Manager (V4)...")
@@ -1689,12 +1462,12 @@ def run():
                 if direct_market_data:
                     data = apply_direct_marketing_market_overlay(data, direct_market_data, config)
 
-                published, scores, boost_plan, publish_reason = publish_market_state(config, data)
+                published, scores, _publish_status, publish_reason = publish_market_state(config, data)
 
                 # 1. Speichere Rohdaten (für C++ Engine & Wallbox Kompatibilität)
                 if not published:
                     logger.error("Marktfreigabe sicher deaktiviert: %s", publish_reason)
-                    time.sleep(PRICE_BOOST_PUBLISH_INTERVAL_S)
+                    time.sleep(MARKET_PUBLISH_INTERVAL_S)
                     continue
                 logger.info(f"Spot-Preise gesichert ({len(data)} Einträge).")
 
@@ -1709,15 +1482,6 @@ def run():
                         if s["start_timestamp"] <= now_ms < s["end_timestamp"]:
                             logger.info(f"Aktueller Optimization-Score: {s['optimization_score']}/100 (Billing: {s['billing_price']} ct/kWh)")
                             break
-
-                if published and boost_plan.get("enabled"):
-                    logger.info(
-                        "Preis-Boost: %d Fenster unter %.2f ct/kWh%s" % (
-                            len(boost_plan.get("windows", [])),
-                            boost_plan.get("price_limit_ct", 0.0),
-                            " (jetzt aktiv)" if boost_plan.get("active") else ""
-                        )
-                    )
 
             else:
                 if recover_or_disable_market(config):
@@ -1738,7 +1502,7 @@ def run():
 
         # Aktualisiere stündlich (oder falls unglücklich gestartet, alle 30 min probieren, um keine Sprünge zu verpassen)
         # Die Strombörse wird täglich um 14:00 für den nächsten Tag veröffentlicht. Wir polen einfach alle 30 Mins.
-        time.sleep(PRICE_BOOST_PUBLISH_INTERVAL_S)
+        time.sleep(MARKET_PUBLISH_INTERVAL_S)
 
 if __name__ == "__main__":
     run()

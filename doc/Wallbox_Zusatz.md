@@ -22,8 +22,8 @@ MQTT-Messpunkte.
 
 ## Konfiguration
 
-Die Konfiguration erfolgt im Web-Config-Editor im Bereich **Wallbox** beziehungsweise
-**Schnittstellen & MQTT**.
+Die Konfiguration erfolgt im Web-Config-Editor im Bereich **Peripherie › Verbraucher › Wallbox** beziehungsweise
+**System › Schnittstellen (MQTT, Home Assistant, Matter)** (früher „Schnittstellen & MQTT“).
 
 ### Direkte MQTT-Leistung, z.B. evcc/openWB
 

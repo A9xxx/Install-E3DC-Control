@@ -40,6 +40,8 @@ CODES = ("GLEICH", "MODUS", "DAUER", "LEISTUNG", "FLATTERN", "BUDGETFREIGABE",
 SCHRANKEN = ("RESERVE", "NETZRAHMEN_UNBEKANNT", "ANSCHLUSS", "AUS", "INSEL", "LADESP", "RESERVE_BUDGET", "DATEN")
 # Fehlende Fachfunktionen eines Zyklus, auch mehrere zugleich. Die Reihenfolge der Codes ist fest (Archivindex,
 # nur hinten ergänzen); die Zuordnung über den Anfang des Kernhinweises prüft spezielle Anfänge zuerst.
+# KURVE_HORIZONT hat seit dem Entfall des gleitenden Prognosehorizonts keinen Erzeuger mehr; der Platz bleibt
+# für ältere Archivzeilen.
 FEHLSTELLEN = ("DIREKTVERMARKTUNG", "LASTSPITZEN", "VORAB_NETZFALLBACK", "VORAB_PFLICHTFELD", "UNWETTER_PLAN",
     "UNWETTER_AUFTRAG", "VORHALT_AUFNAHME", "VORHALT_KAPAZITAET", "HAND_ENTLADEN", "HAND_OHNE_ZIEL",
     "HAND_UNBEKANNT", "MARKT_HALTEN", "MARKT_LADEN", "PREIS_BOOST", "SONSTIGE",
@@ -57,8 +59,7 @@ FEHLSTELLEN_PRAEFIXE = (
     ("manueller Auftrag ohne Ziel", "HAND_OHNE_ZIEL"),
     ("unbekannter Handauftrag", "HAND_UNBEKANNT"), ("Markthalten ohne", "MARKT_HALTEN"),
     ("Marktladen ohne", "MARKT_LADEN"), ("Markt: Aufnahme", "MARKT_AUFNAHME"), ("Preis-Boost", "PREIS_BOOST"),
-    ("Platzschaffen", "PLATZSCHAFFEN"), ("Kurve: gleitender Prognosehorizont", "KURVE_HORIZONT"),
-    ("Geplante Last", "GEPLANTE_LAST"))
+    ("Platzschaffen", "PLATZSCHAFFEN"), ("Geplante Last", "GEPLANTE_LAST"))
 # Welche Fehlstellen eine angeforderte Funktion in diesem Zyklus offen lassen. Jede Funktion ist abgedeckt, solange
 # der Kern für sie keine ihrer Fehlstellen meldet; andere Fehlstellen heißen Sonderfunktion.
 FUNKTION_FEHLSTELLEN = {"Pre-Dump": ("VORAB_NETZFALLBACK", "VORAB_PFLICHTFELD"), "Unwetter": ("UNWETTER_AUFTRAG",),
@@ -171,16 +172,23 @@ def zustand_laden(daten, aggregate=None, *, jetzt, boot_id):
         return Schatten()
 
 
-def produkt_normalisieren(ergebnis_felder, transaktion, power_settings):
+def produkt_normalisieren(ergebnis_felder, transaktion, power_settings, beabsichtigt=False):
     e, tx, ps = map(auftauen, (ergebnis_felder, transaktion, power_settings))
     state = str(e.get("state") or "")
     auto = e.get("auto_limit") or {}
     # Bestätigte Grenzen haben Vorrang vor der Absicht. Kein Fehlwert wird 0.
     grenzen = ps.get("readback") if ps.get("confirmed") is True else ps.get("requested")
+    if beabsichtigt:
+        # Kernbetrieb, Rollen getauscht: Der alte Pfad sendet nicht, die Rücklesung zeigt den Kernbefehl; es gilt die
+        # beabsichtigte Vorgabe des alten Pfads.
+        grenzen, tx = auto, {}
     grenzen = grenzen if isinstance(grenzen, dict) else {}
     charge, discharge = grenzen.get("max_charge_w"), grenzen.get("max_discharge_w")
     mode = e.get("mode")
     grid = entlade = lade = None
+    if beabsichtigt and mode in (2, 3, 4):
+        wert = e.get("val")
+        grid, entlade, lade = (wert if mode == 4 else None), (wert if mode == 2 else None), (wert if mode == 3 else None)
     for name in ("set_power", "set_power_auto"):
         step = (tx.get("substeps") or {}).get(name) or {}
         if step.get("issued") is True or step.get("retained") is True:
@@ -363,42 +371,70 @@ def funktion_offen(name, fehlend):
     return bool(set(FUNKTION_FEHLSTELLEN[name]) & set(fehlend))
 
 
-def nebenprojektionen(u, e, r, vorzustand, *, jetzt, zeitprobe=None):
+def budget_rechnen(u, e, r, vorzustand, *, jetzt, zeitprobe=None):
+    """Verbraucherbudget des Kerns aus dem Ergebnis ``r`` genau eines Kernschritts, mit eigenem Budgetgedächtnis
+    (Reihenfolge, Startangebote, Vorvertrag). Eine Rechnung je Zyklus: im Führungsbetrieb vor dem Ausgang (Quelle des
+    veröffentlichten Budgets), sonst im Vergleich. Fehler gehen an den Aufrufer. Wärme-Nachlauf und Startangebote
+    laufen auf der gemeinsamen monotonen Wachuhr (zeitprobe des Dienstes)."""
+    vorher = vorzustand if isinstance(vorzustand, dict) else {}
+    # Die vor der Entscheidung gebundene Zeitprobe des Dienstes (wall, monotonic, Boot); nur ohne sie frisch.
+    probe = zeitprobe if isinstance(zeitprobe, dict) else (auftauen(u.eingaenge.zeitprobe)
+        or b.control_time.sample(wall_ts=jetzt))
+    cfg = auftauen(u.eingaenge.verbraucher).get("cfg") or {}
+    reihenfolge = b.cp.priority_order_from_config(cfg)
+    schluessel = b.cp.priority_order_key(reihenfolge)
+    # C13: dieselbe monotone Nachlaufuhr wie der Produkt-Zuteiler (gemeinsame Funktion, eigener Vorzustand).
+    nachlauf = b.cp.consumer_priority_runon_guard(vorher.get("vertrag"), previous_key=str(vorher.get("reihenfolge")
+        or ""), configured_key=schluessel, duration_s=b.cp.priority_runon_s_from_config(cfg), current_sample=probe)
+    intent = auftauen(u.eingaenge.wb_intent)
+    phasen = auftauen(u.eingaenge.phasen)
+    dauern, warte_s = b.lease_regeln(cfg)
+    # PV-Vertrag und PV-Pause der WP nur im Führungsbetrieb (Aufnahme gebunden); ohne Aufnahme bleibt alles wie bisher.
+    waerme = auftauen(u.eingaenge.waerme_pv)
+    if waerme.get("aufnahmefehler"):
+        raise ValueError("Aufnahme PV-Vertrag der Wärmepumpe gescheitert")
+    pv_pfad = waerme.get("aktiv") is True and waerme.get("pfad") is True
+    alte_leases = vorher.get("leases")
+    if pv_pfad and isinstance(alte_leases, dict):
+        alte_leases = {name: lease for name, lease in alte_leases.items() if name != "heatpump"}
+    gebucht, wartend, leases = b.leases_pruefen(r.budget, alte_leases, probe, warte_s)
+    gesperrt = set(wartend)
+    if phasen.get("aktiv") is True and not any(a.verbraucher.laeuft for a in r.budget.verbraucher
+            if b._art(a.verbraucher) == "heatpump"):
+        gesperrt.add("heatpump")      # Wie im Produkt: kein neuer WP-Start während einer Phasenumschaltung.
+    reserviert = dict(gebucht)
+    for name, w in (b.reservierungen(phasen) or {}).items():
+        reserviert[name] = max(reserviert.get(name, 0), w)
+    zuteilung = b.zuteilen(r.budget, order=reihenfolge, now_s=jetzt, previous_contract=vorher.get("vertrag"),
+        wp_runon_s=b.cp.priority_runon_s_from_config(cfg), wp_runon_active=nachlauf["active"],
+        reservations_w=reserviert or None, wartend=frozenset(gesperrt),
+        gehalten=frozenset(name for name, w in reserviert.items() if w > 0))
+    # Im PV-Pfad der Luxtronik ersetzt der PV-Vertrag das Startangebot an die WP (R-SP-25).
+    leases = b.leases_anbieten(r.budget, zuteilung, leases, probe, dauern, ohne=("heatpump",) if pv_pfad else ())
+    vertrag = dict(pause=waerme.get("pause")) if waerme else None
+    if waerme.get("aktiv") is True:
+        vertrag.update(b.pv_waermevertrag(r.budget, zuteilung, e, waerme, reihenfolge=reihenfolge, phasen=phasen,
+                                          reserve=r.folgezustand.reserve_aktiv is True))
+    budget = b.projektion(r.budget, zuteilung, e, jetzt, intent=intent, leases=leases, wartend=wartend,
+        phasen=phasen, waerme=vertrag)
+    neu = dict(reihenfolge=schluessel, leases=leases, vertrag=dict(active=dict(zuteilung["contract"].get("active") or {}),
+        consumer_priority_runon_guard=nachlauf["guard"], consumer_priority_runon_guard_active=nachlauf["active"]))
+    return dict(budget=budget, leases=leases, nachlauf=nachlauf["active"], gedaechtnis=neu)
+
+
+def nebenprojektionen(u, e, r, vorzustand, *, jetzt, zeitprobe=None, vorab_budget=None):
     """Vorhandene Budget-, Wärme- und Unwetterprojektionen, wirkungslos und mit eigenem Vorzustand.
 
     Kein Produktfeld fließt in die eigenen Werte (keine Übernahme in die Budgetprojektion); das Produkt ist
-    nur Vergleichsreferenz. Abweichungen sind Diagnosezähler, keine Vergleichsklasse. Wärme-Nachlauf und
-    Startangebote laufen auf der gemeinsamen monotonen Wachuhr (zeitprobe des Dienstes)."""
+    nur Vergleichsreferenz. Abweichungen sind Diagnosezähler, keine Vergleichsklasse. Im Führungsbetrieb kommt das
+    Budget aus ``vorab_budget`` (vor dem Ausgang gerechnet und veröffentlicht); es wird nicht ein zweites Mal
+    gerechnet, damit Startangebote und Nachlauf nur einmal je Zyklus fortschreiten."""
     vorher = vorzustand if isinstance(vorzustand, dict) else {}
     try:
-        # Die vor der Entscheidung gebundene Zeitprobe des Dienstes (wall, monotonic, Boot); nur ohne sie frisch.
-        probe = zeitprobe if isinstance(zeitprobe, dict) else (auftauen(u.eingaenge.zeitprobe)
-            or b.control_time.sample(wall_ts=jetzt))
-        cfg = auftauen(u.eingaenge.verbraucher).get("cfg") or {}
-        reihenfolge = b.cp.priority_order_from_config(cfg)
-        schluessel = b.cp.priority_order_key(reihenfolge)
-        # C13: dieselbe monotone Nachlaufuhr wie der Produkt-Zuteiler (gemeinsame Funktion, eigener Vorzustand).
-        nachlauf = b.cp.consumer_priority_runon_guard(vorher.get("vertrag"), previous_key=str(vorher.get("reihenfolge")
-            or ""), configured_key=schluessel, duration_s=b.cp.priority_runon_s_from_config(cfg), current_sample=probe)
-        intent = auftauen(u.eingaenge.wb_intent)
-        phasen = auftauen(u.eingaenge.phasen)
-        dauern, warte_s = b.lease_regeln(cfg)
-        generation = str(intent.get("start_generation") or "")
-        gebucht, wartend, leases = b.leases_pruefen(r.budget, vorher.get("leases"), probe, generation, warte_s)
-        gesperrt = set(wartend)
-        if phasen.get("aktiv") is True and not any(a.verbraucher.laeuft for a in r.budget.verbraucher
-                if b._art(a.verbraucher) == "heatpump"):
-            gesperrt.add("heatpump")      # Wie im Produkt: kein neuer WP-Start während einer Phasenumschaltung.
-        reserviert = dict(gebucht)
-        for name, w in (b.reservierungen(phasen) or {}).items():
-            reserviert[name] = max(reserviert.get(name, 0), w)
-        zuteilung = b.zuteilen(r.budget, order=reihenfolge, now_s=jetzt, previous_contract=vorher.get("vertrag"),
-            wp_runon_s=b.cp.priority_runon_s_from_config(cfg), wp_runon_active=nachlauf["active"],
-            reservations_w=reserviert or None, wartend=frozenset(gesperrt),
-            gehalten=frozenset(name for name, w in reserviert.items() if w > 0))
-        leases = b.leases_anbieten(r.budget, zuteilung, leases, probe, generation, dauern)
-        budget = b.projektion(r.budget, zuteilung, e, jetzt, intent=intent, leases=leases, wartend=wartend,
-            phasen=phasen)
+        gerechnet = vorab_budget if vorab_budget is not None else budget_rechnen(u, e, r, vorher, jetzt=jetzt,
+            zeitprobe=zeitprobe)
+        budget, leases, neu = gerechnet["budget"], gerechnet["leases"], gerechnet["gedaechtnis"]
+        nachlauf = dict(active=gerechnet["nachlauf"])
         status = b.status_projektion(budget)
         waerme = p.waerme_vertrag(r, e, jetzt)
         unwetter = p.unwetter_diagnose(r, e, u.eingaenge)
@@ -419,8 +455,6 @@ def nebenprojektionen(u, e, r, vorzustand, *, jetzt, zeitprobe=None):
                 diagnose.append(code)
     if unwetter["angefordert"] and unwetter["wirksam"] != str(raw.get("state") or "").startswith("storm_guard"):
         diagnose.append("UNWETTER_WIRKSAM")
-    neu = dict(reihenfolge=schluessel, leases=leases, vertrag=dict(active=dict(zuteilung["contract"].get("active") or {}),
-        consumer_priority_runon_guard=nachlauf["guard"], consumer_priority_runon_guard_active=nachlauf["active"]))
     return dict(diagnose=diagnose, budget_w={key: eigen.get(key) for key in ("wallbox", "heatpump", "heater")},
         betriebsrecht=dict(budget["consumer_operating_rights"]), nachlauf=nachlauf["active"],
         startangebote=sorted(name for name, lease in leases.items() if lease.get("art") == b.LEASE_ANGEBOT),
@@ -440,8 +474,10 @@ def gedaechtnis_fortschreiben(z, eingaenge):
         g["spitze"] = kontext
 
 
-def vergleichen(u, e, r, projektion, gedaechtnis, funktionsstatus, *, neustart=False, schreibweg=False):
-    produkt = produkt_normalisieren(u.ergebnis, u.rscp_request_transaction, u.power_settings)
+def vergleichen(u, e, r, projektion, gedaechtnis, funktionsstatus, *, neustart=False, schreibweg=False,
+                rollen_getauscht=False, vorab_budget=None):
+    produkt = produkt_normalisieren(u.ergebnis, u.rscp_request_transaction, u.power_settings,
+                                    beabsichtigt=rollen_getauscht)
     limits = projektion.power_settings
     # Beide Seiten tragen ihr Moduslabel nach den wirksamen Grenzen.
     kern = kern_modus(r.soll)
@@ -461,7 +497,8 @@ def vergleichen(u, e, r, projektion, gedaechtnis, funktionsstatus, *, neustart=F
     steps = (tx.get("substeps") or {}).values()
     real_sets = sum(row.get("issued") is True for row in steps if isinstance(row, dict))
     hyp_sets = sum(step.wuerde_senden for step in projektion.substeps)
-    real_kehr, g["real"] = umkehrung(g.get("real"), produkt, real_sets or (auftauen(u.power_settings).get("confirmed") is True))
+    real_kehr, g["real"] = umkehrung(g.get("real"), produkt, True if rollen_getauscht else (
+        real_sets or (auftauen(u.power_settings).get("confirmed") is True)))
     hyp_kehr, g["hyp"] = umkehrung(g.get("hyp"), hypothetisch, hyp_sets)
     g["real_n"] = g.get("real_n", 0) + real_kehr
     g["hyp_n"] = g.get("hyp_n", 0) + hyp_kehr
@@ -555,7 +592,7 @@ def vergleichen(u, e, r, projektion, gedaechtnis, funktionsstatus, *, neustart=F
     if opt and opt.monoton_s != g.get("faelligkeit"):
         g.update(kernprobe={key: getattr(r.soll, key) for key in ("ladegrenze_w", "entladegrenze_w", "grid_soll_w")},
             faelligkeit=opt.monoton_s, nach_neustart=False)
-    neben, g["budget"] = nebenprojektionen(u, e, r, g.get("budget"), jetzt=e.jetzt_s)
+    neben, g["budget"] = nebenprojektionen(u, e, r, g.get("budget"), jetzt=e.jetzt_s, vorab_budget=vorab_budget)
     revision = u.eingaenge.plan_revision
     return dict(klasse=klasse, code=code, moduspaar=paar,
         dauer_s=dauer, anschluss_wirkzeit="UNGEMESSEN",

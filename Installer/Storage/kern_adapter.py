@@ -29,7 +29,7 @@ from .handauftrag_leser import (manual_override_deadline, manual_override_max_ag
 from .kurvenleser import adaptive_curve_context
 from .ladepunkt_leser import (belege_am_eingang, frische_absicht, storage_inputs_without_failed_wallboxes,
     wallbox_data_outage_context, wallbox_actual_power_snapshot, _wallbox_slot_types,
-    wallbox_type_is_e3dc, runtime_input_age_s, AUSGESCHALTETE_BOX_TYPEN)
+    wallbox_type_is_e3dc, runtime_input_age_s, AUSGESCHALTETE_BOX_TYPEN, wallbox_possible_power)
 
 
 def _zahl(v):
@@ -129,10 +129,6 @@ def _bestand_auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_da
             return k.Auftrag("NETZLADEN", beginn, min(ende, frist),
                 "produkt, Unwetter; " + str(revision), min(rate, max_laden), ziel,
                 konto="unwetter:" + str(storm["window_start"])), None
-    # M05: Preis-Boost aus dem gebundenen Plan, in der Produktreihenfolge vor dem Markt (kein Dienstzustand).
-    boost, boost_hinweis = _boost_auftrag(plan, soc, max_laden, jetzt)
-    if boost is not None or boost_hinweis:
-        return boost, boost_hinweis
     # Der Markt kommt aus dem vor der Entscheidung gebundenen Marktvertrag (Erzeuger), nicht aus dem
     # Produktergebnis; nur ohne gebundene Aufnahme (ältere Aufrufer) bleibt das Ergebnis die Quelle.
     quelle = ergebnis if markt is None else markt
@@ -141,7 +137,8 @@ def _bestand_auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_da
     ende = _sekunden(contract.get("end_ts"))
     beginn = _sekunden(contract.get("start_ts"))
     forecast = quelle.get("market_economics_forecast") or contract.get("forecast") or {}
-    if state in ("market_discharge_hold", "market_grid_done_hold", "market_grid_wait", "market_grid_pv_wait"):
+    if state in ("market_discharge_hold", "market_grid_done_hold", "market_grid_wait", "market_grid_pv_wait",
+                 "market_negative_absorb_wait", "market_negative_absorb_hold"):
         ende = _sekunden(quelle.get("market_late_fill_window_end_ts")) or ende
         vertrag_ende = _sekunden(contract.get("end_ts"))
         if (quelle.get("market_plan_grace") or {}).get("active") is True and vertrag_ende is not None:
@@ -165,27 +162,6 @@ def _bestand_auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_da
             return k.Auftrag("NETZLADEN", beginn, ende, "produkt, Marktvertrag", rate, ziel), None
         return None, "Marktladen ohne Ziel, Rate oder Fenster"
     return None, None
-
-
-def _boost_auftrag(plan, soc, max_laden, jetzt):
-    """M05: Preis-Boost (aWATTar-Modus 2) wie im Produkt aus dem Preisfenster des Plans: Netzladen bis Ziel minus
-    Hysterese, Rate höchstens Gerätemaximum, mindestens 300 W; den Anschlussrahmen prüft der Kern. Ein aktives
-    Fenster ohne Ziel oder Rate ist eine Planlücke (Hinweis), kein erfundener Wert."""
-    cheap = plan.get("cheap_grid_charge") or {}
-    if _konfigzahl(plan.get("awattar_mode")) != 2 or cheap.get("active") is not True:
-        return None, None
-    window = cheap.get("active_window") or {}
-    beginn = _sekunden(window.get("start_timestamp"))
-    ende = _sekunden(window.get("end_timestamp", cheap.get("window_end")))
-    if not (_zahl(beginn) and _zahl(ende) and beginn <= jetzt < ende):
-        return None, None
-    ziel, rate = _konfigzahl(cheap.get("target_soc")), _konfigzahl(cheap.get("charge_w"))
-    hysterese = max(0.1, _konfigzahl(cheap.get("hysteresis_pct")) if _zahl(_konfigzahl(cheap.get("hysteresis_pct"))) else 0.5)
-    if not (_zahl(ziel) and 0 <= ziel <= 100 and _zahl(rate) and rate > 0 and _zahl(max_laden)):
-        return None, "Preis-Boost: Ziel oder Ladeleistung fehlt im Preisfenster"
-    if not (_zahl(soc) and soc < ziel - hysterese):
-        return None, None
-    return k.Auftrag("NETZLADEN", beginn, ende, "plan, Preis-Boost", max(300.0, min(rate, max_laden)), ziel), None
 
 
 def _hand_wirksam(manual, cfg, soc, max_laden, jetzt, plan, lade_daten_gueltig):
@@ -549,11 +525,24 @@ def _auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_daten_guel
     return platz_auftrag, "; ".join(filter(None, (dv_hinweis, platz_hinweis))) or None
 
 
-def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None, vorzustand=None):
+def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None):
     intent_age = runtime_input_age_s(safe_float(intent.get("ts"), 0.0), jetzt)
-    types = _wallbox_slot_types(cfg, frische_absicht(intent, jetzt))
-    power = wallbox_actual_power_snapshot(live, native, now_s=jetzt,
-        cfg=cfg, external_types=types, max_age_s=k.LIVE_FRIST_S, sample_max_age_s=k.UEBERBRUECKUNG_S, require_fresh_evidence=True)
+    absicht = frische_absicht(intent, jetzt)
+    types = _wallbox_slot_types(cfg, absicht)
+    power = wallbox_actual_power_snapshot(live, native, now_s=jetzt, cfg=cfg, external_types=types)
+    punkte = {}
+    for p in absicht.get("wallbox_storage_points") or []:
+        if isinstance(p, dict) and type(p.get("id")) is int:
+            punkte.setdefault(p["id"], []).append(p)
+
+    def beobachtet(cid):
+        """Ob der Wallbox-Manager die Box nur beobachtet (Modus „Beobachten“ oder beobachtete openWB Primary).
+
+        None, wenn die Angabe fehlt, doppelt ist oder die Absicht älter als 60 s ist (Schranke 4); der Kern trägt
+        die Box dann wie eine beobachtete nicht."""
+        p = punkte.get(cid) or []
+        nur, modus = (p[0].get("observe_only"), p[0].get("mode")) if len(p) == 1 else (None, None)
+        return nur or modus == 0 if type(nur) is bool and type(modus) is int else None
     result = []
     frisch = intent_age is not None and intent_age <= 60.0
     request = intent.get("battery_request") if frisch else None
@@ -562,38 +551,33 @@ def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None, vorzust
         ("slot_grid_storage_protection", "price_plan_storage_protection")))
     gesperrt = not frisch or intent.get("wb_mode_active") == 0 or any(intent.get(key) is True for key in
         ("manual_pause", "bev_full_blocked", "battery_departure_blocked"))
-    previous = {}
-    if vorzustand is not None and vorzustand.optimierung is not None:
-        previous = {v.verbraucher.ladepunkt_id: v.verbraucher
-                    for v in vorzustand.optimierung.budget.verbraucher if v.verbraucher.ladepunkt_id}
-    def box(art, item):
+    # Anfrage aller Ladepunkte aus derselben Funktion wie im alten Regler (Summe der aktiven Boxen, Fallback aus
+    # Höchststrom und Phasen); ohne angestecktes Fahrzeug fragt keine Box an, wie ``wb_car_present`` dort.
+    angesteckt = any(intent.get(key) for key in ("active", "car_active", "connected", "plugged"))
+    moeglich = wallbox_possible_power(cfg, intent, native) if angesteckt else 0
+    def box(art, cid, item):
         messwert = _messwert(item["values"]["power_w"], item["source"] or "unbekannt",
                              item["sample_ts"], item["valid"])
         ist = messwert.zahl(jetzt, 0, k.LEISTUNG_MAX_W)
-        anfrage = native.get("wb_possible_power_w")
-        if not _zahl(anfrage):
-            anfrage = ist
-        identity = item["identity"]
-        prev = previous.get(identity)
-        deckelprobe = (prev.deckelprobe or prev.leistung) if prev is not None and ist is None else None
-        v = k.Verbraucher(art, messwert, art != "wallbox_nativ",
+        # Die Anfrage ist Gerätefähigkeit, keine Messung: Sie bleibt bei unbekannter Boxmessung erhalten wie im alten
+        # Regler; was dann frei wird, entscheiden Rahmen und Akkuanteil im Kern (unbekannte Boxleistung ohne Akkuanteil).
+        anfrage = moeglich
+        # Nur die frische Messung belegt eine laufende Box; nach der Messfrist gilt sie wie ohne Box.
+        return k.Verbraucher(art, messwert, art != "wallbox_nativ",
             ist is not None and ist > k.LADEBELEG_W, anfrage, CONSUMER_MIN_W["wallbox"],
             request == "allow_discharge" and intent.get("battery_support_authorized") is not False if request is not None else None,
             intent.get("effective_wb_floor_soc", intent.get("wbminsoc", cfg.get("wbminsoc"))),
             _box_kappe(intent), intent.get("curve_support_class"),
             intent.get("pv_only_authorized_w", intent.get("pv_only_allowed_w")), netzladen, gesperrt,
-            ladepunkt_id=identity, deckelprobe=deckelprobe)
-        deckel_w = v.watt(jetzt)
-        return replace(v, laeuft=deckel_w is not None and deckel_w > k.LADEBELEG_W)
-    for item in power["points"].values():
+            beobachtet=beobachtet(cid))
+    for cid, item in power["points"].items():
         art = "wallbox_nativ" if item["role"] == "native_separate" else "wallbox_extern"
-        result.append(box(art, item))
+        result.append(box(art, cid, item))
     if len(result) > 1:
         gesamt = sum(v.leistung.wert or 0 for v in result)
         result = [replace(v, anfrage_w=(v.anfrage_w * (v.leistung.wert or 0) / gesamt
             if gesamt > 0 and _zahl(v.anfrage_w) else v.anfrage_w if i == 0 else 0))
             for i, v in enumerate(result)]
-    wp_contract = live.get("Heatpump_PV_Contract") or {}
     automatik_aus = str(cfg.get("auto_mode", 1)).strip().lower() in ("0", "false", "no", "off", "nein", "aus")
     for art, prefix, feld, bekannt, vorhanden in (
         ("waermepumpe", "Heatpump", "Heatpump_Power", "Heatpump_Power_Known",
@@ -612,16 +596,13 @@ def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None, vorzust
         laeuft = (live.get("Heatpump_Compressor_Running") is True
             if art == "waermepumpe" and live.get("Heatpump_Compressor_Observation_Valid") is True
             else wert is not None and wert >= (500 if art == "waermepumpe" else 1))
-        vertrag = wp_contract if art == "waermepumpe" else {}
-        bruecke = vertrag.get("bridge_battery_w")
         start_w = live.get(prefix + "_Start_Request_W")
         # Ein gültiges Startangebot ist keine Leistungsmessung. Beide Verträge
         # bleiben getrennt: unbekannte Istleistung bleibt unverändert im Haus.
         anfrage_w = max(wert or 0, start_w) if _zahl(start_w) else wert
+        # Ohne eigenen Akkuvertrag (R-WP-01): Die Akkuüberbrückung der WP zählt im Kern nur mit (Hauslast).
         v = k.Verbraucher(art, messung, True, laeuft, anfrage_w,
-            CONSUMER_MIN_W["heatpump" if art == "waermepumpe" else "heater"],
-            bruecke > 0 if _zahl(bruecke) else None, 0.0,
-            bruecke if _zahl(bruecke) else None,
+            CONSUMER_MIN_W["heatpump" if art == "waermepumpe" else "heater"], boden_pct=0.0,
             gesperrt=art == "waermepumpe" and live.get("Heatpump_Pause_Active") is True)
         if art == "waermepumpe":
             deckel_w = v.watt(jetzt)
@@ -630,6 +611,14 @@ def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None, vorzust
                     replace(messung, grund="überbrückt") if wert is None else messung,
                 laeuft=deckel_w is not None and (live.get("Heatpump_Compressor_Running") is True
                     if live.get("Heatpump_Compressor_Observation_Valid") is True else deckel_w >= 500))
+            # Bei der Luxtronik (Typ 0) ist die Warmwasser-Timerabsicht die Grundstellung am Gerät; die WP
+            # startet sie über die eigene Hysterese. Eine stehende WP bekommt dafür kein Startangebot, wie im alten
+            # Regler, dessen PV-Pfad die Timerklassen nicht als Wärmebedarf führt. Andere WP-Typen starten den Timer
+            # über das Budget-Starttor und behalten die Anfrage; die Messung bleibt in jedem Fall Hauslast.
+            if (not v.laeuft and str(cfg.get("wp_type", "")).strip() == "0"
+                    and str(live.get("Heatpump_Start_Demand_Class") or "").strip().casefold()
+                    in ("ww_timer_comfort", "ww_timer_eco")):
+                v = replace(v, anfrage_w=wert)
         result.append(v)
     return tuple(_waerme_senke(v, cfg, energy_decision or {}, jetzt, live) if v.art == "waermepumpe"
         else v for v in result)
@@ -738,11 +727,6 @@ def eingang_und_quellen_bauen(uebergabe, quellen_vorzustand=None, kern_vorzustan
     lastkappe, last_hinweis = _lastkappe(auftauen(e.last))
     if last_hinweis:
         sonder.append(last_hinweis)
-    if (cfg_bool(cfg, "storage_curve_sliding_horizon_enable", False)
-            and ergebnis.get("sliding_horizon_active") is not False):
-        # N03: Der gleitende Prognosehorizont (Option) ist im Kern nicht nachgebaut; sichtbar statt vorgetäuscht,
-        # sobald er im Zyklus wirkt. Eine unbekannte Wirkung zählt als Wirkung.
-        sonder.append("Kurve: gleitender Prognosehorizont")
     haus_quelle ="Bilanz" if model.plausibility.get("home_independent") is False or "balance" in model.plausibility.get("home_source", "").lower() else model.plausibility.get("home_source", "live")
     hauswert = model.home_w
     if live.get("Home_Includes_WP") is True:
@@ -756,7 +740,7 @@ def eingang_und_quellen_bauen(uebergabe, quellen_vorzustand=None, kern_vorzustan
     verbraucher_quelle = auftauen(e.verbraucher)
     verbraucher_cfg = dict(verbraucher_cfg_basis, **verbraucher_quelle["cfg"])
     verbraucher = _verbraucher(live, verbraucher_native, verbraucher_cfg, verbraucher_intent,
-        jetzt, auftauen(e.energy_decision), kern_vorzustand)
+        jetzt, auftauen(e.energy_decision))
     # Ein vom Produkt projizierter Pre-Dump-Boden ist kein normales Recht.
     # Der Kern setzt seinen eigenen Zielboden erst aus dem eigenen Auftrag. Gelesen wird aus
     # derselben Sicht wie die Verbraucher, sonst gäbe ein Datenausfall den Pre-Dump-Boden frei.

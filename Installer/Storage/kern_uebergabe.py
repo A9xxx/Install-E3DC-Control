@@ -9,7 +9,6 @@ from .quellenrahmen import DRUCK_CONFIG_FELDER
 
 
 CONFIG_FELDER = (
-    "storage_curve_sliding_horizon_enable",
     "maximumladeleistung", "maximaleentladeleistung", "storage_live_stale_guard_s",
     "ep_reserve_pct", "speichergroesse", "grid_max_amps", "grid_max_reserve_amp",
     "storage_manual_override_max_age_h", "storage_regulation_changed_ts",
@@ -31,6 +30,7 @@ CONFIG_FELDER = (
     "market_battery_max_w", "cheap_grid_battery_max_w",
     "storage_backup_energy_kwh", "storage_backup_reference_time", "storage_backup_until_time",
     "storage_backup_grid_charge_enable", "storage_backup_grid_price_limit_ct",
+    "wbmaxladestrom", "wb_max_amp",   # Fallback der Wallbox-Anfrage (wallbox_possible_power)
 ) + DRUCK_CONFIG_FELDER  # Druck- und Quellenschlüssel, gleicher Eingang.
 # Keine Kennungen oder Zugangsdaten aus beliebigen Zusatzfeldern übernehmen.
 _VERBOTEN = frozenset(("password", "pass", "pin", "token", "aes_key", "e3dc_user",
@@ -53,6 +53,7 @@ INTENT_FELDER = (
     "external_wallbox_manager", "wallbox_storage_points", "car_energy_needs",
     "openwb_primary_pv_mode_ids", "openwb_primary_pv_mode_active", "openwb_primary_observe_only",
     "observe_storage_policy", "phase_transition_reservations",
+    "car_active", "max_amp", "set_amp", "cap_amp", "detected_phases",   # Wallbox-Anfrage wie im alten Regler
 )
 
 
@@ -103,9 +104,11 @@ LIVE_FELDER += ("Wallbox_Live_Power_Valid", "Wallbox_Live_Power_Sample_TS", "Wal
 LIVE_FELDER += ("ems_charge_locked", "ems_weather_charging", "weather_regulated_charge")
 LIVE_FELDER += ("grid_p1", "grid_p2", "grid_p3", "grid_pm_available", "Grid_PM_Available",
     "pvi_ac_max_phase_count", "pvi_ac_max_phase_count_valid", "managed_vehicle_phases")
+# Bedarfsklasse der WP-Startanfrage (die Warmwasser-Timerabsicht ist kein Startangebot).
+LIVE_FELDER += ("Heatpump_Start_Demand_Class",)
 PLAN_FELDER = (
     '_vorab_revision', 'awattar_mode', 'adaptive_headroom_available_wh', 'adaptive_headroom_required_wh', 'adaptive_headroom_target_soc', 'backup_hold_observation', 'battery_capacity',
-    'cheap_grid_charge', 'curtailment_pressure_wh', 'curtailment_unavoidable_wh', 'direct_marketing', 'evening_shortfall_wh', 'hard_predump_enabled',
+    'curtailment_pressure_wh', 'curtailment_unavoidable_wh', 'direct_marketing', 'evening_shortfall_wh', 'hard_predump_enabled',
     'headroom_reserve_active', 'headroom_reserve_pressure_wh', 'headroom_reserve_source', 'ladeende_ts', 'ladestart_ts', 'latest_charge_start_ts',
     'plan_id', 'predump_bev_start_buffer_s', 'predump_curve_active', 'predump_curve_soc', 'predump_dump_wh', 'predump_enabled',
     'predump_end_ts', 'predump_grid_fallback', 'predump_heatpump_active', 'predump_min_soc', 'predump_preventable_clipping_wh', 'predump_reason',
@@ -178,6 +181,8 @@ class ZyklusEingaenge:
     ausfall: Felder = Felder(())
     spitze: Felder = Felder(())
     last: Felder = Felder(())
+    # PV-Vertrag und PV-Pause der Wärmepumpe, nur im Führungsbetrieb gebunden (leer: kein Vertrag des Kerns).
+    waerme_pv: Felder = Felder(())
 
 
 @dataclass(frozen=True)
@@ -198,14 +203,17 @@ LAST_FELDER = ("aktiv", "aufnahmefehler", "klasse", "kappe_w", "erwartet_w", "er
 SPITZE_FELDER = ("aktiv", "aufnahmefehler", "klasse", "ziel_w", "lade_w", "puffer_pct", "ende_s",
     "kontext")
 AUSFALL_FELDER = ("active", "points", "vehicle_present", "aufnahmefehler")
-PHASEN_FELDER = ("aktiv", "aufnahmefehler", "reserviert_w", "ziel_phasen", "frist_s")
+PHASEN_FELDER = ("aktiv", "aufnahmefehler", "reserviert_w", "ziel_phasen", "frist_s", "reservierungen", "marge_w")
 PLATZ_FELDER = ("aktiv", "aufnahmefehler", "konto", "beginn_s", "frist_s", "boden_pct", "rest_wh", "min_w", "max_w",
     "min_pv_w", "luecke_s", "export_marge_w", "importwaechter_w", "export_ziel_w", "tagesgrenze_wh", "regel")
+WAERME_PV_FELDER = ("aktiv", "aufnahmefehler", "pause", "pfad", "wirkung_offen", "berechtigt", "bedarf", "vorzustand",
+    "uhr", "konfig", "prognose", "neustart", "auto_aus")
 
 
 def eingaenge_binden(*, live, plan, wb_native, wb_intent, manual, cycle_cfg,
                      start, zeitprobe, regelung_an, rscp_fehler, funktionsstatus, house_fuse=None, energy_decision=None,
-                     dv=None, vorab_netz=None, platz=None, phasen=None, spitze=None, ausfall=None, last=None):
+                     dv=None, vorab_netz=None, platz=None, phasen=None, spitze=None, ausfall=None, last=None,
+                     waerme_pv=None):
     # Ein Plan, vor der Entscheidung eingefroren; der Kernmodus ergänzt
     # den Wirksamkeitsstatus erst in der hypothetischen Projektion.
     storm = plan.get("storm_grid_charge") or {}
@@ -239,7 +247,8 @@ def eingaenge_binden(*, live, plan, wb_native, wb_intent, manual, cycle_cfg,
                 for row in (intent[key] or []) if isinstance(row, dict)]
     return ZyklusEingaenge(start, einfrieren(lese_aufnahme(live, LIVE_FELDER)),
         einfrieren(plan_aufnahme(plan)), einfrieren(lese_aufnahme(wb_native, (
-            "ts", "total_power_w", "total_power_valid", "wb_details", "charging_active", "observation", "wb_possible_power_w",
+            "ts", "total_power_w", "total_power_valid", "wb_details", "charging_active", "observation",
+            "wb_max_amp", "wb_global_max_amp", "detected_phases",
             "driver_status_valid", "driver_status_stale", "driver_status_degraded", "driver_status_glitch",
             "driver_status_plausible", "driver_status_last_sample_ts"))),
         einfrieren(intent),
@@ -262,7 +271,8 @@ def eingaenge_binden(*, live, plan, wb_native, wb_intent, manual, cycle_cfg,
         phasen=einfrieren(lese_aufnahme(phasen, PHASEN_FELDER) if isinstance(phasen, dict) else {}),
         spitze=einfrieren(lese_aufnahme(spitze, SPITZE_FELDER) if isinstance(spitze, dict) else {}),
         ausfall=einfrieren(lese_aufnahme(ausfall, AUSFALL_FELDER) if isinstance(ausfall, dict) else {}),
-        last=einfrieren(lese_aufnahme(last, LAST_FELDER) if isinstance(last, dict) else {}))
+        last=einfrieren(lese_aufnahme(last, LAST_FELDER) if isinstance(last, dict) else {}),
+        waerme_pv=einfrieren(lese_aufnahme(waerme_pv, WAERME_PV_FELDER) if isinstance(waerme_pv, dict) else {}))
 
 
 # Nur benötigte fachliche Ergebnisse, kein Rohdump der Controllerdiagnose.
@@ -271,7 +281,6 @@ ERGEBNIS_FELDER = (
     "market_economics_action", "market_economics_contract", "market_economics_forecast",
     "market_economics_target_soc_pct", "market_economics_planned_charge_w",
     "market_grid_charge_control", "market_grid_job_done", "market_late_fill_window_end_ts", "market_plan_grace",
-    "cheap_grid_charge",
     "predump_target_soc", "predump_floor_soc", "predump_grid_fallback",
     "predump_no_grid", "predump_consumer_load_w",
     "predump_active", "pre_discharge", "storm_guard_active", "storm_grid_charge_active",
@@ -280,7 +289,7 @@ ERGEBNIS_FELDER = (
     "authorized_heatpump_budget_w", "heatpump_pause_request", "consumer_budget_contract",
     "wallbox_phase_transition", "wallbox_phase_transition_grants",
     "wallbox_phase_transition_reserved_w",
-    "predump_consumer_plan", "predump_discharge_add_contract", "sliding_horizon_active",
+    "predump_consumer_plan", "predump_discharge_add_contract",
 )
 
 

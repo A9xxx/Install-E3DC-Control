@@ -8,6 +8,7 @@ from math import isfinite
 from .befehl_werte import (MODE_AUTO, MODE_IDLE, MODE_DISCH, MODE_CHRG, MODE_GRID,
                            EMS_POWER_SETTINGS_NONZERO_MIN_W)
 from .kern_uebergabe import auftauen
+from .kern import SPITZE_NACHLADEN_QUELLE
 
 
 @dataclass(frozen=True)
@@ -169,6 +170,21 @@ def projizieren(stellgroesse, vorherige_projektion, jetzt):
         tuple(steps), "Grenzen frei" if frei else "POWER_SETTINGS"), neu
 
 
+def sendeauftrag(projektion):
+    """Projektion → Entscheidungsfelder (``mode``, ``val``, ``auto_limit``) für den einen Ausgang ``execute_rscp_cycle``.
+
+    Kein eigenes Sendegedächtnis: Je Takt geht dieselbe Vorgabe durch die Tore des Ausgangs, und ob ein Schreibvorgang
+    nötig ist, entscheidet allein ``BattCtrl`` aus Rücklesung, Quittung und Wiederholstaffel. ``None``: kein gültiger
+    Befehl (Schranke 4); der Aufrufer sendet dann nichts aus dem Kern.
+    """
+    if projektion.path == "unbekannt":
+        return None
+    g = projektion.power_settings
+    return dict(mode=projektion.mode, val=projektion.value_w, auto_limit={} if g is None else dict(
+        enabled=g.limits_used, release=not g.limits_used, max_charge_w=g.max_charge_w,
+        max_discharge_w=g.max_discharge_w, discharge_start_w=g.discharge_start_w))
+
+
 def unwetter_diagnose(ergebnis, eingang, aufnahme):
     status = auftauen(aufnahme.funktionsstatus).get("Unwetter") or {}
     a = eingang.auftrag
@@ -183,11 +199,27 @@ def unwetter_diagnose(ergebnis, eingang, aufnahme):
         abweichungen=["A0-S2-" + str(i) for i in range(1, 7)] if status.get("angefordert") else [])
 
 
-def waerme_vertrag(ergebnis, eingang, jetzt):
-    """Startfreigabe aus der Schutzliste; Stellwirkung aus der gültigen Absicht."""
-    senke = next((v for v in eingang.verbraucher if v.art == "waermepumpe"
+def _waerme_senke(eingang, jetzt):
+    """Die netzgedeckte WP-Senke des Kernschritts mit gültiger Messung, sonst None."""
+    return next((v for v in eingang.verbraucher if v.art == "waermepumpe"
         and v.netzgedeckt and v.frist_s is not None and jetzt < v.frist_s
         and v.leistung.zahl(jetzt, 0, 1000000) is not None), None)
+
+
+def waerme_beleg(ergebnis, eingang, jetzt):
+    """Fakten des gesendeten Kernschritts für den Wärme-Tarif-Vertrag (``Heat.tariff_storage.kern_vertrag``):
+    gültiges Kernbudget, Reserve-Halt des Kerns, netzgedeckte WP-Senke im Entladedeckel und die
+    Lastspitzenkappung (Kappe, Puffer oder Nachladen) als Besitzer."""
+    a = eingang.auftrag
+    return dict(gueltig=ergebnis.budget.battery_w.gueltig is True,
+        reserve_halt=ergebnis.folgezustand.reserve_aktiv is True,
+        wp_netzgedeckt=_waerme_senke(eingang, jetzt) is not None,
+        spitze=eingang.spitze is not None or a is not None and a.quelle == SPITZE_NACHLADEN_QUELLE)
+
+
+def waerme_vertrag(ergebnis, eingang, jetzt):
+    """Startfreigabe aus der Schutzliste; Stellwirkung aus der gültigen Absicht."""
+    senke = _waerme_senke(eingang, jetzt)
     # Der Kern kennzeichnet seine Abbrüche bereits als ungültiges Budget.
     veto = not ergebnis.budget.battery_w.gueltig
     # Reserve sperrt die Entladung, nicht die Netzversorgung der Wärmepumpe.

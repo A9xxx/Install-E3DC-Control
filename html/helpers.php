@@ -1062,7 +1062,7 @@ function e3dcEnforceLocalHost() {
     $rawHost = $state['host'];
     http_response_code(421);
     $message = 'Zugriff über Domainnamen, öffentliche IP-Adressen und von außerhalb des Heimnetzes ist ohne Web-PIN gesperrt. Zum Freischalten die Oberfläche im Heimnetz über die IP-Adresse der Anlage '
-        . 'oder einen lokalen Namen öffnen und im Config-Editor unter „Sicherheit, Webansicht & Updates“ im Bereich „Sicherheit“ eine Web-PIN setzen. '
+        . 'oder einen lokalen Namen öffnen und im Config-Editor unter „System › Sicherheit und Zugang“ im Bereich „Sicherheit“ eine Web-PIN setzen. '
         . 'Wer bewusst ohne Web-PIN weiterarbeiten will, stellt dort „Domainzugriff ohne Web-PIN“ auf „Ja, bewusst ohne Web-PIN“.';
     $json = strtolower((string)($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')) === 'xmlhttprequest'
         || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json')
@@ -1094,7 +1094,7 @@ function e3dcHostPinNoticeHtml() {
         . ($state['extern'] ? ' von außerhalb des Heimnetzes' : '') . ' ohne Web-PIN geöffnet. '
         . 'Ab dem ' . date('d.m.Y', $state['lock_at']) . ' ist der Zugriff über Domainnamen (eigene Domain, DynDNS, MyFRITZ, Reverse-Proxy) '
         . 'und öffentliche IP-Adressen (Portfreigabe) nur noch mit Web-PIN möglich; private IP-Adressen und lokale Namen bleiben frei. '
-        . 'Web-PIN setzen: <a href="index.php?seite=config">Config-Editor</a> → „Sicherheit, Webansicht &amp; Updates“ → „Sicherheit“ → „Web-PIN“. '
+        . 'Web-PIN setzen: <a href="index.php?seite=config">Config-Editor</a> → „System › Sicherheit und Zugang“ → „Sicherheit“ → „Web-PIN“. '
         . 'Wer bewusst ohne Web-PIN weiterarbeiten will, stellt dort „Domainzugriff ohne Web-PIN“ auf „Ja, bewusst ohne Web-PIN“; '
         . 'dann entfällt dieser Hinweis, und der Zugriff bleibt wie bisher.</div>';
 }
@@ -1297,8 +1297,8 @@ function e3dcWebLoginTarget($target) {
     parse_str($url['query'] ?? '', $query);
     $page = $query['seite'] ?? ($entrypoint === 'mobile.php' ? 'live' : 'dashboard');
     $pages = $entrypoint === 'mobile.php'
-        ? ['live', 'forecast', 'hybrid', 'matter', 'fahrzeug', 'wallbox', 'vitals', 'config', 'waermepumpe', 'waermepumpe_vorschau', 'history', 'langzeit', 'charging']
-        : ['dashboard', 'matter', 'fahrzeug', 'wallbox', 'vitals', 'config', 'waermepumpe', 'waermepumpe_vorschau', 'klima', 'langzeit', 'charging'];
+        ? ['live', 'forecast', 'hybrid', 'matter', 'fahrzeug', 'wallbox', 'vitals', 'config', 'waermepumpe', 'waermepumpe_vorschau', 'energiefluss_vorschau', 'history', 'langzeit', 'charging']
+        : ['dashboard', 'matter', 'fahrzeug', 'wallbox', 'vitals', 'config', 'waermepumpe', 'waermepumpe_vorschau', 'energiefluss_vorschau', 'klima', 'langzeit', 'charging'];
     if (!is_string($page) || !in_array($page, $pages, true)) return null;
     // Aktionsparameter gehören nicht in einen Rücksprung nach der Anmeldung.
     $params = isset($query['seite']) ? ['seite' => $page] : [];
@@ -6315,6 +6315,146 @@ function e3dcHeatSourceLabel(string $sourceType): string {
 }
 
 /**
+ * Wetterlage der aktuellen Stunde (WMO-Code) aus weather_alerts.json für die Anlagenbilder der
+ * Wärmepumpen- und der Energiefluss-Vorschau. Ohne Beleg neutral („none“), nie eine erfundene Wetterlage.
+ * valid_until: bis wann die Angabe gilt (Abrufzeit + 3 h bzw. Stunde des Wettercodes + 1 h).
+ */
+function e3dcSceneWeather(?array $alerts, int $now): array
+{
+    if (!is_array($alerts)) return ['wx' => 'none', 'why' => 'Keine Wetterdaten vorhanden', 'valid_until' => null];
+    $fetched = is_string($alerts['fetched_at'] ?? null) ? strtotime((string)$alerts['fetched_at']) : false;
+    if ($fetched === false || abs($now - $fetched) > 3 * 3600) {
+        return ['wx' => 'none', 'why' => 'Wetterdaten älter als 3 Stunden', 'valid_until' => null];
+    }
+    $risk = is_array($alerts['risk'] ?? null) ? $alerts['risk'] : [];
+    $code = $risk['weather_code'] ?? null;
+    $tsRaw = $risk['ts'] ?? null;
+    if (is_string($tsRaw)) $tsRaw = str_replace(',', '.', trim($tsRaw));
+    $ts = (!is_bool($tsRaw) && $tsRaw !== null && $tsRaw !== '' && is_numeric($tsRaw) && is_finite((float)$tsRaw)) ? (float)$tsRaw : null;
+    if (!is_int($code) && !(is_numeric($code) && (float)$code == (int)$code)) {
+        return ['wx' => 'none', 'why' => 'Kein Wettercode für die aktuelle Stunde', 'valid_until' => null];
+    }
+    if ($ts === null || abs($now - $ts) > 3600) {
+        return ['wx' => 'none', 'why' => 'Der gemeldete Wettercode gilt nicht für die aktuelle Stunde', 'valid_until' => null];
+    }
+    $code = (int)$code;
+    if ($code <= 1) $wx = 'klar';
+    elseif ($code === 2) $wx = 'leicht';
+    elseif (in_array($code, [3, 45, 48], true)) $wx = 'bedeckt';
+    elseif (($code >= 71 && $code <= 77) || $code === 85 || $code === 86) $wx = 'schnee';
+    elseif (($code >= 51 && $code <= 67) || ($code >= 80 && $code <= 82) || $code >= 95) $wx = 'regen';
+    else return ['wx' => 'none', 'why' => 'Unbekannter Wettercode ' . $code, 'valid_until' => null];
+    return ['wx' => $wx, 'why' => 'Wettercode ' . $code . ' (Open-Meteo, aktuelle Stunde)',
+        'valid_until' => (int)min($fetched + 3 * 3600, $ts + 3600)];
+}
+
+/**
+ * Gemeinsamer Himmel der Anlagenbilder (Wärmepumpen- und Energiefluss-Vorschau): Farbpaletten nach
+ * Sonnenhöhe, Sonnen- und Mondstand (Formeln nach SunCalc) und ein fester Zufall für Sterne und Wolken.
+ * Liefert ein Skript, das window.E3DCSceneSky einmalig anlegt. Nur Anzeige.
+ */
+function e3dcSceneSkyScript(): string
+{
+    return <<<'E3DC_SKY'
+<script>
+window.E3DCSceneSky = window.E3DCSceneSky || (function () {
+  'use strict';
+  const NS = 'http://www.w3.org/2000/svg';
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const hex2rgb = (h) => { h = h.replace('#', ''); return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)); };
+  const rgb2hex = (a) => '#' + a.map(v => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, '0')).join('');
+  const mix = (a, b, t) => { const A = hex2rgb(a), B = hex2rgb(b); return rgb2hex(A.map((v, i) => v + (B[i] - v) * t)); };
+  const ELEV = [-18, -12, -6, -2, 2, 8, 20, 45];
+  function lerpKeys(vals, x) {
+    if (x <= ELEV[0]) return vals[0];
+    for (let i = 1; i < ELEV.length; i++) {
+      if (x <= ELEV[i]) {
+        const t = (x - ELEV[i - 1]) / (ELEV[i] - ELEV[i - 1]);
+        return typeof vals[0] === 'number' ? vals[i - 1] + (vals[i] - vals[i - 1]) * t : mix(vals[i - 1], vals[i], t);
+      }
+    }
+    return vals[vals.length - 1];
+  }
+  const PAL = {
+    dark: {
+      skyTop: ['#03060d', '#060b1a', '#141c44', '#262d66', '#39579a', '#3372b8', '#2c73bb', '#2a70b8'],
+      skyMid: ['#060a17', '#0c1430', '#28295c', '#5f4677', '#8a7ba6', '#6aa0d2', '#5c98d1', '#5896d1'],
+      skyBot: ['#0a1124', '#131c40', '#4a3b69', '#cf6f55', '#eaa672', '#b9dcf0', '#a6d3ef', '#a1d0ef'],
+      hillFar: ['#0f181c', '#121d22', '#1b2830', '#2b3739', '#3d5746', '#477652', '#4b7d55', '#4b7d55'],
+      hillNear: ['#0b1316', '#0e171b', '#152026', '#232f28', '#324d3a', '#3a6845', '#3d6e47', '#3d6e47'],
+      grass: ['#0d1812', '#101e16', '#17271c', '#253628', '#34532e', '#427634', '#488539', '#488539'],
+      wall: ['#2a2f38', '#2e333e', '#383d4a', '#565760', '#9a9ea6', '#bfc4cb', '#cacfd5', '#cacfd5'],
+      roof: ['#1c1513', '#201816', '#2a1e1b', '#462b24', '#66382d', '#783f30', '#7d4233', '#7d4233'],
+      lamp: [1, 1, .9, .6, .25, 0, 0, 0],
+      stars: [1, .85, .4, .06, 0, 0, 0, 0],
+      // Innenraum folgt dem Tageslicht, nicht dem UI-Modus: tagsüber helle Wände auch im Dunkelmodus
+      room: ['#1e232b', '#20252d', '#272c34', '#3b3e45', '#b8bdc5', '#e2e5e9', '#eceef1', '#eceef1'],
+      roomTech: ['#191d23', '#1b1f25', '#21252b', '#30343a', '#9ea3aa', '#c9cdd2', '#d2d5d9', '#d2d5d9'],
+      wallInner: ['#3a414b', '#3c434d', '#434a54', '#595e66', '#aeb4bc', '#c9ced5', '#d2d6dc', '#d2d6dc'],
+      screed: ['#3f3b36', '#413d38', '#47423c', '#5a544c', '#b3aa9c', '#d2c9bb', '#d9d0c3', '#d9d0c3'],
+      cloudNight: '#2c3342', cloudDay: '#dde4ec', veil: '#2a303a', storm: '#5a6270'
+    },
+    light: {
+      skyTop: ['#6878b2', '#6f80ba', '#8589c4', '#b596bd', '#8cb1e0', '#6cb0e9', '#58a8e9', '#52a4e8'],
+      skyMid: ['#8794c6', '#909ccb', '#ada4d1', '#dfb0b7', '#c4d4ee', '#a7d2f2', '#9accf2', '#95caf2'],
+      skyBot: ['#aab5dd', '#b2bce0', '#d8bdcf', '#fdcaa3', '#fadfbd', '#dceffb', '#d4ebfb', '#d0e9fb'],
+      hillFar: ['#7e90ab', '#8395af', '#8c9cb1', '#a0a79a', '#8cae89', '#84b680', '#80b77d', '#80b77d'],
+      hillNear: ['#6c819f', '#7186a3', '#7b8da5', '#919884', '#739e6e', '#67a662', '#63a85e', '#63a85e'],
+      grass: ['#778ca3', '#7c91a7', '#8898a6', '#98a580', '#7dae67', '#6db155', '#67b24f', '#67b24f'],
+      wall: ['#dde1ec', '#e0e4ee', '#e6e7ef', '#f1eae4', '#f5f2ee', '#f7f7f5', '#f9f9f7', '#f9f9f7'],
+      roof: ['#8a6977', '#8e6b78', '#996e74', '#ae6f5e', '#b2634e', '#af5d47', '#ae5a44', '#ae5a44'],
+      lamp: [.85, .85, .7, .45, .2, 0, 0, 0],
+      stars: [.85, .65, .28, .05, 0, 0, 0, 0],
+      room: ['#e4dfe9', '#e6e1eb', '#ebe5ea', '#f2ece6', '#f7f4ef', '#fbfaf7', '#fbfaf7', '#fbfaf7'],
+      roomTech: ['#d9d6de', '#dbd8e0', '#e0dce0', '#e7e3de', '#ecebe8', '#eef0f2', '#eef0f2', '#eef0f2'],
+      wallInner: ['#c6c9d6', '#c8cbd8', '#cdcfd9', '#d6d6d9', '#d9dde3', '#d9dde3', '#d9dde3', '#d9dde3'],
+      screed: ['#cfc9d2', '#d1cbd3', '#d6cfd1', '#dcd4ca', '#ddd6cb', '#ddd6cb', '#ddd6cb', '#ddd6cb'],
+      cloudNight: '#c0c6de', cloudDay: '#ffffff', veil: '#9aa3b0', storm: '#7d8794'
+    }
+  };
+  // Sonne und Mond (Formeln nach SunCalc)
+  function sunPosition(date, lat, lon) {
+    const rad = Math.PI / 180, dayMs = 86400000, J1970 = 2440588, J2000 = 2451545;
+    const d = date.valueOf() / dayMs - 0.5 + J1970 - J2000;
+    const M = rad * (357.5291 + 0.98560028 * d);
+    const C = rad * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M) + 0.0003 * Math.sin(3 * M));
+    const L = M + C + rad * 102.9372 + Math.PI;
+    const e = rad * 23.4397;
+    const dec = Math.asin(Math.sin(e) * Math.sin(L));
+    const ra = Math.atan2(Math.sin(L) * Math.cos(e), Math.cos(L));
+    const lw = rad * -lon, phi = rad * lat;
+    const H = rad * (280.16 + 360.9856235 * d) - lw - ra;
+    const alt = Math.asin(Math.sin(phi) * Math.sin(dec) + Math.cos(phi) * Math.cos(dec) * Math.cos(H));
+    const az = Math.atan2(Math.sin(H), Math.cos(H) * Math.sin(phi) - Math.tan(dec) * Math.cos(phi));
+    return { alt: alt / rad, az: az / rad + 180 };
+  }
+  function moonAge(date) {
+    const jd = date.valueOf() / 86400000 + 2440587.5;
+    const p = ((jd - 2451550.26) / 29.530588853) % 1;
+    return p < 0 ? p + 1 : p;
+  }
+  function moonPath(r, p) {
+    const k = Math.cos(2 * Math.PI * p), rx = Math.abs(k) * r, waxing = p < 0.5;
+    const outer = waxing ? 1 : 0, inner = ((k > 0) === waxing) ? 0 : 1;
+    return `M0,${-r} A${r},${r} 0 0 ${outer} 0,${r} A${rx},${r} 0 0 ${inner} 0,${-r} Z`;
+  }
+  function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function el(name, attrs, parent) { const n = document.createElementNS(NS, name); for (const k in attrs) n.setAttribute(k, attrs[k]); if (parent) parent.appendChild(n); return n; }
+  // Thema der umgebenden Oberfläche: index.php setzt es am html-Element, mobile.php beim Laden nur am body
+  function effectiveTheme() {
+    const h = document.documentElement;
+    const b = document.body;
+    const t = h.getAttribute('data-bs-theme') || h.getAttribute('data-theme')
+      || (b && (b.getAttribute('data-bs-theme') || b.getAttribute('data-theme'))) || '';
+    return t === 'dark' ? 'dark' : 'light';
+  }
+  return { NS, clamp, mix, ELEV, lerpKeys, PAL, sunPosition, moonAge, moonPath, rng, el, effectiveTheme };
+})();
+</script>
+E3DC_SKY;
+}
+
+/**
  * Farbklasse für COP und Arbeitszahl nach Wärmequelle. Ohne bekannte
  * Wärmequelle wird nicht bewertet; der Herstellertyp sagt nichts über die Quelle.
  */
@@ -11136,11 +11276,15 @@ function renderEnergyFlow($layout = 'mobile', $extraClass = '', $extraAttributes
 
     $flowFlags = trim(($showWb2 ? ' flow-has-wb2' : '') . ($showWp ? ' flow-has-wp' : '') . ($showHs ? ' flow-has-hs' : '') . ($showClimate ? ' flow-has-climate' : '') . ($showExternalWr ? ' flow-has-external-wr' : '') . ($aggregateGeneration ? ' flow-has-generation-aggregate' : '') . ($aggregateConsumption ? ' flow-has-consumption-aggregate' : ''));
     $flowClasses = trim('flow-container ' . trim($extraClass) . ' ' . $flowFlags);
+    // Verweis auf das Anlagenbild (Vorschau), nur mit eingeschaltetem Schalter der Ansichten mit Anlagenbild
+    $previewLink = cfgBool($cfg['wp_page_preview_enable'] ?? false, false)
+        ? '<a class="btn btn-sm btn-outline-info" data-flow-preview-link href="' . htmlspecialchars(e3dcWpViewEntrypoint() . '?seite=energiefluss_vorschau', ENT_QUOTES, 'UTF-8') . '" title="Energiefluss als Anlagenbild (Vorschau)"><i class="fas fa-house-chimney me-1"></i>Anlagenbild</a>'
+        : '';
 
     return '
     <div id="flow-view" class="' . $flowClasses . '" data-flow-layout="' . htmlspecialchars($layout) . '" ' . $extraAttributes . '>
         <div class="flow-editor-toolbar" data-flow-toolbar>
-            <span class="flow-save-status" data-flow-save-status role="status" aria-live="polite"></span>
+            <span class="flow-save-status" data-flow-save-status role="status" aria-live="polite"></span>' . $previewLink . '
             <button type="button" class="btn btn-sm btn-outline-secondary" data-flow-edit title="Layout bearbeiten" aria-label="Layout bearbeiten"><i class="fas fa-pen"></i></button>
             <div class="flow-editor-controls">
                 <button type="button" class="btn btn-sm btn-outline-secondary" data-flow-auto title="Standardlayout" aria-label="Standardlayout"><i class="fas fa-wand-magic-sparkles"></i></button>
@@ -12499,6 +12643,17 @@ function e3dcWpWinterNight(array $historyLines, string $day, array $config, int 
     return $result;
 }
 
+/**
+ * Hinweistext zum Hausverbrauch für Kachel, Tagesbericht und Langzeit (eine Quelle).
+ * Ohne unbekannte Wallboxmessung „Hausverbrauch“, sonst „Haus inkl. Wallbox (unbekannt …)“,
+ * mit Minutenangabe nur, wenn die Minuten des Tages bekannt sind. Nur Text, keine Zahl.
+ */
+function e3dcHouseConsumptionLabel($unknownWallbox, $unknownMinutes = null) {
+    if (!$unknownWallbox) return 'Hausverbrauch';
+    return 'Haus inkl. Wallbox (unbekannt'
+        . ($unknownMinutes !== null ? ', ' . (int)$unknownMinutes . ' Min. ohne Messwert' : '') . ')';
+}
+
 function calculateDailyEnergyStats($historyLines, $options = []) {
     $displayLines = [];
     $hasMeasureOnly = false;
@@ -13149,12 +13304,11 @@ function calculateDailyEnergyStats($historyLines, $options = []) {
         $unknownWallbox = $unknownWallboxMinutes > 0;
         if (!$unknownWallbox) $unknownWallboxReasons = [];
     }
-    $houseLabel = 'Haus inkl. Wallbox (unbekannt, ' . $unknownWallboxMinutes . ' Min. ohne Messwert)';
     $res['house_unknown_wallbox_minutes'] = $unknownWallboxMinutes;
     $res['house_includes_unknown_wallbox'] = $unknownWallbox;
     $res['house_unknown_wallbox_reasons'] = array_keys($unknownWallboxReasons);
     // Langer Text für Tooltip und Auswertungen, kurzer Text für die Kachel.
-    $res['house_consumption_label'] = $unknownWallbox ? $houseLabel : 'Hausverbrauch';
+    $res['house_consumption_label'] = e3dcHouseConsumptionLabel($unknownWallbox, $unknownWallboxMinutes);
     $res['house_consumption_short'] = $unknownWallbox ? 'Haus (' . $unknownWallboxMinutes . ' Min. Lücke)' : 'Hausverbrauch';
     $res['sources']['home_energy_source'] = $homeReason;
     $res['sources']['home_includes_unmeasured_consumers'] = [];
@@ -13677,8 +13831,7 @@ function e3dcMarketSocTrajectoryForDisplay($plan, $live, $nowMs = null) {
     if (($t['complete'] ?? null) !== true) {
         $reason = $t['reason_code'] ?? 'market_plan_unavailable';
         // Nur den Aktionsmangel umbegründen; Datenfehler behalten ihren Vorrang.
-        if ($reason === 'no_market_actions'
-            && (!empty($plan['cheap_grid_charge']['active']) || !empty($plan['storm_grid_charge']['active']))) {
+        if ($reason === 'no_market_actions' && !empty($plan['storm_grid_charge']['active'])) {
             $reason = 'storage_override_active';
         }
         return $fail($reason);
@@ -13751,7 +13904,7 @@ function e3dcMarketSocTrajectoryForDisplay($plan, $live, $nowMs = null) {
         || $market['valid_until_ts'] + 20000 < $nowMs) return $fail('plan_expired');
     // Der Erzeuger liefert Phasen und Katalog. Hier gelten nur die generischen
     // Bindungs-, Struktur- und Zeitverträge, keine zweite Ladeberechnung.
-    if (!empty($plan['cheap_grid_charge']['active']) || !empty($plan['storm_grid_charge']['active'])) return $fail('storage_override_active');
+    if (!empty($plan['storm_grid_charge']['active'])) return $fail('storage_override_active');
     $catalog = $market['phase_catalog'] ?? null;
     if (!is_array($catalog) || !$catalog) return $fail('market_plan_binding_invalid');
     $material = [$t['plan_id']];

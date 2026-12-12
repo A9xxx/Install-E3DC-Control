@@ -228,7 +228,6 @@ class EnergyPolicyInput:
     forecast_auto_relief_active: bool
     storage_charge_priority_active: bool
     grid_unlocked_all_controllable: bool
-    controlled_wallbox_wbminsoc_pause: bool
     controlled_wallbox_wbminsoc_pv_only_active: bool
     wbminsoc_discharge_taper_active: bool
     target_wbminsoc_discharge_pull_active: bool
@@ -867,10 +866,6 @@ def decide_energy_policy(ctx: EnergyPolicyInput) -> Dict[str, Any]:
             )
 
     controlled_floor_pv_only_active = bool(ctx.controlled_wallbox_wbminsoc_pv_only_active)
-    controlled_floor_guard_mode_active = bool(
-        ctx.controlled_wallbox_wbminsoc_pause
-        or controlled_floor_pv_only_active
-    )
     # Haltezone an wbminSoC: Im Band einschließlich der Untergrenze ist der
     # veröffentlichte Rahmen des Speichers das PV-Budget. Kein eigenes Budget,
     # kein Taper, keine eigene Akkustützung; Netz-, Preis-, Boost- und
@@ -923,7 +918,7 @@ def decide_energy_policy(ctx: EnergyPolicyInput) -> Dict[str, Any]:
     if hold_zone_active:
         floor_min_w = 6.0 * 230.0 * phases
         controlled_floor_netpoint_limit_w = min(max(0.0, float(hold_zone_frame_w or 0.0)), max_phys_wb_w)
-        if controlled_floor_guard_mode_active:
+        if controlled_floor_pv_only_active:
             controlled_floor_netpoint_limit_w = _floor_battery_guard_limit(
                 controlled_floor_netpoint_limit_w
             )
@@ -935,16 +930,15 @@ def decide_energy_policy(ctx: EnergyPolicyInput) -> Dict[str, Any]:
         if allowed_w < max(0.0, floor_min_w - 250.0):
             curve_wb_relief_active = False
             forecast_auto_relief_active = False
-    elif controlled_floor_guard_mode_active:
+    elif controlled_floor_pv_only_active:
         floor_phase_count = phases
         floor_min_w = 6.0 * 230.0 * floor_phase_count
         controlled_floor_netpoint_limit_w = max(0.0, allowed_w)
-        if controlled_floor_pv_only_active:
-            pv_only_limit_w = max(0.0, _safe_float(ctx.pv_surplus_ex_wb_w, 0.0))
-            controlled_floor_netpoint_limit_w = min(
-                controlled_floor_netpoint_limit_w,
-                pv_only_limit_w,
-            )
+        pv_only_limit_w = max(0.0, _safe_float(ctx.pv_surplus_ex_wb_w, 0.0))
+        controlled_floor_netpoint_limit_w = min(
+            controlled_floor_netpoint_limit_w,
+            pv_only_limit_w,
+        )
         controlled_floor_netpoint_limit_w = _floor_battery_guard_limit(
             controlled_floor_netpoint_limit_w
         )

@@ -430,6 +430,8 @@
 !/html/vitals.php
 !/html/waermepumpe.php
 !/html/waermepumpe_vorschau.php
+!/html/energiefluss_vorschau.php
+!/html/energiefluss_vorschau.js
 !/html/wallbox_transaction.php
 !/html/webhook.php
 !/html/webpush_api.php

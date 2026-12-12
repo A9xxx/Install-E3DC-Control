@@ -22,7 +22,16 @@ Die einfache Ansicht ist keine eigene Konfigurationsebene. Beide Ansichten schre
 
 Die einfache Ansicht zeigt nur Werte, die für einen stabilen Betrieb häufig gebraucht werden oder für technisch weniger versierte Nutzer verständlich sind. Alles, was tiefer in Geräteprotokolle, Hysterese, Dienstinstallation, MQTT, Speziallogik oder Diagnose eingreift, bleibt in der erweiterten Ansicht.
 
-Die erweiterte Ansicht bleibt die vollständige bisherige Ansicht. Sie enthält die Suche, alle Parametergruppen, Systemwerkzeuge und die detaillierten Assistenten.
+Die erweiterte Ansicht enthält die Suche, alle Parameter, Systemwerkzeuge und die detaillierten Assistenten. Sie ist in Bereiche gegliedert, die links in der Navigation stehen (auf dem Handy über „Bereich wählen“):
+
+- **E3DC-Heimspeicher:** Verbindung und Leistungsmesser, Speicherdaten und Grenzen, Ladekurve und Tagesziele, Pre-Dump, Abregelschutz, Unwetterwächter, experimentelle Speicherregelung, manuelle Batteriesteuerung.
+- **Peripherie › Erzeuger:** PV-Anlage (Dachflächen; Wechselrichter, Strings und Solcast) und Zusatzwechselrichter.
+- **Peripherie › Verbraucher:** Wallbox, Fahrzeug, Wärmepumpe, Heizstab und Warmwasser-Wärmepumpe, Klimaanlage, Zusammenspiel und geplante Lasten.
+- **Netz & Tarif:** Hausanschluss, Lastspitzenbegrenzung, Stromtarif, preisgesteuertes Laden, negative Strompreise, Einspeisevergütung, Direktvermarktung.
+- **Standort & Prognose:** Standort, Wetter und Prognose.
+- **System:** Sicherheit und Zugang, Oberfläche, Updates, Benachrichtigungen, Schnittstellen (MQTT, Home Assistant, Matter), Zweitsystem (Master/Slave, Shadow), Sicherung und Werkzeuge.
+
+Jeder Bereich besteht aus aufklappbaren Kapiteln. Die Suche oben findet Feldnamen, Schlüssel, Hilfetexte und frühere Gruppennamen und springt direkt zum Feld. Ältere Links auf frühere Gruppen öffnen das passende Kapitel. „Alle Änderungen speichern“ in der Leiste am unteren Rand speichert immer alle Bereiche gemeinsam; die Leiste zählt ungespeicherte Änderungen.
 
 ## Config-Editor
 
@@ -72,8 +81,8 @@ konkrete Profilüberschreibungen maßgeblich.
 
 ## Wärmepumpe, BWWP und Heizstab
 
-Die WP-Freigaben für Netzstrom stehen zusammen unter **Smart Home → Wärmepumpe →
-Netzstrom und Preissteuerung**. **Netzboost und Preise** in der einfachen Ansicht
+Die WP-Freigaben für Netzstrom stehen zusammen unter **Peripherie › Verbraucher › Wärmepumpe ›
+Preis und Netzstrom** (früher „Smart Home & Verbrauchsprognose“). **Netzboost und Preise** in der einfachen Ansicht
 öffnet diesen Bereich direkt. Im Tarifbereich führt ein kurzer Verweis dorthin.
 
 - **Preisabhängigen Netzboost vormerken** (`price_boost_enable`) speichert die
@@ -198,9 +207,17 @@ Ansichtswahl wird gemerkt; Boost, Warmwasser und Automatik verwenden dieselben
 Bedienaktionen wie die bisherige Seite. `wp_buffer_sensor` steht standardmäßig
 auf `none`; ein bewusst gewählter Pufferfühler beeinflusst nur die Anzeige.
 
+Die Register über dem Anlagenbild öffnen die zugehörigen Einstellungen direkt
+auf der Seite: **Warmwasser & Zeitprogramm**, **Tarifheizen**, **PV-Boost**,
+**Quelle & Schutz** und **Anbindung**. Jedes Register zeigt das passende
+Kapitel der Konfiguration und speichert genauso wie der Config-Editor; es gibt
+keine zweite Ablage. „In der Konfiguration öffnen“ springt zum selben Kapitel im
+Config-Editor. Das gewählte Register bleibt beim Aktualisieren der Seite stehen.
+
 ### Kurze Testanleitung
 
-1. Im Config-Editor unter Wärmepumpe **Neue Wärmepumpen-Ansicht (Vorschau)**
+1. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“
+   **Neue Ansichten mit Anlagenbild (Vorschau)**
    einschalten (`wp_page_preview_enable = 1`) und speichern. Auf der
    Wärmepumpenseite **Neue Ansicht (Vorschau)** öffnen.
 2. Temperaturen, Leistungswerte und Verdichterstatus mit der bisherigen
@@ -212,6 +229,66 @@ auf `none`; ein bewusst gewählter Pufferfühler beeinflusst nur die Anzeige.
    setzen. Betroffene Ansicht, erwartetes und beobachtetes Verhalten nennen
    und ein **Diagnosepaket aus der Installationszentrale** beifügen; das Paket
    vor dem Teilen prüfen.
+
+## Energiefluss als Anlagenbild (experimentell)
+
+Derselbe Schalter `wp_page_preview_enable` (Standard `0`, aus) zeigt im
+Energiefluss des Dashboards den Link **Anlagenbild**. Die Ansicht zeichnet PV
+mit den Dachflächen, Netzanschluss mit Zähler, Hauskraftwerk mit Akku, Haus
+und die konfigurierten Verbraucher (Wärmepumpe nach eingestellter Wärmequelle,
+Heizstab, Klima, Wallboxen mit Fahrzeug, Zusatzwechselrichter) als Bild. Die
+Ansicht hat keine Bedienung.
+
+- Die Werte stammen aus derselben Live-Abfrage wie das Dashboard, mit
+  derselben Messfrist der Wallboxen; es gibt keine eigene Abfrage.
+- Wertekarten im Bild und Kacheln darunter zeigen dieselben Zahlen. Fehlt ein
+  Messwert, steht „--“; der Grund steht im Tooltip. Es erscheint nie ein
+  Ersatzwert wie 0.
+- Laufende Punkte zeigen gemessenen Fluss ab 15 W, beim Klimalüfter ab 50 W.
+- Jeder Verbraucher zählt genau einmal. Fehlt seine Einzelmessung, steckt er
+  im Hausverbrauch; Bild, Energiefluss und Ring der Mobilansicht schreiben
+  dann dieselbe Beschriftung „Haus inkl. …“, etwa „Haus inkl. WP“ oder
+  „Haus inkl. Wallbox (unbekannt)“. Beim E3DC-Leistungsmesser als WP-Quelle
+  entscheidet die eingestellte Aufteilung des Hausverbrauchs, ob die WP im
+  Hauswert steckt; das gilt auch, wenn ihre Messung gerade ungültig ist.
+- Verteiler und „Verbrauch gesamt“ erscheinen nur bei mehr als einem
+  Verbraucher. Zwei Fahrzeuge stehen hintereinander am Stellplatz.
+- Die Wärmequelle „Sole – Erdsonde“ oder „Sole – Flachkollektor“ wählt nur das
+  Bild; die Regelung behandelt beide als Sole.
+- Das Bild ist für breite Bildschirme ausgelegt (Monitor, Fernseher im
+  16:9-Format, Tablet als Daueranzeige). Kompakte Wertekarten stehen an ihren
+  Geräten: das Netz im Boden zwischen den Netzleitungen, Hauskraftwerk unter
+  E3DC und Akku, „Verbrauch gesamt“ am Verteiler, die Wärmepumpe in derselben
+  Reihe unter dem Verdichter, die Klimaanlage unter dem Innengerät, die
+  Wallboxen unter ihrer Box, der Zusatzwechselrichter auf dem Dach des
+  Stellplatzes. Das Display des Hauskraftwerks zeigt die Akkuleistung, der Akku
+  daneben den Ladestand, das Display des Zusatzwechselrichters seine Leistung.
+  Der Speicher zeigt seine Temperatur als Zahl. Die Anzeige am Innengerät der
+  Wärmepumpe leuchtet grün, solange der Verdichter läuft; Sole- und
+  Brunnenleitungen führen rechts durch die Außenwand in den Boden.
+- Wallboxen tragen im Bild den Anzeigenamen, der beim Bearbeiten des
+  Energieflusses vergeben ist, sonst „WB 1“ und „WB 2“; den Typ der Wallbox
+  nennen Kachel und Tooltip. Der Zusatzwechselrichter erscheint mit seiner
+  Gesamtleistung. Neigung und Nennleistung der Dachflächen zeigt das Bild
+  nicht.
+- Die Taste **Vollbild** zeigt nur das Bild über den ganzen Bildschirm; Esc
+  oder dieselbe Taste beendet es. Sie erscheint nur, wo der Browser Vollbild
+  für Webseiten erlaubt (auf dem iPhone nicht).
+- Auf schmalen Bildschirmen teilt sich das Bild in zwei Streifen. Himmel,
+  Sonnenstand und Wetter der aktuellen Stunde folgen dem gerundeten Standort
+  der Konfiguration; ohne gültige Wetterdaten bleibt der Himmel neutral.
+
+### Kurze Testanleitung
+
+1. Den Schalter wie oben einschalten. Im Dashboard den Energiefluss öffnen
+   und **Anlagenbild** wählen.
+2. Die Werte mit dem Energiefluss des Dashboards vergleichen, auch die
+   Beschriftung „Haus inkl. …“. Nicht konfigurierte Geräte dürfen nicht
+   erscheinen.
+3. Bei Problemen den Schalter auf `0` setzen, erwartetes und beobachtetes
+   Bild beschreiben (am besten mit Bildschirmfoto) und ein
+   **Diagnosepaket aus der Installationszentrale** beifügen; das Paket vor
+   dem Teilen prüfen.
 
 ## Kopfzeile der Prognosegrafik
 

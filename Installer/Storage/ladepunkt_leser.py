@@ -316,6 +316,71 @@ def _wallbox_detail_power_w(detail, *, now_s=None, cfg=None, kind=None):
                                     kind=kind, cfg=cfg)["values"]["power_w"]
 
 
+def wallbox_possible_power(cfg: Dict[str, Any], wb_intent: Dict[str, Any], wb_native: Dict[str, Any]) -> int:
+    # Das Wallbox-Potenzial darf nicht an der
+    # maximalen Leistungsfähigkeit EINER Box hängen. Es ist die SUMME über alle
+    # aktiven Boxen; eine phasenschaltfähige Box zählt mit ihrem 3p-Potenzial,
+    # auch wenn sie gerade 1p lädt (sonst deckelt das Budget die Hochschaltung
+    # vorab). Schieflast-/Hausanschluss-/Deckelgrenzen setzt der Wallbox-Manager.
+    # Eine Rechnung für den alten Regler und den Kernadapter.
+    possible = safe_int(wb_native.get("wb_possible_power_w"), 0)
+    possible_sum = 0
+    details = wb_native.get("wb_details") or []
+    for detail in details if isinstance(details, list) else []:
+        if not isinstance(detail, dict):
+            continue
+        active = bool(
+            detail.get("plug")
+            or detail.get("charging")
+            or safe_int(detail.get("amp"), 0) > 0
+            or (_wallbox_detail_power_w(detail, cfg=cfg) or 0) > 250
+        )
+        if not active:
+            continue
+        amp = safe_int(detail.get("max_amp", detail.get("amp")), 0)
+        phases = next((value for key in ("phase_effective_phases", "phases_target", "phases_in_use", "phases_actual")
+                       if (value := safe_int(detail.get(key), 0)) in (1, 2, 3)), 1)
+        capability = detail.get("wallbox_capability")
+        if not isinstance(capability, dict):
+            capability = {}
+        phase_contract = detail.get("phase_contract")
+        if not isinstance(phase_contract, dict):
+            phase_contract = {}
+        phase_switchable = bool(
+            detail.get("can_switch_phases")
+            or detail.get("phase_can_switch")
+            or capability.get("phase_switch_capable")
+            or phase_contract.get("evse_phase_switch_capable")
+        )
+        if phase_switchable:
+            # Eine explizit gemeldete
+            # einphasige Versorgung (evse_supply_phases 1) bleibt 1p; nur eine
+            # unbekannte Versorgung zählt mit dem 3p-Potenzial der Box.
+            supply_phases = safe_int(phase_contract.get("evse_supply_phases"), 0)
+            phases = max(phases, supply_phases if supply_phases in (1, 2, 3) else 3)
+        # Nur das hochgerechnete Schaltpotenzial braucht den Fahrzeugdeckel.
+        # Ohne Phasenumschaltung enthält der Vertrag bereits Messung und Profil;
+        # ein falsches Profil darf die gemessenen Sitzungsphasen nicht verkleinern.
+        vehicle_max_phases = safe_int(phase_contract.get("vehicle_max_phases"), 0)
+        if phase_switchable and vehicle_max_phases in (1, 2, 3):
+            phases = min(phases, vehicle_max_phases)
+        if amp > 0:
+            possible_sum += max(6, min(32, amp)) * 230 * phases
+    possible = max(possible, possible_sum)
+    if possible <= 0:
+        amp = max(
+            safe_int(wb_native.get("wb_max_amp"), 0),
+            safe_int(wb_native.get("wb_global_max_amp"), 0),
+            safe_int(wb_intent.get("max_amp", wb_intent.get("set_amp", wb_intent.get("cap_amp"))), 0),
+            safe_int(cfg.get("wbmaxladestrom", cfg.get("wb_max_amp")), 16),
+        )
+        phases = safe_int(wb_intent.get("detected_phases", wb_native.get("detected_phases")), 1)
+        if phases not in (1, 2, 3):
+            phases = 1
+        possible = max(0, max(6, min(32, amp)) * 230 * phases)
+    return int(possible)
+
+
 def _wallbox_detail_measurement(detail, *, now_s, sample_age_limit_s,
                                 require_fresh_evidence, external_slot):
     """Kompatible Schnittstelle; Leistung und Ausfall teilen denselben Beleg."""

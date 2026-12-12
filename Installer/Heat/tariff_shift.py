@@ -214,15 +214,12 @@ def decide(config, evidence, state, *, now):
         'daily_state_unknown': consumed is None,
         'duration_config_invalid': minimum is None or minimum < 10 or maximum is None or maximum <= 0,
     }
+    # Die Wiedereinschaltsperre prüft allein der Kanalregler (ab gemessenem Verdichterstillstand);
+    # das Tarifprotokoll zeigt seinen Haltegrund.
     for name in ('data_fresh', 'emergency_free', 'storage_free',
-                 'device_free', 'source_free', 'holiday_free', 'restart_free', 'user_free'):
+                 'device_free', 'source_free', 'holiday_free', 'user_free'):
         gates[name + '_missing_or_blocked'] = evidence.get(name) is not True
     blockers.extend(k for k, blocked in gates.items() if blocked)
-    residual = number(forecast.get('missing_kwh'))
-    if residual is None:
-        blockers.append('heat_need_unknown')
-    elif residual <= 0:
-        blockers.append('pv_covers_need' if number(forecast.get('need_kwh')) else 'no_heat_need')
     cap = number(evidence.get('power_limit_w'))
     if cap is None or cap <= 0:
         blockers.append('power_profile_missing')
@@ -246,39 +243,62 @@ def decide(config, evidence, state, *, now):
             running=old.get('active_target') == 'hz' and bool(old.get('request_id'))))
     if outdoor_blocked:
         hz_need = False
-    target = 'ww' if ww_need else 'hz' if hz_need else None
+    runtime_s = (number(cfg.get('wp_min_runtime_min', 30)) or 0.) * 60
+    switch_ts = None
+    if window['valid'] and duration is not None:
+        reserve = 600.
+        # Spätester WW-Start: Lauf plus Reserve, mindestens aber die Verdichter-Mindestlaufzeit,
+        # passt noch vor das Fensterende. Die Wechselzeit liegt eine Reserve früher, damit ein
+        # Takt den Start trifft.
+        result['latest_ww_start_ts'] = window['end_ts'] - max(duration + reserve, runtime_s)
+        switch_ts = max(window['start_ts'], result['latest_ww_start_ts'] - reserve)
+        result['switch_ts'] = switch_ts
+    # Ein Auftrag zur Zeit: Bei beidem heizt die Wärmepumpe bis zur Wechselzeit, ab dort
+    # folgt Warmwasser, solange es unter seinem Ziel liegt.
+    target = ('hz' if hz_need and not (ww_need and switch_ts is not None and now >= switch_ts)
+              else 'ww' if ww_need else None)
     result.update(target=target, target_c=(ww if target == 'ww' else hz).get('target_c') if target else None)
     if target is None:
         blockers.append('outdoor_temperature_limit' if outdoor_blocked else 'targets_reached')
+    # Restbedarf bis zur nächsten nutzbaren PV; deckt die PV ihn, startet kein Tarifauftrag.
+    # Heizaufträge zehren ihn auf: Die im Tageskonto gezählte Energie der Tarifaufträge wird
+    # abgezogen. Warmwasser liegt wie beim Tagesmaximum außerhalb des Kontos.
+    residual = number(forecast.get('missing_kwh'))
+    if residual is not None and target != 'ww':
+        used_kwh = number(old.get('used_kwh'))
+        residual = None if used_kwh is None else max(0., residual - used_kwh)
+    if residual is None:
+        blockers.append('heat_need_unknown')
+    elif residual <= 0:
+        blockers.append('pv_covers_need' if number(forecast.get('need_kwh')) else 'no_heat_need')
     if duration is None:
         blockers.append('ww_duration_missing')
-    if window['valid'] and duration is not None:
-        reserve = 600.
-        # Spätester WW-Start: Lauf plus Reserve und die Mindestdauer passen noch vor
-        # das Fensterende. Geplant wird eine Reserve früher, damit ein Takt den Start trifft.
-        result['latest_ww_start_ts'] = window['end_ts'] - max(duration + reserve, (minimum or 0.) * 60)
-        result['start_ts'] = (max(window['start_ts'], result['latest_ww_start_ts'] - reserve)
-                              if target == 'ww' else now)
-        if target == 'ww' and hz_need and minimum is not None:
-            result['start_ts'] = max(window['start_ts'], result['start_ts'] - minimum * 60)
+    if switch_ts is not None:
+        result['start_ts'] = switch_ts if target == 'ww' else now
         if now < result['start_ts']:
             blockers.append('planned_start_pending')
     running = old.get('active_target') == target and old.get('request_id')
     if target == 'ww' and not running and window['valid'] and duration is not None and now > result['latest_ww_start_ts']:
         blockers.append('ww_duration_does_not_fit_window')
     if minimum is not None and minimum >= 10:
-        run_s = max(600., minimum * 60, (number(cfg.get('wp_min_runtime_min', 30)) or 0.) * 60)
-        if not running and window['valid'] and window['end_ts'] - now < minimum * 60:
+        run_s = max(600., minimum * 60, runtime_s)
+        # Die Mindestdauer gilt für Heizaufträge: bis zur Wechselzeit bei Warmwasserbedarf,
+        # sonst bis Fensterende. Warmwasser plant mit seiner Dauer (spätester Start oben).
+        heating_end = switch_ts if ww_need and switch_ts is not None else window['end_ts']
+        if target == 'hz' and not running and window['valid'] and heating_end - now < minimum * 60:
             blockers.append('minimum_does_not_fit_window')
-        if remaining is not None and remaining < (1 if running else run_s):
+        # Das Tagesmaximum zählt nur Heizaufträge; ein Neustart darf jeden Rest nutzen.
+        if target == 'hz' and remaining is not None and remaining < 1:
             blockers.append('daily_maximum')
-        if cap and residual is not None and not running and residual * 3600000 / cap < run_s:
+        # Das Energie-Tor gilt nur für Heizaufträge: Der Rest muss die Mindestdauer tragen.
+        if target != 'ww' and cap and residual is not None and not running and residual * 3600000 / cap < run_s:
             blockers.append('remaining_energy_below_minimum')
     if evidence.get('higher_owner'):
         blockers.append('higher_priority_owner')
     if not blockers:
         result['would_start'] = True
-        result['request_id'] = old.get('request_id') if running else 'tariff:' + revision([window['revision'], target, old.get('used_s')])[:40]
+        # Die Kennung hängt am Ende des letzten Tarifauftrags, nicht am Kontostand.
+        result['request_id'] = old.get('request_id') if running else 'tariff:' + revision([window['revision'], target, old.get('order_end_ts')])[:40]
         result['commands_allowed'] = mode == 'active'
     result['intent_revision'] = revision({k: result[k] for k in ('request_id', 'target', 'target_c', 'window')})
     return result

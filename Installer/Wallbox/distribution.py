@@ -109,7 +109,7 @@ def occupied_amp(box, scale=1.0, target_phases=None):
     return max(measured, sent)/scale
 
 
-def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0, *, phase_limits_without_grid_charge=None):
+def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0):
     """Aktuelle Kombination und höchstens ein neues Ziel je Kombination.
 
     Veraltete Boxen stecken bereits im Phasenrahmen. Frische Boxen ohne
@@ -237,11 +237,6 @@ def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0, *, ph
             own_phases = counts[cid] if following or box.get('autonomous_can_switch') else box.get('phases')
             indexes = [p for p, value in enumerate(phase_vector(1, own_phases, box.get('rotation'))) if value]
             physical = max(0.0, min(phase_limits[p]-occupied[p] for p in indexes))/scales[cid]
-            # Nur Auskunft: dieselbe Phasenlage, Belegung und Skalierung,
-            # jedoch ohne den Zuschlag für den Akku-Netzladeauftrag.
-            physical_without_grid_charge = (max(0.0, min(
-                phase_limits_without_grid_charge[p]-occupied[p] for p in indexes))/scales[cid]
-                if phase_limits_without_grid_charge is not None else None)
             # Bis zum Nullsetzen gilt der Anteil auf den Ist-Phasen als
             # Strombefehl. Die Kandidatenbelegung bleibt davon unberührt.
             command_amp = amp
@@ -269,7 +264,6 @@ def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0, *, ph
                     max(minima[cid] if box.get('charging') else 0.0, (share or 0.0)/(230*actual))), steps[cid])
             result[cid] = dict(shares[cid], target_phases=target, cap_amp=amp,
                 house_fuse_cap_amp=physical, reservation_scale=scales[cid],
-                house_cap_without_grid_charge_amp=physical_without_grid_charge,
                 others_sinking=any(sinking[other['id']] for other in boxes if other['id'] != cid),
                 phase_grant=bool(amp >= minima[cid] and watts+1e-6 >= need),
                 sentence='Gemeinsame Verteilung: %dp, Anteil %.0f W, Zuteilung %g A' % (target or 0, share or 0.0, amp),

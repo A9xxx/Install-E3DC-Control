@@ -45,6 +45,8 @@ $hasNativeHeatpump = $wpPageCtx['has_native'];
 $hasHeaterConfig = $wpPageCtx['has_heater'];
 $isChargingOnly = $wpPageCtx['charging_only'];
 $isHeaterPage = $wpPageCtx['heater_page'];
+// Zahnrad: führt in den passenden Bereich der Konfiguration (Verbraucher › Wärmepumpe bzw. Heizstab).
+$wpConfigUrl = getContextPageUrl('config') . '#' . ($isHeaterPage ? ($wpType === 2 ? 'kap-wp-anbindung' : 'seite-heizstab') : 'seite-waermepumpe');
 
 $ramdiskFile = '/var/www/html/ramdisk/luxtronik.json';
 $stiebelRamdiskFile = '/var/www/html/ramdisk/stiebel_isg.json';
@@ -1099,7 +1101,7 @@ if ($isChargingOnly) {
                             </button>
                         <?php endif; ?>
                     </form>
-                    <a href="<?= getContextPageUrl('config', ['expand' => 'luxtronik']) ?>#group-luxtronik" class="btn btn-sm btn-outline-secondary">
+                    <a href="<?= htmlspecialchars($wpConfigUrl, ENT_QUOTES) ?>" class="btn btn-sm btn-outline-secondary" title="Einstellungen" aria-label="Einstellungen">
                         <i class="fas fa-cog"></i>
                     </a>
                 </div>
@@ -1667,7 +1669,7 @@ if ($isChargingOnly) {
         <div class="d-flex justify-content-between align-items-center mt-3 pt-2 border-top">
             <span class="small text-muted"><i class="fas fa-robot me-1"></i> <?= htmlspecialchars($displayServiceLabel) ?>: <span class="badge <?= $displayServiceRunning ? 'bg-success' : 'bg-danger' ?>"><?= strtoupper($displayServiceStatus) ?></span></span>
             <div class="d-flex gap-2">
-                <a href="<?= getContextPageUrl('config', ['expand' => 'luxtronik']) ?>#group-luxtronik" class="btn btn-sm btn-outline-secondary"><i class="fas fa-cog"></i></a>
+                <a href="<?= htmlspecialchars($wpConfigUrl, ENT_QUOTES) ?>" class="btn btn-sm btn-outline-secondary" title="Einstellungen" aria-label="Einstellungen"><i class="fas fa-cog"></i></a>
                 <?php if ($wpType !== 6 || $isHeaterPage): // Beim Leistungsmesser gibt es keinen eigenen WP-Dienst; die Heizstab-Seite behält ihren Neustart ?>
                 <form method="post"><?= e3dcCsrfInput() ?><button type="submit" name="restart_manager" class="btn btn-sm btn-outline-info"><i class="fas fa-sync-alt"></i></button></form>
                 <?php endif; ?>

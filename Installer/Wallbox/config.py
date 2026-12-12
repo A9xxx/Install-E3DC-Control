@@ -319,6 +319,10 @@ def read_live_data(max_age_s=None, *, with_meta=False):
 
     if os.path.exists(LIVE_DATA_FILE_PY):
         loaded, meta = read_json_cached(LIVE_DATA_FILE_PY, with_meta=True)
+        if "während des Lesens ersetzt" in str(meta.get("error") or ""):
+            # e3dc_live ersetzt die Datei atomar; die neue ist vollständig. Einmal
+            # sofort nachlesen, mit derselben Prüfung; scheitert das, bleibt es leer.
+            loaded, meta = read_json_cached(LIVE_DATA_FILE_PY, with_meta=True)
         if meta.get("valid") and isinstance(loaded, dict):
             data = loaded
             read_meta = dict(meta)

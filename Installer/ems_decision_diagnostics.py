@@ -430,7 +430,8 @@ def _atomic_write(path: str, payload: Dict[str, Any], mode: int = 0o664) -> None
     tmp = f"{path}.tmp.{os.getpid()}"
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
+        # Ein Schreibaufruf mit json.dumps statt json.dump: gleiche Optionen, gleiche Bytes, weniger Rechenzeit.
+        handle.write(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
     try:
         os.chmod(tmp, mode)
     except Exception:

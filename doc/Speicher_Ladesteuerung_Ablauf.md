@@ -276,7 +276,7 @@ Sperre besteht. Rückweg: Ursache beheben und die Sperre als Root zurücksetzen
 neu starten. Ein Neustart des E3DC setzt die Akkugrenzen auf die
 Grundeinstellung.
 
-> **Stand:** v5.6.1
+> **Stand:** v5.6.2
 >
 > **Dateien:** `Installer/storage_simulator.py`,
 > `Installer/storage_manager.py`, `Installer/storage_parallel_regulator.py`
@@ -317,7 +317,7 @@ Der Simulator verarbeitet:
 |---|---|---|
 | PV-Prognose | `pv_forecast.json` | Forecast.Solar, Open-Meteo, optional Solcast |
 | Verbrauchsmodell | `ml_prediction.json` / Historie | Hausverbrauch, saisonaler Nachtverbrauch, Wärmepumpenbedarf |
-| Preise | `epex_daten.json`, `eco_score.json`, `price_boost_plan.json` | Marktpreise, Nutzerpreis, Boost-Fenster |
+| Preise | `epex_daten.json`, `eco_score.json` | Marktpreise, Nutzerpreis |
 | Livewerte | `live_data_py.json` | SoC, PV, Netz, Batterie, E3DC-Grenzen |
 
 Die Planung erzeugt:
@@ -876,8 +876,8 @@ auf ruhige Kurvenführung.
 
 Preislogik ist bewusst getrennt:
 
-- Negativpreis-/Preis-Boost startet nur mit expliziter Freigabe und eigener
-  Preisgrenze.
+- Der Negativpreis-Boost ist ein Zusatz im Marktpfad und startet nur mit
+  expliziter Freigabe bei negativem Gesamtpreis und geöffnetem Marktpfad.
 - Wallbox-Slots werden durch den Wallbox-Scheduler geplant.
 - Unbekannte externe Dauerlasten werden nicht geraten. Wenn eine Wallbox,
   Wärmepumpe oder ein großer Verbraucher regelrelevant sein soll, muss seine

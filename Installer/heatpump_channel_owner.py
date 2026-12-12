@@ -477,7 +477,11 @@ def advance(checkpoint, channel, *, now_s, observation=None, desired=None,
             _abandon(state, now_s, "withdrawal_baseline_missing")
             state["alarm"] = True
             return result, None
-        hold = max(600.0, signal_hold_s, user_hold_s) if protection else user_hold_s
+        # Eine Rücknahme ohne eigene Wirkung (etwa das Herstellen der WW-Grundstellung)
+        # setzt keine Haltezeit; die Wiedereinschaltsperre ab Verdichterstillstand prüft
+        # der Kanalregler unabhängig davon.
+        hold = (0.0 if not state["possible_effect"] else
+                max(600.0, signal_hold_s, user_hold_s) if protection else user_hold_s)
         state.update({"state": "ruecknahme_offen", "withdraw_requested_ts": now_s,
                       "withdraw_ack_ts": None, "attempts": 0,
                       "next_attempt_ts": now_s, "inflight": None,

@@ -5,12 +5,22 @@ Updates werden ausschließlich über den Installer ausgeführt. Ein manuelles
 Nutzerinstallation ist für den regulären Ziel-Updater weder Voraussetzung noch
 Updateautorität.
 
-Der aktuelle Stable-Stand ist `v5.6.1`. Das Dashboard startet ausschließlich
+Der aktuelle Stable-Stand ist `v5.6.2`. Das Dashboard startet ausschließlich
 den root-eigenen Systemjob ohne freie Argumente. Die einzige Ausnahme ist
 die tokengebundene Driftfreigabe. Dieser installiert den neuesten
 veröffentlichten Stable-Stand oder repariert dieselbe Version. Der
 Stable-Versionscheck ist nur eine Anzeige und keine Startfreigabe. Freie Pfade,
 Release-Tags, Neuinstallationen und Rückfälle bleiben im Web gesperrt.
+
+5.6.2 ist ein Funktions- und Korrekturupdate zu 5.6.1 (Negativpreis-Laden im
+Marktpfad, ruhiges Anheben am Hausanschluss, Tariffenster-Heizen ab
+Fensterbeginn). Bestehende Installationen aktualisieren wie gewohnt über
+**System Update** bzw. das [Docker-Update](#docker-update). Während des Updates
+kein Fahrzeug anstecken. Der Negativpreis-Boost wirkt ab 5.6.2 nur bei
+geöffnetem Marktpfad und einem Börsentarif; seine bisherigen Felder Preisgrenze,
+Mindestdauer und SoC-Hysterese entfallen. Ein fester Docker-Pin wird bewusst auf
+`E3DC_IMAGE_TAG=v5.6.2` geändert. Einzelheiten stehen in den
+[Release Notes](../RELEASE_NOTES.md).
 
 5.6.1 ist ein Korrektur- und Funktionsupdate zu 5.6.0 (Wallboxmessung nur aus
 der Box, Phasenschutz bei nicht folgender Box, Tariffenster-Heizen bei ladendem
@@ -41,7 +51,7 @@ Installationen aktualisieren wie gewohnt über **System Update** bzw. das
 [Docker-Update](#docker-update). Während des Updates kein Fahrzeug anstecken.
 Wer die Oberfläche ohne Web-PIN über einen Domainnamen oder eine öffentliche
 IP-Adresse öffnet, hat ab dem ersten solchen Zugriff 14 Tage Zeit, im
-Config-Editor unter „Sicherheit, Webansicht & Updates“ die Web-PIN zu setzen
+Config-Editor unter „System › Sicherheit und Zugang“ (früher „Sicherheit, Webansicht & Updates“) die Web-PIN zu setzen
 oder „Domainzugriff ohne Web-PIN“ bewusst einzustellen; danach ist der Zugriff
 gesperrt, im Heimnetz bleibt er frei. Für einphasige Fahrzeuge an festen
 E3DC-Wallboxen ohne eigene Phasenumschaltung ein einphasiges Fahrzeugprofil
@@ -66,7 +76,7 @@ E3DC-Systemwert, „Sofort bis Preislimit“ ohne Ladeplan, Netzladeplanung mit
 bekannten Preisen, Prognose bei Quellenausfall, Dimplex-Temperaturen).
 Bestehende Installationen aktualisieren wie gewohnt über **System Update** bzw.
 das [Docker-Update](#docker-update). Während des Updates kein Fahrzeug
-anstecken. Danach im Config-Editor unter „Wallbox & Fahrzeug“ die
+anstecken. Danach im Config-Editor unter „Netz & Tarif › Hausanschluss“ (früher „Wallbox & Fahrzeug“) die
 Hausabsicherung prüfen: Ohne eigenen Wert und ohne Systemwert ist kein Netzladen
 möglich. Der Docker-Host-Helfer benötigt Docker Compose ab 2.17. Ein fester
 Docker-Pin wird bewusst auf `E3DC_IMAGE_TAG=v5.5.7` geändert. Einzelheiten

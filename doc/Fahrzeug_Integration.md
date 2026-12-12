@@ -130,7 +130,7 @@ Wenn du ein Fahrzeug von Hyundai oder Kia besitzt, bietet das System einen eigen
 
 **Einrichtung (Zugangsdaten hinterlegen):**
 1. Installiere den Dienst über den Installer-Menüpunkt **43 (Hyundai/Kia SoC-Abfrage (Bluelink))**; er richtet die Python-Abhängigkeit und den Dienst `e3dc-bluelink` ein. Im Installer werden keine Zugangsdaten abgefragt.
-2. Im Web-Dashboard den **Config-Editor** öffnen, in der Gruppe **Wallbox & Fahrzeug** den Abschnitt **Fahrzeug Integration (Bluelink)** aufrufen und eintragen:
+2. Im Web-Dashboard den **Config-Editor** öffnen, im Bereich **Peripherie › Verbraucher › Fahrzeug** (früher „Wallbox & Fahrzeug“) den Abschnitt **Fahrzeug Integration (Bluelink)** aufrufen und eintragen:
    * `bluelink_user` (Feld **Benutzer (E-Mail)**): die E-Mail-Adresse des Hyundai-/Kia-Kontos,
    * `bluelink_password` (Feld **Passwort**): das Passwort des Kontos (Passwortfeld, wird lokal gespeichert),
    * `bluelink_pin` (Feld **PIN**): die PIN des Kontos – optional, nur Ziffern, nur wenn das Konto eine PIN verlangt,
@@ -167,7 +167,7 @@ Wenn du EVCC bereits nutzt, kann dieses System den Auto-SoC an E3DC-Control send
      topic: evcc
    ```
 2. Den **Config-Editor** im E3DC Web-Dashboard öffnen.
-3. In der Gruppe **Schnittstellen & MQTT** den Bereich **Fahrzeug-SoC per MQTT** aufrufen.
+3. Im Bereich **System › Schnittstellen (MQTT, Home Assistant, Matter)** (früher „Schnittstellen & MQTT“) den Abschnitt **Fahrzeug-SoC per MQTT** aufrufen.
 4. Im Feld **SoC-Topic Fahrzeug 1** (`mqtt_hub_sub_soc_topic`) das korrekte Topic des Autos eintragen.
    *(Beispiel: `evcc/vehicles/db:4/soc` oder `evcc/loadpoints/1/vehicleSoc`)*
 
@@ -181,7 +181,7 @@ Wenn dein Auto bereits in Home Assistant integriert ist, kannst du eine einfache
 **Einrichtung:**
 1. Erstelle in HA eine Automation, die bei Änderung des Auto-Sensors (`sensor.mein_auto_battery_level`) auslöst.
 2. Sende als Aktion den neuen Zustand (als Zahl) an ein frei wählbares MQTT-Topic (z.B. `e3dc/set/car_soc`).
-3. Genau dieses Topic im Config-Editor in der Gruppe **Schnittstellen & MQTT**, Bereich **Fahrzeug-SoC per MQTT**, im Feld **SoC-Topic Fahrzeug 1** (`mqtt_hub_sub_soc_topic`) eintragen.
+3. Genau dieses Topic im Config-Editor im Bereich **System › Schnittstellen (MQTT, Home Assistant, Matter)**, Abschnitt **Fahrzeug-SoC per MQTT**, im Feld **SoC-Topic Fahrzeug 1** (`mqtt_hub_sub_soc_topic`) eintragen.
 
 ---
 

@@ -44,7 +44,7 @@ function e3dcHouseFuseProblem(array $config, $path = '/var/www/html/data/e3dc_ho
 function e3dcHouseFuseMessage($code = 'house_fuse_missing') {
     return ($code === 'house_fuse_invalid' ? 'Hausabsicherung ungültig – Netzladen nicht möglich.'
         : 'Keine Hausabsicherung hinterlegt – Netzladen nicht möglich.')
-        . ' Im Config-Editor unter „Wallbox & Fahrzeug“, Feld „Hausabsicherung/SLS (A je Phase)“ prüfen.';
+        . ' Im Config-Editor unter „Netz & Tarif › Hausanschluss“, Feld „Hausabsicherung/SLS (A je Phase)“ prüfen.';
 }
 
 function e3dcHouseFuseLink() {

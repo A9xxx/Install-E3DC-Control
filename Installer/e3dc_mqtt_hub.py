@@ -32,6 +32,10 @@ try:
     from data_models import parse_mqtt_vehicle_allowlist, mqtt_vehicle_record_allowed
 except ImportError:
     from Installer.data_models import parse_mqtt_vehicle_allowlist, mqtt_vehicle_record_allowed
+try:
+    from market_economics import current_market_consumer_release
+except ImportError:  # pragma: no cover - Paketimport
+    from Installer.market_economics import current_market_consumer_release
 
 # Pfade
 LOG_DIR = "/var/www/html/logs"
@@ -43,7 +47,7 @@ WB_BUDGET_FILE = "/var/www/html/ramdisk/wb_pv_budget.json"
 HEIZSTAB_DATA_FILE = "/var/www/html/ramdisk/heizstab_data.json"
 HA_INBOUND_FILE = "/var/www/html/ramdisk/mqtt_ha_inbound.json"
 EXTERNAL_WB_FILE = "/var/www/html/ramdisk/external_wb.json"
-PRICE_BOOST_PLAN_FILE = "/var/www/html/ramdisk/price_boost_plan.json"
+STORAGE_PLAN_FILE = "/var/www/html/ramdisk/storage_plan.json"
 PREDUMP_CONSUMER_PLAN_FILE = "/var/www/html/ramdisk/predump_consumer_plan.json"
 AVAILABILITY_TOPIC_SUFFIX = "status/availability"
 INBOUND_MAX_AGE_S = 180
@@ -438,20 +442,19 @@ def mqtt_repeat_interval_s(value):
     return min(3600, max(10, interval)) if interval > 0 else 0
 
 
-def effective_price_releases(plan):
-    """Prüft Preisfreigaben am aktuellen Fensterrand, auch bei älteren Plänen."""
-    if not as_bool(plan.get("enabled")) or not is_current_window_active(plan):
-        return {}
-    if plan.get("tariff_axis") == "configured_recurring":
-        allow = plan.get("allow")
-        return allow if isinstance(allow, dict) else {}
-    if not as_bool(plan.get("active")):
-        return {}
-    releases = plan.get("consumer_releases")
-    if isinstance(releases, dict):
-        return releases
-    allow = plan.get("allow")
-    return allow if isinstance(allow, dict) else {}
+def negative_price_releases(storage_plan, cfg):
+    """Negativpreis-Freigaben je Verbraucher aus dem aktuellen Marktvertrag des Speicherplans."""
+    releases = {}
+    negative_active = False
+    for device in ("wallbox", "heatpump", "heater"):
+        try:
+            release = current_market_consumer_release(storage_plan or {}, device, cfg or {})
+        except Exception:
+            release = {}
+        negative = isinstance(release, dict) and release.get("negative_price") is True
+        negative_active = negative_active or negative
+        releases[device] = bool(negative and release.get("allowed") is True)
+    return negative_active, releases
 
 
 WINDOW_STATE_KEYS = ("cheap_price_active", "predump_active", "abregel_active")
@@ -508,48 +511,6 @@ def mqtt_budget_state(state, budget):
         ),
     })
     return result
-
-
-def valid_window_bounds(window):
-    if not isinstance(window, dict):
-        return None
-    try:
-        start_raw, end_raw = window["start_timestamp"], window["end_timestamp"]
-        if isinstance(start_raw, bool) or isinstance(end_raw, bool):
-            return None
-        start, end = int(start_raw), int(end_raw)
-        return (start, end) if 0 < start < end else None
-    except (KeyError, TypeError, ValueError, OverflowError):
-        return None
-
-
-def valid_price_plan(plan):
-    # Der Erzeuger verwendet kein Schema-Tag: Pflichtfelder bilden das Planschema.
-    if not isinstance(plan, dict) or not all(isinstance(plan.get(key), bool) for key in ("enabled", "active")):
-        return False
-    windows = plan.get("windows")
-    active_window = plan.get("active_window")
-    if windows is None:
-        return valid_window_bounds(active_window) is not None
-    if not isinstance(windows, list) or any(valid_window_bounds(win) is None for win in windows):
-        return False
-    return active_window is None or valid_window_bounds(active_window) is not None
-
-
-def is_current_window_active(plan):
-    try:
-        if not isinstance(plan, dict):
-            return False
-        now_ms = int(time.time() * 1000)
-        for win in plan.get("windows", []) or []:
-            bounds = valid_window_bounds(win)
-            if bounds and bounds[0] <= now_ms < bounds[1]:
-                return True
-        bounds = valid_window_bounds(plan.get("active_window"))
-        return bool(bounds and bounds[0] <= now_ms < bounds[1])
-    except Exception:
-        return False
-
 
 
 def update_inbound_telemetry(device, key, value, source_topic):
@@ -823,7 +784,7 @@ def build_ha_state(live, cfg=None, budget_context=None):
     inbound = read_json_file(HA_INBOUND_FILE, max_age_s=INBOUND_MAX_AGE_S) if inbound_enabled else {}
     if isinstance(inbound, dict) and inbound.get("context_valid") is False:
         inbound = {}
-    price_boost = read_json_file(PRICE_BOOST_PLAN_FILE, max_age_s=1800)
+    storage_plan = read_json_file(STORAGE_PLAN_FILE, max_age_s=1800)
     predump_plan = read_json_file(PREDUMP_CONSUMER_PLAN_FILE, max_age_s=180)
     inbound_sources = inbound.get("sources", {}) if isinstance(inbound.get("sources"), dict) else {}
     inbound_wp = fresh_source(inbound_sources.get("heatpump", {}))
@@ -882,19 +843,8 @@ def build_ha_state(live, cfg=None, budget_context=None):
         or as_bool(first_value(predump_plan, ("active",), False))
     )
     abregel_active = storage_mode == "abregelschutz" or "ABREGELSCHUTZ" in storage_reason.upper()
-    cheap_price_active = (
-        as_bool(price_boost.get("enabled"))
-        and (price_boost.get("tariff_axis") == "configured_recurring"
-             or as_bool(price_boost.get("active")))
-        and is_current_window_active(price_boost)
-    ) if valid_price_plan(price_boost) else (
-        as_bool(live.get("cheap_grid_boost_active"))
-        and is_current_window_active({
-            "active_window": live.get("cheap_grid_boost_window") or live.get("active_window")
-        })
-    )
-
-    price_allow = effective_price_releases(price_boost)
+    negative_contract_active, price_allow = negative_price_releases(storage_plan, cfg)
+    cheap_price_active = bool(negative_contract_active and as_bool(cfg.get("cheap_grid_boost_enable", "0")))
     predump_allow = predump_plan.get("allow", {}) if isinstance(predump_plan.get("allow"), dict) else {}
     wb_state = str(first_value(live, ("wb_budget_state",), first_value(wb_budget, ("state",), "")) or "")
 

@@ -13,6 +13,7 @@ from .decision import VEHICLE_IDENTIFIER_PLACEHOLDERS
 import os
 import json
 import time
+import datetime
 import logging
 import re
 import base64
@@ -62,6 +63,181 @@ def _openwb_vehicle_identifier(value):
     if value is None or str(value).strip().lower() in VEHICLE_IDENTIFIER_PLACEHOLDERS:
         return None
     return value
+
+
+# Zielladen einer beobachteten openWB (experimentell, nur Anzeige). Quelle ist allein die
+# Vorlage am Ladepunkt (openWB/chargepoint/<cp>/set/charge_template), nie die gespeicherte
+# Fahrzeugvorlage. Übernommen werden nur feste Planfelder: keine Plannamen, keine
+# Fahrzeugdaten, keine Ladezeiten und kein Nachbau der openWB-Ladezeitrechnung.
+OPENWB_PLAN_TIMEZONE = "Europe/Berlin"
+OPENWB_PLAN_FREQUENCIES = ("daily", "weekly", "once")
+
+
+def _openwb_plan_zone():
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(OPENWB_PLAN_TIMEZONE)
+    except Exception:
+        return None
+
+
+def _openwb_plan_id(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value >= 0:
+        return str(value)
+    if isinstance(value, str) and value.strip().isdigit():
+        return str(int(value.strip()))
+    return None
+
+
+def _openwb_normalize_plan(key, raw):
+    """Ein Plan ist vollständig oder ungültig; fehlende Felder werden nie ersetzt."""
+    if not isinstance(raw, dict):
+        return None
+    plan_id = _openwb_plan_id(raw.get("id"))
+    if plan_id is None:
+        plan_id = _openwb_plan_id(key)
+    active = raw.get("active")
+    clock = raw.get("time")
+    match = re.fullmatch(r"([01]?[0-9]|2[0-3]):([0-5][0-9])", clock.strip()) if isinstance(clock, str) else None
+    frequency = raw.get("frequency")
+    selected = frequency.get("selected") if isinstance(frequency, dict) else None
+    limit = raw.get("limit")
+    if (plan_id is None or not isinstance(active, bool) or match is None
+            or selected not in OPENWB_PLAN_FREQUENCIES or not isinstance(limit, dict)):
+        return None
+    weekly = once = None
+    if selected == "weekly":
+        weekly = frequency.get("weekly")
+        if not (isinstance(weekly, list) and len(weekly) == 7
+                and all(isinstance(day, bool) for day in weekly) and any(weekly)):
+            return None
+        weekly = list(weekly)
+    elif selected == "once":
+        once = frequency.get("once")
+        try:
+            datetime.date.fromisoformat(once)
+        except (TypeError, ValueError):
+            return None
+    target_soc = target_wh = None
+    kind = limit.get("selected")
+    value = limit.get("soc_scheduled") if kind == "soc" else limit.get("amount") if kind == "amount" else None
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+        return None
+    if kind == "soc":
+        if value > 100:
+            return None
+        target_soc = float(value)
+    else:
+        target_wh = float(value)
+    price_based = raw.get("et_active")
+    return {
+        "plan_id": plan_id, "active": active,
+        "hour": int(match.group(1)), "minute": int(match.group(2)),
+        "frequency": selected, "weekly": weekly, "once": once,
+        "target_soc": target_soc, "target_wh": target_wh,
+        "price_based": price_based if isinstance(price_based, bool) else None,
+    }
+
+
+def openwb_normalize_charge_template(data):
+    """Reduziert eine Ladepunktvorlage auf den gewählten Lademodus und die Zielladepläne.
+
+    Liefert ``(vorlage, grund)``; eine unlesbare Vorlage ergibt ``(None, grund)``.
+    """
+    if not isinstance(data, dict) or not isinstance(data.get("chargemode"), dict):
+        return None, "template_invalid"
+    chargemode = data["chargemode"]
+    selected = chargemode.get("selected")
+    scheduled = chargemode.get("scheduled_charging")
+    raw_plans = scheduled.get("plans") if isinstance(scheduled, dict) else None
+    if isinstance(raw_plans, dict):
+        items = list(raw_plans.items())
+    elif isinstance(raw_plans, list):
+        items = [(None, plan) for plan in raw_plans]
+    elif raw_plans is None:
+        items = []
+    else:
+        return None, "template_invalid"
+    plans = [_openwb_normalize_plan(key, raw) for key, raw in items]
+    return {
+        "selected": selected if isinstance(selected, str) else None,
+        "plans": [plan for plan in plans if plan is not None],
+        "plans_invalid": sum(1 for plan in plans if plan is None),
+    }, "received"
+
+
+def openwb_plan_next_deadline(plan, now_ts):
+    """Nächster Zieltermin wie bei openWB: täglich heute oder morgen, wöchentlich am nächsten
+    freigegebenen Tag (Index 0 = Montag), einmalig am Datum; ohne openWB-Puffer."""
+    zone = _openwb_plan_zone()
+    if zone is None or type(now_ts) not in (int, float) or not math.isfinite(now_ts):
+        return None
+    at = datetime.time(plan["hour"], plan["minute"])
+    if plan["frequency"] == "once":
+        deadline = datetime.datetime.combine(
+            datetime.date.fromisoformat(plan["once"]), at, tzinfo=zone).timestamp()
+        return deadline if deadline > now_ts else None
+    today = datetime.datetime.fromtimestamp(now_ts, zone).date()
+    for offset in range(8):
+        day = today + datetime.timedelta(days=offset)
+        if plan["frequency"] == "weekly" and not plan["weekly"][day.weekday()]:
+            continue
+        deadline = datetime.datetime.combine(day, at, tzinfo=zone).timestamp()
+        if deadline > now_ts:
+            return deadline
+    return None
+
+
+def openwb_scheduled_plan_projection(template, vehicle, *, cp_id, mqtt_connected, plugged, now_ts):
+    """Nur Anzeige: ``(plan, gültig, grund)``. Ohne Beleg gibt es nie eine Ersatzzahl.
+
+    Gezeigt wird nur bei Lademodus Zielladen, angestecktem Auto und bestehender MQTT-Sitzung.
+    Passt ``current_plan`` zu einem aktiven Plan, gilt er; sonst der aktive Plan mit dem
+    nächsten Termin, mit der Zahl der aktiven Pläne.
+    """
+    def missing(reason):
+        return None, False, reason
+
+    if mqtt_connected is not True:
+        return missing("mqtt_disconnected")
+    if not isinstance(template, dict) or template.get("cp") != cp_id:
+        return missing("template_missing")
+    content = template.get("template")
+    if not isinstance(content, dict):
+        return missing(template.get("reason") or "template_invalid")
+    if not isinstance(vehicle, dict) or vehicle.get("cp") != cp_id or not isinstance(vehicle.get("mode"), str):
+        return missing("chargemode_unknown")
+    if vehicle["mode"] != "scheduled_charging":
+        return missing("chargemode_not_scheduled")
+    if content.get("selected") != "scheduled_charging":
+        return missing("chargemode_mismatch")
+    if plugged is None:
+        return missing("plug_unknown")
+    if plugged is not True:
+        return missing("not_plugged")
+    if not content["plans"]:
+        return missing("plans_invalid" if content.get("plans_invalid") else "plans_empty")
+    candidates = []
+    for plan in content["plans"]:
+        deadline = openwb_plan_next_deadline(plan, now_ts) if plan["active"] is True else None
+        if deadline is not None:
+            candidates.append((deadline, plan))
+    if not candidates:
+        return missing("no_active_plan")
+    current = vehicle.get("current_plan")
+    chosen = next((item for item in candidates if current is not None and item[1]["plan_id"] == current), None)
+    source = "current_plan" if chosen is not None else "next_deadline"
+    if chosen is None:
+        chosen = min(candidates, key=lambda item: (item[0], item[1]["plan_id"]))
+    deadline, plan = chosen
+    return {
+        "plan_id": plan["plan_id"], "deadline_ts": int(deadline),
+        "target_soc": plan["target_soc"], "target_wh": plan["target_wh"],
+        "price_based": plan["price_based"], "plans_active": len(candidates),
+        "source": source, "ts": template.get("ts"),
+    }, True, "ok"
 
 
 OPENWB_AUTONOMOUS_CHARGEMODES = {
@@ -1913,7 +2089,8 @@ class OpenWBCharger(WallboxDriver):
                                   ("_valid", False), ("_retained", False), ("_session_valid", False)):
                 self.state[key + suffix] = value
             self.state.setdefault("openwb_status_reason", {})[key] = "disconnected"
-        for key in ("_openwb_display_profile", "_openwb_display_vehicle"):
+        for key in ("_openwb_display_profile", "_openwb_display_vehicle",
+                    "_openwb_plan_template", "_openwb_plan_vehicle"):
             self._openwb_display_context.pop(key, None)
         self.state["openwb_control_source_ts"] = None
         self.state["openwb_control_received_ts"] = None
@@ -2011,6 +2188,51 @@ class OpenWBCharger(WallboxDriver):
             "received" if value is not None else "missing_or_invalid"
         )
         return True
+
+    def _openwb_plan_template_topic(self):
+        return f"openWB/chargepoint{self.cp_suffix}/set/charge_template"
+
+    def _read_openwb_plan_topic(self, topic, payload):
+        """Nur Anzeige (experimentell): Zielladen-Plan der Ladepunktvorlage.
+
+        Das Thema ``connected_vehicle/config`` wird hier nur mitgelesen (Lademodus und
+        ``current_plan``); die Profilanzeige verarbeitet es danach unverändert weiter.
+        """
+        template_topic = self._openwb_plan_template_topic()
+        config_topic = f"{self.native_prefix}/connected_vehicle/config"
+        if self.cp_id == "" or topic not in (template_topic, config_topic):
+            return False
+        if self.state.get("mqtt_connected") is not True:
+            return topic == template_topic
+        try:
+            data = json.loads(payload) if payload else None
+        except (ValueError, TypeError):
+            data = None
+        now = time.time()
+        if topic == config_topic:
+            mode = data.get("chargemode") if isinstance(data, dict) else None
+            self._openwb_display_context["_openwb_plan_vehicle"] = {
+                "mode": mode if isinstance(mode, str) else None,
+                "current_plan": _openwb_plan_id(data.get("current_plan")) if isinstance(data, dict) else None,
+                "ts": now, "cp": self.cp_id,
+            }
+            return False
+        template, reason = openwb_normalize_charge_template(data)
+        self._openwb_display_context["_openwb_plan_template"] = {
+            "template": template, "reason": reason if payload else "template_missing",
+            "ts": int(now), "cp": self.cp_id,
+        }
+        return True
+
+    def _openwb_scheduled_plan_status(self):
+        """Projektion je Statusschreiben; ein Datum wird nicht festgehalten, sondern neu berechnet."""
+        context = getattr(self, "_openwb_display_context", {}) or {}
+        plugged = (self.state.get("plug_state") is True
+                   if self.state.get("driver_status_valid") is True else None)
+        return openwb_scheduled_plan_projection(
+            context.get("_openwb_plan_template"), context.get("_openwb_plan_vehicle"),
+            cp_id=self.cp_id, mqtt_connected=self.state.get("mqtt_connected"),
+            plugged=plugged, now_ts=time.time())
 
     def _read_openwb_profile_topic(self, topic, payload, *, retained=False):
         """Nur Anzeige-Skalare; Fahrzeugbindung bleibt ausschließlich im Arbeitsspeicher."""
@@ -2135,6 +2357,8 @@ class OpenWBCharger(WallboxDriver):
             topics.extend(f"{self.native_prefix}/{field}" for field in self._MQTT_STATUS_FIELDS)
             topics.append("openWB/system/time")
         topics.extend(self._OPENWB_DISPLAY_TOPICS)
+        # Nur Anzeige (experimentell): Vorlage am Ladepunkt, retained; kein Pflichtthema.
+        topics.append(self._openwb_plan_template_topic())
         # Vor der Autoerkennung nur globale Themen, niemals ein ungebundener Ladepunkt.
         if self.cp_id == "":
             topics = [topic for topic in topics if "/chargepoint" not in topic]
@@ -2233,6 +2457,8 @@ class OpenWBCharger(WallboxDriver):
                 if self._read_openwb_control_activity(topic, payload_str):
                     return
                 if self._read_openwb_display_topic(topic, payload_str, retained=bool(getattr(msg, "retain", False))):
+                    return
+                if self._read_openwb_plan_topic(topic, payload_str):
                     return
                 if self._read_openwb_profile_topic(topic, payload_str, retained=bool(getattr(msg, "retain", False))):
                     return
@@ -4099,6 +4325,9 @@ class OpenWBCharger(WallboxDriver):
         payload["openwb_profile_observation"] = self.state.get("openwb_profile_observation")
         payload["openwb_display_observation_ts"] = self.state.get("openwb_display_observation_ts")
         payload["openwb_settings_session_valid"] = self.state.get("mqtt_connected") is True
+        # Nur Anzeige (experimentell): kein Eingang in Budget, Hauslast oder Speicherplan.
+        (payload["openwb_scheduled_plan"], payload["openwb_scheduled_plan_valid"],
+         payload["openwb_scheduled_plan_reason"]) = self._openwb_scheduled_plan_status()
         for key in ("openwb_control_source_ts", "openwb_control_received_ts"):
             payload[key] = self.state.get(key)
         for key in ('openwb_mqtt_field_age_s', 'openwb_mqtt_field_received_ts', 'openwb_mqtt_field_reason', 'openwb_mqtt_status_reason', 'openwb_status_fallback_reason', 'openwb_simpleapi_status_ts', 'driver_status_source', 'driver_status_valid', 'driver_status_stale', 'driver_status_degraded', 'driver_status_reason', 'driver_status_age_s', 'driver_status_last_ok_ts', 'driver_status_last_sample_ts'):
@@ -8601,14 +8830,15 @@ class OpenWBProCharger(WallboxDriver):
         from .status_service import StatusService
         payload["observation"] = StatusService.observation(self.state)
         try:
+            text = json.dumps(payload)
             tmp = out_file + ".tmp"
             with open(tmp, "w") as f:
-                json.dump(payload, f)
+                f.write(text)
             os.replace(tmp, out_file)
             if out_alias:
                 alias_tmp = out_alias + ".tmp"
                 with open(alias_tmp, "w") as alias_handle:
-                    json.dump(payload, alias_handle)
+                    alias_handle.write(text)
                 os.replace(alias_tmp, out_alias)
         except Exception as e:
             logger.debug(f"[WB{self.wb_id}] openWB Pro Status schreiben fehlgeschlagen: {e}")

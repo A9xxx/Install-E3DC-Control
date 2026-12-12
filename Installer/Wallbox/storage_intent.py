@@ -30,7 +30,7 @@ class StorageIntentPublisher:
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle)
+                handle.write(json.dumps(payload))
             os.replace(tmp, self.path)
             return True
         except Exception as exc:

@@ -895,7 +895,7 @@ function e3dcShadowSnapshotStorageState($source): array
         'curve_gap_catchup_min_w', 'curve_gap_catchup_taper_pct',
         'curve_gap_catchup_w', 'curve_gap_pct', 'curve_need_raw_w',
         'derate_at_power_w', 'ep_reserve_pct', 'forecast_floor_target_gap_pct',
-        'forecast_landing_margin_pct', 'grid_ema_w', 'grid_w',
+        'grid_ema_w', 'grid_w',
         'headroom_discharge_last_account_ts', 'headroom_discharge_last_active_ts',
         'headroom_discharge_today_wh', 'headroom_reserve_pressure_wh', 'home_ema_w',
         'iAVal_w', 'iFc_w', 'iMinLade_w', 'last_auto_ts', 'mode',
@@ -905,29 +905,23 @@ function e3dcShadowSnapshotStorageState($source): array
         'previous_state_ts',
         'shortfall_catchup_enter_w', 'shortfall_catchup_nominal_enter_w',
         'shortfall_late_catchup_enter_w', 'shortfall_real_surplus_w',
-        'shortfall_target_gap_pct', 'shortfall_target_soc',
-        'sliding_horizon_confidence', 'sliding_horizon_headroom_available_wh',
-        'sliding_horizon_min_confidence', 'sliding_horizon_minutes_until_latest_charge',
-        'sliding_horizon_uncovered_curtailment_pressure_wh',
-        'sliding_horizon_uncovered_pressure_wh', 'soc', 'val',
+        'shortfall_target_gap_pct', 'shortfall_target_soc', 'soc', 'val',
         'wb_possible_power_w',
     ];
     $booleans = [
         'Wallbox_Home_Includes', 'curve_cap_release_pending',
         'curve_cap_release_requested', 'ems_derating_active',
-        'forecast_curve_landing_hold_active', 'headroom_reserve_active',
+        'headroom_reserve_active',
         'planned_load_confirmed', 'planned_load_support_allowed',
         'power_limits_active', 'pv_derating_active',
         'shortfall_catchup_blocked_curve_ready',
         'shortfall_catchup_blocked_low_surplus', 'shortfall_catchup_curve_pressure',
         'shortfall_late_catchup_active', 'shortfall_pv_catchup_active',
-        'sliding_horizon_active', 'sliding_horizon_candidate_active',
-        'sliding_horizon_corridor_veto',
     ];
     $codes = [
         'headroom_discharge_day', 'headroom_reserve_source', 'last_parallel_state',
         'planned_load_mode', 'planned_load_support_reason', 'previous_parallel_state',
-        'sliding_horizon_reason', 'sliding_horizon_season', 'state', 'storage_state',
+        'state', 'storage_state',
     ];
     $projection = e3dcShadowSnapshotTypedScalars($source, $numeric, $booleans, $codes);
 

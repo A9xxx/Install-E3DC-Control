@@ -244,7 +244,7 @@ class StatusService:
         absent = [key for key, value in values.items() if value is None]
         hint = ""
         if not fresh or values["power_w"] is None:
-            hint = "Wallbox ohne Daten – Ohne Messwert regelt der Hausakku wie ohne diese Wallbox; die Notstromreserve bleibt geschützt. Verbindung bzw. Sicherung der Wallbox prüfen. Externe Last bei Bedarf im Config-Editor unter „Tarif & Strompreise“ → „Geplante Lastfenster“ absichern."
+            hint = "Wallbox ohne Daten – Ohne Messwert regelt der Hausakku wie ohne diese Wallbox; die Notstromreserve bleibt geschützt. Verbindung bzw. Sicherung der Wallbox prüfen. Externe Last bei Bedarf im Config-Editor unter „Peripherie › Verbraucher › Zusammenspiel und geplante Lasten“ → „Geplante Lastfenster“ absichern."
             if _native_status_present(sample):
                 hint = "Die Wallbox kann derzeit nicht gelesen werden. Deshalb wird keine Akkustützung für das Fahrzeug freigegeben."
             reason_code = str(sample.get("driver_status_reason") or "").lower()

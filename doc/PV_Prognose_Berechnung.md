@@ -61,8 +61,8 @@ PV-Punkt als `null` mit dem Gültigkeitsgrund `source_interval_missing`.
 
 ## PV-Flächen und Wechselrichtergruppen
 
-Im Config-Editor „Erweiterte Ansicht“ → „Standort & PV-Prognose“ →
-„M3 — Solcast (Satellit, optional)“ den Kasten „PV-Flächen und Wechselrichtergruppen“
+Im Config-Editor „Erweiterte Ansicht“ → „Peripherie › Erzeuger › PV-Anlage“ (früher „Standort & PV-Prognose“) →
+„Wechselrichter, Strings und Solcast“ → „M3 — Solcast (Satellit, optional)“ den Kasten „PV-Flächen und Wechselrichtergruppen“
 öffnen. Der Kasten ist auch ohne Solcast nutzbar; Solcast-Zuordnungen sind dann
 nicht erforderlich. Die vierte und jede weitere physische PV-Fläche wird nur
 über diesen Kasten angelegt; „Dachflächen & PV-Ausrichtungen“ bietet drei Flächen.
@@ -143,7 +143,7 @@ Netz. Die Notstrom-Vorhaltung hält morgens länger, weil die Prognose keine
 Übernahme durch PV erwartet. Eine automatische Schnee- oder Nebelerkennung gibt
 es nicht.
 
-Die Stringauswahl steht im Config-Editor unter „Standort & PV-Prognose“ bei
+Die Stringauswahl steht im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage“ bei
 der jeweiligen Dachfläche. Beim Zusatzwechselrichter entspricht die
 Stringnummer dem Eingang (MPPT) laut Typenschild.
 E3DC-Control zeigt für jede Fläche mit zugeordneten Strings einen eigenen

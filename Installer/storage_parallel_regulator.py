@@ -79,7 +79,6 @@ STORAGE_STATE_DEFAULT_MODES = {
     "parallel_no_data": -1,
     "parallel_passthrough": MODE_AUTO,
     "parallel_emergency_auto": MODE_AUTO,
-    "parallel_price_grid": MODE_GRID,
     "parallel_price_auto": MODE_AUTO,
     "parallel_price_hold": MODE_AUTO,
     "parallel_price_house_discharge": MODE_AUTO,
@@ -102,7 +101,6 @@ STORAGE_HARD_OVERRIDE_STATES = {
     "parallel_no_data",
     "parallel_passthrough",
     "parallel_emergency_auto",
-    "parallel_price_grid",
     "parallel_price_auto",
     "parallel_price_hold",
     "parallel_price_house_discharge",
@@ -2319,60 +2317,9 @@ class ParallelStorageRegulator:
                 or (previous_parallel_state == "parallel_auto" and curve_guard_active)
             )
         )
-        forecast_curve_landing_hold_active = bool(
-            _truthy(active_state.get("forecast_curve_landing_hold_active"))
-        )
-        sliding_horizon_raw_active = bool(
-            _truthy(active_state.get("sliding_horizon_active"))
-        )
-        sliding_horizon_candidate_active = bool(
-            _truthy(
-                active_state.get(
-                    "sliding_horizon_candidate_active",
-                    sliding_horizon_raw_active,
-                )
-            )
-        )
-        sliding_horizon_corridor_veto = bool(
-            _truthy(active_state.get("sliding_horizon_corridor_veto"))
-            or (
-                sliding_horizon_raw_active
-                and adaptive_curve_relation in ("below_floor", "no_curve")
-            )
-        )
-        sliding_horizon_active = bool(
-            sliding_horizon_raw_active and not sliding_horizon_corridor_veto
-        )
-        sliding_horizon_reason = str(active_state.get("sliding_horizon_reason") or "")
-        sliding_horizon_confidence = max(
-            0.0,
-            _safe_float(active_state.get("sliding_horizon_confidence"), 0.0),
-        )
-        sliding_horizon_min_confidence = max(
-            0.0,
-            _safe_float(active_state.get("sliding_horizon_min_confidence"), 0.0),
-        )
-        sliding_horizon_season = str(active_state.get("sliding_horizon_season") or "")
-        sliding_horizon_minutes_until_latest_charge = active_state.get("sliding_horizon_minutes_until_latest_charge")
-        sliding_horizon_headroom_available_wh = max(
-            0.0,
-            _safe_float(active_state.get("sliding_horizon_headroom_available_wh"), 0.0),
-        )
-        sliding_horizon_uncovered_pressure_wh = max(
-            0.0,
-            _safe_float(active_state.get("sliding_horizon_uncovered_pressure_wh"), 0.0),
-        )
-        sliding_horizon_uncovered_curtailment_pressure_wh = max(
-            0.0,
-            _safe_float(active_state.get("sliding_horizon_uncovered_curtailment_pressure_wh"), 0.0),
-        )
         forecast_floor_target_gap_pct = max(
             0.0,
             _safe_float(active_state.get("forecast_floor_target_gap_pct"), 0.0),
-        )
-        forecast_landing_margin_pct = max(
-            0.0,
-            _safe_float(active_state.get("forecast_landing_margin_pct"), 0.0),
         )
         shortfall_release_margin_pct = max(
             0.1,
@@ -2461,7 +2408,6 @@ class ParallelStorageRegulator:
             and curve_gap_pct >= -self.curve_auto_hold_exit_pct
             and pv_w > 250
             and not headroom_reserve_active
-            and not forecast_curve_landing_hold_active
             and not pre_curve_hold_active
             and not shortfall_pv_catchup_active
             and not curve_cap_active
@@ -2700,23 +2646,7 @@ class ParallelStorageRegulator:
             "shortfall_catchup_blocked_curve_ready": active_state.get("shortfall_catchup_blocked_curve_ready"),
             "shortfall_catchup_blocked_low_surplus": active_state.get("shortfall_catchup_blocked_low_surplus"),
             "shortfall_release_margin_pct": round(shortfall_release_margin_pct, 2),
-            "forecast_curve_landing_hold_active": forecast_curve_landing_hold_active,
             "forecast_floor_target_gap_pct": round(forecast_floor_target_gap_pct, 3),
-            "forecast_landing_margin_pct": round(forecast_landing_margin_pct, 3),
-            "sliding_horizon_active": sliding_horizon_active,
-            "sliding_horizon_candidate_active": sliding_horizon_candidate_active,
-            "sliding_horizon_corridor_veto": sliding_horizon_corridor_veto,
-            "sliding_horizon_reason": sliding_horizon_reason,
-            "sliding_horizon_confidence": round(sliding_horizon_confidence, 4),
-            "sliding_horizon_min_confidence": round(sliding_horizon_min_confidence, 4),
-            "sliding_horizon_season": sliding_horizon_season,
-            "sliding_horizon_minutes_until_latest_charge": sliding_horizon_minutes_until_latest_charge,
-            "sliding_horizon_headroom_available_wh": round(sliding_horizon_headroom_available_wh, 0),
-            "sliding_horizon_uncovered_pressure_wh": round(sliding_horizon_uncovered_pressure_wh, 0),
-            "sliding_horizon_uncovered_curtailment_pressure_wh": round(
-                sliding_horizon_uncovered_curtailment_pressure_wh,
-                0,
-            ),
             "headroom_reserve_active": headroom_reserve_active,
             "headroom_reserve_pressure_wh": round(headroom_reserve_pressure_wh, 0),
             "headroom_reserve_source": headroom_reserve_source,
@@ -2956,7 +2886,7 @@ class ParallelStorageRegulator:
             "price_curve_charge_limit_w": (
                 min(self.max_charge_w, max(i_fc_w, curve_cap_target_w))
                 if curve_cap_hard_pressure_active
-                else 0 if pre_curve_hold_active or forecast_curve_landing_hold_active
+                else 0 if pre_curve_hold_active
                 else min(self.max_charge_w, i_fc_w, curve_safe_charge_w)
             ),
             "curve_ifc_export_catchup_active": curve_ifc_export_catchup_active,
@@ -2993,14 +2923,6 @@ class ParallelStorageRegulator:
                 self.max_charge_w,
                 "Notstrom: E3DC autonom lassen",
                 "safety",
-            )
-        elif active_state_name == "price_boost_grid":
-            decision = choose(
-                "parallel_price_grid",
-                MODE_GRID,
-                max(active_val, 300),
-                "Preisfenster fordert Netzladen",
-                "price",
             )
         elif active_state_name == "planned_load_storage_hold":
             self.price_house_discharge_w = 0
@@ -3203,30 +3125,6 @@ class ParallelStorageRegulator:
                     "keine reale PV-Ladung, E3DC darf den Überschuss autonom mitnehmen"
                 ),
                 "forecast_shortfall",
-            )
-        elif forecast_curve_landing_hold_active:
-            self.price_house_discharge_w = 0
-            decision = choose(
-                "parallel_curve_auto_hold",
-                MODE_AUTO,
-                self.max_charge_w,
-                (
-                    "Prognose-100-Landevertrag: Sollkurve ist erreicht und Tagesziel bleibt "
-                    "erreichbar; EMS-Ladegrenze 0W hält Speicherplatz bis zum Freilauf frei"
-                ),
-                "curve",
-            )
-        elif sliding_horizon_active:
-            self.price_house_discharge_w = 0
-            decision = choose(
-                "parallel_curve_auto_hold",
-                MODE_AUTO,
-                self.max_charge_w,
-                (
-                    "Gleitender Prognosehorizont: Rest-PV deckt das Tagesziel vor dem spätesten "
-                    "Ladebeginn, Speicherladung wird entspannt"
-                ),
-                "curve",
             )
         elif curve_edge_soft_charge_active:
             self.price_house_discharge_w = 0
@@ -3448,8 +3346,6 @@ class ParallelStorageRegulator:
                 or curve_cap_hard_pressure_active
                 or headroom_discharge_active
                 or headroom_reserve_active
-                or forecast_curve_landing_hold_active
-                or sliding_horizon_active
                 or shortfall_pv_catchup_active
                 or pre_curve_hold_active
                 or curve_above_soft
@@ -3671,8 +3567,6 @@ class ParallelStorageRegulator:
                 or pv_after_fixed_w >= self.curve_charge_enter_w
             )
             and not headroom_reserve_active
-            and not forecast_curve_landing_hold_active
-            and not sliding_horizon_active
             and not shortfall_pv_catchup_active
             and not curve_ifc_export_catchup_active
             and (
@@ -3806,23 +3700,7 @@ class ParallelStorageRegulator:
             "shortfall_catchup_blocked_curve_ready": active_state.get("shortfall_catchup_blocked_curve_ready"),
             "shortfall_catchup_blocked_low_surplus": active_state.get("shortfall_catchup_blocked_low_surplus"),
                 "shortfall_release_margin_pct": round(shortfall_release_margin_pct, 2),
-                "forecast_curve_landing_hold_active": forecast_curve_landing_hold_active,
                 "forecast_floor_target_gap_pct": round(forecast_floor_target_gap_pct, 3),
-                "forecast_landing_margin_pct": round(forecast_landing_margin_pct, 3),
-                "sliding_horizon_active": sliding_horizon_active,
-                "sliding_horizon_candidate_active": sliding_horizon_candidate_active,
-                "sliding_horizon_corridor_veto": sliding_horizon_corridor_veto,
-                "sliding_horizon_reason": sliding_horizon_reason,
-                "sliding_horizon_confidence": round(sliding_horizon_confidence, 4),
-                "sliding_horizon_min_confidence": round(sliding_horizon_min_confidence, 4),
-                "sliding_horizon_season": sliding_horizon_season,
-                "sliding_horizon_minutes_until_latest_charge": sliding_horizon_minutes_until_latest_charge,
-                "sliding_horizon_headroom_available_wh": round(sliding_horizon_headroom_available_wh, 0),
-                "sliding_horizon_uncovered_pressure_wh": round(sliding_horizon_uncovered_pressure_wh, 0),
-                "sliding_horizon_uncovered_curtailment_pressure_wh": round(
-                    sliding_horizon_uncovered_curtailment_pressure_wh,
-                    0,
-                ),
                 "headroom_reserve_active": headroom_reserve_active,
                 "headroom_reserve_pressure_wh": round(headroom_reserve_pressure_wh, 0),
                 "headroom_reserve_source": headroom_reserve_source,
@@ -4116,7 +3994,7 @@ class ParallelStorageRegulator:
                 "price_curve_charge_limit_w": (
                     min(self.max_charge_w, max(i_fc_w, curve_cap_target_w))
                     if curve_cap_hard_pressure_active
-                    else 0 if pre_curve_hold_active or forecast_curve_landing_hold_active
+                    else 0 if pre_curve_hold_active
                     else min(self.max_charge_w, i_fc_w, curve_safe_charge_w)
                 ),
                 "curve_ifc_export_catchup_active": curve_ifc_export_catchup_active,

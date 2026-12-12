@@ -29,7 +29,7 @@ Dieses Modul ermöglicht die Anbindung von **iDM-Wärmepumpen** (z. B. AERO, TER
 Die Einrichtung erfolgt über Web-Config und Installationszentrale:
 
 1. Öffne den **Config Editor**.
-2. Aktiviere **WP-/Verbrauchslogging** und wähle als Wärmepumpen-Typ **iDM**.
+2. Aktiviere unter **Peripherie › Verbraucher › Wärmepumpe** (früher „Smart Home & Verbrauchsprognose“) **WP-/Verbrauchslogging** und wähle als Wärmepumpen-Typ **iDM**.
 3. Trage die lokale iDM-IP ein und speichere die Konfiguration.
 4. Öffne die **Installationszentrale** und installiere beziehungsweise starte
    `e3dc-idm-live` und den gemeinsamen Wärmepumpen-Manager `energy_manager`.

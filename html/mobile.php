@@ -123,6 +123,8 @@ $isDocker = e3dcIsDockerEnvironment();
 $protectedPages = ['config', 'wallbox', 'waermepumpe'];
 // Neue Wärmepumpen-Ansicht (Vorschau): gleiche Anmeldepflicht wie die bisherige Seite.
 $protectedPages[] = 'waermepumpe_vorschau';
+// Energiefluss als Anlagenbild (Vorschau): gleiche Anmeldepflicht.
+$protectedPages[] = 'energiefluss_vorschau';
 $protectedPages[] = 'matter';
 $protectedPages[] = 'vitals';
 $wpvAjaxRequest = isset($_GET['ajax']) && $_GET['ajax'] == '1' && $seite === 'waermepumpe_vorschau';
@@ -1494,6 +1496,11 @@ if ($wpvAjaxRequest && $seite === 'waermepumpe_vorschau') {
         </div>
         <?php $wpvFlash = function_exists('e3dcWpViewTakeFlash') ? e3dcWpViewTakeFlash() : null; ?>
         <?php include 'waermepumpe_vorschau.php'; ?>
+    <?php elseif ($seite === 'energiefluss_vorschau' && cfgBool(($_c ?? [])['wp_page_preview_enable'] ?? false, false)): ?>
+        <div class="mb-3 d-flex flex-wrap gap-2">
+            <a href="mobile.php" class="btn btn-outline-secondary btn-sm"><i class="fas fa-arrow-left me-2"></i>Zurück zum Dashboard</a>
+        </div>
+        <?php include 'energiefluss_vorschau.php'; ?>
     <?php elseif ($seite === 'waermepumpe' && !$wpUsePreview && ($wpEnabled || $hsEnabled)): ?>
         <?php include 'waermepumpe.php'; ?>
     <?php elseif ($seite == 'history'): ?>

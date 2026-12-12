@@ -16,6 +16,44 @@ export E3DC_INSTALL_PATH="/absoluter/pfad/zur/installation"
 test -f "$E3DC_INSTALL_PATH/e3dc-setup"
 ```
 
+## Rückfall von 5.6.2 auf 5.6.1
+
+**Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.1` setzen und
+`sudo docker compose up -d` ausführen; die vorhandenen Daten-Volumes bleiben
+erhalten.
+
+**Bare Metal:** Der Rückweg ist das beim Update angelegte verifizierte Backup
+(siehe „Betriebsdaten wiederherstellen“). Nach dem Update geänderte
+Einstellungen und hinzugekommene Statistik- und Diagnosedaten sind darin nicht
+enthalten und vorher gesondert zu sichern.
+
+**Speicher:** Unter 5.6.1 gilt wieder der eigene Preis-Boost-Weg mit
+Preisgrenze, Mindestdauer und SoC-Hysterese, auch ohne Marktpfad; diese Felder
+nach dem Rückfall im Config-Editor prüfen. „Komfort-Ziel: Speicher max.“ folgt
+wieder dem Höchst-SoC des Negativpreis-Boosts.
+
+**Wallbox:** Beim Netzladen des Akkus hält die Wallbox wieder einen Anteil für
+den Akku frei („Vorrang Akku-Netzladen“). Am Hausanschluss hebt sie den
+Ladestrom wieder schon bei 0,5 A Abstand an. Ohne neues Budget endet eine PV-
+oder Akkuladung wieder nach 45 Sekunden.
+
+**Wärmepumpe:** Im Tariffenster wartet das Heizen wieder auf das Warmwasser,
+und Warmwasser zählt wieder zum Energiekonto. Bei
+Wärmepumpen mit direktem Startbefehl (etwa iDM) kommt der PV-Start wieder nicht
+zustande. Bei Luxtronik kann ein Wechsel zwischen Heizung und Warmwasser nach
+einem Dienststart wieder bis zum Ende der Wiedereinschaltsperre warten. Die
+Auswahl „Sole – Flachkollektor“ erscheint als „Sole / Erdreich“; die Regelung
+bleibt gleich.
+
+**Oberfläche:** Der Config-Editor zeigt wieder die bisherige Gliederung. Der
+Zielladen-Plan in der Prognose und das Anlagenbild des Energieflusses
+entfallen; die Wärmepumpen-Ansicht hinter demselben Schalter bleibt. Der
+Hinweis bei einem Datenausfall einer Wallbox fehlt im Dashboard wieder.
+
+**Daten und Dienste:** 5.6.2 ändert keine Datenbankstruktur und führt keine
+neuen Dienste ein. Zusätzliche Felder in Status- und Zustandsdateien und neue
+Einstellungen wertet 5.6.1 nicht aus.
+
 ## Rückfall von 5.6.1 auf 5.6.0
 
 **Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.0` setzen und
@@ -332,7 +370,7 @@ E3DC-Wallbox entfällt nach einem Neustart, ein unbekannter Stromdeckel kann den
 Regelzyklus einer nativen E3DC-Wallbox abbrechen, und automatische
 Wärmepumpen-Starts prüfen keine fremde Sperre. Wer die zentrale PV-Aufteilung
 eingeschaltet hat, schaltet sie vor dem Rückfall im Config-Editor unter
-„Speicher & Konfiguration“ → „Experimentelle Speicherregelung“ →
+„E3DC-Heimspeicher“ (früher „Speicher & Konfiguration“) → „Experimentelle Speicherregelung“ →
 „Zentrale PV-Aufteilung Akku/Wallbox (experimentell)“ auf „Aus (Standard)“.
 
 **Dienste:** 5.5.5a führt keine neuen Dienste oder systemd-Units ein.
@@ -689,7 +727,7 @@ oder einen Prozessabbruch außerhalb des erkannten Fehlerpfads.
 
 ## Programmstand zurücksetzen
 
-Der aktuelle Stable-Stand ist `v5.6.1`.
+Der aktuelle Stable-Stand ist `v5.6.2`.
 
 Beim Rücklauf wird der tatsächliche Dateisystemzustand einer Unit weiterhin
 streng gegen reguläre Unit-Datei, kanonische `/dev/null`-Maske, unerwarteten

@@ -18,7 +18,7 @@ except ModuleNotFoundError:
 
 # Startwerte; keine Herstellerparameter. Herkunft steht in der Spezifikation.
 LIVE_FRIST_S = 10.0
-UEBERBRUECKUNG_S = 60.0             # Nur einschränkender Verbraucher-Deckel.
+UEBERBRUECKUNG_S = 60.0             # Nur Deckel der im Haus gemessenen Wärmepumpe; Wallboxen nur mit Messfrist.
 UHR_ABWEICHUNG_S = 2.0
 GERAETE_FRIST_S = 1800.0
 VORAB_ABSTAND_PP = 1.0              # Zielhysterese des Pre-Dump-Ziels.
@@ -28,8 +28,13 @@ OPTIMIERUNGSTAKT_S = 30.0             # Annahme, keine gemessene Gerätezeit.
 MODUS_ZEIT_S = 30.0
 MODUS_ENERGIE_WH = 20.0
 SCHREIBTOTBAND_W = 100.0
+# Die Entladegrenze schreibt der Kern erst ab 200 W Änderung neu, wie das Produkt; schützende Absenkungen sofort.
+ENTLADE_TOTBAND_W = 200.0
+# Zuschlag nur im Hausbedarf, der den Akkutopf der Verbraucher bestimmt; der Entladedeckel hat keinen.
 HAUS_AUFSCHLAG_W = 300.0
-RESTLAST_VORZUSTAND_S = 15.0        # Halber Schritt nur aus dem eigenen, so frischen Vorzustand.
+# Nach einer eigenen Änderung der Entladegrenze oder einem Zuordnungswechsel bleibt die Restlast so lange
+# stehen, bis der Hauswert die Änderung enthält (Wirkzeit plus Meldeverzug der Akkuleistung plus ein Takt).
+MESSFRIST_S = 9.0
 # Bestehender Ladebeleg des Speicherdienstes, auch für native Wallboxen.
 LADEBELEG_W = 500.0
 WALLBOX_QUELLENPRAEFIX = "wallbox,"
@@ -80,18 +85,15 @@ class Verbraucher:
     frist_s: float | None = None
     intent_revision: str | None = None
     vorab_angemeldet: bool = False   # Zusätzliche Quelle, normales Recht bleibt erhalten.
-
-    ladepunkt_id: str | None = None
-    deckelprobe: Messwert | None = None
+    # Nur beobachtete Box (Modus „Beobachten“ oder beobachtete openWB Primary); None: Angabe fehlt oder Absicht alt.
+    # Beides heißt: Der Akku trägt die Box nie, fehlende Angaben geben nichts frei. Der Lesepfad setzt sie je Box.
+    beobachtet: bool | None = False
 
     def watt(self, jetzt: float) -> float | None:
-        """Deckelmessung mit unverändertem Quellzeitstempel, keine Freigabe."""
-        if self.art.startswith("wallbox_"):
-            fresh = self.leistung.zahl(jetzt, 0, LEISTUNG_MAX_W)
-            if fresh is not None:
-                return fresh
-            probe = self.deckelprobe or self.leistung
-            return probe.zahl(jetzt, 0, LEISTUNG_MAX_W, frist=UEBERBRUECKUNG_S)
+        """Deckelmessung mit unverändertem Quellzeitstempel, keine Freigabe.
+
+        Eine Wallbox (E3DC-Box und externe Box) zählt nur mit frischer Messung; nach der Messfrist gilt sie
+        wie ohne Box. Nur die im Haus gemessene Wärmepumpe überbrückt eine fehlende Messung bis 60 s."""
         frist = UEBERBRUECKUNG_S if self.im_haus and self.art == "waermepumpe" else LIVE_FRIST_S
         return self.leistung.zahl(jetzt, 0, LEISTUNG_MAX_W, frist=frist)
 
@@ -390,6 +392,8 @@ class Zustand:
     restlast_w: float | None = None
     # Zuordnung der Verbraucher (Art, herausgerechnet belegt, Rechtsgrund), zu der diese Restlast gehört.
     restlast_zuordnung: tuple = ()
+    # Beginn der Messfrist (monotone Zeit): letzte eigene Änderung der Entladegrenze oder letzter Zuordnungswechsel.
+    messfrist_s: float | None = None
     # Pre-Dump-Netzrückfall: seit wann der Verbraucherpfad die Leistung nicht annimmt, und ob der Rückfall läuft.
     vorab_warte_seit_s: float | None = None
     vorab_netz_aktiv: bool = False
@@ -443,6 +447,8 @@ def _abschluss(e: Eingang, z: Zustand, neu: Zustand, soll: Stellgroesse,
                rahmen: float | None = None) -> Ergebnis:
     neu = replace(neu, soll=soll, letzte_zeit_s=e.jetzt_s,
                   letzte_monoton_s=e.monoton_s, zeitbasis=e.zeitbasis)
+    if _entladegrenze_wirksam(soll) != _entladegrenze_wirksam(z.soll):
+        neu = replace(neu, messfrist_s=e.monoton_s)
     abgedeckt = abgedeckt and not bool(e.sonderfunktion)
     if _auftrag_gueltig(e.auftrag, e.jetzt_s) and e.auftrag.modus not in AUFTRAGSMODI:
         abgedeckt = False
@@ -492,24 +498,30 @@ def hauslast_fuer_rechte_w(haus_w: float | None) -> float | None:
     return None if haus_w is None else max(0, haus_w)
 
 
-def _restlast_nachfuehren(wert: float, e: Eingang, z: Zustand, zuordnung: tuple) -> float:
-    """Halber Schritt aus dem eigenen frischen Vorzustand, sonst der Messwert.
+def _entladegrenze_wirksam(soll: Stellgroesse | None) -> float | None:
+    """Die Entladegrenze, die der Sollsatz an das Gerät gibt; None heißt frei (kein Grenzwert)."""
+    return None if soll is None or soll.grenzen_frei else soll.entladegrenze_w
 
-    Der Hauswert enthält die Akkuleistung einen Takt verspätet: Jede Änderung
-    der Entladegrenze erscheint einen Takt lang mit umgekehrtem Vorzeichen als
-    Hauslast. Der volle Schritt pendelt deshalb im Zweitakt; der halbe klingt
-    ab und folgt echten Laständerungen in wenigen Takten. Keine Zeithaltung:
-    Ohne gültigen Vortakt (Datenlücke, Pause, Uhrsprung) gilt der Messwert,
-    ebenso nach jedem Wechsel der Zuordnung (Lauf, Messung, Recht, Sperre,
-    Netzdeckung eines Verbrauchers): Rechte wirken im selben Takt.
+
+def _restlast_nachfuehren(wert: float, e: Eingang, z: Zustand, zuordnung: tuple) -> float:
+    """Messfrist: Nach einer eigenen Änderung der Entladegrenze bleibt die Restlast stehen, sonst der Messwert.
+
+    Der Hauswert ist eine Bilanz mit der gemeldeten Akkuleistung; die kommt
+    einige Sekunden nach der Wirkung. Bis dahin erscheint jede eigene Änderung
+    der Entladegrenze mit umgekehrtem Vorzeichen als Hauslast. Deshalb bleibt
+    die Restlast nach jeder eigenen Änderung (und nach einem Zuordnungswechsel,
+    etwa einem Boxstart) MESSFRIST_S lang stehen; danach gilt der Messwert ganz.
+    Ohne gültigen Vortakt (Datenlücke, Uhrsprung, andere Zeitbasis) gilt der
+    Messwert, ebenso nach jedem Wechsel der Zuordnung (Lauf, Messung, Recht,
+    Sperre, Netzdeckung eines Verbrauchers): Rechte wirken im selben Takt.
     """
     if (not _zahl(z.restlast_w) or z.restlast_zuordnung != zuordnung or e.zeitbasis != z.zeitbasis
-            or not _zahl(z.letzte_zeit_s) or not _zahl(z.letzte_monoton_s)):
+            or not _zahl(z.letzte_zeit_s) or not _zahl(z.letzte_monoton_s) or not _zahl(z.messfrist_s)):
         return wert
     dt = e.monoton_s - z.letzte_monoton_s
-    if not 0 < dt <= RESTLAST_VORZUSTAND_S or abs(e.jetzt_s - z.letzte_zeit_s - dt) > UHR_ABWEICHUNG_S:
+    if not 0 < dt or abs(e.jetzt_s - z.letzte_zeit_s - dt) > UHR_ABWEICHUNG_S:
         return wert
-    return z.restlast_w + 0.5 * (wert - z.restlast_w)
+    return z.restlast_w if e.monoton_s - z.messfrist_s < MESSFRIST_S else wert
 
 
 def _ladebelegt(v, jetzt):
@@ -525,6 +537,37 @@ def _als_hauslast(anteil) -> bool:
             and anteil.battery_w.grund == "AKKU_NICHT_FREIGEGEBEN:kein_vertrag")
 
 
+# Gründe, mit denen der Akku eine laufende Box nach den Regeln ganz trägt: wbminSoC-Haltezone, Boden
+# bis zum Unterdeckungsstopp (auch Wolke in „PV-Kurve ruhig“ und Pre-Dump-Ziel) und Pre-Dump mit angemeldeter Box.
+GANZ_GETRAGEN = ("AKKU_NICHT_FREIGEGEBEN:wbminsoc_hold_zone", "AKKU_NICHT_FREIGEGEBEN:boden", "Pre-Dump")
+
+
+def _getragen_w(anteil, w) -> float:
+    """Wie viel der gemessenen Leistung ``w`` eines ladebelegten Verbrauchers der Akku trägt; der Rest ist offen.
+
+    Ganz: eine Box mit einem Grund aus ``GANZ_GETRAGEN``; sonst das Akkurecht (volles Recht heißt ganz). Nie: eine
+    beobachtete Box oder eine Box ohne diese Angabe; Sperre, Reserve, Netzdeckung, gewolltes Netzladen, Auftrag und
+    unbekannte Boxmessung haben kein Recht und stehen in der Grundkette vor den Traggründen."""
+    v = anteil.verbraucher
+    box = v.art.startswith("wallbox_")
+    if box and v.beobachtet is not False:
+        return 0.0
+    if box and anteil.battery_w.grund in GANZ_GETRAGEN:
+        return w
+    return min(w, max(0.0, anteil.battery_w.wert_w or 0.0))
+
+
+PV_KURVE_MODUS = 2                 # Gespeicherter Wallbox-Modus „PV-Kurve ruhig“, vom Wallbox-Manager normalisiert.
+
+
+def _wolke_getragen(v, e, soc, kurve_ok) -> bool:
+    """In „PV-Kurve ruhig“ trägt der Akku eine laufende Box ohne eigenes Akkurecht wie am Boden:
+    im und über dem Korridor bis zu dessen Unterkante, darunter nur mit dem Wolkenkontingent der Box."""
+    return (v.art.startswith("wallbox_") and v.akku_freigabe is False and _ladebelegt(v, e.jetzt_s)
+            and kurve_ok and e.haltezone.mode == PV_KURVE_MODUS
+            and (v.klasse == "floor_contingent" or v.klasse == "full" and soc >= e.kurve.boden_pct))
+
+
 def _akkuanteil(v, e, soc, reserve, gesperrt, modus, kurve_ok, entlade_max, hausbedarf, zone):
     if v.art.startswith("wallbox_") and v.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) is None:
         return VerbraucherBudget(v, Anteil(None, False, "WALLBOX_MESSUNG_UNBEKANNT"))
@@ -535,7 +578,7 @@ def _akkuanteil(v, e, soc, reserve, gesperrt, modus, kurve_ok, entlade_max, haus
         "wbminsoc_hold_zone" if v.art.startswith("wallbox_") and zone["active"] else
         "kein_vertrag" if v.akku_freigabe is None else
         "boden_unbekannt" if not _zahl(v.boden_pct) or not 0 <= v.boden_pct <= 100 else
-        "boden" if soc <= max(reserve, v.boden_pct) else
+        "boden" if soc <= max(reserve, v.boden_pct) or _wolke_getragen(v, e, soc, kurve_ok) else
         "keine_freigabe" if v.akku_freigabe is not True else
         "klasse" if v.klasse in ("pv_only", "floor_closed") else
         "kurve" if kurve_ok and soc <= e.kurve.deckel_pct and v.klasse != "floor_contingent" else
@@ -554,9 +597,17 @@ def _vorab_boden(reserve, ziel):
 
 
 def _vorab_anteil(v, e, soc, reserve, gesperrt, modus, kurve_ok,
-                  entlade_max, hausbedarf, zone, aktiv, rate):
+                  entlade_max, hausbedarf, zone, aktiv, rate, am_ziel=None):
     normal = _akkuanteil(v, e, soc, reserve, gesperrt, modus, kurve_ok,
         entlade_max, hausbedarf, zone)
+    if (am_ziel is not None and v.vorab_angemeldet and v.art.startswith("wallbox_")
+            and (normal.battery_w.wert_w or 0) <= 0):
+        # Am Pre-Dump-Ziel endet das Recht; die angemeldete Box steht am Boden (Ziel samt Hysterese).
+        # Eine laufende Box trägt der Deckel bis zum Unterdeckungsstopp, eine stehende bekommt keinen Anteil.
+        # Sperre, Reserve, Netzdeckung, Auftrag und Haltezone gehen wie bei jedem Recht vor.
+        ende = _akkuanteil(replace(v, akku_freigabe=True, boden_pct=min(100.0, am_ziel + VORAB_ABSTAND_PP)),
+            e, soc, reserve, gesperrt, modus, False, entlade_max, hausbedarf, zone)
+        return replace(ende, verbraucher=v)
     if not aktiv:
         return normal
     normal = replace(normal, normal_w=normal.battery_w.wert_w)
@@ -901,6 +952,9 @@ def _vorab_netz(a, e, z, neu, entlade_max, akku):
     Der Rückfall beginnt, wenn kein Verbraucherpfad frei ist, die Frist naht, die späteste Entladezeit erreicht ist
     oder die Verbraucher die Leistung länger als die Wartezeit nicht annehmen; ein laufender Rückfall bleibt, bis ein
     Verbraucher annimmt. Gilt das Fahrzeug-Zeitfenster, entscheidet dessen späteste Startzeit statt der Warteuhr.
+    Ob die Verbraucher bei naher Frist zu wenig annehmen (unter 65 %), misst der Kern an der Rate seines Auftrags
+    (aus Plan und Ladestand), nicht an der Rückfallrate der Aufnahme: Diese folgt der Netz- und Akkumessung und damit
+    dem eigenen Befehl des Vortakts.
     Ohne Entladerahmen (Reserve, Schranke 2) oder ohne gültige Netzmessung (Schranke 4) beginnt und hält kein
     Rückfall. Ohne Dringlichkeit hebt er wie der Produktpfad in Rampenschritten an. Rückgabe (Akkuleistung oder None,
     Folgezustand)."""
@@ -914,7 +968,7 @@ def _vorab_netz(a, e, z, neu, entlade_max, akku):
     faellig = (laeuft and not nimmt or not f.verfuegbar
                or not nimmt and (f.frist_nah or f.faellig or f.bev_faellig
                                  or not f.bev_fenster and e.jetzt_s - seit >= f.warte_s)
-               or nimmt and f.last_w < max(f.schwelle_w, 0.65 * f.rate_w) and f.frist_nah)
+               or nimmt and f.last_w < max(f.schwelle_w, 0.65 * a.rate_w) and f.frist_nah)
     netz = e.netz.zahl(e.jetzt_s, -LEISTUNG_MAX_W, LEISTUNG_MAX_W)
     if not faellig or not f.erlaubt or not _zahl(entlade_max) or entlade_max <= 0 or netz is None:
         return None, neu
@@ -1273,8 +1327,15 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
         else:
             pv_anteil = o.budget.pv_w
             anspruch = o.budget.akkuanspruch_w
+            if pv_anteil.gueltig:
+                # Nach oben bleibt der gehaltene Anteil bis zum nächsten Optimierungstakt; nach unten folgt er sofort
+                # dem aktuellen Überschuss hinter Haus, gehaltenem Ladeanspruch und fester Anlagenlast (die Box folgt
+                # Wolken). Grund, Gültigkeit und gehaltene Hausbasis bleiben.
+                pv_anteil = replace(pv_anteil, wert_w=min(pv_anteil.wert_w,
+                    max(0.0, pv - haus_recht - anspruch - native_fest)))
     anteile = tuple(_vorab_anteil(v, e, soc, reserve, aktiv or nur_geraet,
-        modus, kurve_ok, entlade_max, hausbedarf, zone, code == "PLAN_VORAB", rate)
+        modus, kurve_ok, entlade_max, hausbedarf, zone, code == "PLAN_VORAB", rate,
+        neu.vorab_latch if code == "ZIEL_ERREICHT" and a is not None and a.modus == "VORAB" else None)
         for v in e.verbraucher)
     gruppen, normalgruppen = {}, {}
     for anteil in anteile:
@@ -1291,46 +1352,48 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
         batterie = replace(batterie, wert_w=max(normal_w, min(rate, batterie.wert_w)))
     # Ein aktueller Deckel: Erlaubte externe Last bleibt im Hausmesspunkt.
     # Nur gemessene, nicht getragene Anteile verlassen ihn genau einmal.
-    # Solange ein gemessener Verbraucher nicht voll getragen wird, bindet der
-    # Deckel die Akkuleistung; nur dann folgt die gemessene Restlast in halben
-    # Schritten (kein Zweitaktpendeln). Rechte gelten immer ungeglättet; nach
-    # einem Wechsel der Zuordnung gilt der Messwert.
+    # Nur solange offene Last bleibt (mehr als das Schreibtotband), bindet der
+    # Deckel die Akkuleistung; nur dann wartet die gemessene Restlast nach einer
+    # eigenen Änderung die Messfrist ab (kein Pendeln). Rechte gelten immer
+    # ungeglättet; nach einem Wechsel der Zuordnung gilt der Messwert, und die Frist beginnt.
     haus_roh = e.haus.zahl(e.jetzt_s, HAUS_MIN_W, LEISTUNG_MAX_W)
     deckel = None
     gemessen = haus_roh is not None and pv is not None
     # Eine Einteilung je gemessenem Verbraucher, auch ohne gültigen Haus- oder
-    # PV-Wert: getragen (Akkurecht), offen (Rest) und eingeschränkt (kein volles
-    # Akkurecht; eine Box in Haltezone oder am Boden ist getragen, aber eingeschränkt).
-    restlast, rechte, offen, eingeschraenkt = (haus_roh - pv if gemessen else 0.0), 0.0, 0.0, False
+    # PV-Wert: getragen (siehe ``_getragen_w``) und offen (Rest).
+    restlast, rechte, offen = (haus_roh - pv if gemessen else 0.0), 0.0, 0.0
     for anteil in anteile:
         v = anteil.verbraucher
         if not _ladebelegt(v, e.jetzt_s) or _als_hauslast(anteil):
             continue
         w = v.watt(e.jetzt_s)
-        # Dasselbe 100-W-Maß wie das Schreibtotband, damit Messrauschen um das
-        # Akkurecht den Entladedeckel nicht zwischen zwei Rahmen kippt; Schutzgrenzen wirken unverändert sofort.
-        eingeschraenkt = eingeschraenkt or (anteil.battery_w.wert_w or 0.0) < w - SCHREIBTOTBAND_W
-        getragen = (w if v.art.startswith("wallbox_") and anteil.battery_w.grund in (
-            "AKKU_NICHT_FREIGEGEBEN:wbminsoc_hold_zone",
-            "AKKU_NICHT_FREIGEGEBEN:boden") else
-            min(w, max(0.0, anteil.battery_w.wert_w or 0.0)))
+        getragen = _getragen_w(anteil, w)
         rechte += getragen
         offen += w - getragen
         if v.im_haus:
             restlast -= w
+    # Dasselbe 100-W-Maß wie das Schreibtotband, damit Messrauschen um das
+    # Akkurecht den Entladedeckel nicht zwischen zwei Rahmen kippt; Schutzgrenzen wirken unverändert sofort.
+    offen_last = offen > SCHREIBTOTBAND_W
     if gemessen:
         # Hauslast-Verbraucher bleiben im Hausmesspunkt; ihre Belegung gehört nicht zur Zuordnung.
         zuordnung = tuple((a.verbraucher.art, _ladebelegt(a.verbraucher, e.jetzt_s) and not _als_hauslast(a),
                            a.battery_w.grund) for a in anteile)
-        if offen > 0:
+        if offen_last:
             restlast = _restlast_nachfuehren(restlast, e, z, zuordnung)
         neu = replace(neu, restlast_w=restlast, restlast_zuordnung=zuordnung)
-        deckel = max(0.0, restlast + rechte) + HAUS_AUFSCHLAG_W
+        if zuordnung != z.restlast_zuordnung:
+            neu = replace(neu, messfrist_s=e.monoton_s)
+        # PV-Überschuss deckt zuerst die offenen Anteile; der Akku trägt höchstens den Rest bis zu den Rechten.
+        # Überschuss ist höchstens die PV: Eine Hausbasis unter 0 (der Boxzähler meldet eine Absenkung nach dem
+        # Hausmesspunkt) bleibt mit den Rechten verrechnet; so hebt sich der Zählerversatz auf, die Box zählt einmal.
+        deckel = max(0.0, min(rechte + max(restlast, min(0.0, restlast + pv)), restlast + rechte + offen))
     entladedeckel = min(entladen, deckel) if deckel is not None else None
     entladegrenze = min(entlade_max, entladedeckel) if entladedeckel is not None else 0.0
-    # Ohne auszuschließende Istlast bleibt der reservebegrenzte Rahmen.
-    # Nach der Überbrückung gilt ohne Messung „Haus inkl. Verbraucher“.
-    if not eingeschraenkt:
+    # Ohne offene Last bleibt der reservebegrenzte Rahmen, auch ohne gültigen Haus- oder PV-Wert.
+    # Ohne frische Messung (Wallbox nach der Messfrist, Wärmepumpe nach der Überbrückung) gilt
+    # „Haus inkl. Verbraucher“.
+    if not offen_last:
         entladegrenze = entlade_max
     if modus == "HALTEN":
         entladegrenze = 0.0
@@ -1360,14 +1423,16 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
         soll = Stellgroesse()
     else:
         soll = Stellgroesse(modus, ladegrenze, entladegrenze, False, grid)
-    # S5: ein Totband, gegen den letzten ausgegebenen Sollsatz. Harte Kappen
-    # und Nullgrenzen wirken sofort; kein Transport-/Besitzergedächtnis.
+    # S5: ein Totband je Grenze, gegen den letzten ausgegebenen Sollsatz (Entladegrenze 200 W, sonst 100 W).
+    # Harte Kappen und Nullgrenzen wirken sofort; kein Transport-/Besitzergedächtnis.
     if z.soll and soll.modus == z.soll.modus and not z.soll.grenzen_frei:
         werte = {}
-        for feld, maximum in (("ladegrenze_w", laden), ("entladegrenze_w", entlade_max)):
+        entlade_band = SCHREIBTOTBAND_W if soll.modus == "ENTLADEN" else ENTLADE_TOTBAND_W
+        for feld, maximum, band in (("ladegrenze_w", laden, SCHREIBTOTBAND_W),
+                                    ("entladegrenze_w", entlade_max, entlade_band)):
             alt, wert = getattr(z.soll, feld), getattr(soll, feld)
             if (alt is not None and wert is not None and 0 < wert and alt <= maximum
-                    and abs(wert - alt) < SCHREIBTOTBAND_W
+                    and abs(wert - alt) < band
                     and not (spitzen_kappe and feld == "entladegrenze_w" and alt > wert)):
                 werte[feld] = alt
         soll = replace(soll, **werte)
@@ -1389,9 +1454,7 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
             and soll.ladegrenze_w == z.soll.ladegrenze_w
             and soll.entladegrenze_w == z.soll.entladegrenze_w):
         soll = replace(soll, modus=z.soll.modus)
-    # Kappe des gehaltenen PV-Anteils gegen die aktuelle Hardware zwischen Takten.
-    rahmen_w = (min(pv_anteil.wert_w + batterie.wert_w, pv + entlade_max)
-        if pv_anteil.gueltig else None)
+    rahmen_w = pv_anteil.wert_w + batterie.wert_w if pv_anteil.gueltig else None
     basis_unbekannt = any(v.art == "wallbox_extern" and
         v.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) is None for v in e.verbraucher)
     budget = Budget(pv_anteil, batterie,

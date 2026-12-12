@@ -107,7 +107,6 @@ from Wallbox.soc_tracker import (
 from Wallbox.controller import allocate_power
 from Wallbox import command_gate
 from Wallbox import simple_core, distribution as wallbox_distribution
-from market_economics import grid_charge_phase_replacement_w
 from reserve import effective_ep_reserve_pct
 from Wallbox import openwb_pro_control_lease
 from Wallbox import deficit_control as wallbox_deficit_control
@@ -222,7 +221,10 @@ def _simple_core_detail_fields(c_data):
             "simple_core_state": status.get("state", "idle") if active else None,
             "simple_core_limit_cause": status.get("limit_cause") if active and status.get("reason") == "electrical_limit" else None,
             "simple_core_action": status.get("action") if active else None,
-            "simple_core_grid_charge_reserved_a": status.get("grid_charge_reserved_a") if active else None,
+            # Zusatz zur Hausanschluss-Meldung: Der Akku lädt mit Vorrang aus dem Netz.
+            "simple_core_battery_note": status.get("battery_note") is True
+                if active and status.get("reason") == "electrical_limit" else None,
+            "simple_core_battery_w": status.get("battery_w") if active else None,
             "simple_core_house_phase_a": status.get("house_phase_a") if active else None,
             "simple_core_house_phase_source": status.get("house_phase_source") if active else None,
             "simple_core_box_acknowledgements": status.get("box_acknowledgements") if active else None,
@@ -353,20 +355,19 @@ def _simple_core_cycle(c_data, snapshot, *, now_ts, last_change_ts, chargers=Non
         c_data["_simple_core_status"] = dict(decision, active=True)
         action = decision["action"]
     phase_house = snapshot.get("house_phase_a")
-    grid_charge_reserved = snapshot.get("grid_charge_reserved_a")
+    battery_w = simple_core.number(snapshot.get("battery_w"))
     ack_state = snapshot.get("box_acknowledgements", {})
     if phase_house is not None:
         label = "Haus inkl. Verbraucher" if any(value.get("acknowledged") is None for value in ack_state.values()) else "Hauslast"
         decision["sentence"] += "; " + label + " je Phase " + "/".join("%.1f" % value for value in phase_house) + " A"
-    if grid_charge_reserved is not None and any(value > 0 for value in grid_charge_reserved):
-        reserved_text = ("%.1f" % grid_charge_reserved[0] if len(set(grid_charge_reserved)) == 1
-                         else "/".join("%.1f" % value for value in grid_charge_reserved))
-        decision["sentence"] += ", für Akku-Netzladen freigehalten " + reserved_text + " A je Phase"
+    if battery_w is not None:
+        # Die gemessene Akkuleistung (positiv: Laden) steckt bereits in der Hauslast.
+        decision["sentence"] += "; Akku gemessen %.1f kW" % (battery_w / 1000)
     if ack_state:
         decision["sentence"] += "; Boxquittung " + ", ".join("WB%s=%s" % (key,
             "ja" if value.get("acknowledged") is True else "ausstehend" if value.get("acknowledged") is False else "unbekannt") for key, value in sorted(ack_state.items()))
     c_data["_simple_core_status"].update(sentence=decision["sentence"],
-        house_phase_a=phase_house, grid_charge_reserved_a=grid_charge_reserved,
+        house_phase_a=phase_house, battery_w=battery_w,
         house_phase_source=snapshot.get("house_phase_source"), box_acknowledgements=ack_state)
     # Der frische Ruhezustand schließt denselben gespeicherten Zielstopp
     # ab. Dieser vorhandene Nachlesepfad gibt dabei keinen Gerätebefehl aus.
@@ -3351,7 +3352,6 @@ WEBUI_EMERGENCY_PERSISTENT_FLAG = os.path.join(
 )
 from ems_decision_diagnostics import default_surface_path
 
-PRICE_BOOST_PLAN_FILE = os.path.join(RAMDISK_DIR, "price_boost_plan.json")
 PREDUMP_PLAN_FILE = os.path.join(RAMDISK_DIR, "predump_consumer_plan.json")
 WB_STORAGE_INTENT_FILE = os.path.join(RAMDISK_DIR, "wallbox_storage_intent.json")
 WB_ABORT_STATE_FILE = os.path.join(RAMDISK_DIR, "wallbox_abort_state.json")
@@ -3975,7 +3975,7 @@ def wallbox_loop_sleep_s(
         "pre_discharge",
         "pre_discharge_wait",
         "pre_discharge_consumer_auto",
-        "price_boost_grid",
+        "market_negative_absorb_grid",
         "storm_guard_grid",
     }
     any_connected = any(_wb_status_connected(item.get("status")) for item in statuses if isinstance(item, dict))
@@ -5890,20 +5890,7 @@ def _phase_forecast_holds(plan):
     return False
 
 
-def _storage_budget_forecast_holds(budget):
-    """Return whether the fresh storage budget carries a forecast hold contract."""
-
-    budget = budget if isinstance(budget, dict) else {}
-    state = str(budget.get("storage_state", budget.get("state", "")) or "")
-    if state != "parallel_curve_auto_hold":
-        return False
-    return bool(
-        _truthy_config(budget.get("forecast_curve_landing_hold_active"))
-        or _truthy_config(budget.get("sliding_horizon_active"))
-    )
-
-
-def _curve_forecast_wallbox_guard(plan, budget, config, now_ts=None, storage_forecast_hold_active=None, storage_authorized_w=0.0):
+def _curve_forecast_wallbox_guard(plan, budget, config, now_ts=None, storage_authorized_w=0.0):
     """Return the forecast gate for PV-curve wallbox battery assist."""
 
     plan = plan if isinstance(plan, dict) else {}
@@ -5924,11 +5911,6 @@ def _curve_forecast_wallbox_guard(plan, budget, config, now_ts=None, storage_for
     )
     release_hold_s = max(0.0, _cfg_float(config.get("wb_curve_forecast_release_hold_s"), 90.0))
 
-    budget_forecast_hold_active = (
-        _storage_budget_forecast_holds(budget)
-        if storage_forecast_hold_active is None
-        else bool(storage_forecast_hold_active)
-    )
     can_reach_target = storage_curve_can_reach_target(plan)
     reach_contract_present = any(key in plan for key in (
         "target_reach_state", "target_reach_status_only",
@@ -5982,20 +5964,18 @@ def _curve_forecast_wallbox_guard(plan, budget, config, now_ts=None, storage_for
     block_unreachable = bool(
         can_reach_target is False
         and not forecast_evidence_limited
-        and not budget_forecast_hold_active
     )
     block_shortfall = bool(stop_wh > 0.0 and evening_shortfall_wh >= stop_wh)
     block_late_gap = bool(
         latest_charge_due
         and stop_gap_pct > 0.0
         and target_gap_pct >= stop_gap_pct
-        and not budget_forecast_hold_active
     )
     forecast_block_requested = bool(block_unreachable or block_shortfall or block_late_gap)
     forecast_release_ready = bool(
-        (budget_forecast_hold_active or can_reach_target is not False)
+        can_reach_target is not False
         and evening_shortfall_wh <= release_wh
-        and (budget_forecast_hold_active or target_gap_pct <= release_gap_pct)
+        and target_gap_pct <= release_gap_pct
     )
 
     if forecast_evidence_limited and not forecast_block_requested:
@@ -6034,7 +6014,6 @@ def _curve_forecast_wallbox_guard(plan, budget, config, now_ts=None, storage_for
         "forecast_block_requested": forecast_block_requested,
         "forecast_release_ready": forecast_release_ready,
         "can_reach_target": can_reach_target,
-        "storage_forecast_hold_active": budget_forecast_hold_active,
         "evening_shortfall_wh": round(evening_shortfall_wh, 0),
         "target_gap_pct": round(target_gap_pct, 3),
         "latest_charge_start_ts": latest_charge_start_s,
@@ -39485,6 +39464,12 @@ def _save_wallbox_phase_state(chargers):
                     item["simple_core"] = {name: round(stamp-age, 6)
                         for name, age in saved.items() if name.endswith("_age_s")
                         and stamp is not None and simple_core.number(age) is not None}
+                backlog = item.get("curve_backlog")
+                if isinstance(backlog, dict):
+                    # Den Probenzeitpunkt des Rückstandskontos verwirft das Laden (_restored_phase_fields setzt
+                    # last_sample_ts=None); er allein erneuert die Datei deshalb nicht.
+                    item["curve_backlog"] = {name: field for name, field in backlog.items()
+                        if name != "last_sample_ts"}
                 result[key] = item
             return result
         if (isinstance(existing, dict) and not existing.get("__load_error__")
@@ -40071,24 +40056,6 @@ def _restored_phase_fields_core(phase_state, charger_id):
         return result
     except Exception as exc:
         return _phase_recovery_fields("phase_state_restore_failed:%s" % exc.__class__.__name__)
-
-def read_price_boost_allow(device, config=None):
-    try:
-        if config is not None and str(config.get("cheap_grid_boost_enable", 0)).strip().lower() not in ("1", "true", "yes", "on"):
-            return False
-        if not os.path.exists(PRICE_BOOST_PLAN_FILE):
-            return False
-        with open(PRICE_BOOST_PLAN_FILE, "r", encoding="utf-8") as f:
-            plan = json.load(f)
-        win = plan.get("active_window") or {}
-        now_ms = int(time.time() * 1000)
-        start_ms = int(win.get("start_timestamp", 0) or 0)
-        end_ms = int(win.get("end_timestamp", 0) or 0)
-        return bool(plan.get("enabled") and plan.get("active")
-                    and start_ms <= now_ms < end_ms
-                    and plan.get("allow", {}).get(device, False))
-    except Exception:
-        return False
 
 def read_market_plan_allow(device, storage_plan=None, config=None):
     try:
@@ -42801,10 +42768,11 @@ def _simple_core_measured_local_a(box, status=None):
 
 
 def _simple_core_house_phase_limits(config, live, grid_power_w, boxes, statuses, house_state=None,
-        *, live_snapshot_fresh=None, live_sample_invalid=None, grid_charge_phase_budget=None):
+        *, live_snapshot_fresh=None, live_sample_invalid=None):
     """Vorhandene harte PCC-Grenze als elektrischer Zuteilerrahmen.
 
-    Nur die Phasenwerte des E3DC bestimmen den Hausrahmen. Fehlen gültige
+    Nur die Phasenwerte des E3DC bestimmen den Hausrahmen; die gemessene
+    Akkuleistung steckt darin, ein Akku-Auftrag wird nicht vorgehalten. Fehlen gültige
     Phasenwerte, bleibt der letzte Hauswert während der Datenfrist eingefroren.
     Bei unbekannter Lage wird der kleinste
     mögliche Eigenanteil in Watt auf jeder Phase zurückgerechnet; der Zuteiler
@@ -42815,7 +42783,6 @@ def _simple_core_house_phase_limits(config, live, grid_power_w, boxes, statuses,
     boxes = [dict(box, power_w=_simple_core_measured_power_w(box, statuses.get(box["id"]) or {}))
         for box in boxes]
     house_state["source"] = "phases_missing"
-    house_state["phase_limits_without_grid_charge"] = None
     house_state["acknowledgements"] = {box["id"]: dict(acknowledged=None, reason="phases_missing") for box in boxes}
     limits = _wallbox_grid_import_phase_limits(config)
     if limits is None:
@@ -42877,9 +42844,6 @@ def _simple_core_house_phase_limits(config, live, grid_power_w, boxes, statuses,
     house_state["phase_over_connection"] = over_connection
     house_state["phase_over_strong"] = over_strong
     house_state["meter_sample_mono"] = mono_now-(wall_now-meter_stamp)
-    # Der Auftrag ersetzt nur den im PM enthaltenen Akku-Istanteil.
-    replacement = grid_charge_phase_replacement_w(live, grid_charge_phase_budget, time.time())
-    raw = [watts + extra for watts, extra in zip(raw, replacement)]
     measured_parts = [0.0, 0.0, 0.0]
     box_parts = [0.0, 0.0, 0.0]
     all_acknowledged = [True, True, True]
@@ -42969,20 +42933,10 @@ def _simple_core_house_phase_limits(config, live, grid_power_w, boxes, statuses,
     house_state["managed_vehicle_phases"] = dict(ts=measurement_stamp, phase_w=measured_parts)
     house_state["acknowledgements"] = acknowledgement
     held = house_state.setdefault("house_a", [None, None, None])
-    measured = house_state.setdefault("house_without_grid_charge_a", [None, None, None])
-    reserved = house_state.setdefault("grid_charge_reserved_a", [None, None, None])
     for phase in range(3):
         house = (raw[phase]-box_parts[phase]-unknown_parts)/230
         if held[phase] is None or house >= held[phase] or all_acknowledged[phase]:
             held[phase] = house
-            # Den gehaltenen Wert mit genau derselben Quittungsbrücke zerlegen.
-            # Der Akku-Zuschlag ist keine zusätzliche gemessene Hauslast.
-            reserved[phase] = replacement[phase]/230
-            measured[phase] = house - reserved[phase]
-    if all(value is not None for value in measured):
-        house_state["phase_limits_without_grid_charge"] = tuple(
-            max(0.0, min(limit, maximum-max(0.0, house)))
-            for limit, maximum, house in zip(limits, grid_max, measured))
     house_state["source"] = "measured_phases"
     return tuple(max(0.0, min(limit, maximum-max(0.0, house)))
         for limit, maximum, house in zip(limits, grid_max, held))
@@ -44931,6 +44885,9 @@ def run():
                         enabled=_truthy_config(config.get("storage_central_pv_split_enable", 0)), now_ts=time.time())
                     _budget_ok      = _budget_age_s < 15.0   # Fresh: < 15s
                     _budget_stale   = 15.0 <= _budget_age_s < 45.0  # Stale: 15-45s
+                    # Ab 45 s gilt der alte Budgetstand für die Budgetverträge nicht mehr.
+                    # Einen eigenen Stopp gibt es dafür nicht: Die laufende Ladung endet
+                    # allein über die gemeinsame Datenfrist des Kerns (budget_valid).
                     _budget_timeout = _budget_age_s >= 45.0          # Timeout: > 45s
 
                     # Angebot nach dem Abstecken (nur openWB Pro): nach dem
@@ -45270,14 +45227,7 @@ def run():
                         ),
                         live_sample_invalid=_budget_live_sample_invalid,
                     )
-                    storage_forecast_hold_active = bool(
-                        _forecast_budget
-                        and _storage_budget_forecast_holds(_forecast_budget)
-                    )
-                    phase_forecast_hold_active = bool(
-                        _phase_forecast_holds(_plan)
-                        or storage_forecast_hold_active
-                    )
+                    phase_forecast_hold_active = bool(_phase_forecast_holds(_plan))
                     free_for_limbs_w = 0.0
                     raw_iaval_w = 0.0
                     effective_iaval_w = 0.0
@@ -45321,7 +45271,7 @@ def run():
 
                     _market_wallbox_release = {"allowed": False}
                     market_wallbox_active = False
-                    _legacy_price_boost_wallbox_active = False
+                    _negative_price_wallbox_active = False
                     _price_boost_budget_override = False
                     try:
                         _market_wallbox_release = read_market_plan_allow("wallbox", _plan, config)
@@ -45336,15 +45286,19 @@ def run():
                                 continue
                             if normalize_wb_mode(wb_charge_mode.get(_cid, 0)) == MODE_PRICE:
                                 _market_price_mode_ids_live.add(_cid)
-                        _legacy_price_boost_wallbox_active = read_price_boost_allow("wallbox", config)
+                        # Negativpreis-Boost: derselbe Marktvertrag gibt alle geregelten Ladepunkte frei
+                        # (nicht Beobachten, Pause oder Sperre); Hausanschluss je Phase bleibt davor.
+                        _negative_price_wallbox_active = bool(
+                            market_wallbox_active and _market_wallbox_release.get("negative_price") is True
+                        )
                         _price_boost_budget_override = bool(
-                            _legacy_price_boost_wallbox_active
+                            _negative_price_wallbox_active
                             or (market_wallbox_active and _market_price_mode_ids_live)
                         )
                     except Exception:
                         _market_wallbox_release = {"allowed": False, "reason": "market_plan_error"}
                         market_wallbox_active = False
-                        _legacy_price_boost_wallbox_active = False
+                        _negative_price_wallbox_active = False
                         _price_boost_budget_override = False
                     _predump_candidate_ids = set()
                     try:
@@ -45384,7 +45338,8 @@ def run():
                             or _budget.get("storage_state") == "wallbox_predump_floor_hold"
                         )
                     )
-                    # Budget-Timeout-Reaktion: bei STALE auf 6A drosseln, bei TIMEOUT stoppen.
+                    # Budget-Timeout-Reaktion: bei STALE auf 6A drosseln, bei TIMEOUT kein Budget mehr;
+                    # die Ladung endet mit der gemeinsamen Datenfrist des Kerns.
                     # Wichtig: Der PV-Fallback weiter unten darf STALE/TIMEOUT nicht wieder auffuellen.
                     if _price_boost_budget_override:
                         # Preis-Boost ist ein eigener Override. Er darf nicht an
@@ -45413,7 +45368,7 @@ def run():
                         if _budget_log_kind == "stale":
                             logger.warning('wb_pv_budget.json veraltet (%.0fs) - drossle WB auf 6A' % _budget_age_s)
                     elif _budget_timeout:
-                        # Budget-Timeout: WB graceful stoppen (als physischer Abbruch behandeln)
+                        # Budget-Timeout: kein Budget mehr; den Stopp trifft allein die gemeinsame Datenfrist.
                         free_for_limbs_w, _budget_log_kind = runtime.apply_budget_freshness_guard(
                             free_for_limbs_w=free_for_limbs_w,
                             detected_phases=detected_phases,
@@ -45425,13 +45380,13 @@ def run():
                             if not math.isfinite(_logged_budget_ts) or _logged_budget_ts <= 0.0:
                                 if _budget_read_error:
                                     logger.warning(
-                                        'wb_pv_budget.json nicht lesbar und kein gültiger Vorstand (%s) - stoppe WB'
+                                        'wb_pv_budget.json nicht lesbar und kein gültiger Vorstand (%s) - Ladung endet mit der Datenfrist'
                                         % _budget_read_error
                                     )
                                 else:
-                                    logger.warning('wb_pv_budget.json ohne gültigen Zeitstempel - stoppe WB')
+                                    logger.warning('wb_pv_budget.json ohne gültigen Zeitstempel - Ladung endet mit der Datenfrist')
                             else:
-                                logger.warning('wb_pv_budget.json Timeout (%.0fs) - stoppe WB' % _budget_age_s)
+                                logger.warning('wb_pv_budget.json Timeout (%.0fs) - Ladung endet mit der Datenfrist' % _budget_age_s)
                     else:
                         runtime.reset_budget_log_flags()
                     if predump_wallbox_active and not _budget_ok:
@@ -45607,7 +45562,7 @@ def run():
                         controllable_charger_ids,
                     )
                     market_wallbox_grid_active = bool(market_wallbox_active and _market_wallbox_grid_ids)
-                    if market_wallbox_grid_active or _legacy_price_boost_wallbox_active:
+                    if market_wallbox_grid_active or _negative_price_wallbox_active:
                         price_boost_wallbox_active = True
                         price_optimizing_active = True
                     price_plan_storage_protect_active = bool(
@@ -45645,7 +45600,7 @@ def run():
                         planned_charger_ids = set()
                         scheduled_slot_charger_ids = set()
                         price_boost_wallbox_active = False
-                        _legacy_price_boost_wallbox_active = False
+                        _negative_price_wallbox_active = False
                         market_wallbox_grid_active = False
                         _market_wallbox_grid_ids = set()
                         price_plan_storage_protect_active = False
@@ -45659,7 +45614,7 @@ def run():
                     price_optimized_charger_ids = set(planned_charger_ids)
                     if mode5_grid_allowed:
                         price_optimized_charger_ids.update(_spontaneous_price_mode_ids)
-                    if _legacy_price_boost_wallbox_active:
+                    if _negative_price_wallbox_active:
                         price_optimized_charger_ids.update(controllable_charger_ids)
                     elif market_wallbox_grid_active:
                         price_optimized_charger_ids.update(_market_wallbox_grid_ids)
@@ -46035,7 +45990,6 @@ def run():
                         _forecast_budget,
                         config,
                         now_ts=time.time(),
-                        storage_forecast_hold_active=storage_forecast_hold_active,
                         storage_authorized_w=(
                             _authorized_wallbox_budget_w
                             if _fresh_wallbox_budget_authorized
@@ -46316,11 +46270,6 @@ def run():
                         and grid_export_room_w > 0.0
                         and raw_iaval_w >= openwb_pro_curve_direct_start_min_w
                     )
-                    # Unterhalb wbminSoC bleibt die intern geregelte Wallbox
-                    # PV-Kurve-ruhig: keine eigene Storage-Floor-Pause und
-                    # keine abgesenkte Ladekurve. Akkuhilfe wird erst bei
-                    # offenem wbminSoC-Gate separat freigegeben.
-                    controlled_wallbox_wbminsoc_pause = False
                     # PV-only-Prädikat von ``PV + Akku bis Untergrenze`` als
                     # Gruppenmodus. Die zentrale Defizitkaskade nutzt dagegen
                     # nur die Torfakten und bindet sie an den Modus ihres
@@ -46359,7 +46308,6 @@ def run():
                         and effective_wb_mode in (9, 10)
                         and not effective_allow_grid
                         and wbminsoc_gate_open
-                        and not controlled_wallbox_wbminsoc_pause
                         and not price_boost_wallbox_active
                         and not price_optimizing_active
                         and not predump_wallbox_active
@@ -46387,7 +46335,6 @@ def run():
                         and delta <= _sf(config.get("wb_forecast_auto_relief_above_pct", 2.0), 2.0)
                         and _forecast_auto_can_start_or_hold
                         and not _forecast_auto_storage_blocks_wb
-                        and not controlled_wallbox_wbminsoc_pause
                     )
                     storage_charge_reserve_w = 0.0
                     if effective_wb_mode == 4 and not wbminsoc_gate_open:
@@ -46413,9 +46360,6 @@ def run():
                     controlled_floor_battery_guard_active = False
                     controlled_floor_battery_discharge_w = 0.0
                     controlled_floor_netpoint_limit_w = 0.0
-                    if controlled_wallbox_wbminsoc_pause:
-                        bat_assist_allowed_w = 0.0
-                        phys_surplus_w = max(0.0, pv_only_allowed_w, pv_surplus_ex_wb_w)
 
                     # Eba Mode 4/9/10: iAvalPower ist der gemeinsame Leitwert.
                     # Im alten C++ lagen Speicher- und Wallboxregelung in einer
@@ -46757,7 +46701,6 @@ def run():
                             forecast_auto_relief_active=forecast_auto_relief_active,
                             storage_charge_priority_active=storage_charge_priority_active,
                             grid_unlocked_all_controllable=grid_unlocked_all_controllable,
-                            controlled_wallbox_wbminsoc_pause=controlled_wallbox_wbminsoc_pause,
                             controlled_wallbox_wbminsoc_pv_only_active=controlled_wallbox_wbminsoc_pv_only_active,
                             wbminsoc_discharge_taper_active=wbminsoc_discharge_taper_active,
                             target_wbminsoc_discharge_pull_active=target_wbminsoc_discharge_pull_active,
@@ -47184,7 +47127,7 @@ def run():
                         _mode = normalize_wb_mode(wb_charge_mode.get(_id, MODE_OFF))
                         _observe = bool(_mode == MODE_OFF or _box.get("_physical_output_blocked")
                             or _wallbox_primary_observe_only_by_id([_box], wb_charge_mode).get(_id))
-                        _grid = bool(house_fuse_grid_allowed and not _observe and (_legacy_price_boost_wallbox_active
+                        _grid = bool(house_fuse_grid_allowed and not _observe and (_negative_price_wallbox_active
                             or _id in price_optimized_charger_ids
                             or _wallbox_price_mode_grid_allowed_for_charger(wb_charge_mode, _id,
                                 bool(tariff_price_window_active or price_boost_wallbox_active),
@@ -47412,8 +47355,7 @@ def run():
                             _row["measured_amp"] = max(_local) if _local is not None else None
                         _core_house_limits = _simple_core_house_phase_limits(
                             config, live, grid_power_raw, _core_energy_boxes, _status_by_id, _core_house_state,
-                            live_snapshot_fresh=live_snapshot_fresh, live_sample_invalid=live_sample_invalid,
-                            grid_charge_phase_budget=_budget.get("grid_charge_phase_budget"))
+                            live_snapshot_fresh=live_snapshot_fresh, live_sample_invalid=live_sample_invalid)
                         _core_house_state.update(valid=_core_house_state.get("source") == "measured_phases")
                         _core_house_state.pop("error", None)
                         for _row in _core_energy_boxes:
@@ -47424,7 +47366,6 @@ def run():
                                 _row["status"], _row.get("phase_in_progress"))
                     except Exception as _house_error:
                         _core_house_state.update(source="phases_missing", valid=False,
-                            phase_limits_without_grid_charge=None,
                             error=type(_house_error).__name__, acknowledgements={
                                 row["id"]: dict(acknowledged=None, reason="house_input_failed")
                                 for row in _core_energy_boxes})
@@ -47691,26 +47632,19 @@ def run():
                                     live=live, live_data_fresh=live_snapshot_fresh,
                                     live_sample_invalid=live_sample_invalid, charger_status=_row["status"], now_ts=time.time())
                             _row["device_max_amp_by_phase"] = {}
-                            _row["max_amp_without_grid_charge_by_phase"] = {}
                             for _candidate in set((_row["phases"], 1, 3)) - {0, None}:
                                 _vehicle = _vehicle_current_capability(_box, _row["id"], _candidate, status=_row["status"])
                                 _caps = [_row["hardware_max_amp"]]
                                 if _vehicle.get("active") is True:
                                     _caps.append(_cfg_float(_vehicle.get("cap_amp"), _row["hardware_max_amp"]))
                                 # Das Gerätemaximum vom zusätzlichen PCC-Deckel trennen.
-                                _device_cap = _independent_cap = min(_caps)
+                                _device_cap = min(_caps)
                                 if _candidate == 1 and _pcc is not None:
                                     _user_cap = simple_core.number(_pcc.get("user_limit_a"))
                                     if _user_cap is not None:
                                         _device_cap = min(_device_cap, _user_cap)
-                                    _pcc_independent = simple_core.number(_pcc.get("cap_without_phase_frame_a"))
-                                    if (_pcc_independent is None or not _pcc.get("dynamic")
-                                            or (_pcc.get("ramp") or {}).get("limited_by_ramp")):
-                                        _pcc_independent = _pcc["cap_amp"]
-                                    _independent_cap = min(_independent_cap, _pcc_independent)
                                     _caps.append(_pcc["cap_amp"])
                                 _row["device_max_amp_by_phase"][_candidate] = _device_cap
-                                _row["max_amp_without_grid_charge_by_phase"][_candidate] = _independent_cap
                                 _row["max_amp_by_phase"][_candidate] = min(_caps)
                             _row["max_amp"] = _row["max_amp_by_phase"].get(_row["phases"], _row["hardware_max_amp"])
                         for _row in _core_energy_boxes:
@@ -47731,8 +47665,7 @@ def run():
                         _core_energy = wallbox_distribution.distribute(_core_energy_boxes,
                             _authorized_wallbox_budget_w,
                             _storage_wallbox_budget_contract.get("budget_pv_w") if _storage_wallbox_budget_contract.get("budget_pv_valid") else None,
-                            _core_house_limits, int(wb_dist_mode),
-                            phase_limits_without_grid_charge=_core_house_state.get("phase_limits_without_grid_charge"))
+                            _core_house_limits, int(wb_dist_mode))
                         for _box in chargers:
                             _box["_simple_core_energy"] = _core_energy[_box["id"]]
                             # Nur Diagnose: vorhandene Quellenkennung zur Anzeige durchreichen.
@@ -49329,7 +49262,6 @@ def run():
                         wbminsoc_runtime_change.get("current_soc")
                     )
                     ui_state["curve_wbminsoc_floor_guard_active"] = bool(curve_wbminsoc_floor_guard_active)
-                    ui_state["controlled_wallbox_wbminsoc_pause"] = bool(controlled_wallbox_wbminsoc_pause)
                     ui_state["controlled_wallbox_wbminsoc_pv_only_active"] = bool(
                         controlled_wallbox_wbminsoc_pv_only_active
                     )
@@ -52829,9 +52761,7 @@ def run():
                                 # autorisierter Mindesthaltung. Eine pauschale Teilung
                                 # durch die Boxanzahl würde den Anteil nochmals verteilen.
                                 "house_fuse_cap_amp": _core_energy_row.get("house_fuse_cap_amp"),
-                                "house_cap_without_grid_charge_amp": _core_energy_row.get("house_cap_without_grid_charge_amp"),
                                 "device_max_amp": (_core_row.get("device_max_amp_by_phase") or {}).get(_core_phases),
-                                "max_amp_without_grid_charge": (_core_row.get("max_amp_without_grid_charge_by_phase") or {}).get(_core_phases),
                                 # Sinkt in diesem Takt eine andere Box, hält diese ihren Sollstrom
                                 # bis zur gemeinsamen Zuteilung (kein Überschwingen).
                                 "others_sinking": _core_energy_row.get("others_sinking"),
@@ -52848,13 +52778,14 @@ def run():
                                 # der Box: Trägt er ihren Mindeststrom nicht, bleibt das
                                 # Angebot eines ruhenden Autos nicht stehen.
                                 "connection_frame_amp": _core_single_house_cap,
-                                # Nur Diagnose: Rahmen und getrennte Beiträge der Hauslast und des Akku-Vorhalts.
+                                # Nur Diagnose: Rahmen, gehaltene Hauslast je Phase und die darin
+                                # enthaltene gemessene Akkuleistung (positiv: Laden).
                                 "house_frame_a": _core_house_limits,
                                 "reservation_scale": _core_energy_row.get("reservation_scale"),
-                                "house_phase_a": (_core_house_state.get("house_without_grid_charge_a")
-                                    if all(value is not None for value in _core_house_state.get("house_without_grid_charge_a", [None])) else None),
-                                "grid_charge_reserved_a": (_core_house_state.get("grid_charge_reserved_a")
-                                    if all(value is not None for value in _core_house_state.get("grid_charge_reserved_a", [None])) else None),
+                                "house_phase_a": (_core_house_state.get("house_a")
+                                    if all(value is not None for value in _core_house_state.get("house_a") or [None]) else None),
+                                "battery_w": (simple_core.number((live or {}).get("Battery_Power"))
+                                    if _core_measured and (live or {}).get("Battery_Power_Valid") is not False else None),
                                 "house_phase_source": _core_house_state.get("source"),
                                 "grid_pm_source": (live or {}).get("grid_pm_source"),
                                 "box_acknowledgements": _core_house_state.get("acknowledgements", {}),
@@ -55629,13 +55560,7 @@ def run():
                                     "_native_e3dc_efy_floor_anchor_release"
                                 ] = dict(floor_anchor_release)
                         floor_special_pause_active = bool(
-                            (
-                                (
-                                    controlled_wallbox_wbminsoc_pause
-                                    and storage_floor_mode(c_public_mode)
-                                )
-                                or curve_wbminsoc_floor_pv_only_for_wb
-                            )
+                            curve_wbminsoc_floor_pv_only_for_wb
                             and (
                                 c_allowed_w < max(
                                     750.0,
@@ -61731,7 +61656,7 @@ def run():
                                 ui_state["set_amp"] = max(int(cap_amp or 0), start_permission_amp)
                                 ui_state["status_msg"] = "Startfreigabe %dA (warte auf Fahrzeug)" % ui_state["set_amp"]
                             else:
-                                ui_state["status_msg"] = "Preis-Boost: Wallbox freigegeben" if price_boost_wallbox_active else "Warte auf Sonne..."
+                                ui_state["status_msg"] = "Negativpreis-Boost: Wallbox freigegeben" if price_boost_wallbox_active else "Warte auf Sonne..."
 
                     # Detailed WB status
                     wb_detail_list = []

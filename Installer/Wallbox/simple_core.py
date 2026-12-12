@@ -33,6 +33,29 @@ def _since(state, key, now, active):
     return max(0.0, now - state[key])
 
 
+def _frame_floor(state, house, now):
+    """Kleinster elektrischer Rahmen der letzten ``RAISE_HOLD_S`` Sekunden.
+
+    Je Box ein kleiner Zustand: Beginn des laufenden Fensters und je Fenster
+    der kleinste Rahmen. Ein unbekannter Rahmen wird nicht eingetragen.
+    """
+    count = int(RAISE_HOLD_S // FRAME_WINDOW_S) + 1
+    row = state.get("frame_low") if isinstance(state.get("frame_low"), dict) else {}
+    start = number(row.get("t"))
+    lows = list(row.get("low") or [])
+    if start is None or now < start or len(lows) != count:
+        start, lows = now, [None] * count
+    shift = int((now - start) // FRAME_WINDOW_S)
+    if shift > 0:
+        lows = (lows + [None] * shift)[-count:]
+        start += shift * FRAME_WINDOW_S
+    if house is not None:
+        lows[-1] = house if lows[-1] is None else min(lows[-1], house)
+    state["frame_low"] = dict(t=start, low=lows)
+    known = [value for value in lows if value is not None]
+    return min(known) if known else None
+
+
 # Getragene Überschreitung am Hausanschluss je Phase, solange Wallboxen auf
 # dem Mindeststrom stehen (Schranke 3).
 TOLERATED_OVERLOAD_S = 30.0
@@ -41,9 +64,12 @@ TOLERATED_OVERLOAD_FACTOR = 1.3
 # am elektrischen Rahmen nicht folgt: mäßig nach 30 s, über dem 1,3-Fachen nach
 # 20 s ab dem Absenkbefehl, jeweils mit einer danach gemessenen Zählerprobe.
 STRONG_OVERLOAD_S = 20.0
-# Totband am Hausanschlussdeckel: Eine Erhöhung braucht diesen Abstand zum
-# Deckel, damit kleine Schwankungen des Hauswerts den Sollstrom nicht pendeln lassen.
-RAISE_MARGIN_AMP = 0.5
+# Anheben am elektrischen Rahmen erst, wenn der Rahmen das höhere Soll so lange
+# trägt: Obergrenze ist der kleinste Rahmen der letzten 120 s, gemerkt in
+# Fenstern zu 60 s (ein Tal wirkt 120 bis 180 s). Ein taktender Verbraucher senkt
+# so einmal; angehoben wird erst nach dem Takten. Absenken bleibt sofort.
+RAISE_HOLD_S = 120.0
+FRAME_WINDOW_S = 60.0
 CURRENT_ACK_SETTLE_S = 30.0
 # Die Messung vor einem Befehl ist Bezug der Folgeprüfung nur, solange sie frisch
 # ist (dieselbe Frist wie für einen Live-Wert).
@@ -245,7 +271,6 @@ def stop_display(reason):
         "emergency_stop": ("Not-Aus: Ladung bleibt gesperrt", "protection"),
         "electrical_limit": ("Hausanschluss je Phase: Ladung beenden", "protection"),
         "data_timeout": ("Messdaten oder Ladebudget fehlen: Ladung beenden", "protection"),
-        "budget_timeout": ("Gültiges Ladebudget fehlt: Ladung beenden", "protection"),
         "soc_unknown": ("Ladezustand nicht lesbar: Ladung beenden", "protection"),
         "no_vehicle": ("Kein Fahrzeug verbunden", "idle"),
         "no_vehicle_connected": ("Kein Fahrzeug verbunden", "idle"),
@@ -267,7 +292,7 @@ def limit_display_reason(decision):
     """Auskunftsgrund, getrennt vom unveränderten Verhaltensgrund des Kerns."""
     reason = decision.get("reason")
     cause = decision.get("limit_cause")
-    if reason == "electrical_limit" and cause in ("battery_grid_priority", "device_limit"):
+    if reason == "electrical_limit" and cause == "device_limit":
         return cause
     return reason
 
@@ -293,6 +318,8 @@ def decide(snapshot, state, now, previous_snapshot=None):
     step = number(s.get("step_amp"))
     cap = number(s.get("cap_amp"))
     house = number(s.get("house_fuse_cap_amp"))
+    # Jeder Managerzyklus trägt den Rahmen ein, auch wenn er absenkt oder wartet.
+    frame_low = _frame_floor(state, house, now)
     share = number(s.get("share_w"))
     if s.get("source") == "grid" and maximum is not None and phases:
         # Netzladen nutzt den gültigen elektrischen Rahmen unabhängig vom PV-Budget.
@@ -441,12 +468,11 @@ def decide(snapshot, state, now, previous_snapshot=None):
         return stop("departure_window")
     if s.get("window_ended") is True or s.get("target_reached") is True:
         return stop("window_end" if s.get("window_ended") else "target_reached")
-    if s.get("budget_timeout") is True and s.get("source") != "grid" and not idle:
-        return stop("budget_timeout")
     limits_unknown = (minimum is None or maximum is None or step is None or step <= 0
         or minimum <= 0 or maximum < 0 or phases is None or cap is None or house is None)
     invalid = s.get("live_valid") is not True or s.get("status_valid") is not True
-    # Alle fehlenden Kerneingänge teilen dieselbe Datenfrist. Ein Wechsel
+    # Alle fehlenden Kerneingänge teilen dieselbe Datenfrist, auch ein
+    # ausbleibendes Budget; eine eigene Budgetfrist gibt es nicht. Ein Wechsel
     # der Fehlerart darf weder verlängern noch einen alten Anteil freigeben.
     data_invalid = (invalid or share is None or limits_unknown
         or (s.get("source") != "grid" and s.get("budget_valid") is not True))
@@ -530,24 +556,27 @@ def decide(snapshot, state, now, previous_snapshot=None):
         state.pop("reserve_phases", None)
         return result(reason="limits_unknown", sentence="Gerätegrenzen oder Phasen unbekannt", status="protection")
     if active and base is not None and base > hard_ceiling + 1e-6 and not idle:
+        # Sofort auf den freien Rahmen, abgerundet auf ganze Ampere: strenger als
+        # das Geräteraster und ohne Zehntel-Kaskaden (ceiling trägt den Mindeststrom).
+        lowered = max(minimum, _floor(ceiling, max(1.0, step)))
         # Nur Auskunft: derselbe Sollstrom und derselbe technische Grund.
-        # Den Messrahmen ohne Akku-Vorhalt auf demselben Geräteraster prüfen.
-        measured_house = number(s.get("house_cap_without_grid_charge_amp"))
         device = number(s.get("device_max_amp", maximum))
-        independent_max = number(s.get("max_amp_without_grid_charge", maximum))
         cause, sentence, display = "unknown", "Elektrischer Rahmen: Strom absenken", "protection"
+        note = None
         if (device is not None and _floor(device, step) < base - 1e-6
                 and _floor(device, step) == hard_ceiling and device <= room + 1e-6
-                and (measured_house is None or _floor(device, step) < _floor(measured_house, step))):
+                and _floor(device, step) < _floor(house, step)):
             cause, sentence, display = "device_limit", "Gerätegrenze der Box: Strom begrenzen", "limited"
-        elif measured_house is not None:
-            if _floor(measured_house, step) < base - 1e-6:
-                cause, sentence = "house_connection", "Hausanschluss je Phase: Strom absenken"
-            elif (_floor(house, step) < base - 1e-6 and independent_max is not None
-                    and _floor(independent_max, step) >= base - 1e-6
-                    and measured_house > house + 1e-6):
-                cause, sentence, display = "battery_grid_priority", "Vorrang Akku-Netzladen: Strom absenken", "limited"
-        return dict(result("set_current", ceiling, "electrical_limit", sentence, display), limit_cause=cause)
+        elif _floor(house, step) < base - 1e-6:
+            cause, sentence = "house_connection", "Hausanschluss je Phase: Strom absenken"
+            # Die gemessene Akkuleistung steckt im Rahmen; lädt der Akku, nennt
+            # die Meldung das als Zusatz (Rangfolge über die Messung, kein Vorhalt).
+            battery = number(s.get("battery_w"))
+            note = battery is not None and battery >= REAL_CHARGE_END_W
+            if note:
+                sentence += " – der Akku lädt mit Vorrang aus dem Netz"
+        return dict(result("set_current", lowered, "electrical_limit", sentence, display),
+                    limit_cause=cause, battery_note=note)
     if soc_invalid_age >= 10 and s.get("mode") == 4 and s.get("soc_valid") is not True and not idle:
         return stop("soc_unknown")
     # Unbekannter Steckzustand ist keine Trennung: Eine laufende Sitzung geht
@@ -572,7 +601,9 @@ def decide(snapshot, state, now, previous_snapshot=None):
         if number(state.get("data_valid_since")) is not None or (not phase_missing and invalid and share is not None and invalid_age < 10):
             return result(reason="data_hold", sentence=phase_sentence if phase_missing else "Kurzer Datenhalt ohne Änderung", status="hold" if active else "idle")
         action = "set_current" if active and base is not None and base > minimum + 1e-6 else "none"
-        return result(action, minimum if active else None, "data_stale", phase_sentence if phase_missing else "Veraltete Daten: Mindeststrom halten", "hold" if active else "idle")
+        # Eine Box, die nicht lädt, startet im Datenhalt nicht; die Anzeige sagt das statt „Mindeststrom halten“.
+        stale = "Veraltete Daten: Mindeststrom halten" if active else "Veraltete Daten: kein Ladestart"
+        return result(action, minimum if active else None, "data_stale", phase_sentence if phase_missing else stale, "hold" if active else "idle")
 
     support = support_authorized(s)
     one_phase_need = planned_reservation_power_w(
@@ -738,9 +769,9 @@ def decide(snapshot, state, now, previous_snapshot=None):
     resume = bool(state.get("phase_resume_pending") and s.get("charging") is not True
                   and phases == state.get("phase_resume_target"))
     if not resume and base >= minimum - 1e-6 and max(target, unrounded) > base + 1e-6:
-        # Totband am Hausanschlussdeckel: Eine Erhöhung braucht einen halben
-        # Ampere Abstand zum gemessenen Deckel; Absenkungen wirken sofort.
-        raise_limit = max(base, house - RAISE_MARGIN_AMP)
+        # Anheben nur bis zum kleinsten Rahmen der letzten 120 s (RAISE_HOLD_S);
+        # Absenkungen wirken sofort. Bindet der Rahmen nicht, wirkt das nicht.
+        raise_limit = max(base, min(house, frame_low if frame_low is not None else house))
         target = min(target, max(base, _floor(raise_limit, step)))
         unrounded = min(unrounded, raise_limit)
     # Die Netzkorrektur erfüllt ihre eigene 300-W-Schwelle auch dann,

@@ -1,3 +1,45 @@
+# E3DC-Control v5.6.2
+
+E3DC-Control 5.6.2 ist ein Funktions- und Korrekturupdate zu 5.6.1. Die wichtigsten Änderungen betreffen das Laden bei negativen Strompreisen, die Wallbox am Hausanschluss, das Tariffenster-Heizen und den PV-Start der Wärmepumpe sowie den Config-Editor.
+
+## Vor dem Update und geändertes Verhalten
+
+- **Während des Updates kein Fahrzeug anstecken.** Solange die Dienste neu starten, regelt E3DC-Control keine Wallbox.
+- **Negativpreis-Boost nur im Marktpfad:** Der Boost wirkt nur noch bei geöffnetem Marktpfad und einem Börsentarif mit echten Preisen, dann bei jedem negativen Gesamtpreis. Der bisherige eigene Preis-Boost-Weg und das parallele Netzladen nach Preis entfallen, ebenso die Felder Preisgrenze, Mindestdauer und SoC-Hysterese; gespeicherte Werte bleiben ohne Wirkung. Ist der Boost eingeschaltet, der Marktpfad aber geschlossen oder kein Börsentarif eingestellt, weist die Konfigurationsprüfung darauf hin.
+- **Wallbox am Hausanschluss:** Gesenkt wird weiter sofort, jetzt auf ganze Ampere. Angehoben wird erst, wenn der Rahmen den höheren Strom zwei bis drei Minuten lang trägt; kurz taktende Verbraucher wie ein Induktionskochfeld lassen den Ladestrom so nicht mehr pendeln. Lädt der Akku aus dem Netz, hält die Wallbox keinen Anteil mehr für ihn frei; die Meldung „Vorrang Akku-Netzladen“ entfällt.
+- **Fehlendes Budget der Speicherregelung:** Eine laufende PV- oder Akkuladung hält den Mindeststrom und endet rund 75 Sekunden nach dem letzten Budget; die eigene 45-Sekunden-Frist entfällt.
+- **Config-Editor:** Die Einstellungen sind nach Bereichen gegliedert (E3DC-Heimspeicher, Peripherie mit Erzeugern und Verbrauchern, Netz & Tarif, Standort & Prognose, System). Die Suche findet Felder auch unter den bisherigen Gruppennamen; Schlüssel und Speicherweg bleiben gleich.
+- **Entfallene Option:** „Gleitender Prognosehorizont“ im Zielkurven-Modus „Prognose auf 100%“ wirkte seit 5.4.3 nicht mehr und entfällt; das Verhalten ändert sich nicht.
+
+## Änderungen
+
+- **Speicher:** Beim Negativpreis-Boost lädt der Speicher bis zum Speicherziel aus dem Netz und hält danach ohne Entladung. Das Speicherziel ist der kleinere Wert aus „Speicher max.“ und dem Ladeziel abzüglich der nach dem Negativfenster erwarteten PV und des PV-Puffers. Die Freigabe gilt bis zum Ende des zusammenhängenden Negativfensters, auch über die Viertelstundengrenze hinweg. „Komfort-Ziel: Speicher max.“ des Ladeprofils „Komfort“ hat einen eigenen Wert.
+- **Wallbox:** Im Negativpreis-Boost laden alle freigegebenen Ladepunkte in jeder geregelten Betriebsart aus dem Netz; Beobachten, Pause und Ladepunktsperre bleiben unberührt, und die Grenze des Hausanschlusses je Phase gilt weiter. Im Datenhalt zeigt eine Box, die nicht lädt, „Veraltete Daten: kein Ladestart“. Trifft das Lesen der Live-Daten genau auf ihr Erneuern, liest E3DC-Control sofort erneut. Die Doku empfiehlt, die aktive Speichersteuerung der openWB ausgeschaltet zu lassen, wenn E3DC-Control den E3DC-Speicher regelt.
+- **Wärmepumpe:** Im Tariffenster-Heizen (experimentell) heizt die Wärmepumpe bei Wärmeziel „beides“ ab Fensterbeginn und wechselt kurz vor Fensterende auf Warmwasser. Warmwasser liegt außerhalb des Energiekontos und zählt nicht zum Tagesmaximum; Tagesmaximum und gezählte Energie berücksichtigen nur Minuten mit laufendem Verdichter und dessen gemessene Leistung. Wärmepumpen mit direktem Startbefehl (etwa iDM) reservieren die Startleistung erst nach der Startwartezeit, sodass der PV-Start zustande kommt. Bei Luxtronik wartet ein Wechsel zwischen Heizung und Warmwasser bei laufendem Verdichter nicht mehr auf die Wiedereinschaltsperre, und die Warmwasser-Grundstellung setzt keine Haltezeit mehr. Sole-Wärmepumpen beenden die Quell-Erholung, sobald der gemessene PV-Überschuss für den Start reicht. Die Wärmequelle „Sole“ lässt sich als Erdsonde oder Flachkollektor wählen; das bestimmt nur das Bild.
+- **Oberfläche:** Die Register der Wärmepumpenseite zeigen das passende Kapitel der Konfiguration. Die Wärmepumpen-Kachel zeigt Warmwasser und Rücklauf als Markierungen und fehlende iDM-Temperaturen als unbekannt statt als 0 °C. Das Feld „Deadband kW“ der iDM-Anbindung nimmt den Standard 0,1 an und sperrt das Speichern nicht mehr. Vor der Meldung „Wallboxmessung unbekannt“ fragt das Dashboard einmal neu nach. Der Hinweis bei einem Datenausfall einer Wallbox erscheint jetzt im Dashboard. Dashboard, Handy-Ring und Anlagenbild beschriften den Hausverbrauch einheitlich als „Haus inkl. …“.
+- **Neu und experimentell (Standard aus):** Die Prognose kann den Zielladen-Plan einer beobachteten openWB (Software 2.x) zeigen; das ist eine reine Anzeige. Der Energiefluss lässt sich als Anlagenbild mit Wertekarten an den Geräten und als Vollbild zeigen; unbekannte Werte erscheinen als „--“ mit Grund.
+- **Diagnose und Laufzeitdaten:** Das Tarifprotokoll nennt den Haltegrund des Kanalreglers mit Endzeit, die Rücknahmezeile im Wärmepumpen-Log die zurückgenommenen Kanäle mit Besitzer und Ursache. Die Phasendatei der Wallbox wird nur noch bei einer Änderung geschrieben und der Speicherplan nur nach einer Änderung neu eingelesen; Inhalte und Verhalten bleiben gleich.
+- **Neue Speicherregelung:** Sie ist weiter ausgebaut und rechnet in dieser Version weiterhin nur im Vergleichsbetrieb mit, ohne Gerätebefehle.
+
+## Grenzen
+
+- Der Negativpreis-Boost braucht den Marktpfad und einen Börsentarif mit echten Preisen. Mit festem Tarif oder geschlossenem Marktpfad lädt der Speicher bei negativen Preisen nicht aus dem Netz.
+- Tariffenster-Heizen, Zielladen-Anzeige und Anlagenbild bleiben experimentell. Die Zielladen-Anzeige zeigt nur den Plan; die einzelnen Ladezeiten bestimmt die openWB.
+- Im Feld geprüft auf einer Bare-Metal-Anlage mit E3DC-Speicher, E3DC-Wallbox, openWB Pro und Luxtronik; weitere Wallbox- und Wärmepumpentypen sowie Docker in Tests bzw. einer Testumgebung. Der PV-Start von Wärmepumpen mit direktem Startbefehl und das verzögerte Anheben am Hausanschluss während des Akku-Netzladens sind in Tests geprüft, im Feld noch nicht.
+- Die in den Release Notes zu 5.6.1 genannten Grenzen gelten weiter, soweit die Änderungen oben sie nicht ausdrücklich betreffen. Die dort genannte Grenze zum Tariffenster-Heizen (Heizen wartet auf Warmwasser) entfällt.
+
+## Updatehinweise
+
+- **Bare Metal:** Über „System Update“ aktualisieren und anschließend die Seite neu laden.
+- **Docker:** Den bestehenden Updateweg verwenden. Einen festen Versionsstand bei Veröffentlichung bewusst auf 5.6.2 ändern; eine reine Image-Aktualisierung ohne Neuerstellen des Containers aktiviert die neue Version nicht.
+- **Von älteren Versionen:** Die Updatehinweise der übersprungenen Versionen gelten weiter.
+
+## Rückfall
+
+Auf Bare Metal das beim Update angelegte verifizierte Backup verwenden. Bei Docker den bestehenden Updateweg mit der vorherigen Version 5.6.1 nutzen und den Container neu erstellen. Anschließend Wallbox-Modus, Hausabsicherung, Negativpreis-Boost und die Einstellungen des Tariffenster-Heizens prüfen. Einzelheiten stehen in [doc/Rollback.md](doc/Rollback.md).
+
+---
+
 # E3DC-Control v5.6.1
 
 E3DC-Control 5.6.1 ist ein Korrektur- und Funktionsupdate zu 5.6.0. Die wichtigsten Änderungen betreffen die Wallboxmessung, den Phasenschutz am Hausanschluss, die native E3DC-Wallbox, das Tariffenster-Heizen der Wärmepumpe und die SoC-Prognose.

@@ -431,14 +431,14 @@ def validate_solcast_config(cfg: Optional[Dict[str, Any]]) -> Dict[str, Dict[str
         elif label in duplicate_labels:
             severity = "warning"
             message = (
-                f'Die Solcast-Fläche {label} ist mehrfach eingetragen; die erweiterte Prognose bleibt aus. Im Config-Editor unter „Standort & PV-Prognose“ das Feld „Resource IDs FC1 bis FC4“ prüfen.'
+                f'Die Solcast-Fläche {label} ist mehrfach eingetragen; die erweiterte Prognose bleibt aus. Im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage › Wechselrichter, Strings und Solcast“ das Feld „Resource IDs FC1 bis FC4“ prüfen.'
             )
         elif not valid_slot:
             severity = "warning"
-            message = f'Die Kontoauswahl für {label} ist ungültig; die erweiterte Prognose bleibt aus. Im Config-Editor unter „Standort & PV-Prognose“ das Feld „Konto je Site“ prüfen.'
+            message = f'Die Kontoauswahl für {label} ist ungültig; die erweiterte Prognose bleibt aus. Im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage › Wechselrichter, Strings und Solcast“ das Feld „Konto je Site“ prüfen.'
         elif not key_available[effective_slot]:
             severity = "warning"
-            message = f'Dem gewählten Solcast-Konto {effective_slot} fehlt der Zugangsschlüssel; die erweiterte Prognose bleibt aus. Im Config-Editor unter „Standort & PV-Prognose“ das Feld „API Key Konto 1“ beziehungsweise „API Key Konto 2“ prüfen.'
+            message = f'Dem gewählten Solcast-Konto {effective_slot} fehlt der Zugangsschlüssel; die erweiterte Prognose bleibt aus. Im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage › Wechselrichter, Strings und Solcast“ das Feld „API Key Konto 1“ beziehungsweise „API Key Konto 2“ prüfen.'
         result[mapping_key] = _entry(
             key=mapping_key,
             label=f"Solcast {label} Konto",
@@ -486,7 +486,7 @@ def validate_pv_forecast_topology_config(cfg: Optional[Dict[str, Any]], live: Op
         source="user" if _has_user_value(cfg, "forecast_diagnostics_enable") else "default",
         severity="info" if diagnostics_valid else "warning",
         message=(
-            'Die PV-Prognosediagnose ist an und wertet die Prognose aus; sie ändert weder Regelung noch Prognosemodell.' if diagnostics_enabled else 'Die PV-Prognosediagnose ist aus und führt keine zusätzlichen Auswertungen durch.' if diagnostics_valid else 'Der Schalterwert ist ungültig; die Diagnose bleibt aus. Im Config-Editor unter „Standort & PV-Prognose“ das Feld „PV-Prognosediagnose“ prüfen.'
+            'Die PV-Prognosediagnose ist an und wertet die Prognose aus; sie ändert weder Regelung noch Prognosemodell.' if diagnostics_enabled else 'Die PV-Prognosediagnose ist aus und führt keine zusätzlichen Auswertungen durch.' if diagnostics_valid else 'Der Schalterwert ist ungültig; die Diagnose bleibt aus. Im Config-Editor unter „Standort & Prognose › Wetter und Prognose“ das Feld „PV-Prognosediagnose“ prüfen.'
         ),
     )
     explicit_contract = contract.get("contract_mode") == "explicit_generator_groups"
@@ -507,7 +507,7 @@ def validate_pv_forecast_topology_config(cfg: Optional[Dict[str, Any]], live: Op
             source="user",
             severity="ok" if topology_ok and provider_ok else "warning",
             message=(
-                f'Die {group_count} PV-Flächen sind erfasst, aber ihre Zuordnung zum Prognoseanbieter ist unvollständig; die Anbieterprognose bleibt aus. Im Config-Editor unter „Standort & PV-Prognose“ den Kasten „PV-Flächen und Wechselrichtergruppen“ prüfen.' if topology_ok and not provider_ok else f"Die Prognose verwendet {group_count} PV-Flächen und {binding_count} Zuordnungen zum Prognoseanbieter." if topology_ok else 'Die PV-Flächen sind unvollständig zugeordnet; ihre Erträge können nicht nach Wechselrichter getrennt werden. Im Config-Editor unter „Standort & PV-Prognose“ den Kasten „PV-Flächen und Wechselrichtergruppen“ prüfen.'
+                f'Die {group_count} PV-Flächen sind erfasst, aber ihre Zuordnung zum Prognoseanbieter ist unvollständig; die Anbieterprognose bleibt aus. Im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage › Wechselrichter, Strings und Solcast“ den Kasten „PV-Flächen und Wechselrichtergruppen“ prüfen.' if topology_ok and not provider_ok else f"Die Prognose verwendet {group_count} PV-Flächen und {binding_count} Zuordnungen zum Prognoseanbieter." if topology_ok else 'Die PV-Flächen sind unvollständig zugeordnet; ihre Erträge können nicht nach Wechselrichter getrennt werden. Im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage › Wechselrichter, Strings und Solcast“ den Kasten „PV-Flächen und Wechselrichtergruppen“ prüfen.'
             ),
         )
     by_key = {
@@ -531,7 +531,7 @@ def validate_pv_forecast_topology_config(cfg: Optional[Dict[str, Any]], live: Op
             severity = "warning"
             effective = None
             message = (
-                f'Der Fläche {_label} fehlen Angaben zu Größe und Ausrichtung; ihre Prognose kann nicht getrennt berechnet werden. Im Config-Editor unter „Standort & PV-Prognose“ den Kasten „PV-Flächen und Wechselrichtergruppen“ prüfen.'
+                f'Der Fläche {_label} fehlen Angaben zu Größe und Ausrichtung; ihre Prognose kann nicht getrennt berechnet werden. Im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage › Wechselrichter, Strings und Solcast“ den Kasten „PV-Flächen und Wechselrichtergruppen“ prüfen.'
             )
         elif item.get("coupling") in {"E3DC_DC", "EXTERNAL_AC"}:
             severity = "ok"
@@ -543,10 +543,10 @@ def validate_pv_forecast_topology_config(cfg: Optional[Dict[str, Any]], live: Op
             if not configured and contract.get("reason") == "RESOURCE_COUPLING_MISSING":
                 external_ac_known = contract["external_ac_source_configured"]
                 message = (
-                    f'{_label}: Ohne vollständige Flächenzuordnung bleiben zusätzliche Speicherladung und Entladung für freie Speicherkapazität eingeschränkt; bei bekanntem Zusatzwechselrichter bleibt die volle Notstrom-Vorhaltung bestehen. Im Config-Editor unter „Standort & PV-Prognose“ die Kopplungsauswahl und den Kasten „PV-Flächen und Wechselrichtergruppen“ vervollständigen.' if external_ac_known else f'{_label}: Ohne vollständige Flächenzuordnung bleiben zusätzliche Speicherladung und Entladung für freie Speicherkapazität eingeschränkt; die Notstrom-Vorhaltung nutzt ohne bekannten Zusatzwechselrichter die Gesamtprognose, bei ausschließlicher E3DC-DC-Ladung bleibt sie vollständig bestehen. Im Config-Editor unter „Standort & PV-Prognose“ die Kopplungsauswahl und den Kasten „PV-Flächen und Wechselrichtergruppen“ vervollständigen.'
+                    f'{_label}: Ohne vollständige Flächenzuordnung bleiben zusätzliche Speicherladung und Entladung für freie Speicherkapazität eingeschränkt; bei bekanntem Zusatzwechselrichter bleibt die volle Notstrom-Vorhaltung bestehen. Im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage › Wechselrichter, Strings und Solcast“ die Kopplungsauswahl und den Kasten „PV-Flächen und Wechselrichtergruppen“ vervollständigen.' if external_ac_known else f'{_label}: Ohne vollständige Flächenzuordnung bleiben zusätzliche Speicherladung und Entladung für freie Speicherkapazität eingeschränkt; die Notstrom-Vorhaltung nutzt ohne bekannten Zusatzwechselrichter die Gesamtprognose, bei ausschließlicher E3DC-DC-Ladung bleibt sie vollständig bestehen. Im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage › Wechselrichter, Strings und Solcast“ die Kopplungsauswahl und den Kasten „PV-Flächen und Wechselrichtergruppen“ vervollständigen.'
                 )
             else:
-                message = f'Die Fläche {_label} ist keinem Wechselrichter eindeutig zugeordnet; zusätzliche freie Speicherkapazität wird nicht eingeplant. Im Config-Editor unter „Standort & PV-Prognose“ den Kasten „PV-Flächen und Wechselrichtergruppen“ prüfen.'
+                message = f'Die Fläche {_label} ist keinem Wechselrichter eindeutig zugeordnet; zusätzliche freie Speicherkapazität wird nicht eingeplant. Im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage › Wechselrichter, Strings und Solcast“ den Kasten „PV-Flächen und Wechselrichtergruppen“ prüfen.'
         result[coupling_key] = _entry(
             key=coupling_key,
             label=f"Zuordnung der PV-Fläche {_label}",
@@ -605,7 +605,7 @@ def validate_pv_forecast_topology_config(cfg: Optional[Dict[str, Any]], live: Op
                 if valid and numbers
                 else f"Die Fläche {_label} hat keine Stringzuordnung und zählt zum gemeinsamen Schneeschalter."
                 if valid
-                else f'Die Stringauswahl der Fläche {_label} ist unlesbar; die Fläche zählt zum gemeinsamen Schneeschalter. Im Config-Editor unter „Standort & PV-Prognose“ die Stringauswahl in der jeweiligen FC-Zeile prüfen.'
+                else f'Die Stringauswahl der Fläche {_label} ist unlesbar; die Fläche zählt zum gemeinsamen Schneeschalter. Im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage › Wechselrichter, Strings und Solcast“ die Stringauswahl in der jeweiligen FC-Zeile prüfen.'
             ),
         )
 
@@ -625,7 +625,7 @@ def validate_pv_forecast_topology_config(cfg: Optional[Dict[str, Any]], live: Op
         source="user" if external_limit > 0.0 else "missing",
         severity="warning" if external_unreadable or (external_required and external_limit <= 0.0) else "ok",
         message=(
-            'Die Leistung des Zusatzwechselrichters ist unlesbar; seine Leistung bleibt unbekannt und die Notstrom-Vorhaltung berücksichtigt ihn vorsorglich. Im Config-Editor unter „Standort & PV-Prognose“ das Feld „Externe AC-WR-Leistung (W)“ prüfen.' if external_unreadable else 'Für den Zusatzwechselrichter fehlt die Leistungsgrenze; die Prognose kann nicht nach Wechselrichter getrennt werden. Im Config-Editor unter „Standort & PV-Prognose“ das Feld „Externe AC-WR-Leistung (W)“ ergänzen.' if external_required and external_limit <= 0.0 else 'Die Leistungsgrenze des Zusatzwechselrichters ist eingetragen und den PV-Flächen zugeordnet.' if external_limit > 0.0 and external_required else 'Die Leistung des Zusatzwechselrichters ist eingetragen, aber keiner PV-Fläche zugeordnet; solange eine Fläche offen ist, bleibt die volle Notstrom-Vorhaltung bestehen.' if external_limit > 0.0 else 'Es ist kein Zusatzwechselrichter für die PV-Prognose eingetragen.'
+            'Die Leistung des Zusatzwechselrichters ist unlesbar; seine Leistung bleibt unbekannt und die Notstrom-Vorhaltung berücksichtigt ihn vorsorglich. Im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage › Wechselrichter, Strings und Solcast“ das Feld „Externe AC-WR-Leistung (W)“ prüfen.' if external_unreadable else 'Für den Zusatzwechselrichter fehlt die Leistungsgrenze; die Prognose kann nicht nach Wechselrichter getrennt werden. Im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage › Wechselrichter, Strings und Solcast“ das Feld „Externe AC-WR-Leistung (W)“ ergänzen.' if external_required and external_limit <= 0.0 else 'Die Leistungsgrenze des Zusatzwechselrichters ist eingetragen und den PV-Flächen zugeordnet.' if external_limit > 0.0 and external_required else 'Die Leistung des Zusatzwechselrichters ist eingetragen, aber keiner PV-Fläche zugeordnet; solange eine Fläche offen ist, bleibt die volle Notstrom-Vorhaltung bestehen.' if external_limit > 0.0 else 'Es ist kein Zusatzwechselrichter für die PV-Prognose eingetragen.'
         ),
     )
     # Vorhandene RSCP-Livewerte wie bei den übrigen beratenden Abweichungshinweisen.
@@ -642,7 +642,7 @@ def validate_pv_forecast_topology_config(cfg: Optional[Dict[str, Any]], live: Op
     if additional is not None and abs(additional) > guard_w and not external_ac_source_configured(cfg):
         result["pv_external_ac_inverter_limit_w"].update(
             severity="warning", rscp=additional, rscp_key=additional_key,
-            message=f'Der E3DC meldet Zusatzleistung, obwohl kein Zusatzwechselrichter eingetragen ist; die Zuordnung ist unvollständig. Im Config-Editor unter „Standort & PV-Prognose“ die Kopplung „Externer AC-WR“, den Kasten „PV-Flächen und Wechselrichtergruppen“ oder „Externe AC-WR-Leistung (W)“ prüfen.',
+            message=f'Der E3DC meldet Zusatzleistung, obwohl kein Zusatzwechselrichter eingetragen ist; die Zuordnung ist unvollständig. Im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage › Wechselrichter, Strings und Solcast“ die Kopplung „Externer AC-WR“, den Kasten „PV-Flächen und Wechselrichtergruppen“ oder „Externe AC-WR-Leistung (W)“ prüfen.',
         )
     e3dc_limit = safe_float(cfg.get("pv_e3dc_dc_inverter_limit_w"), 0.0)
     meter_mode = cfg.get("pv_external_ac_observation_mode", "unverified")
@@ -653,7 +653,7 @@ def validate_pv_forecast_topology_config(cfg: Optional[Dict[str, Any]], live: Op
         effective=meter_mode if meter_mode in known_meter_modes else "unverified",
         source="user" if meter_mode in known_meter_modes[1:] else "unverified",
         severity="info" if meter_mode in known_meter_modes else "warning",
-        message='Die angegebene Messzuordnung gilt ab ihrer Erfassung; Leistungsbegrenzung und Leistungsgrenze des Zusatzwechselrichters werden getrennt geprüft.' if meter_mode in known_meter_modes[1:] else 'Die Messzuordnung ist noch nicht bestätigt; aus diesen Messungen wird keine neue Prognosekorrektur berechnet.' if meter_mode in known_meter_modes else 'Die Messzuordnung ist unbekannt; aus diesen Messungen wird keine neue Prognosekorrektur ermittelt. Im Config-Editor unter „Standort & PV-Prognose“ das Feld „Ist-Messung des Zusatzwechselrichters“ prüfen.',
+        message='Die angegebene Messzuordnung gilt ab ihrer Erfassung; Leistungsbegrenzung und Leistungsgrenze des Zusatzwechselrichters werden getrennt geprüft.' if meter_mode in known_meter_modes[1:] else 'Die Messzuordnung ist noch nicht bestätigt; aus diesen Messungen wird keine neue Prognosekorrektur berechnet.' if meter_mode in known_meter_modes else 'Die Messzuordnung ist unbekannt; aus diesen Messungen wird keine neue Prognosekorrektur ermittelt. Im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage › Wechselrichter, Strings und Solcast“ das Feld „Ist-Messung des Zusatzwechselrichters“ prüfen.',
     )
     result["pv_e3dc_dc_inverter_limit_w"] = _entry(
         key="pv_e3dc_dc_inverter_limit_w",
@@ -712,7 +712,7 @@ def validate_heatpump_pv_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]
         message = f"Der eingestellte Wert von {effective:g} {unit} kann für die zusätzliche PV-Heizung verwendet werden; aktuelle Energie- und Leistungsgrenzen werden vor dem Start geprüft."
         if not valid:
             invalid_fields.append(key)
-            message = f'Der Wert für „{label}“ fehlt oder ist ungültig; zusätzliche PV-Starts warten, normale Heizung und Warmwasser bleiben unabhängig. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „{label}“ prüfen.'
+            message = f'Der Wert für „{label}“ fehlt oder ist ungültig; zusätzliche PV-Starts warten, normale Heizung und Warmwasser bleiben unabhängig. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › PV-Überschuss“ das Feld „{label}“ prüfen.'
         elif key == "wp_pv_max_power_w" and effective == 0:
             message = "Keine elektrische Obergrenze eingetragen. Die Automatik verwendet die Startleistung; aktuelle Quellen- und Hardwaregrenzen bleiben wirksam."
         elif key == "wp_pv_start_power_w":
@@ -756,14 +756,14 @@ def validate_heatpump_pv_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]
     missing_wh = max(0.0, required_wh - available_wh)
     funded = profile["valid"] and available_wh + 1e-6 >= required_wh
     message = (
-        'Die eingestellten Energiequellen decken rechnerisch Start und Mindestlaufzeit. Vor jedem Start werden verfügbare Energie, Speicherreserve und aktuelle Leistungsgrenzen zusätzlich geprüft.' if funded else f'Die Überbrückungsenergie reicht mit {available_wh:.0f} Wh für die benötigten {required_wh:.0f} Wh während Start und Mindestlaufzeit nicht aus; zusätzliche PV-Starts warten. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ die Angaben unter „Luxtronik: PV-Automatik und Wolkenüberbrückung“ prüfen.'
+        'Die eingestellten Energiequellen decken rechnerisch Start und Mindestlaufzeit. Vor jedem Start werden verfügbare Energie, Speicherreserve und aktuelle Leistungsgrenzen zusätzlich geprüft.' if funded else f'Die Überbrückungsenergie reicht mit {available_wh:.0f} Wh für die benötigten {required_wh:.0f} Wh während Start und Mindestlaufzeit nicht aus; zusätzliche PV-Starts warten. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › PV-Überschuss“ die Angaben unter „Luxtronik: PV-Automatik und Wolkenüberbrückung“ prüfen.'
     )
     if measured:
         message = (
-            'Die eingestellten Energiequellen decken rechnerisch die Überbrückung während der Reaktionszeit; gestartet wird nach PV-Startleistung und Startverzögerung. Im Betrieb zählt die gemessene Aufnahme, und ausgeschöpfte Energiemengen beenden die zusätzliche Heizung nach der Mindestlaufzeit.' if funded else f'Die {available_wh:.0f} Wh Überbrückungsenergie begrenzen die mögliche Leistung während der Reaktionsfrist; ein PV-Start wird dadurch nicht zusätzlich gesperrt. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ die Angaben unter „Luxtronik: PV-Automatik und Wolkenüberbrückung“ prüfen.'
+            'Die eingestellten Energiequellen decken rechnerisch die Überbrückung während der Reaktionszeit; gestartet wird nach PV-Startleistung und Startverzögerung. Im Betrieb zählt die gemessene Aufnahme, und ausgeschöpfte Energiemengen beenden die zusätzliche Heizung nach der Mindestlaufzeit.' if funded else f'Die {available_wh:.0f} Wh Überbrückungsenergie begrenzen die mögliche Leistung während der Reaktionsfrist; ein PV-Start wird dadurch nicht zusätzlich gesperrt. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › PV-Überschuss“ die Angaben unter „Luxtronik: PV-Automatik und Wolkenüberbrückung“ prüfen.'
         )
     if not profile["valid"]:
-        message = f'Das Leistungsprofil ist unvollständig oder ungültig; normale Heizung und Warmwasser bleiben unabhängig. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ den Abschnitt „Luxtronik: PV-Automatik und Wolkenüberbrückung“ prüfen.'
+        message = f'Das Leistungsprofil ist unvollständig oder ungültig; normale Heizung und Warmwasser bleiben unabhängig. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › PV-Überschuss“ den Abschnitt „Luxtronik: PV-Automatik und Wolkenüberbrückung“ prüfen.'
     entries["wp_pv_energy_reservation"] = _entry(
         key="wp_pv_energy_reservation", label='Energie für den zusätzlichen Wärmepumpenstart', unit="Wh",
         configured=None, live_value=None, live_key=None, effective=required_wh,
@@ -816,7 +816,7 @@ def _ext_inverter_int_entry(
     effective = candidate if valid else default
     if user and not valid:
         severity = "warning"
-        message = f'Der Verbindungswert liegt außerhalb {minimum} bis {maximum}; verwendet wird {default}. Im Config-Editor unter „Zusatzwechselrichter“ den angezeigten Verbindungswert prüfen.'
+        message = f'Der Verbindungswert liegt außerhalb {minimum} bis {maximum}; verwendet wird {default}. Im Config-Editor unter „Peripherie › Erzeuger › Zusatzwechselrichter“ den angezeigten Verbindungswert prüfen.'
     elif not active:
         severity = "ok"
         message = 'Der Wert wird nur bei direkter Abfrage eines Sungrow-Zusatzwechselrichters verwendet.'
@@ -849,7 +849,7 @@ def validate_ext_inverter_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any
     active = settings["type"] != "none"
     if kind_user and not kind_valid:
         kind_severity = "warning"
-        kind_message = f'Der Wechselrichtertyp ist unbekannt; die direkte Abfrage bleibt aus. Im Config-Editor unter „Zusatzwechselrichter“ die Typauswahl prüfen.'
+        kind_message = f'Der Wechselrichtertyp ist unbekannt; die direkte Abfrage bleibt aus. Im Config-Editor unter „Peripherie › Erzeuger › Zusatzwechselrichter“ die Typauswahl prüfen.'
     elif active and settings["enabled"]:
         kind_severity = "info"
         kind_message = (
@@ -857,7 +857,7 @@ def validate_ext_inverter_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any
         )
     elif active:
         kind_severity = "warning"
-        kind_message = f'Der Zusatzwechselrichter kann wegen unvollständiger Verbindungseinstellungen nicht direkt abgefragt werden. Im Config-Editor unter „Zusatzwechselrichter“ die Typauswahl prüfen.'
+        kind_message = f'Der Zusatzwechselrichter kann wegen unvollständiger Verbindungseinstellungen nicht direkt abgefragt werden. Im Config-Editor unter „Peripherie › Erzeuger › Zusatzwechselrichter“ die Typauswahl prüfen.'
     else:
         kind_severity = "ok"
         kind_message = 'Die direkte Abfrage eines Zusatzwechselrichters ist aus; es werden keine zusätzlichen Messwerte über das Netzwerk abgefragt.'
@@ -882,10 +882,10 @@ def validate_ext_inverter_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any
         ip_valid = False
     if active and not ip_valid:
         ip_severity = "warning"
-        ip_message = f'Die Adresse des Zusatzwechselrichters fehlt oder ist ungültig; die direkte Abfrage bleibt aus. Im Config-Editor unter „Zusatzwechselrichter“ die Adresse prüfen.'
+        ip_message = f'Die Adresse des Zusatzwechselrichters fehlt oder ist ungültig; die direkte Abfrage bleibt aus. Im Config-Editor unter „Peripherie › Erzeuger › Zusatzwechselrichter“ die Adresse prüfen.'
     elif ip_user and not ip_valid:
         ip_severity = "warning"
-        ip_message = f'Die Adresse des Zusatzwechselrichters ist keine gültige IPv4-Adresse; sie kann nicht verwendet werden. Im Config-Editor unter „Zusatzwechselrichter“ die Adresse prüfen.'
+        ip_message = f'Die Adresse des Zusatzwechselrichters ist keine gültige IPv4-Adresse; sie kann nicht verwendet werden. Im Config-Editor unter „Peripherie › Erzeuger › Zusatzwechselrichter“ die Adresse prüfen.'
     elif not active:
         ip_severity = "ok"
         ip_message = 'Der Wert wird nur bei direkter Abfrage eines Sungrow-Zusatzwechselrichters verwendet.'
@@ -933,11 +933,11 @@ def validate_heatpump_display_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str,
         if raw not in _WP_BUFFER_SENSORS:
             severity = "warning"
             effective = "none"
-            message = f'Der Pufferfühler ist unbekannt; die Ansicht zeigt keinen Pufferspeicher. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „Pufferfühler (neue Ansicht)“ prüfen.'
+            message = f'Der Pufferfühler ist unbekannt; die Ansicht zeigt keinen Pufferspeicher. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“ das Feld „Pufferfühler (neue Ansicht)“ prüfen.'
         elif _WP_BUFFER_SENSORS[raw] is not None and _WP_BUFFER_SENSORS[raw] != wp_type:
             severity = "warning"
             effective = raw
-            message = f'Der Pufferfühler passt nicht zum Wärmepumpentyp; die Ansicht zeigt keinen Messwert. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „Pufferfühler (neue Ansicht)“ prüfen.'
+            message = f'Der Pufferfühler passt nicht zum Wärmepumpentyp; die Ansicht zeigt keinen Messwert. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“ das Feld „Pufferfühler (neue Ansicht)“ prüfen.'
         else:
             severity = "ok"
             effective = raw
@@ -955,11 +955,11 @@ def validate_heatpump_display_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str,
         if raw not in {"hup", "fup1", "zup", "none"}:
             severity = "warning"
             effective = None
-            message = f'Das Heizkreispumpensignal ist unbekannt; der Heizkreiszustand bleibt unbekannt. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „Heizkreispumpe (neue Ansicht)“ prüfen.'
+            message = f'Das Heizkreispumpensignal ist unbekannt; der Heizkreiszustand bleibt unbekannt. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“ das Feld „Heizkreispumpe (neue Ansicht)“ prüfen.'
         elif wp_type != 0 and raw != "none":
             severity = "warning"
             effective = "none"
-            message = f'Das Heizkreispumpensignal ist nur für Luxtronik verfügbar; die bisherige Anzeige bleibt erhalten. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „Heizkreispumpe (neue Ansicht)“ prüfen.'
+            message = f'Das Heizkreispumpensignal ist nur für Luxtronik verfügbar; die bisherige Anzeige bleibt erhalten. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“ das Feld „Heizkreispumpe (neue Ansicht)“ prüfen.'
         else:
             severity = "ok"
             effective = raw
@@ -990,17 +990,17 @@ def validate_stiebel_sg_ready_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str,
     severity = "warning"
     effective = 0
     if wp_type != 4:
-        message = f'Der experimentelle SG-Ready-Ausgang ist für diesen Wärmepumpentyp nicht verfügbar; es wird nichts geschrieben. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „SG Ready schreiben“ prüfen.'
+        message = f'Der experimentelle SG-Ready-Ausgang ist für diesen Wärmepumpentyp nicht verfügbar; es wird nichts geschrieben. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“ das Feld „SG Ready schreiben“ prüfen.'
     elif not _is_enabled(cfg, "luxtronik"):
-        message = f'Die Wärmepumpenerfassung ist aus; der experimentelle SG-Ready-Ausgang bleibt inaktiv. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „SG Ready schreiben“ prüfen.'
+        message = f'Die Wärmepumpenerfassung ist aus; der experimentelle SG-Ready-Ausgang bleibt inaktiv. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“ das Feld „SG Ready schreiben“ prüfen.'
     elif not _address_configured(cfg, "stiebel_isg_ip"):
-        message = f'Die ISG-Adresse fehlt; der experimentelle SG-Ready-Ausgang bleibt inaktiv. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „SG Ready schreiben“ prüfen.'
+        message = f'Die ISG-Adresse fehlt; der experimentelle SG-Ready-Ausgang bleibt inaktiv. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“ das Feld „SG Ready schreiben“ prüfen.'
     elif _address_configured(cfg, "shelly_sg_ip") or _address_configured(cfg, "shelly_pause_ip"):
         message = (
-            f'Ein eingetragener Shelly-Kontakt hat Vorrang; der experimentelle ISG-Ausgang schreibt nichts. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „SG Ready schreiben“ prüfen.'
+            f'Ein eingetragener Shelly-Kontakt hat Vorrang; der experimentelle ISG-Ausgang schreibt nichts. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“ das Feld „SG Ready schreiben“ prüfen.'
         )
     elif str(cfg.get("auto_mode", "1")).strip().lower() in {"0", "false", "off", "aus", "nein"}:
-        message = f'Die Gerätesteuerung ist aus; der experimentelle SG-Ready-Ausgang schreibt nichts. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „Automatik darf Geräte steuern“ prüfen.'
+        message = f'Die Gerätesteuerung ist aus; der experimentelle SG-Ready-Ausgang schreibt nichts. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Grundschalter und Automatik“ das Feld „Automatik darf Geräte steuern“ prüfen.'
     else:
         severity = "ok"
         effective = 1
@@ -1028,11 +1028,11 @@ def validate_heatpump_start_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str, A
     entries = {}
     for key, label, unit, value, warning, message in (
         ("grid_start_limit", 'Start-Grenze (Betrag in Watt)', "W", start, start < minimum,
-         (f'Die Startgrenze von {start:g} W liegt unter der benötigten Mindestleistung von {minimum} W; ein kleinerer Wert ermöglicht keinen Start. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „Start-Grenze (Betrag in Watt)“ prüfen.') if start < minimum else (f"Die Startgrenze von {start:g} W bezieht sich auf die verfügbare Verbraucherleistung nach der Speicherladung, nicht auf die Netzeinspeisung. Zum Start sind mindestens {minimum} W nötig.")),
+         (f'Die Startgrenze von {start:g} W liegt unter der benötigten Mindestleistung von {minimum} W; ein kleinerer Wert ermöglicht keinen Start. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › PV-Überschuss“ das Feld „Start-Grenze (Betrag in Watt)“ prüfen.') if start < minimum else (f"Die Startgrenze von {start:g} W bezieht sich auf die verfügbare Verbraucherleistung nach der Speicherladung, nicht auf die Netzeinspeisung. Zum Start sind mindestens {minimum} W nötig.")),
         # Bei direkter Sollwertvorgabe läuft die Verzögerung vor der Startreservierung und bindet keine Leistung.
         ("pv_boost_delay", 'Start-Verzögerung (Sek)', "s", delay, sg_ready and delay >= duration,
          f'Die Startverzögerung von {delay:g} s läuft bei direkter Sollwertvorgabe vor der Reservierung der Startleistung; andere Verbraucher bindet sie nicht.' if not sg_ready else
-         f'Die Startverzögerung von {delay:g} s hält bei SG Ready die Leistung zum Start mindestens {delay + 120:g} s bereit; andere Verbraucher können sie so lange nicht nutzen. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „Start-Verzögerung (Sek)“ nur für bewusst längeres Warten so belassen.' if delay >= duration else
+         f'Die Startverzögerung von {delay:g} s hält bei SG Ready die Leistung zum Start mindestens {delay + 120:g} s bereit; andere Verbraucher können sie so lange nicht nutzen. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › PV-Überschuss“ das Feld „Start-Verzögerung (Sek)“ nur für bewusst längeres Warten so belassen.' if delay >= duration else
          f'Die Startverzögerung von {delay:g} s liegt unter den {duration:g} s, für die diese Startart Leistung bereithält. Bei SG Ready bleibt die Leistung mindestens für die Verzögerung plus 120 s bereit; andere Verbraucher können sie währenddessen nicht nutzen.'),
     ):
         entries[key] = _entry(key=key, label=label, unit=unit, configured=cfg.get(key),
@@ -1045,7 +1045,7 @@ def validate_heatpump_start_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str, A
             configured=cfg.get("stiebel_isg_standby_w"), live_value=None, live_key=None,
             effective=heatpump_idle_threshold_w(cfg), source="user",
             severity="warning" if not 0 <= standby <= 75 else "ok",
-            message=(f'Die eingestellte Bereitschaftsleistung liegt außerhalb 0 bis 75 W; wirksam ist eine Leerlaufgrenze von {heatpump_idle_threshold_w(cfg):g} W. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „Standby (W)“ prüfen.') if not 0 <= standby <= 75 else ('Die Leerlaufgrenze beträgt die Bereitschaftsleistung plus 25 W, mindestens 50 und höchstens 100 W; bei 35 W sind das 60 W. Eine erneute Freigabe erfordert aktuelle Leistungsdaten, einen bestätigt stillstehenden Verdichter und eine zurückgenommene Startfreigabe.'))
+            message=(f'Die eingestellte Bereitschaftsleistung liegt außerhalb 0 bis 75 W; wirksam ist eine Leerlaufgrenze von {heatpump_idle_threshold_w(cfg):g} W. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“ das Feld „Standby (W)“ prüfen.') if not 0 <= standby <= 75 else ('Die Leerlaufgrenze beträgt die Bereitschaftsleistung plus 25 W, mindestens 50 und höchstens 100 W; bei 35 W sind das 60 W. Eine erneute Freigabe erfordert aktuelle Leistungsdaten, einen bestätigt stillstehenden Verdichter und eine zurückgenommene Startfreigabe.'))
     return entries
 
 
@@ -1085,7 +1085,7 @@ def validate_climate_meter_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str, An
         key="climate_meter2_ip", label='Zweiter Shelly-Zähler IP', unit="",
         configured=cfg.get("climate_meter2_ip"), live_value=None, live_key=None,
         effective=None, source="user", severity="warning",
-        message=f'Beide Klima-Zähler verwenden dieselbe Adresse mit überlappenden oder unklaren Kanälen; Verbrauch kann doppelt gezählt werden. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „Zweiter Shelly-Zähler IP“ prüfen.',
+        message=f'Beide Klima-Zähler verwenden dieselbe Adresse mit überlappenden oder unklaren Kanälen; Verbrauch kann doppelt gezählt werden. Im Config-Editor unter „Peripherie › Verbraucher › Klimaanlage“ das Feld „Zweiter Shelly-Zähler IP“ prüfen.',
     )}
 
 
@@ -1111,11 +1111,11 @@ def validate_forecast_location_config(cfg):
         except (TypeError, ValueError, OverflowError):
             pass
     if missing:
-        message = f'Der Standort fehlt; die PV-Prognose kann für den falschen Ort rechnen. Im Config-Editor unter „Standort & PV-Prognose“ das Feld „Breitengrad (Latitude)“ und „Längengrad (Longitude)“ prüfen.'
+        message = f'Der Standort fehlt; die PV-Prognose kann für den falschen Ort rechnen. Im Config-Editor unter „Standort & Prognose › Standort“ das Feld „Breitengrad (Latitude)“ und „Längengrad (Longitude)“ prüfen.'
     elif not readable:
-        message = f'Der Standort ist nicht lesbar; die PV-Prognose kann für den falschen Ort rechnen. Im Config-Editor unter „Standort & PV-Prognose“ das Feld „Breitengrad (Latitude)“ und „Längengrad (Longitude)“ prüfen.'
+        message = f'Der Standort ist nicht lesbar; die PV-Prognose kann für den falschen Ort rechnen. Im Config-Editor unter „Standort & Prognose › Standort“ das Feld „Breitengrad (Latitude)“ und „Längengrad (Longitude)“ prüfen.'
     elif default_pair:
-        message = f'Es ist noch ein vorgegebener Standort eingetragen; die PV-Prognose passt möglicherweise nicht zur Anlage. Im Config-Editor unter „Standort & PV-Prognose“ das Feld „Breitengrad (Latitude)“ und „Längengrad (Longitude)“ prüfen.'
+        message = f'Es ist noch ein vorgegebener Standort eingetragen; die PV-Prognose passt möglicherweise nicht zur Anlage. Im Config-Editor unter „Standort & Prognose › Standort“ das Feld „Breitengrad (Latitude)“ und „Längengrad (Longitude)“ prüfen.'
     else:
         message = 'Die PV-Prognose verwendet den eingetragenen eigenen Standort.'
     warning = missing or not readable or default_pair
@@ -1182,7 +1182,7 @@ def validate_storage_config(
         configured=cfg.get("ml_home_daily_cap_kwh"), live_value=None, live_key=None,
         effective=cap, source="user" if _has_user_value(cfg, "ml_home_daily_cap_kwh") else "default",
         severity="warning" if cap_warning else "info",
-        message=f'Die Haus-Tagesreferenz von {cap:g} kWh liegt außerhalb 8 bis 80 kWh; sie begrenzt die Vergleichsbasis der Verbrauchsprüfung, nicht die Prognose. Im Config-Editor unter „Standort & PV-Prognose“ das Feld „Haus-Tagesreferenz für ML (kWh)“ prüfen.' if cap_warning else 'Der eingestellte Tagesverbrauch begrenzt die Vergleichsbasis der Verbrauchsprüfung; die ausgegebene Verbrauchsprognose wird dadurch nicht begrenzt.' + '',
+        message=f'Die Haus-Tagesreferenz von {cap:g} kWh liegt außerhalb 8 bis 80 kWh; sie begrenzt die Vergleichsbasis der Verbrauchsprüfung, nicht die Prognose. Im Config-Editor unter „Standort & Prognose › Wetter und Prognose“ das Feld „Haus-Tagesreferenz für ML (kWh)“ prüfen.' if cap_warning else 'Der eingestellte Tagesverbrauch begrenzt die Vergleichsbasis der Verbrauchsprüfung; die ausgegebene Verbrauchsprognose wird dadurch nicht begrenzt.' + '',
     )}
     forecast.update(validate_forecast_location_config(cfg))
     forecast.update(validate_solcast_config(cfg))
@@ -1224,7 +1224,7 @@ def validate_storage_config(
                 if delta >= 2000.0 and rel >= 0.30:
                     severity = "warning"
                     message = (
-                        f'Die Eingabe von {effective:g} W weicht deutlich von den Leistungsangaben des E3DC ab und bleibt wirksam. Im Config-Editor unter „Speicher & Konfiguration“ das Feld „{dict(maximumladeleistung="Max. Laden (W)", maximaleentladeleistung="Max. Entladen (W)")[key]}“ prüfen.'
+                        f'Die Eingabe von {effective:g} W weicht deutlich von den Leistungsangaben des E3DC ab und bleibt wirksam. Im Config-Editor unter „E3DC-Heimspeicher › Speicherdaten und Grenzen“ das Feld „{dict(maximumladeleistung="Max. Laden (W)", maximaleentladeleistung="Max. Entladen (W)")[key]}“ prüfen.'
                     )
         elif live_value is not None:
             source = "rscp"
@@ -1264,7 +1264,7 @@ def validate_storage_config(
         hint = limits[prefix + "_hint"]
         if hint and hint != "device_limit_unknown":
             entry["severity"] = "warning"
-            entry["message"] = f'Die Leistungseingabe passt nicht zu den Angaben oder Empfehlungen des Speichers; wirksam sind {entry["effective"]:g} W. Im Config-Editor unter „Speicher & Konfiguration“ das Feld „{label}“ prüfen.'
+            entry["message"] = f'Die Leistungseingabe passt nicht zu den Angaben oder Empfehlungen des Speichers; wirksam sind {entry["effective"]:g} W. Im Config-Editor unter „E3DC-Heimspeicher › Speicherdaten und Grenzen“ das Feld „{label}“ prüfen.'
         elif hint == "device_limit_unknown":
             entry["device_limit_status"] = hint
 
@@ -1287,7 +1287,7 @@ def validate_storage_config(
                 capacity_message = (
                     'Die eingetragene Speicherkapazität weicht mindestens 5 % vom nutzbaren Wert laut Speicher ab '
                     f'({suggested_capacity} kWh) und bleibt wirksam. Vorschlag: {suggested_capacity} kWh eintragen. '
-                    'Im Config-Editor unter „Speicher & Konfiguration“ das Feld „Kapazität (kWh)“ prüfen.'
+                    'Im Config-Editor unter „E3DC-Heimspeicher › Speicherdaten und Grenzen“ das Feld „Kapazität (kWh)“ prüfen.'
                 )
     elif capacity_live is not None:
         capacity_effective = capacity_live
@@ -1355,7 +1355,7 @@ def validate_storage_config(
         if reserve_sample_fresh is True and (delta <= -2.0 or round(delta, 12) >= 0.1):
             if delta < 0.0:
                 reserve_severity = "warning"
-                reserve_message = 'Die eigene Notstromreserve %.2f %% liegt unter der Gerätereserve %.2f %%; der höhere Wert bleibt wirksam. Im Config-Editor unter „Speicher & Konfiguration“ das Feld „Fallback-Reserve (%%)“ prüfen.' % (reserve_cfg, reserve_live)
+                reserve_message = 'Die eigene Notstromreserve %.2f %% liegt unter der Gerätereserve %.2f %%; der höhere Wert bleibt wirksam. Im Config-Editor unter „E3DC-Heimspeicher › Speicherdaten und Grenzen“ das Feld „Fallback-Reserve (%%)“ prüfen.' % (reserve_cfg, reserve_live)
             else:
                 reserve_severity = "info"
                 reserve_message = ("Die eigene Notstromreserve von %.2f %% liegt über den %.2f %% des E3DC und bleibt wirksam; bei Bedarf die Reserve im Gerät angleichen. "
@@ -1421,7 +1421,7 @@ def validate_storage_config(
     elif dc_first_enabled:
         dc_first_severity = "warning"
         dc_first_message = (
-            f'Die Begrenzung auf E3DC-PV ist an, aber die aktuelle Aufteilung zwischen E3DC und Zusatzwechselrichter fehlt; Kurvenladung und PV-Speichern der Direktvermarktung bleiben auf 0 W begrenzt. Im Config-Editor unter „Speicher & Konfiguration“ das Feld „Speicherladung auf E3DC-DC begrenzen“ prüfen.'
+            f'Die Begrenzung auf E3DC-PV ist an, aber die aktuelle Aufteilung zwischen E3DC und Zusatzwechselrichter fehlt; Kurvenladung und PV-Speichern der Direktvermarktung bleiben auf 0 W begrenzt. Im Config-Editor unter „E3DC-Heimspeicher › Ladekurve und Tagesziele“ das Feld „Speicherladung auf E3DC-DC begrenzen“ prüfen.'
         )
     storage["storage_dc_first_charge_limit_enable"] = _entry(
         key="storage_dc_first_charge_limit_enable",
@@ -1447,7 +1447,7 @@ def validate_storage_config(
     else:
         shortfall_aux_ac_severity = "warning"
         shortfall_aux_ac_message = (
-            f'Die angeforderte Speicherladung aus dem Zusatzwechselrichter ist nicht freigegeben, weil ein belastbarer gemeinsamer Prognosenachweis fehlt; nur E3DC-PV bleibt zulässig. Im Config-Editor unter „Speicher & Konfiguration“ das Feld „Nicht freigegeben: Zusatz-AC bei probabilistisch belegtem DC-Defizit“ prüfen.'
+            f'Die angeforderte Speicherladung aus dem Zusatzwechselrichter ist nicht freigegeben, weil ein belastbarer gemeinsamer Prognosenachweis fehlt; nur E3DC-PV bleibt zulässig. Im Config-Editor unter „System › Sicherung und Werkzeuge“ das Feld „Nicht freigegeben: Zusatz-AC bei probabilistisch belegtem DC-Defizit“ prüfen.'
         )
     storage["storage_forecast_shortfall_aux_ac_charge_enable"] = _entry(
         key="storage_forecast_shortfall_aux_ac_charge_enable",
@@ -1492,7 +1492,7 @@ def validate_storage_config(
         late_full_severity = "warning"
         late_full_source = "invalid"
         late_full_message = (
-            f'Ein leerer Wert wirkt wie ausgeschaltet; ein spätes Erreichen von 100 % wird nie geplant. Im Config-Editor unter „Speicher & Konfiguration“ das Feld „Später Vollstand nur mit Grund“ prüfen.'
+            f'Ein leerer Wert wirkt wie ausgeschaltet; ein spätes Erreichen von 100 % wird nie geplant. Im Config-Editor unter „E3DC-Heimspeicher › Ladekurve und Tagesziele“ das Feld „Später Vollstand nur mit Grund“ prüfen.'
         )
     elif not late_full_forecast_mode:
         late_full_severity = "info"
@@ -1539,13 +1539,13 @@ def validate_storage_config(
     elif guard_min_raw is None or not math.isfinite(guard_min_raw):
         guard_min_effective, guard_min_source, guard_min_severity = 45.0, "invalid", "warning"
         guard_min_message = (
-            f'Der Zeitpuffer ist unlesbar; verwendet werden 45 min. Im Config-Editor unter „Speicher & Konfiguration“ das Feld „Kurvenende-Puffer (min)“ prüfen.'
+            f'Der Zeitpuffer ist unlesbar; verwendet werden 45 min. Im Config-Editor unter „E3DC-Heimspeicher › Ladekurve und Tagesziele“ das Feld „Kurvenende-Puffer (min)“ prüfen.'
         )
     elif guard_min_raw < 30.0 or guard_min_raw > 120.0:
         guard_min_effective = max(30.0, min(120.0, guard_min_raw))
         guard_min_source, guard_min_severity = "user", "warning"
         guard_min_message = (
-            f'Der Zeitpuffer von {guard_min_raw:g} min liegt außerhalb 30 bis 120 min; wirksam sind {guard_min_effective:g} min. Im Config-Editor unter „Speicher & Konfiguration“ das Feld „Kurvenende-Puffer (min)“ prüfen.'
+            f'Der Zeitpuffer von {guard_min_raw:g} min liegt außerhalb 30 bis 120 min; wirksam sind {guard_min_effective:g} min. Im Config-Editor unter „E3DC-Heimspeicher › Ladekurve und Tagesziele“ das Feld „Kurvenende-Puffer (min)“ prüfen.'
         )
     else:
         guard_min_effective, guard_min_source, guard_min_severity = guard_min_raw, "user", "ok"
@@ -1573,7 +1573,7 @@ def validate_storage_config(
     # Nur Folgeprüfungen nutzen ohne Eintrag den bisherigen PV-Rahmen.
     grid_amps = house_fuse["effective"] if house_fuse["effective"] is not None else (0.0 if grid_invalid else 35.0)
     grid_severity = "ok"
-    grid_location = ' Im Config-Editor unter „Wallbox & Fahrzeug“, Feld „Hausabsicherung/SLS (A je Phase)“ prüfen.'
+    grid_location = ' Im Config-Editor unter „Netz & Tarif › Hausanschluss“, Feld „Hausabsicherung/SLS (A je Phase)“ prüfen.'
     if grid_invalid:
         grid_severity = "warning"
         grid_message = "Die Hausabsicherung ist ungültig; gesteuertes Wallboxladen und Netzladen bleiben gesperrt." + grid_location
@@ -1636,12 +1636,12 @@ def validate_storage_config(
     if grid_reserve_invalid:
         grid_reserve_severity = "warning"
         grid_reserve_message = (
-            f'Die Wallbox-Reserve ist ungültig; verwendet werden 2 A. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Reserve für übrige Hausverbraucher (A)“ prüfen.'
+            f'Die Wallbox-Reserve ist ungültig; verwendet werden 2 A. Im Config-Editor unter „Netz & Tarif › Hausanschluss“ das Feld „Reserve für übrige Hausverbraucher (A)“ prüfen.'
         )
     elif grid_reserve >= grid_amps:
         grid_reserve_severity = "warning"
         grid_reserve_message = (
-            f'Die Wallbox-Reserve von {grid_reserve:g} A erreicht die Hausabsicherung von {grid_amps:g} A; es bleibt kein Spielraum zum Laden. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Reserve für übrige Hausverbraucher (A)“ prüfen.'
+            f'Die Wallbox-Reserve von {grid_reserve:g} A erreicht die Hausabsicherung von {grid_amps:g} A; es bleibt kein Spielraum zum Laden. Im Config-Editor unter „Netz & Tarif › Hausanschluss“ das Feld „Reserve für übrige Hausverbraucher (A)“ prüfen.'
         )
     wallbox["grid_wallbox_reserve_amps"] = _entry(
         key="grid_wallbox_reserve_amps",
@@ -1716,14 +1716,14 @@ def validate_storage_config(
         if limit_invalid or reserve_invalid:
             phase_severity = "warning"
             phase_message = (
-                f'Ein Wert für Netzphase L{phase} ist unlesbar; diese Phase bleibt für zusätzliche Leistung gesperrt. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Netz L{phase} Limit (A)“ und „Netz L{phase} Reserve (A)“ prüfen.'
+                f'Ein Wert für Netzphase L{phase} ist unlesbar; diese Phase bleibt für zusätzliche Leistung gesperrt. Im Config-Editor unter „Netz & Tarif › Hausanschluss“ das Feld „Netz L{phase} Limit (A)“ und „Netz L{phase} Reserve (A)“ prüfen.'
             )
         elif limit_effective <= 0.0 or phase_reserve_effective < 0.0:
             phase_severity = "warning"
-            phase_message = f'Die Stromgrenze von {limit_effective:g} A oder die Reserve von {phase_reserve_effective:g} A für Netzphase L{phase} ist ungültig; die Grenze muss größer als null und die Reserve mindestens null sein. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Netz L{phase} Limit (A)“ und „Netz L{phase} Reserve (A)“ prüfen.'
+            phase_message = f'Die Stromgrenze von {limit_effective:g} A oder die Reserve von {phase_reserve_effective:g} A für Netzphase L{phase} ist ungültig; die Grenze muss größer als null und die Reserve mindestens null sein. Im Config-Editor unter „Netz & Tarif › Hausanschluss“ das Feld „Netz L{phase} Limit (A)“ und „Netz L{phase} Reserve (A)“ prüfen.'
         elif phase_reserve_effective >= limit_effective:
             phase_severity = "warning"
-            phase_message = f'Die Reserve von {phase_reserve_effective:g} A erreicht die Stromgrenze von {limit_effective:g} A für Netzphase L{phase}; es bleibt kein Spielraum zum Laden. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Netz L{phase} Limit (A)“ und „Netz L{phase} Reserve (A)“ prüfen.'
+            phase_message = f'Die Reserve von {phase_reserve_effective:g} A erreicht die Stromgrenze von {limit_effective:g} A für Netzphase L{phase}; es bleibt kein Spielraum zum Laden. Im Config-Editor unter „Netz & Tarif › Hausanschluss“ das Feld „Netz L{phase} Limit (A)“ und „Netz L{phase} Reserve (A)“ prüfen.'
         phase_grid_contract_valid[phase] = phase_severity == "ok"
         wallbox[limit_key] = _entry(
             key=limit_key,
@@ -1773,12 +1773,12 @@ def validate_storage_config(
         if effective < 6.0 or effective > 32.0:
             severity = "warning"
             message = (
-                f'Der Ladestrom von {effective:g} A liegt außerhalb 6 bis 32 A. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „{label}“ prüfen.'
+                f'Der Ladestrom von {effective:g} A liegt außerhalb 6 bis 32 A. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „{label}“ prüfen.'
             )
         elif effective > grid_amps:
             severity = "warning"
             message = (
-                f'Der Ladestrom von {effective:g} A liegt über der Hausabsicherung von {grid_amps:g} A je Phase. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „{label}“ prüfen.'
+                f'Der Ladestrom von {effective:g} A liegt über der Hausabsicherung von {grid_amps:g} A je Phase. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „{label}“ prüfen.'
             )
         wallbox[key] = _entry(
             key=key,
@@ -1809,7 +1809,7 @@ def validate_storage_config(
     if pcc_basis_unknown:
         pcc_basis_severity = "warning"
         pcc_basis_message = (
-            f'Die Messbasis ist unbekannt; einphasiges Laden bleibt auf 20 A begrenzt. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Messbasis 1p-Deckel openWB Pro“ prüfen.'
+            f'Die Messbasis ist unbekannt; einphasiges Laden bleibt auf 20 A begrenzt. Im Config-Editor unter „Netz & Tarif › Hausanschluss“ das Feld „Messbasis 1p-Deckel openWB Pro“ prüfen.'
         )
     elif pcc_basis_effective == "off":
         pcc_basis_severity = "ok"
@@ -1847,7 +1847,7 @@ def validate_storage_config(
     if imbalance_user and not imbalance_valid:
         imbalance_severity = "warning"
         imbalance_message = (
-            f'Die Schieflastgrenze liegt außerhalb 10 bis 32 A; verwendet werden 20 A. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Schieflast-Wächter am Netzpunkt (A)“ prüfen.'
+            f'Die Schieflastgrenze liegt außerhalb 10 bis 32 A; verwendet werden 20 A. Im Config-Editor unter „Netz & Tarif › Hausanschluss“ das Feld „Schieflast-Wächter am Netzpunkt (A)“ prüfen.'
         )
     elif imbalance_valid and imbalance_candidate > 20.0:
         imbalance_severity = "info"
@@ -1894,7 +1894,7 @@ def validate_storage_config(
     if _rm_direct_on_ids:
         _rm_direct_severity = "warning"
         _rm_direct_message = (
-            f'Die experimentelle direkte Phasensteuerung ist für {", ".join("WB%d" % i for i in _rm_direct_on_ids)} an; bei efy oder Multi Connect ändert sie bei Phasenwechseln Geräteeinstellungen mit ungeklärter Dauerspeicherung und setzt die Übergabe an die E3DC-Sonnenautomatik aus. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „E3DC-Direktvertrag (experimentell)“ prüfen; die Funktion nur zum Testen und nicht im Dauerbetrieb nutzen.'
+            f'Die experimentelle direkte Phasensteuerung ist für {", ".join("WB%d" % i for i in _rm_direct_on_ids)} an; bei efy oder Multi Connect ändert sie bei Phasenwechseln Geräteeinstellungen mit ungeklärter Dauerspeicherung und setzt die Übergabe an die E3DC-Sonnenautomatik aus. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „E3DC-Direktvertrag (experimentell)“ prüfen; die Funktion nur zum Testen und nicht im Dauerbetrieb nutzen.'
         )
     else:
         _rm_direct_severity = "ok"
@@ -1963,7 +1963,7 @@ def validate_storage_config(
             key='e3dc_device_family', label='E3/DC-Modell', unit='',
             configured=_family_configured, live_value=None, live_key=None,
             effective=_family_effective, source='user', severity=_family_severity,
-            message=(f'Die Modellauswahl ist unbekannt; es gelten die geräteabhängigen Ersatzmodelle. Im Config-Editor unter „Wallbox & Fahrzeug“ das Nachfolgefeld „Modell“ am jeweiligen Ladepunkt prüfen.') if _family_severity == 'warning' else (' '.join(_family_rows)),
+            message=(f'Die Modellauswahl ist unbekannt; es gelten die geräteabhängigen Ersatzmodelle. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Geräte und Betriebsart“ das Nachfolgefeld „Modell“ am jeweiligen Ladepunkt prüfen.') if _family_severity == 'warning' else (' '.join(_family_rows)),
         )
 
     # Startfenster der openWB Pro – Startfenster, Wiederholzyklus,
@@ -1976,7 +1976,7 @@ def validate_storage_config(
         if user and not valid:
             severity = "warning"
             message = (
-                f'Der Zeitwert liegt außerhalb {int(low)} bis {int(high)} {unit}; verwendet werden {int(default)} {unit}. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „{label}“ prüfen.'
+                f'Der Zeitwert liegt außerhalb {int(low)} bis {int(high)} {unit}; verwendet werden {int(default)} {unit}. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „{label}“ prüfen.'
             )
         else:
             severity = "ok"
@@ -2020,15 +2020,15 @@ def validate_storage_config(
         grace_effective = 60.0
     if grace_user and not grace_numeric:
         grace_severity = "warning"
-        grace_message = f'Die Wartezeit vor dem ersten Weckimpuls ist unlesbar; verwendet werden 60 s. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Pro Start-CP-Karenz (s)“ prüfen.'
+        grace_message = f'Die Wartezeit vor dem ersten Weckimpuls ist unlesbar; verwendet werden 60 s. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „Pro Start-CP-Karenz (s)“ prüfen.'
     elif grace_numeric and grace_candidate < 60.0:
         grace_severity = "warning"
         grace_message = (
-            f'Die Wartezeit vor dem ersten Weckimpuls liegt unter 60 s und wird auf 60 s angehoben, damit ein normal startendes Auto nicht unterbrochen wird. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Pro Start-CP-Karenz (s)“ prüfen.'
+            f'Die Wartezeit vor dem ersten Weckimpuls liegt unter 60 s und wird auf 60 s angehoben, damit ein normal startendes Auto nicht unterbrochen wird. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „Pro Start-CP-Karenz (s)“ prüfen.'
         )
     elif grace_numeric and grace_candidate > 600.0:
         grace_severity = "warning"
-        grace_message = f'Die Wartezeit vor dem ersten Weckimpuls liegt über 600 s und wird auf 600 s begrenzt. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Pro Start-CP-Karenz (s)“ prüfen.'
+        grace_message = f'Die Wartezeit vor dem ersten Weckimpuls liegt über 600 s und wird auf 600 s begrenzt. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „Pro Start-CP-Karenz (s)“ prüfen.'
     else:
         grace_severity = "ok"
         grace_message = (
@@ -2118,11 +2118,11 @@ def validate_storage_config(
             limit_source = "invalid"
             severity = "warning"
             message = (
-                f'Die einphasige Stromgrenze ist unlesbar; es gelten höchstens 20 A. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „WB{charger_id} openWB Pro 1p Max. (A)“ prüfen.'
+                f'Die einphasige Stromgrenze ist unlesbar; es gelten höchstens 20 A. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „WB{charger_id} openWB Pro 1p Max. (A)“ prüfen.'
             )
         elif requested_limit < 6.0 or requested_limit > 32.0:
             severity = "warning"
-            message = f'Die einphasige Stromgrenze von {effective_limit:g} A liegt außerhalb 6 bis 32 A. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „WB{charger_id} openWB Pro 1p Max. (A)“ prüfen.'
+            message = f'Die einphasige Stromgrenze von {effective_limit:g} A liegt außerhalb 6 bis 32 A. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „WB{charger_id} openWB Pro 1p Max. (A)“ prüfen.'
         elif requested_limit > 20.0:
             limit_source = "user_capped_fail_closed"
             phase_limit_explicit = bool(phase_valid and house_fuse["explicit"]
@@ -2130,22 +2130,22 @@ def validate_storage_config(
             if pcc_basis_effective == "off":
                 severity = "warning"
                 message = (
-                    f'Mehr als 20 A bleiben gesperrt, weil die Messbasis ausgeschaltet ist. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „WB{charger_id} openWB Pro 1p Max. (A)“ prüfen.'
+                    f'Mehr als 20 A bleiben gesperrt, weil die Messbasis ausgeschaltet ist. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „WB{charger_id} openWB Pro 1p Max. (A)“ prüfen.'
                 )
             elif not phase_valid:
                 severity = "warning"
                 message = (
-                    f'Mehr als 20 A bleiben gesperrt, weil die Netzphase der Wallbox nicht eindeutig zugeordnet ist. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „WB{charger_id} openWB Pro 1p Max. (A)“ prüfen.'
+                    f'Mehr als 20 A bleiben gesperrt, weil die Netzphase der Wallbox nicht eindeutig zugeordnet ist. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „WB{charger_id} openWB Pro 1p Max. (A)“ prüfen.'
                 )
             elif not phase_limit_explicit:
                 severity = "warning"
                 message = (
-                    f'Mehr als 20 A bleiben gesperrt, weil eine ausdrücklich eingetragene Hausabsicherung fehlt. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „WB{charger_id} openWB Pro 1p Max. (A)“ prüfen.'
+                    f'Mehr als 20 A bleiben gesperrt, weil eine ausdrücklich eingetragene Hausabsicherung fehlt. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „WB{charger_id} openWB Pro 1p Max. (A)“ prüfen.'
                 )
             elif not phase_grid_contract_valid.get(mapped_phase, False):
                 severity = "warning"
                 message = (
-                    f'Mehr als 20 A bleiben gesperrt, weil Stromgrenze oder Reserve der Netzphase ungültig sind. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „WB{charger_id} openWB Pro 1p Max. (A)“ prüfen.'
+                    f'Mehr als 20 A bleiben gesperrt, weil Stromgrenze oder Reserve der Netzphase ungültig sind. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „WB{charger_id} openWB Pro 1p Max. (A)“ prüfen.'
                 )
             else:
                 operating_limit = (
@@ -2154,7 +2154,7 @@ def validate_storage_config(
                 )
                 if operating_limit < 6.0:
                     severity = "warning"
-                    message = f'Die Stromgrenze der Netzphase lässt mit {effective_limit:g} A keinen ausreichenden Ladestrom zu. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „WB{charger_id} openWB Pro 1p Max. (A)“ prüfen.'
+                    message = f'Die Stromgrenze der Netzphase lässt mit {effective_limit:g} A keinen ausreichenden Ladestrom zu. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „WB{charger_id} openWB Pro 1p Max. (A)“ prüfen.'
                 else:
                     effective_limit = min(requested_limit, operating_limit)
                     limit_source = "user_dynamic_pcc_pm"
@@ -2177,7 +2177,7 @@ def validate_storage_config(
                 else "warning"
             ),
             message=(
-                'Die Netzphase der Wallbox ist eingetragen; E3DC-Control prüft und bestätigt die Zuordnung beim einphasigen Laden automatisch im Dashboard.' if phase_valid else f'Die Netzphase der Wallbox ist nicht zugeordnet; eine einphasige Freigabe über 20 A bleibt gesperrt. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „WB{charger_id} lokale L1 liegt auf Netzphase“ prüfen.' if requested_limit > 20.0 else 'Die Netzphase der Wallbox ist nicht eingetragen; einphasiges Laden über 20 A bleibt ausgeschlossen.'
+                'Die Netzphase der Wallbox ist eingetragen; E3DC-Control prüft und bestätigt die Zuordnung beim einphasigen Laden automatisch im Dashboard.' if phase_valid else f'Die Netzphase der Wallbox ist nicht zugeordnet; eine einphasige Freigabe über 20 A bleibt gesperrt. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „WB{charger_id} lokale L1 liegt auf Netzphase“ prüfen.' if requested_limit > 20.0 else 'Die Netzphase der Wallbox ist nicht eingetragen; einphasiges Laden über 20 A bleibt ausgeschlossen.'
             ),
         )
         wallbox[limit_key] = _entry(
@@ -2212,7 +2212,7 @@ def validate_storage_config(
             ),
             severity="warning" if unplug_user and not unplug_valid else "ok",
             message=(
-                'Nach dem Abstecken einmalig 6 A: das Fahrzeug startet beim Anstecken sofort, danach regelt die normale Logik.' if unplug_effective == 'fast_start' else f'Die Auswahl ist ungültig; nach dem Abstecken gelten 0 A. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „WB{charger_id} openWB Pro nach dem Abstecken“ prüfen.' if unplug_user and (not unplug_valid) else 'Nach dem Abstecken einmalig 0 A: beim Anstecken startet nichts, bevor die Regelung entscheidet.'
+                'Nach dem Abstecken einmalig 6 A: das Fahrzeug startet beim Anstecken sofort, danach regelt die normale Logik.' if unplug_effective == 'fast_start' else f'Die Auswahl ist ungültig; nach dem Abstecken gelten 0 A. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Geräte und Betriebsart“ das Feld „WB{charger_id} openWB Pro nach dem Abstecken“ prüfen.' if unplug_user and (not unplug_valid) else 'Nach dem Abstecken einmalig 0 A: beim Anstecken startet nichts, bevor die Regelung entscheidet.'
             ),
         )
 
@@ -2239,18 +2239,18 @@ def validate_storage_config(
     if wbminsoc_val < reserve_effective:
         raise ValueError(
             f"Der Wallbox-Mindestladestand von {wbminsoc_val:g} % liegt unter der Notstromreserve von {reserve_effective:g} %; diese Einstellung ist unzulässig. "
-            "Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Haus-Priorität (Batterie-Reserve SoC %)“ mindestens auf die Notstromreserve anheben."
+            "Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Laderegelung“ das Feld „Haus-Priorität (Batterie-Reserve SoC %)“ mindestens auf die Notstromreserve anheben."
         )
     wbminsoc_severity = "ok"
     wbminsoc_message = f"Unter {wbminsoc_val:g} % Speicherladestand erhält die Hausversorgung Vorrang vor dem Fahrzeugladen."
     if wbminsoc_val < 20.0:
         wbminsoc_severity = "warning"
         wbminsoc_message = (
-            f'Der Mindestladestand von {wbminsoc_val:g} % ist sehr niedrig; Fahrzeugladen kann den Hausspeicher nachts stärker entladen. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Haus-Priorität (Batterie-Reserve SoC %)“ prüfen.'
+            f'Der Mindestladestand von {wbminsoc_val:g} % ist sehr niedrig; Fahrzeugladen kann den Hausspeicher nachts stärker entladen. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Laderegelung“ das Feld „Haus-Priorität (Batterie-Reserve SoC %)“ prüfen.'
         )
     elif wbminsoc_val > 90.0:
         wbminsoc_severity = "warning"
-        wbminsoc_message = f'Der Mindestladestand von {wbminsoc_val:g} % ist sehr hoch; die Wallbox wird selten freigegeben. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Haus-Priorität (Batterie-Reserve SoC %)“ prüfen.'
+        wbminsoc_message = f'Der Mindestladestand von {wbminsoc_val:g} % ist sehr hoch; die Wallbox wird selten freigegeben. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Laderegelung“ das Feld „Haus-Priorität (Batterie-Reserve SoC %)“ prüfen.'
     wallbox["wbminsoc"] = _entry(
         key="wbminsoc",
         label='Haus-Priorität (Batterie-Reserve SoC %)',
@@ -2303,17 +2303,17 @@ def validate_storage_config(
     if pv_only_reserve_user and not pv_only_reserve_finite:
         pv_only_reserve_severity = "warning"
         pv_only_reserve_message = (
-            f'Die Reserve unter der Ladekurve ist unlesbar; verwendet werden 300 W. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Reserve unter der Kurve (W)“ prüfen.'
+            f'Die Reserve unter der Ladekurve ist unlesbar; verwendet werden 300 W. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Laderegelung“ das Feld „Reserve unter der Kurve (W)“ prüfen.'
         )
     elif pv_only_reserve_user and pv_only_reserve_configured < pv_only_reserve_default_w:
         pv_only_reserve_severity = "warning"
         pv_only_reserve_message = (
-            f'Die Reserve unter der Ladekurve liegt unter 300 W und wird auf 300 W angehoben, um Netzbezug bei Lastsprüngen zu vermeiden. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Reserve unter der Kurve (W)“ prüfen.'
+            f'Die Reserve unter der Ladekurve liegt unter 300 W und wird auf 300 W angehoben, um Netzbezug bei Lastsprüngen zu vermeiden. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Laderegelung“ das Feld „Reserve unter der Kurve (W)“ prüfen.'
         )
     elif pv_only_reserve_user and pv_only_reserve_configured > 3000.0:
         pv_only_reserve_severity = "warning"
         pv_only_reserve_message = (
-            f'Die Reserve unter der Ladekurve von {pv_only_reserve_effective_w:g} W ist sehr hoch; der Akku kann dadurch zusätzlich zu Haus und Wärmepumpe auch Wallboxstrom liefern. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Reserve unter der Kurve (W)“ prüfen.'
+            f'Die Reserve unter der Ladekurve von {pv_only_reserve_effective_w:g} W ist sehr hoch; der Akku kann dadurch zusätzlich zu Haus und Wärmepumpe auch Wallboxstrom liefern. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Laderegelung“ das Feld „Reserve unter der Kurve (W)“ prüfen.'
         )
     wallbox["wb_curve_pv_only_house_reserve_w"] = _entry(
         key="wb_curve_pv_only_house_reserve_w",
@@ -2346,7 +2346,7 @@ def validate_storage_config(
     if home_wp_split_raw not in include_aliases + separate_aliases:
         home_wp_split_severity = "info"
         home_wp_split_message = (
-            'Automatik entfällt, gilt als im Hausverbrauch; im Config-Editor unter „Speicher & Konfiguration“, '
+            'Automatik entfällt, gilt als im Hausverbrauch; im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Laderegelung“, '
             'Feld „Wärmepumpe im Hauswert“ bestätigen.'
         )
     root_index = safe_float(cfg.get("wurzelzaehler"), 0.0)
@@ -2383,7 +2383,7 @@ def validate_storage_config(
             configured=cfg.get(key), live_value=None, live_key=None, effective=effective,
             source='user' if _has_user_value(cfg, key) else 'default',
             severity='info' if backup['valid'] else 'warning',
-            message=('Halten; nachts mehr Netzbezug möglich. Reserve-Netzladen kostet den Bezugspreis.' if backup['mode'] == 2 else 'Nur Beobachtung; Verluste und Notstromfähigkeit der Anlage prüft E3DC-Control nicht.') if backup['valid'] else f'Die Notstrom-Vorhaltung kann nicht verwendet werden: {backup_hold.reason_text(";".join(backup["reasons"]))}. Im Config-Editor unter „Speicher & Konfiguration“ das Feld „{label}“ und die übrigen Angaben zur Notstrom-Vorhaltung prüfen.')
+            message=('Halten; nachts mehr Netzbezug möglich. Reserve-Netzladen kostet den Bezugspreis.' if backup['mode'] == 2 else 'Nur Beobachtung; Verluste und Notstromfähigkeit der Anlage prüft E3DC-Control nicht.') if backup['valid'] else f'Die Notstrom-Vorhaltung kann nicht verwendet werden: {backup_hold.reason_text(";".join(backup["reasons"]))}. Im Config-Editor unter „E3DC-Heimspeicher › Experimentelle Speicherregelung“ das Feld „{label}“ und die übrigen Angaben zur Notstrom-Vorhaltung prüfen.')
 
     storage["storage_central_pv_split_enable"] = _entry(
         key="storage_central_pv_split_enable",
@@ -2408,12 +2408,12 @@ def validate_storage_config(
     if phase_cp_legacy:
         phase_cp_severity = "warning"
         phase_cp_message = (
-            f'Der alte Unterbrechungswert von 480 s wird auf 5 s umgestellt; zwischen Phasenwechseln gelten weiterhin mindestens 480 s. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Kurzer CP-Impuls (s)“ prüfen.'
+            f'Der alte Unterbrechungswert von 480 s wird auf 5 s umgestellt; zwischen Phasenwechseln gelten weiterhin mindestens 480 s. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „Kurzer CP-Impuls (s)“ prüfen.'
         )
     elif phase_cp_configured is not None and not 2.0 <= phase_cp_configured <= 30.0:
         phase_cp_severity = "warning"
         phase_cp_message = (
-            f'Die Signalunterbrechung liegt außerhalb 2 bis 30 s; wirksam sind {phase_cp_effective:g} s. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Kurzer CP-Impuls (s)“ prüfen.'
+            f'Die Signalunterbrechung liegt außerhalb 2 bis 30 s; wirksam sind {phase_cp_effective:g} s. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „Kurzer CP-Impuls (s)“ prüfen.'
         )
     wallbox["openwb_pro_phase_cp_interrupt_duration_s"] = _entry(
         key="openwb_pro_phase_cp_interrupt_duration_s",
@@ -2450,7 +2450,7 @@ def validate_storage_config(
     if pv_only_release_hold_configured is not None and pv_only_release_hold_configured < 30.0:
         pv_only_release_hold_severity = "warning"
         pv_only_release_hold_message = (
-            f'Die Wartezeit vor erneuter PV-Ladefreigabe liegt unter 30 s und wird auf 30 s angehoben, um häufiges Anhalten und Anlaufen zu vermeiden. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „PV-only Halt-Freigabe (s)“ prüfen.'
+            f'Die Wartezeit vor erneuter PV-Ladefreigabe liegt unter 30 s und wird auf 30 s angehoben, um häufiges Anhalten und Anlaufen zu vermeiden. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „PV-only Halt-Freigabe (s)“ prüfen.'
         )
     wallbox["wb_pv_only_release_hold_s"] = _entry(
         key="wb_pv_only_release_hold_s",
@@ -2484,7 +2484,7 @@ def validate_storage_config(
     if pv_only_stale_guard_configured is not None and not 10.0 <= pv_only_stale_guard_configured <= 300.0:
         pv_only_stale_guard_severity = "warning"
         pv_only_stale_guard_message = (
-            f'Die Überbrückungszeit bei kurz fehlenden Daten liegt außerhalb 10 bis 300 s; wirksam sind {pv_only_stale_guard_effective:g} s. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „PV-only Halt-Gnadenfrist (s)“ prüfen.'
+            f'Die Überbrückungszeit bei kurz fehlenden Daten liegt außerhalb 10 bis 300 s; wirksam sind {pv_only_stale_guard_effective:g} s. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „PV-only Halt-Gnadenfrist (s)“ prüfen.'
         )
     wallbox["wb_pv_only_hold_stale_guard_s"] = _entry(
         key="wb_pv_only_hold_stale_guard_s",
@@ -2517,7 +2517,7 @@ def validate_storage_config(
     if settle_configured is not None and not 0.0 <= settle_configured <= 30.0:
         settle_severity = "warning"
         settle_message = (
-            f'Die Wartezeit bei neuem Netzbezug liegt außerhalb 0 bis 30 s; wirksam sind {settle_effective:g} s. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Einschwingfrist Netzbezug (s)“ prüfen.'
+            f'Die Wartezeit bei neuem Netzbezug liegt außerhalb 0 bis 30 s; wirksam sind {settle_effective:g} s. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „Einschwingfrist Netzbezug (s)“ prüfen.'
         )
     elif settle_configured is not None and settle_effective <= 0.0:
         settle_message = (
@@ -2526,7 +2526,7 @@ def validate_storage_config(
     elif settle_configured is not None and settle_effective < 5.0:
         settle_severity = "warning"
         settle_message = (
-            f'Die Wartezeit von {settle_effective:g} s ist kürzer als die Speicherreaktion von etwa 5 bis 8 s; die Wallbox kann dadurch kurzzeitige Lastspitzen unnötig ausregeln. Im Config-Editor unter „Wallbox & Fahrzeug“ das Feld „Einschwingfrist Netzbezug (s)“ prüfen.'
+            f'Die Wartezeit von {settle_effective:g} s ist kürzer als die Speicherreaktion von etwa 5 bis 8 s; die Wallbox kann dadurch kurzzeitige Lastspitzen unnötig ausregeln. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „Einschwingfrist Netzbezug (s)“ prüfen.'
         )
     wallbox["wb_grid_import_settle_s"] = _entry(
         key="wb_grid_import_settle_s",
@@ -2555,10 +2555,10 @@ def validate_storage_config(
     priority_message = "Wärmepumpe, Wallbox und Heizstab sind jeweils einmal in der Reihenfolge für die Leistungsverteilung enthalten."
     if sorted(order) != sorted(valid_priority) or len(set(order)) != len(order):
         priority_severity = "warning"
-        priority_message = f'Die Verbraucherreihenfolge ist unvollständig oder enthält doppelte Einträge; Wärmepumpe, Wallbox und Heizstab müssen jeweils einmal vorkommen. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „PV-/Kurven-Budget zuerst an“ prüfen.'
+        priority_message = f'Die Verbraucherreihenfolge ist unvollständig oder enthält doppelte Einträge; Wärmepumpe, Wallbox und Heizstab müssen jeweils einmal vorkommen. Im Config-Editor unter „Peripherie › Verbraucher › Zusammenspiel und geplante Lasten“ das Feld „PV-/Kurven-Budget zuerst an“ prüfen.'
     elif "heatpump" in active_consumers and order[0] != "heatpump":
         priority_severity = "warning"
-        priority_message = f'Die aktive Wärmepumpe steht nicht an erster Stelle; ein Prioritätswechsel kann ihren Betrieb beeinflussen. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „PV-/Kurven-Budget zuerst an“ prüfen.'
+        priority_message = f'Die aktive Wärmepumpe steht nicht an erster Stelle; ein Prioritätswechsel kann ihren Betrieb beeinflussen. Im Config-Editor unter „Peripherie › Verbraucher › Zusammenspiel und geplante Lasten“ das Feld „PV-/Kurven-Budget zuerst an“ prüfen.'
     consumer["consumer_priority_order"] = _entry(
         key="consumer_priority_order",
         label='PV-/Kurven-Budget zuerst an',
@@ -2584,7 +2584,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "consumer_priority_wp_runon_s") else "default",
         severity="warning" if wp_runon < 60.0 or wp_runon > 3600.0 else "ok",
         message=(
-            f'Die Nachlaufzeit von {wp_runon:g} s liegt außerhalb der empfohlenen 60 bis 3600 s und beeinflusst den Prioritätswechsel. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „WP-Nachlauf bei Prioritätswechsel (s)“ prüfen.' if wp_runon < 60.0 or wp_runon > 3600.0 else 'Die eingestellte Nachlaufzeit hält die Wärmepumpe bei einem Wechsel der Verbraucherpriorität vorübergehend weiter aktiv.'
+            f'Die Nachlaufzeit von {wp_runon:g} s liegt außerhalb der empfohlenen 60 bis 3600 s und beeinflusst den Prioritätswechsel. Im Config-Editor unter „Peripherie › Verbraucher › Zusammenspiel und geplante Lasten“ das Feld „WP-Nachlauf bei Prioritätswechsel (s)“ prüfen.' if wp_runon < 60.0 or wp_runon > 3600.0 else 'Die eingestellte Nachlaufzeit hält die Wärmepumpe bei einem Wechsel der Verbraucherpriorität vorübergehend weiter aktiv.'
         ),
     )
 
@@ -2611,7 +2611,7 @@ def validate_storage_config(
         source="user" if luxtronik_pause_configured is not None else "default",
         severity="ok" if luxtronik_pause_in_range else "warning",
         message=(
-            'Der Absenk-Sollwert liegt zwischen 15 und 22 °C und begrenzt die zusätzliche Wärmeanforderung über den externen Sollwert.' if luxtronik_pause_in_range else f'Der Absenk-Sollwert liegt außerhalb 15 bis 22 °C; wirksam sind {luxtronik_pause_effective:g} °C. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „Luxtronik Absenk-Soll (°C)“ prüfen.'
+            'Der Absenk-Sollwert liegt zwischen 15 und 22 °C und begrenzt die zusätzliche Wärmeanforderung über den externen Sollwert.' if luxtronik_pause_in_range else f'Der Absenk-Sollwert liegt außerhalb 15 bis 22 °C; wirksam sind {luxtronik_pause_effective:g} °C. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Quelle und Schutz“ das Feld „Luxtronik Absenk-Soll (°C)“ prüfen.'
         ),
     )
 
@@ -2622,7 +2622,6 @@ def validate_storage_config(
     price_limit = safe_float(cfg.get("price_limit"), 20.0)
     price_pause = safe_float(cfg.get("price_pause_limit"), 35.0)
     price_hard = safe_float(cfg.get("price_hard_limit"), -99.0)
-    cheap_grid_limit = safe_float(cfg.get("cheap_grid_price_limit_ct"), 0.0)
     cheap_grid_enabled = _is_enabled(cfg, "cheap_grid_boost_enable")
     cheap_grid_supported = supports_spot_market_prices(cfg)
     heat_price_boost_requested = _is_enabled(cfg, "price_boost_enable")
@@ -2770,28 +2769,28 @@ def validate_storage_config(
     }
     peak_messages = {
         "peak_shaving_grid_import_limit_w": (
-            'Die 15-Minuten-Grenze muss mindestens 1.000 W betragen.' + ' Im Config-Editor unter „Tarif & Strompreise“ das Feld „Maximaler 15-Minuten-Netzbezug“ prüfen.'
+            'Die 15-Minuten-Grenze muss mindestens 1.000 W betragen.' + ' Im Config-Editor unter „Netz & Tarif › Lastspitzenbegrenzung“ das Feld „Maximaler 15-Minuten-Netzbezug“ prüfen.'
         ),
         "peak_shaving_reserve_soc_pct": (
-            f'Die Lastspitzen-Schwelle muss über der wirksamen Notstromreserve von {reserve_effective:.1f} % liegen und darf 100 % nicht überschreiten.' + ' Im Config-Editor unter „Tarif & Strompreise“ das Feld „Speicherschwelle für Lastspitzen“ prüfen.'
+            f'Die Lastspitzen-Schwelle muss über der wirksamen Notstromreserve von {reserve_effective:.1f} % liegen und darf 100 % nicht überschreiten.' + ' Im Config-Editor unter „Netz & Tarif › Lastspitzenbegrenzung“ das Feld „Speicherschwelle für Lastspitzen“ prüfen.'
         ),
         "peak_shaving_max_discharge_w": (
-            'Die Entladeobergrenze muss mindestens 0 W betragen.' + ' Im Config-Editor unter „Tarif & Strompreise“ das Feld „Maximale Entladeleistung“ prüfen.'
+            'Die Entladeobergrenze muss mindestens 0 W betragen.' + ' Im Config-Editor unter „Netz & Tarif › Lastspitzenbegrenzung“ das Feld „Maximale Entladeleistung“ prüfen.'
         ),
         "peak_shaving_recharge_max_w": (
-            'Die Netz-Nachladegrenze muss mindestens 0 W betragen.' + ' Im Config-Editor unter „Tarif & Strompreise“ das Feld „Maximale Netz-Nachladung“ prüfen.'
+            'Die Netz-Nachladegrenze muss mindestens 0 W betragen.' + ' Im Config-Editor unter „Netz & Tarif › Lastspitzenbegrenzung“ das Feld „Maximale Netz-Nachladung“ prüfen.'
         ),
         "peak_shaving_control_margin_w": (
-            'Der Sicherheitsabstand muss mindestens 0 W betragen und mindestens 300 W Regelraum unter der Bezugsgrenze lassen.' + ' Im Config-Editor unter „Tarif & Strompreise“ das Feld „Sicherheitsabstand“ prüfen.'
+            'Der Sicherheitsabstand muss mindestens 0 W betragen und mindestens 300 W Regelraum unter der Bezugsgrenze lassen.' + ' Im Config-Editor unter „Netz & Tarif › Lastspitzenbegrenzung“ das Feld „Sicherheitsabstand“ prüfen.'
         ),
         "peak_shaving_hysteresis_w": (
-            'Die Leistungshysterese muss strikt größer als die kleinste 300-W-Leistungsgrenze sein; empfohlen sind mindestens 600 W.' + ' Im Config-Editor unter „Tarif & Strompreise“ das Feld „Leistungshysterese“ prüfen.'
+            'Die Leistungshysterese muss strikt größer als die kleinste 300-W-Leistungsgrenze sein; empfohlen sind mindestens 600 W.' + ' Im Config-Editor unter „Netz & Tarif › Lastspitzenbegrenzung“ das Feld „Leistungshysterese“ prüfen.'
         ),
         "peak_shaving_soc_hysteresis_pct": (
-            'Die SoC-Hysterese muss zwischen 0,1 und 5,0 Prozentpunkten liegen.' + ' Im Config-Editor unter „Tarif & Strompreise“ das Feld „SoC-Hysterese“ prüfen.'
+            'Die SoC-Hysterese muss zwischen 0,1 und 5,0 Prozentpunkten liegen.' + ' Im Config-Editor unter „Netz & Tarif › Lastspitzenbegrenzung“ das Feld „SoC-Hysterese“ prüfen.'
         ),
         "peak_shaving_max_sample_gap_s": (
-            'Die größte Messlücke muss zwischen 2 und 60 Sekunden liegen.' + ' Im Config-Editor unter „Tarif & Strompreise“ das Feld „Maximale Messlücke“ prüfen.'
+            'Die größte Messlücke muss zwischen 2 und 60 Sekunden liegen.' + ' Im Config-Editor unter „Netz & Tarif › Lastspitzenbegrenzung“ das Feld „Maximale Messlücke“ prüfen.'
         ),
     }
     peak_labels = {
@@ -2853,7 +2852,7 @@ def validate_storage_config(
             else "ok"
         ),
         message=(
-            'Die Lastspitzenbegrenzung ist eingeschaltet, aber ihre Einstellungen sind ungültig; sie übernimmt keine Speicherentscheidung. Im Config-Editor unter „Tarif & Strompreise“ die Angaben unter „Lastspitzenbegrenzung am Netzanschluss“ prüfen.' if peak_enabled and not peak_contract_valid else 'Die Lastspitzenbegrenzung ist an und begrenzt den Viertelstunden-Netzbezug im automatischen Speicherbetrieb über eine vorübergehende Entladegrenze. Sie fordert weder Entladung noch Einspeisung an.' if peak_enabled else 'Die Lastspitzenbegrenzung ist aus und beeinflusst den Speicher nicht.'
+            'Die Lastspitzenbegrenzung ist eingeschaltet, aber ihre Einstellungen sind ungültig; sie übernimmt keine Speicherentscheidung. Im Config-Editor unter „Netz & Tarif › Lastspitzenbegrenzung“ die Angaben unter „Lastspitzenbegrenzung am Netzanschluss“ prüfen.' if peak_enabled and not peak_contract_valid else 'Die Lastspitzenbegrenzung ist an und begrenzt den Viertelstunden-Netzbezug im automatischen Speicherbetrieb über eine vorübergehende Entladegrenze. Sie fordert weder Entladung noch Einspeisung an.' if peak_enabled else 'Die Lastspitzenbegrenzung ist aus und beeinflusst den Speicher nicht.'
         ),
     )
     usable_peak_pct = max(0.0, peak_reserve_soc - reserve_effective)
@@ -2873,7 +2872,7 @@ def validate_storage_config(
             else "ok"
         ),
         message=(
-            ('Die Speicherschwelle ist nicht als Zahl verwendbar; die Lastspitzenbegrenzung bleibt aus. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Speicherschwelle für Lastspitzen“ prüfen.' if not peak_values['peak_shaving_reserve_soc_pct'][1] else f'Die Speicherschwelle von {peak_reserve_soc:g} % muss über der Notstromreserve von {reserve_effective:g} % und höchstens bei 100 % liegen; die Lastspitzenbegrenzung bleibt aus. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Speicherschwelle für Lastspitzen“ prüfen.') if peak_enabled and not peak_validation['peak_shaving_reserve_soc_pct'] else (f'Von der eingestellten {peak_reserve_soc:.1f}-%-Schwelle bis zur wirksamen Notstromreserve von {reserve_effective:.1f} % sind {usable_peak_pct:.1f} Prozentpunkte ausschließlich als Lastspitzenpuffer reserviert. Bei einer echten Lastspitze darf dieser Puffer bis zur physischen Reserve genutzt werden.')
+            ('Die Speicherschwelle ist nicht als Zahl verwendbar; die Lastspitzenbegrenzung bleibt aus. Im Config-Editor unter „Netz & Tarif › Lastspitzenbegrenzung“ das Feld „Speicherschwelle für Lastspitzen“ prüfen.' if not peak_values['peak_shaving_reserve_soc_pct'][1] else f'Die Speicherschwelle von {peak_reserve_soc:g} % muss über der Notstromreserve von {reserve_effective:g} % und höchstens bei 100 % liegen; die Lastspitzenbegrenzung bleibt aus. Im Config-Editor unter „Netz & Tarif › Lastspitzenbegrenzung“ das Feld „Speicherschwelle für Lastspitzen“ prüfen.') if peak_enabled and not peak_validation['peak_shaving_reserve_soc_pct'] else (f'Von der eingestellten {peak_reserve_soc:.1f}-%-Schwelle bis zur wirksamen Notstromreserve von {reserve_effective:.1f} % sind {usable_peak_pct:.1f} Prozentpunkte ausschließlich als Lastspitzenpuffer reserviert. Bei einer echten Lastspitze darf dieser Puffer bis zur physischen Reserve genutzt werden.')
         ),
     )
     price["strompreis_cheap"] = _entry(
@@ -2887,7 +2886,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "strompreis_cheap") else "default",
         severity="warning" if octopus_bad_order else "ok",
         message=(
-            f'Die Tarifpreise günstig {cheap:g}, normal {basis:g} und teuer {uht:g} ct/kWh sind nicht aufsteigend; die Zuordnung günstiger und teurer Zeiten passt dadurch nicht. Im Config-Editor unter „Tarif & Strompreise“ die Felder „Günstig (LT)“, „Normal (HT)“ und „Teuer (UHT)“ prüfen.' if octopus_bad_order else 'Der eingestellte Tarifpreis ist für die Preisbewertung verwendbar.'
+            f'Die Tarifpreise günstig {cheap:g}, normal {basis:g} und teuer {uht:g} ct/kWh sind nicht aufsteigend; die Zuordnung günstiger und teurer Zeiten passt dadurch nicht. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ die Felder „Günstig (LT)“, „Normal (HT)“ und „Teuer (UHT)“ prüfen.' if octopus_bad_order else 'Der eingestellte Tarifpreis ist für die Preisbewertung verwendbar.'
         ),
     )
     price["strompreis_basis"] = _entry(
@@ -2900,7 +2899,7 @@ def validate_storage_config(
         effective=basis,
         source="user" if _has_user_value(cfg, "strompreis_basis") else "default",
         severity="warning" if basis <= 0.0 or octopus_bad_order else "ok",
-        message=f'Der Normalpreis von {basis:g} ct/kWh ist nicht positiv; die Preisbewertung kann dadurch unplausibel werden. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Normal (HT)“ beziehungsweise „Arbeitspreis“ prüfen.' if basis <= 0.0 else f'Die Tarifpreise günstig {cheap:g}, normal {basis:g} und teuer {uht:g} ct/kWh sind nicht aufsteigend; die Preisbewertung passt dadurch nicht. Im Config-Editor unter „Tarif & Strompreise“ die Felder „Günstig (LT)“, „Normal (HT)“ und „Teuer (UHT)“ prüfen.' if octopus_bad_order else 'Der eingestellte Tarifpreis ist für die Preisbewertung verwendbar.',
+        message=f'Der Normalpreis von {basis:g} ct/kWh ist nicht positiv; die Preisbewertung kann dadurch unplausibel werden. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „Normal (HT)“ beziehungsweise „Arbeitspreis“ prüfen.' if basis <= 0.0 else f'Die Tarifpreise günstig {cheap:g}, normal {basis:g} und teuer {uht:g} ct/kWh sind nicht aufsteigend; die Preisbewertung passt dadurch nicht. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ die Felder „Günstig (LT)“, „Normal (HT)“ und „Teuer (UHT)“ prüfen.' if octopus_bad_order else 'Der eingestellte Tarifpreis ist für die Preisbewertung verwendbar.',
     )
     price["strompreis_uht"] = _entry(
         key="strompreis_uht",
@@ -2913,7 +2912,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "strompreis_uht") else "default",
         severity="warning" if octopus_bad_order else "ok",
         message=(
-            f'Die Tarifpreise günstig {cheap:g}, normal {basis:g} und teuer {uht:g} ct/kWh sind nicht aufsteigend; die Zuordnung günstiger und teurer Zeiten passt dadurch nicht. Im Config-Editor unter „Tarif & Strompreise“ die Felder „Günstig (LT)“, „Normal (HT)“ und „Teuer (UHT)“ prüfen.' if octopus_bad_order else 'Der eingestellte Tarifpreis ist für die Preisbewertung verwendbar.'
+            f'Die Tarifpreise günstig {cheap:g}, normal {basis:g} und teuer {uht:g} ct/kWh sind nicht aufsteigend; die Zuordnung günstiger und teurer Zeiten passt dadurch nicht. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ die Felder „Günstig (LT)“, „Normal (HT)“ und „Teuer (UHT)“ prüfen.' if octopus_bad_order else 'Der eingestellte Tarifpreis ist für die Preisbewertung verwendbar.'
         ),
     )
     fixed_stages = recurring_tariff_stages(cfg)
@@ -2937,7 +2936,7 @@ def validate_storage_config(
                     key=key, label=label, unit="ct/kWh", configured=raw,
                     live_value=None, live_key=None, effective=None, source="invalid",
                     severity="warning",
-                    message=f'Die Octopus-Tarifstufen sind unvollständig oder ungültig; preisabhängiges Netzladen erhält keine Freigabe. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.',
+                    message=f'Die Octopus-Tarifstufen sind unvollständig oder ungültig; preisabhängiges Netzladen erhält keine Freigabe. Im Config-Editor unter „Netz & Tarif › Stromtarif“ das Feld „{label}“ prüfen.',
                 )
         else:
             reason = {
@@ -2948,7 +2947,7 @@ def validate_storage_config(
                 key="strompreis_spezial", label="Spezialtarif-Zeitpreise", unit="ct/kWh",
                 configured=cfg.get("strompreis_spezial"), live_value=None, live_key=None,
                 effective=None, source="invalid", severity="warning",
-                message=f'Die Zeitpreise des Spezialtarifs sind unvollständig oder ungültig; preisabhängiges Netzladen erhält keine Freigabe. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Spezialtarif-Zeitpreise“ prüfen.',
+                message=f'Die Zeitpreise des Spezialtarifs sind unvollständig oder ungültig; preisabhängiges Netzladen erhält keine Freigabe. Im Config-Editor unter „Netz & Tarif › Stromtarif“ das Feld „Spezialtarif-Zeitpreise“ prüfen.',
             )
     price_order_warning = price_limit > price_pause
     heat_price_pilot_ready = bool(
@@ -2979,7 +2978,7 @@ def validate_storage_config(
         )),
         severity="warning" if heat_price_boost_requested else "ok",
         message=(
-            'Aus: Der experimentelle Wärmepumpen-Netzboost ist nicht freigegeben.' if not heat_price_boost_requested else 'Der experimentelle Testbetrieb ist freigegeben; eine Luxtronik darf bei negativem Abrechnungspreis, Wärmebedarf und aktueller Speicherzusage zusätzlich heizen, eine laufende Heizung ist damit nicht bestätigt. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ den Block „Negativpreis-Netzboost“ nur für Tests eingeschaltet lassen.' if heat_price_pilot_ready else 'Der experimentelle Testbetrieb ist angefordert, aber Voraussetzungen fehlen; zusätzliche Wärmepumpenheizung bei Negativpreis bleibt aus. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ den Block „Negativpreis-Netzboost“ sowie Luxtronik, Automatik, gemeinsame Wärmeplanung, Börsentarif und beide Negativpreisfreigaben prüfen; zusätzlich ist eine aktuelle Speicherzusage nötig.'
+            'Aus: Der experimentelle Wärmepumpen-Netzboost ist nicht freigegeben.' if not heat_price_boost_requested else 'Der experimentelle Testbetrieb ist freigegeben; eine Luxtronik darf bei negativem Abrechnungspreis, Wärmebedarf und aktueller Speicherzusage zusätzlich heizen, eine laufende Heizung ist damit nicht bestätigt. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Preis und Netzstrom“ den Block „Negativpreis-Netzboost“ nur für Tests eingeschaltet lassen.' if heat_price_pilot_ready else 'Der experimentelle Testbetrieb ist angefordert, aber Voraussetzungen fehlen; zusätzliche Wärmepumpenheizung bei Negativpreis bleibt aus. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Preis und Netzstrom“ den Block „Negativpreis-Netzboost“ sowie Luxtronik, Automatik, gemeinsame Wärmeplanung, Börsentarif und beide Negativpreisfreigaben prüfen; zusätzlich ist eine aktuelle Speicherzusage nötig.'
         ),
     )
     price["heat_price_boost_scope"] = _entry(
@@ -3005,7 +3004,7 @@ def validate_storage_config(
             else "ok"
         ),
         message=(
-            'Das Wärmeziel ist ungültig; zusätzliches Heizen nach Tarif oder Negativpreis bleibt aus. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „Wärmeziel“ prüfen.' if not heat_price_scope_valid else 'Das gewählte Wärmeziel ist verwendbar; ohne vollständige Freigabe wird kein Heizbefehl ausgegeben.'
+            'Das Wärmeziel ist ungültig; zusätzliches Heizen nach Tarif oder Negativpreis bleibt aus. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Preis und Netzstrom“ das Feld „Wärmeziel“ prüfen.' if not heat_price_scope_valid else 'Das gewählte Wärmeziel ist verwendbar; ohne vollständige Freigabe wird kein Heizbefehl ausgegeben.'
         ),
     )
     price["heat_price_boost_windows"] = _entry(
@@ -3031,25 +3030,15 @@ def validate_storage_config(
     for key, label, value in (
         ("price_limit", 'Preis-Limit', price_limit),
         ("price_pause_limit", 'Sperr-Limit', price_pause),
-        ("cheap_grid_price_limit_ct", 'Preisgrenze (Legacy)', cheap_grid_limit),
     ):
-        enabled = key != "cheap_grid_price_limit_ct" or cheap_grid_enabled
         severity = "ok"
         message = f"Das eingestellte Preislimit von {value:g} ct/kWh wird bei der Wärmeplanung berücksichtigt."
-        if key != "cheap_grid_price_limit_ct" and enabled and value < 0.0:
+        if value < 0.0:
             severity = "warning"
-            message = f'Das Preislimit von {value:g} ct/kWh ist negativ; es liegt unter dem erwarteten Bereich. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „{label}“ prüfen.'
-        elif key in {"price_limit", "price_pause_limit"} and price_order_warning:
+            message = f'Das Preislimit von {value:g} ct/kWh ist negativ; es liegt unter dem erwarteten Bereich. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Preis und Netzstrom“ das Feld „{label}“ prüfen.'
+        elif price_order_warning:
             severity = "warning"
-            message = f'Das Heizpreislimit von {price_limit:g} ct/kWh liegt über dem Sperrpreis von {price_pause:g} ct/kWh; die Preisgrenzen widersprechen einander. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „{label}“ prüfen.'
-        elif key == "cheap_grid_price_limit_ct" and cheap_grid_enabled and not cheap_grid_supported:
-            severity = "warning"
-            message = f'Der gewählte Tarif liefert keine echten Börsenpreise; die Negativpreisfreigabe bleibt ohne Wirkung. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
-        elif key == "cheap_grid_price_limit_ct" and enabled and value > 0.0:
-            severity = "warning"
-            message = f'Das positive Preislimit von {value:g} ct/kWh erlaubt keine Ladung zu günstigen positiven Preisen; zusätzliche Ladung bleibt auf negative Abrechnungspreise begrenzt. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
-        elif key == "cheap_grid_price_limit_ct" and enabled:
-            message = "0 ct/kWh bedeutet: nur bei tatsächlich negativem Abrechnungspreis; ein negativer Wert verschärft die Grenze."
+            message = f'Das Heizpreislimit von {price_limit:g} ct/kWh liegt über dem Sperrpreis von {price_pause:g} ct/kWh; die Preisgrenzen widersprechen einander. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Preis und Netzstrom“ das Feld „{label}“ prüfen.'
         price[key] = _entry(
             key=key,
             label=label,
@@ -3061,6 +3050,56 @@ def validate_storage_config(
             source="user" if _has_user_value(cfg, key) else "default",
             severity=severity,
             message=message,
+        )
+
+    # Negativpreis-Boost: Zusatz im Marktpfad; er wirkt nur bei offenem Marktpfad und echtem Börsentarif.
+    market_path_open = str(cfg.get("grid_friendly_mode", "1")).strip().lower() in {"1", "true", "yes", "on", "ein"}
+    boost_severity = "ok"
+    if not cheap_grid_enabled:
+        boost_message = "Aus: Bei negativem Preis nimmt der Speicher keinen zusätzlichen Netzstrom auf."
+    elif not cheap_grid_supported:
+        boost_severity = "warning"
+        boost_message = 'Der gewählte Tarif liefert keine echten Börsenpreise; der Negativpreis-Boost bleibt ohne Wirkung. Im Config-Editor unter „Netz & Tarif › Stromtarif“ den Tarif prüfen.'
+    elif not market_path_open:
+        boost_severity = "warning"
+        boost_message = 'Der Negativpreis-Boost ist eingeschaltet, der Marktpfad aber geschlossen; der Boost bleibt ohne Wirkung. Im Config-Editor unter „Netz & Tarif › Stromtarif“ das Feld „Marktpfad öffnen“ einschalten.'
+    else:
+        boost_message = "Bei negativem Abrechnungspreis lädt der Speicher bis zum Speicherziel aus dem Netz und hält danach; Wallbox, Wärmepumpe und Heizstab folgen ihren eigenen Freigaben."
+    price["cheap_grid_boost_enable"] = _entry(
+        key="cheap_grid_boost_enable",
+        label="Negativpreis-Boost",
+        unit="",
+        configured=cfg.get("cheap_grid_boost_enable") if _has_user_value(cfg, "cheap_grid_boost_enable") else None,
+        live_value=None,
+        live_key=None,
+        effective=cheap_grid_enabled,
+        source="user" if _has_user_value(cfg, "cheap_grid_boost_enable") else "default",
+        severity=boost_severity,
+        message=boost_message,
+    )
+    # Ein gespeicherter Standardwert (Preisgrenze 0, Mindestdauer 15 min, Hysterese 0,5) änderte schon bisher nichts;
+    # genannt wird nur ein abweichender Wert. Eine positive Preisgrenze wirkte schon bisher wie 0.
+    for key, label, differs in (
+        ("cheap_grid_price_limit_ct", "Preisgrenze (entfallen)", lambda value: value < 0.0),
+        ("cheap_grid_min_duration_min", "Mindestdauer (entfallen)", lambda value: value != 15.0),
+        ("cheap_grid_soc_hysteresis_pct", "SoC-Hysterese (entfallen)", lambda value: value != 0.5),
+    ):
+        if not _has_user_value(cfg, key):
+            continue
+        stored = safe_float(cfg.get(key), float("nan"))
+        if math.isfinite(stored) and not differs(stored):
+            continue
+        price[key] = _entry(
+            key=key,
+            label=label,
+            unit="",
+            configured=cfg.get(key),
+            live_value=None,
+            live_key=None,
+            effective=None,
+            source="user",
+            severity="info",
+            message="Der gespeicherte Wert hat keine Wirkung mehr: Der Negativpreis-Boost folgt dem Marktvertrag (Abrechnungspreis unter 0 ct/kWh) und dem Totband des Marktpfads.",
         )
 
     # Speicherparameter sind profilunabhängig und verändern keine Nutzereingaben.
@@ -3089,21 +3128,21 @@ def validate_storage_config(
             severity = "warning"
             if not math.isfinite(value):
                 effective = None
-                message = f'Die Eingabe ist keine endliche Zahl; ein wirksamer Wert steht nicht zur Verfügung. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Die Eingabe ist keine endliche Zahl; ein wirksamer Wert steht nicht zur Verfügung. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „{label}“ prüfen.'
             else:
-                message = f'Die Eingabe ist unlesbar; die Planung verwendet {default:g} {unit}. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Die Eingabe ist unlesbar; die Planung verwendet {default:g} {unit}. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „{label}“ prüfen.'
         elif value < low or (high is not None and value > high):
             severity = "warning"
-            message = f'Die Eingabe liegt außerhalb des gültigen Bereichs; die Planung verwendet {effective:g} {unit}. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+            message = f'Die Eingabe liegt außerhalb des gültigen Bereichs; die Planung verwendet {effective:g} {unit}. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „{label}“ prüfen.'
         elif key == "market_roundtrip_efficiency_pct" and value < 50.0:
             severity = "warning"
-            message = f'Der Speicherwirkungsgrad von {value:g} % ist sehr niedrig; Netzladen lohnt erst bei großem späterem Preisabstand. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+            message = f'Der Speicherwirkungsgrad von {value:g} % ist sehr niedrig; Netzladen lohnt erst bei großem späterem Preisabstand. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „{label}“ prüfen.'
         elif key == "market_degradation_ct_per_kwh" and value > 20.0:
             severity = "warning"
-            message = f'Der Verschleißaufschlag von {value:g} ct/kWh ist hoch; wirtschaftliches Netzladen lohnt sich selten. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+            message = f'Der Verschleißaufschlag von {value:g} ct/kWh ist hoch; wirtschaftliches Netzladen lohnt sich selten. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „{label}“ prüfen.'
         elif key == "market_grid_charge_min_job_wh" and value > capacity_effective * 1000.0:
             severity = "warning"
-            message = f'Die Mindestlademenge von {value:g} Wh ist größer als die Speicherkapazität; kleinere Netzladungen werden voraussichtlich ganz unterdrückt. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+            message = f'Die Mindestlademenge von {value:g} Wh ist größer als die Speicherkapazität; kleinere Netzladungen werden voraussichtlich ganz unterdrückt. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „{label}“ prüfen.'
         if key in ("market_grid_charge_min_job_wh", "market_grid_charge_min_job_pct"):
             message += '' if severity == 'warning' else ' Die Mindestnetzenergie je Ladevorgang ist der größere Betrag aus fester Energiemenge und Kapazitätsanteil (standardmäßig 5 %); nur zwei Nullwerte heben die Mindestmenge auf.'
         price[key] = _entry(
@@ -3128,7 +3167,7 @@ def validate_storage_config(
         ),
         severity="warning" if market_profile_unknown else "ok",
         message=(
-            'Das Ladeprofil ist unbekannt; verwendet wird „Wirtschaftlich“. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Ladeprofil“ prüfen.' if market_profile_unknown else 'Profil %s: Marge %s %%, Sicherheitskorrektur %s ct/kWh%s.' % (_market_profile_label(market_profile_name), _fmt_de(safe_float(market_profile.get('min_margin_pct'), 0.0), 1), _fmt_de(safe_float(market_profile.get('safety_ct'), 0.0), 2), ', Netzladen im Preisfenster bis zum Zielstand am Fensterende (PV zuerst)' if market_profile_comfort else '')
+            'Das Ladeprofil ist unbekannt; verwendet wird „Wirtschaftlich“. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „Ladeprofil“ prüfen.' if market_profile_unknown else 'Profil %s: Marge %s %%, Sicherheitskorrektur %s ct/kWh%s.' % (_market_profile_label(market_profile_name), _fmt_de(safe_float(market_profile.get('min_margin_pct'), 0.0), 1), _fmt_de(safe_float(market_profile.get('safety_ct'), 0.0), 2), ', Netzladen im Preisfenster bis zum Zielstand am Fensterende (PV zuerst)' if market_profile_comfort else '')
         ),
     )
     if market_profile_comfort:
@@ -3148,13 +3187,13 @@ def validate_storage_config(
                     limit_message = "Preisfenster gilt erst mit gültigem Tagesplan (Spezialtarif-Zeitpreise)."
                 if tariff_prices and market_price_limit + 0.001 < min(tariff_prices):
                     limit_severity = "warning"
-                    limit_message = f'Das Komfortprofil lädt nie, weil das Limit von {market_price_limit:g} ct/kWh unter dem günstigsten Tarifpreis liegt. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Komfort-Preislimit“ prüfen.'
+                    limit_message = f'Das Komfortprofil lädt nie, weil das Limit von {market_price_limit:g} ct/kWh unter dem günstigsten Tarifpreis liegt. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „Komfort-Preislimit“ prüfen.'
                 elif tariff == "octopus_heat" and market_price_limit + 0.001 >= basis:
                     limit_severity = "warning"
-                    limit_message = f'Das Limit von {market_price_limit:g} ct/kWh erlaubt im Komfortprofil auch Laden zum Normalpreis. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Komfort-Preislimit“ prüfen.'
+                    limit_message = f'Das Limit von {market_price_limit:g} ct/kWh erlaubt im Komfortprofil auch Laden zum Normalpreis. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „Komfort-Preislimit“ prüfen.'
                 elif tariff != "octopus_heat" and tariff_prices and market_price_limit + 0.001 >= max(tariff_prices):
                     limit_severity = "warning"
-                    limit_message = f'Das Limit von {market_price_limit:g} ct/kWh erlaubt im Komfortprofil Laden zu allen Tarifzeiten. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Komfort-Preislimit“ prüfen.'
+                    limit_message = f'Das Limit von {market_price_limit:g} ct/kWh erlaubt im Komfortprofil Laden zu allen Tarifzeiten. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „Komfort-Preislimit“ prüfen.'
             else:
                 limit_message = 'Das Preislimit beträgt %s ct/kWh; ohne eigenen Wert gilt der Mittelpreis der verfügbaren Planpreise.' % _fmt_de(market_price_limit, 1)
         else:
@@ -3173,7 +3212,7 @@ def validate_storage_config(
         )
         if not _is_enabled(cfg, "market_battery_grid_charge_enable"):
             price["market_charge_profile"]["severity"] = "warning"
-            price["market_charge_profile"]["message"] = f'Das Komfortprofil ist gewählt, aber Speicher-Netzladen ist aus; das Profil bewirkt keine Netzladung. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Speicher-Netzladen“ prüfen.'
+            price["market_charge_profile"]["message"] = f'Das Komfortprofil ist gewählt, aber Speicher-Netzladen ist aus; das Profil bewirkt keine Netzladung. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „Speicher-Netzladen“ prüfen.'
     for key, label, value, unit, low, high in (
         ("market_min_margin_pct", "Preis-Mindestmarge", market_min_margin, "%", 0.0, None),
         ("market_safety_correction_ct_per_kwh", "Preis-Sicherheitskorrektur", market_safety_correction, "ct/kWh", -10.0, 50.0),
@@ -3200,33 +3239,33 @@ def validate_storage_config(
         message = f"Die Preisplanung verwendet für diese Einstellung {value:g} {unit}."
         if low is not None and value < low:
             severity = "warning"
-            message = f'Der Wert von {value:g} {unit} liegt unter der Untergrenze von {low:g} {unit}. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+            message = f'Der Wert von {value:g} {unit} liegt unter der Untergrenze von {low:g} {unit}. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „{label}“ prüfen.'
         elif high is not None and value > high:
             severity = "warning"
-            message = f'Der Wert von {value:g} {unit} liegt über der Obergrenze von {high:g} {unit}. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+            message = f'Der Wert von {value:g} {unit} liegt über der Obergrenze von {high:g} {unit}. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „{label}“ prüfen.'
         # Profilbewusst – bei economic/balanced/comfort setzt das Profil Marge und
         # Sicherheitskorrektur; abweichende Schlüsselwerte werden nicht verwendet (Warnung, kein Fehler).
         elif key == "market_min_margin_pct" and not market_profile_custom and abs(value - safe_float(market_profile.get("min_margin_pct"), 10.0)) > 0.05:
             severity = "warning"
             message = (
-                f'Die eingetragene Mindestmarge von {value:g} % wird durch das Ladeprofil ersetzt; wirksam sind {safe_float(market_profile.get("min_margin_pct"),10):g} %. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                f'Die eingetragene Mindestmarge von {value:g} % wird durch das Ladeprofil ersetzt; wirksam sind {safe_float(market_profile.get("min_margin_pct"),10):g} %. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „{label}“ prüfen.'
             )
         elif key == "market_safety_correction_ct_per_kwh" and not market_profile_custom and abs(value) > 0.005:
             severity = "warning"
             message = (
-                f'Die eingetragene Preiskorrektur von {value:g} ct/kWh wird durch das Ladeprofil ersetzt; wirksam ist 0 ct/kWh. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                f'Die eingetragene Preiskorrektur von {value:g} ct/kWh wird durch das Ladeprofil ersetzt; wirksam ist 0 ct/kWh. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „{label}“ prüfen.'
             )
         elif key == "market_min_margin_pct" and market_profile_custom and value < 10.0:
             severity = "warning"
-            message = f'Die Mindestmarge von {value:g} % liegt unter 10 %; der Speicher lädt schon bei kleineren erwarteten Preisvorteilen aus dem Netz. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+            message = f'Die Mindestmarge von {value:g} % liegt unter 10 %; der Speicher lädt schon bei kleineren erwarteten Preisvorteilen aus dem Netz. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „{label}“ prüfen.'
         elif key == "market_safety_correction_ct_per_kwh" and market_profile_custom and value < 0.0:
             message = 'Die negative Preiskorrektur lässt kleinere Preisvorteile für Netzladen genügen; die eingestellte Mindestmarge gilt weiterhin.'
         elif key == "market_autarky_low_soc_pct" and value < 15.0:
             severity = "warning"
-            message = f'Die Ausnahmegrenze von {value:g} % liegt unter 15 %; Netzladen wird bei niedrigem Speicherstand erst sehr spät wieder zugelassen. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+            message = f'Die Ausnahmegrenze von {value:g} % liegt unter 15 %; Netzladen wird bei niedrigem Speicherstand erst sehr spät wieder zugelassen. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „{label}“ prüfen.'
         elif key == "market_autarky_horizon_buffer_wh" and value > 5000.0:
             severity = "warning"
-            message = f'Der zusätzliche Energiepuffer von {value:g} Wh ist sehr hoch; Netzladen kann trotz ausreichender Tagesprognose erlaubt werden. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+            message = f'Der zusätzliche Energiepuffer von {value:g} Wh ist sehr hoch; Netzladen kann trotz ausreichender Tagesprognose erlaubt werden. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ das Feld „{label}“ prüfen.'
         price[key] = _entry(
             key=key,
             label={'market_autarky_low_soc_pct': 'Ausnahme bei niedrigem Speicherstand'}.get(key, label),
@@ -3282,7 +3321,7 @@ def validate_storage_config(
                 source="legacy_ignored" if _has_user_value(cfg, key) else "default",
                 severity="warning" if user_enabled else "ok",
                 message=(
-                    'Die alte Wärmepumpenfreigabe wird nicht mehr ausgewertet und bewirkt keine preisabhängige Wärmepumpensteuerung. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ den Abschnitt „Luxtronik: PV-Automatik und Wolkenüberbrückung“ oder für Negativpreise das Feld „Experimentellen Netzboost aktivieren“ verwenden.' if user_enabled else 'Die alte Freigabe für preisabhängiges Wärmepumpenheizen ist aus und wird nicht mehr ausgewertet.'
+                    'Die alte Wärmepumpenfreigabe wird nicht mehr ausgewertet und bewirkt keine preisabhängige Wärmepumpensteuerung. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › PV-Überschuss“ den Abschnitt „Luxtronik: PV-Automatik und Wolkenüberbrückung“ oder für Negativpreise das Feld „Experimentellen Netzboost aktivieren“ verwenden.' if user_enabled else 'Die alte Freigabe für preisabhängiges Wärmepumpenheizen ist aus und wird nicht mehr ausgewertet.'
                 ),
             )
             continue
@@ -3325,7 +3364,7 @@ def validate_storage_config(
             effective=False,
             source="legacy_ignored",
             severity="warning",
-            message='Die alte Einstellung wird nicht mehr ausgewertet; sie schaltet weder Netzladen noch Speicherhalten ein. Im Config-Editor unter „Tarif & Strompreise“ die Nachfolgefelder „Speicher-Netzladen“ und „Speicher halten“ verwenden.',
+            message='Die alte Einstellung wird nicht mehr ausgewertet; sie schaltet weder Netzladen noch Speicherhalten ein. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ die Nachfolgefelder „Speicher-Netzladen“ und „Speicher halten“ verwenden.',
         )
 
     heat_policy_runtime = _is_enabled(cfg, "heat_policy_runtime_enable")
@@ -3349,7 +3388,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "heat_policy_runtime_enable") else "default",
         severity="warning" if heat_policy_runtime else "ok",
         message=(
-            'Die experimentelle gemeinsame Wärmeplanung ist eingeschaltet und darf Wärmepumpenstarts und zusätzliches Heizstabheizen mit Netzstrom begrenzen; sie aktiviert allein kein preisabhängiges Wärmepumpenheizen. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ im Block „Wärme in die Gesamtplanung einbeziehen“ das Feld „Aktiv nutzen“ nur zum Testen eingeschaltet lassen.' if heat_policy_runtime else 'Die experimentelle gemeinsame Wärmeplanung wertet nur zur Diagnose aus; die bisherige Regelung steuert weiter. Zusätzliches Wärmepumpenheizen nach Strompreis bleibt damit aus.'
+            'Die experimentelle gemeinsame Wärmeplanung ist eingeschaltet und darf Wärmepumpenstarts und zusätzliches Heizstabheizen mit Netzstrom begrenzen; sie aktiviert allein kein preisabhängiges Wärmepumpenheizen. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Preis und Netzstrom“ im Block „Wärme in die Gesamtplanung einbeziehen“ das Feld „Aktiv nutzen“ nur zum Testen eingeschaltet lassen.' if heat_policy_runtime else 'Die experimentelle gemeinsame Wärmeplanung wertet nur zur Diagnose aus; die bisherige Regelung steuert weiter. Zusätzliches Wärmepumpenheizen nach Strompreis bleibt damit aus.'
         ),
     )
     price["ems_budget_runtime_enable"] = _entry(
@@ -3363,7 +3402,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "ems_budget_runtime_enable") else "default",
         severity="warning" if ems_budget_runtime else "ok",
         message=(
-            'Die experimentelle gemeinsame Leistungsverteilung ist eingeschaltet; zusätzliche Verbraucherleistung benötigt eine aktuelle bestätigte Gesamtplanung, bei Datenverlust entfällt diese zusätzliche Freigabe. Im Config-Editor unter „Tarif & Strompreise“ im Block „Gemeinsame Verbraucherbudgets“ das Feld „Aktiv nutzen“ nur zum Testen eingeschaltet lassen.' if ems_budget_runtime else 'Die experimentelle gemeinsame Leistungsverteilung wertet nur zur Diagnose aus; die bisherige Leistungsverteilung bleibt unverändert.'
+            'Die experimentelle gemeinsame Leistungsverteilung ist eingeschaltet; zusätzliche Verbraucherleistung benötigt eine aktuelle bestätigte Gesamtplanung, bei Datenverlust entfällt diese zusätzliche Freigabe. Im Config-Editor unter „Peripherie › Verbraucher › Zusammenspiel und geplante Lasten“ im Block „Gemeinsame Verbraucherbudgets“ das Feld „Aktiv nutzen“ nur zum Testen eingeschaltet lassen.' if ems_budget_runtime else 'Die experimentelle gemeinsame Leistungsverteilung wertet nur zur Diagnose aus; die bisherige Leistungsverteilung bleibt unverändert.'
         ),
     )
     price["heat_heater_grid_boost_enable"] = _entry(
@@ -3377,7 +3416,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "heat_heater_grid_boost_enable") else "default",
         severity="warning" if heater_grid_boost else "ok",
         message=(
-            'Zusätzliches Heizstabheizen mit Netzstrom ist freigegeben; eine Kilowattstunde Strom liefert dabei nur etwa eine Kilowattstunde Wärme. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Heizstab-Netzboost prüfen“ nur bei bewusst gewünschten Kosten und passenden Preis-, Bedarfs- und Temperaturgrenzen eingeschaltet lassen.' if heater_grid_boost else 'Zusätzliches Heizstabheizen mit Netzstrom ist ausgeschaltet.'
+            'Zusätzliches Heizstabheizen mit Netzstrom ist freigegeben; eine Kilowattstunde Strom liefert dabei nur etwa eine Kilowattstunde Wärme. Im Config-Editor unter „Peripherie › Verbraucher › Zusammenspiel und geplante Lasten“ das Feld „Heizstab-Netzboost prüfen“ nur bei bewusst gewünschten Kosten und passenden Preis-, Bedarfs- und Temperaturgrenzen eingeschaltet lassen.' if heater_grid_boost else 'Zusätzliches Heizstabheizen mit Netzstrom ist ausgeschaltet.'
         ),
     )
     price["heat_heater_grid_boost_ack"] = _entry(
@@ -3391,7 +3430,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "heat_heater_grid_boost_ack") else "default",
         severity="warning" if heater_grid_boost and not heater_grid_ack else "ok",
         message=(
-            'Die Kostenwarnung ist nicht bestätigt; zusätzliches Heizstabheizen mit Netzstrom bleibt gesperrt. Im Config-Editor unter „Tarif & Strompreise“ das Feld „COP=1-Warnung verstanden“ nur nach Prüfung der Kosten bestätigen.' if heater_grid_boost and (not heater_grid_ack) else 'Die Kostenwarnung ist bestätigt; eine Kilowattstunde Heizstabstrom liefert etwa eine Kilowattstunde Wärme.' if heater_grid_ack else 'Zusätzliches Heizstabheizen mit Netzstrom ist aus; die Bestätigung der Kostenwarnung ist deshalb nicht erforderlich.'
+            'Die Kostenwarnung ist nicht bestätigt; zusätzliches Heizstabheizen mit Netzstrom bleibt gesperrt. Im Config-Editor unter „Peripherie › Verbraucher › Zusammenspiel und geplante Lasten“ das Feld „COP=1-Warnung verstanden“ nur nach Prüfung der Kosten bestätigen.' if heater_grid_boost and (not heater_grid_ack) else 'Die Kostenwarnung ist bestätigt; eine Kilowattstunde Heizstabstrom liefert etwa eine Kilowattstunde Wärme.' if heater_grid_ack else 'Zusätzliches Heizstabheizen mit Netzstrom ist aus; die Bestätigung der Kostenwarnung ist deshalb nicht erforderlich.'
         ),
     )
     for key, label, value, unit, low, high in (
@@ -3405,19 +3444,19 @@ def validate_storage_config(
         message = f"Die Wärmeplanung verwendet für diese Einstellung {value:g} {unit}."
         if low is not None and value < low:
             severity = "warning"
-            message = f'Der Wert von {value:g} {unit} liegt unter der Untergrenze von {low:g} {unit}. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+            message = f'Der Wert von {value:g} {unit} liegt unter der Untergrenze von {low:g} {unit}. Im Config-Editor unter „Peripherie › Verbraucher › Zusammenspiel und geplante Lasten“ das Feld „{label}“ prüfen.'
         elif high is not None and value > high:
             severity = "warning"
-            message = f'Der Wert von {value:g} {unit} liegt über der Obergrenze von {high:g} {unit}. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+            message = f'Der Wert von {value:g} {unit} liegt über der Obergrenze von {high:g} {unit}. Im Config-Editor unter „Peripherie › Verbraucher › Zusammenspiel und geplante Lasten“ das Feld „{label}“ prüfen.'
         elif key == "heat_heater_grid_boost_price_limit_ct" and heater_grid_boost and value > 0.0:
             severity = "warning"
-            message = f'Das Heizstabpreislimit von {value:g} ct/kWh ist positiv; Netzstromwärme kann teurer als Wärmepumpe oder spätere PV-Wärme werden. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+            message = f'Das Heizstabpreislimit von {value:g} ct/kWh ist positiv; Netzstromwärme kann teurer als Wärmepumpe oder spätere PV-Wärme werden. Im Config-Editor unter „Peripherie › Verbraucher › Zusammenspiel und geplante Lasten“ das Feld „{label}“ prüfen.'
         elif key == "heat_heater_grid_boost_max_w" and heater_grid_boost and value <= 0.0:
             severity = "warning"
-            message = f'Zusätzliches Heizstabheizen mit Netzstrom ist an, aber 0 W Leistungsgrenze lassen keine Netzleistung zu. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+            message = f'Zusätzliches Heizstabheizen mit Netzstrom ist an, aber 0 W Leistungsgrenze lassen keine Netzleistung zu. Im Config-Editor unter „Peripherie › Verbraucher › Zusammenspiel und geplante Lasten“ das Feld „{label}“ prüfen.'
         elif key == "heat_heater_max_temp_c" and heater_max_temp <= heater_min_temp:
             severity = "warning"
-            message = f'Die Höchsttemperatur von {value:g} °C liegt nicht über der Mindesttemperatur; die Temperaturgrenzen widersprechen einander. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+            message = f'Die Höchsttemperatur von {value:g} °C liegt nicht über der Mindesttemperatur; die Temperaturgrenzen widersprechen einander. Im Config-Editor unter „Peripherie › Verbraucher › Zusammenspiel und geplante Lasten“ das Feld „{label}“ prüfen.'
         price[key] = _entry(
             key=key,
             label={'heat_wp_daily_kwh': 'Ersatzwert für den täglichen Wärmebedarf'}.get(key, label),
@@ -3442,7 +3481,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "price_hard_limit") else "default",
         severity="warning" if price_hard != -99.0 and price_hard > price_limit else "ok",
         message=(
-            f'Das Zwangspreislimit von {price_hard:g} ct/kWh liegt über dem normalen Preislimit von {price_limit:g} ct/kWh; die Preisgrenzen widersprechen einander. Im Config-Editor unter „Smart Home & Verbrauchsprognose“ das Feld „Sehr günstig“ auf höchstens das normale Preislimit setzen oder mit -99 deaktivieren.' if price_hard != -99.0 and price_hard > price_limit else 'Die Preisgrenze für besonders günstiges Heizen passt zur normalen Preisgrenze oder ist mit -99 ausgeschaltet.'
+            f'Das Zwangspreislimit von {price_hard:g} ct/kWh liegt über dem normalen Preislimit von {price_limit:g} ct/kWh; die Preisgrenzen widersprechen einander. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Preis und Netzstrom“ das Feld „Sehr günstig“ auf höchstens das normale Preislimit setzen oder mit -99 deaktivieren.' if price_hard != -99.0 and price_hard > price_limit else 'Die Preisgrenze für besonders günstiges Heizen passt zur normalen Preisgrenze oder ist mit -99 ausgeschaltet.'
         ),
     )
 
@@ -3626,19 +3665,19 @@ def validate_storage_config(
         effective=dm_mode,
         source="user" if _has_user_value(cfg, "direct_marketing_mode") else "default",
         severity="warning" if dm_enabled and dm_mode_warning else "ok",
-        message='Der Direktvermarktungsmodus ist unbekannt; es gilt der vorsichtige Standardmodus. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Strategie“ prüfen.' if dm_enabled and dm_mode_warning else 'Die gewählte Strategie ist für die Direktvermarktung verwendbar.',
+        message='Der Direktvermarktungsmodus ist unbekannt; es gilt der vorsichtige Standardmodus. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Strategie“ prüfen.' if dm_enabled and dm_mode_warning else 'Die gewählte Strategie ist für die Direktvermarktung verwendbar.',
     )
     dm_profit_profile_severity = "ok"
     dm_profit_profile_message = "Das Standardprofil berücksichtigt Ladeverluste, Speicherverschleiß und die eingestellten Mindestgewinne."
     if dm_profit_profile_warning:
         dm_profit_profile_severity = "warning"
-        dm_profit_profile_message = f'Das Wirtschaftlichkeitsprofil ist unbekannt; verwendet wird das Standardprofil. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Profitprofil“ prüfen.'
+        dm_profit_profile_message = f'Das Wirtschaftlichkeitsprofil ist unbekannt; verwendet wird das Standardprofil. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Profitprofil“ prüfen.'
     elif dm_profit_profile == "aggressive":
         dm_profit_profile_severity = "warning" if dm_enabled and dm_export_enabled else "ok"
-        dm_profit_profile_message = f'Das aggressive Profil akzeptiert kleinste Gewinne nach Ladeverlusten und kann zusätzliche Batteriezyklen verursachen. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Profitprofil“ prüfen.'
+        dm_profit_profile_message = f'Das aggressive Profil akzeptiert kleinste Gewinne nach Ladeverlusten und kann zusätzliche Batteriezyklen verursachen. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Profitprofil“ prüfen.'
     elif dm_profit_profile == "expert":
         dm_profit_profile_severity = "warning" if dm_enabled else "ok"
-        dm_profit_profile_message = f'Das Expertenprofil überspringt Wirtschaftlichkeitsprüfungen; Reserve- und Datengrenzen bleiben wirksam. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Profitprofil“ prüfen.'
+        dm_profit_profile_message = f'Das Expertenprofil überspringt Wirtschaftlichkeitsprüfungen; Reserve- und Datengrenzen bleiben wirksam. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Profitprofil“ prüfen.'
     price["direct_marketing_profit_profile"] = _entry(
         key="direct_marketing_profit_profile",
         label='Profitprofil',
@@ -3666,7 +3705,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "direct_marketing_settlement_basis") else "default",
         severity="warning" if dm_enabled and not dm_settlement_active_supported else "ok",
         message=(
-            'Die gewählte Preisbasis ist nur zur Auswertung verfügbar; aktive Direktvermarktung benötigt die viertelstündlichen Preise des Vortagsmarkts. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Abrechnung“ prüfen.' if dm_enabled and (not dm_settlement_active_supported) else 'Die Direktvermarktung kann die viertelstündlichen Preise des Vortagsmarkts zur Regelung verwenden.'
+            'Die gewählte Preisbasis ist nur zur Auswertung verfügbar; aktive Direktvermarktung benötigt die viertelstündlichen Preise des Vortagsmarkts. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Abrechnung“ prüfen.' if dm_enabled and (not dm_settlement_active_supported) else 'Die Direktvermarktung kann die viertelstündlichen Preise des Vortagsmarkts zur Regelung verwenden.'
         ),
     )
     price["direct_marketing_pv_store_enable"] = _entry(
@@ -3722,7 +3761,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "direct_marketing_eeg_rate_source") else "default",
         severity="warning" if dm_eeg_enabled and (eeg_source_invalid or eeg_auto_date_outside or eeg_archive_date_missing or eeg_archive_date_outside) else "ok",
         message=(
-            'Die Vergütungsquelle ist unbekannt; die EEG-Vergütung kann nicht zuverlässig bestimmt werden. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_source_invalid else 'Das Inbetriebnahmedatum liegt außerhalb der aktuellen Vergütungstabelle vom 1. Februar bis 31. Juli 2026; diese Tabelle passt nicht zur Anlage. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_auto_date_outside else 'Für die automatische Vergütung aus dem Archiv fehlt das Inbetriebnahmedatum; der passende Satz kann nicht bestimmt werden. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_archive_date_missing else 'Das Inbetriebnahmedatum liegt außerhalb des eingebauten Archivs vom 1. Januar 2018 bis 31. Juli 2026; ein passender Vergütungssatz fehlt. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_archive_date_outside else 'Die gewählte Vergütungsquelle ist für die EEG-Berechnung verwendbar.'
+            'Die Vergütungsquelle ist unbekannt; die EEG-Vergütung kann nicht zuverlässig bestimmt werden. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_source_invalid else 'Das Inbetriebnahmedatum liegt außerhalb der aktuellen Vergütungstabelle vom 1. Februar bis 31. Juli 2026; diese Tabelle passt nicht zur Anlage. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_auto_date_outside else 'Für die automatische Vergütung aus dem Archiv fehlt das Inbetriebnahmedatum; der passende Satz kann nicht bestimmt werden. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_archive_date_missing else 'Das Inbetriebnahmedatum liegt außerhalb des eingebauten Archivs vom 1. Januar 2018 bis 31. Juli 2026; ein passender Vergütungssatz fehlt. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_archive_date_outside else 'Die gewählte Vergütungsquelle ist für die EEG-Berechnung verwendbar.'
         ),
     )
     price["direct_marketing_eeg_system_type"] = _entry(
@@ -3735,7 +3774,7 @@ def validate_storage_config(
         effective=dm_eeg_system_type,
         source="user" if _has_user_value(cfg, "direct_marketing_eeg_system_type") else "default",
         severity="warning" if dm_eeg_enabled and dm_eeg_system_type not in {"building", "other"} else "ok",
-        message='Die gewählte Anlagenart wird bei der EEG-Vergütung berücksichtigt.' if dm_eeg_system_type in {'building', 'other'} else 'Die Anlagenart ist unbekannt; die Vergütungsberechnung kann nicht passend zugeordnet werden. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Anlagenart“ prüfen.',
+        message='Die gewählte Anlagenart wird bei der EEG-Vergütung berücksichtigt.' if dm_eeg_system_type in {'building', 'other'} else 'Die Anlagenart ist unbekannt; die Vergütungsberechnung kann nicht passend zugeordnet werden. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Anlagenart“ prüfen.',
     )
     price["direct_marketing_eeg_feed_type"] = _entry(
         key="direct_marketing_eeg_feed_type",
@@ -3747,7 +3786,7 @@ def validate_storage_config(
         effective=dm_eeg_feed_type,
         source="user" if _has_user_value(cfg, "direct_marketing_eeg_feed_type") else "default",
         severity="warning" if dm_eeg_enabled and dm_eeg_feed_type not in {"partial", "full"} else "ok",
-        message='Die gewählte Teil- oder Volleinspeisung wird bei der EEG-Vergütung berücksichtigt.' if dm_eeg_feed_type in {'partial', 'full'} else 'Die Einspeiseart ist unbekannt; die Vergütungsberechnung kann nicht passend zugeordnet werden. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Einspeiseart“ prüfen.',
+        message='Die gewählte Teil- oder Volleinspeisung wird bei der EEG-Vergütung berücksichtigt.' if dm_eeg_feed_type in {'partial', 'full'} else 'Die Einspeiseart ist unbekannt; die Vergütungsberechnung kann nicht passend zugeordnet werden. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Einspeiseart“ prüfen.',
     )
     price["direct_marketing_eeg_compensation_basis"] = _entry(
         key="direct_marketing_eeg_compensation_basis",
@@ -3760,7 +3799,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "direct_marketing_eeg_compensation_basis") else "default",
         severity="warning" if dm_eeg_enabled and dm_eeg_compensation_basis not in {"feed_in_tariff", "market_premium"} else "ok",
         message=(
-            'Die gewählte Einspeisevergütung oder Marktprämie wird als Rechengrundlage verwendet.' if dm_eeg_compensation_basis in {'feed_in_tariff', 'market_premium'} else 'Die Rechengrundlage ist unbekannt; die Vergütungsberechnung ist nicht eindeutig. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Rechengrundlage“ prüfen.'
+            'Die gewählte Einspeisevergütung oder Marktprämie wird als Rechengrundlage verwendet.' if dm_eeg_compensation_basis in {'feed_in_tariff', 'market_premium'} else 'Die Rechengrundlage ist unbekannt; die Vergütungsberechnung ist nicht eindeutig. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Rechengrundlage“ prüfen.'
         ),
     )
     eeg_date_invalid = bool(dm_eeg_commissioning and not re.match(r"^\d{4}-\d{2}-\d{2}$", dm_eeg_commissioning))
@@ -3774,7 +3813,7 @@ def validate_storage_config(
         effective=dm_eeg_commissioning,
         source="user" if _has_user_value(cfg, "direct_marketing_eeg_commissioning_date") else "default",
         severity="warning" if dm_eeg_enabled and eeg_date_invalid else "ok",
-        message='Das Inbetriebnahmedatum ist ungültig; ein passender Vergütungssatz kann nicht bestimmt werden. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Inbetriebnahme“ prüfen.' if dm_eeg_enabled and eeg_date_invalid else 'Das Inbetriebnahmedatum ist verwendbar oder nicht eingetragen.',
+        message='Das Inbetriebnahmedatum ist ungültig; ein passender Vergütungssatz kann nicht bestimmt werden. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Inbetriebnahme“ prüfen.' if dm_eeg_enabled and eeg_date_invalid else 'Das Inbetriebnahmedatum ist verwendbar oder nicht eingetragen.',
     )
     price["direct_marketing_eeg_tariff_tiers"] = _entry(
         key="direct_marketing_eeg_tariff_tiers",
@@ -3787,7 +3826,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "direct_marketing_eeg_tariff_tiers") else "default",
         severity="warning" if dm_eeg_enabled and not eeg_auto_source and not dm_eeg_tiers else "ok",
         message=(
-            'Die EEG-Bewertung ist an, aber Vergütungsstufen fehlen; die Vergütung kann nicht berechnet werden. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Vergütungsstufen“ prüfen.' if dm_eeg_enabled and (not eeg_auto_source) and (not dm_eeg_tiers) else 'Vergütungsstufen sind hinterlegt, automatisch ableitbar oder EEG ist aus.'
+            'Die EEG-Bewertung ist an, aber Vergütungsstufen fehlen; die Vergütung kann nicht berechnet werden. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Vergütungsstufen“ prüfen.' if dm_eeg_enabled and (not eeg_auto_source) and (not dm_eeg_tiers) else 'Vergütungsstufen sind hinterlegt, automatisch ableitbar oder EEG ist aus.'
         ),
     )
     eeg_grid_export_risk = bool(dm_enabled and dm_eeg_enabled and dm_grid_charge_enabled and dm_export_enabled)
@@ -3802,7 +3841,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "direct_marketing_eeg_grid_export_risk_ack") else "default",
         severity="warning" if eeg_grid_export_risk and not dm_eeg_grid_export_ack else "ok",
         message=(
-            'Für Netzladen und spätere Einspeisung der EEG-Anlage fehlt das bestätigte Mess- und Vertragskonzept; entsprechende Speicherbefehle bleiben gesperrt. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Ich bestätige, dass Messkonzept, Direktvermarktervertrag und Netzbetreiberfreigabe diese Betriebsweise erlauben.“ prüfen.' if eeg_grid_export_risk and (not dm_eeg_grid_export_ack) else 'Für die EEG-Anlage ist kein unbestätigter Betrieb mit Netzladen und späterer Einspeisung vorgesehen.'
+            'Für Netzladen und spätere Einspeisung der EEG-Anlage fehlt das bestätigte Mess- und Vertragskonzept; entsprechende Speicherbefehle bleiben gesperrt. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Ich bestätige, dass Messkonzept, Direktvermarktervertrag und Netzbetreiberfreigabe diese Betriebsweise erlauben.“ prüfen.' if eeg_grid_export_risk and (not dm_eeg_grid_export_ack) else 'Für die EEG-Anlage ist kein unbestätigter Betrieb mit Netzladen und späterer Einspeisung vorgesehen.'
         ),
     )
 
@@ -3825,7 +3864,7 @@ def validate_storage_config(
         source="derived",
         severity="warning" if threshold_contract_warning else "ok",
         message=(
-            'Für PV-Speichern fehlt eine manuelle Vergütungsschwelle oder eine gültige Vergütungstabelle; es bleibt nur die Preisbewertung. Im Config-Editor unter „Tarif & Strompreise“ das Feld „PV-Speicher-Schwelle“ prüfen.' if threshold_contract_warning else 'Die Vergütungsschwelle ist eingetragen oder automatisch bestimmbar; andernfalls bewertet das PV-Speichern die verfügbaren Preise.'
+            'Für PV-Speichern fehlt eine manuelle Vergütungsschwelle oder eine gültige Vergütungstabelle; es bleibt nur die Preisbewertung. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „PV-Speicher-Schwelle“ prüfen.' if threshold_contract_warning else 'Die Vergütungsschwelle ist eingetragen oder automatisch bestimmbar; andernfalls bewertet das PV-Speichern die verfügbaren Preise.'
         ),
     )
     price["direct_marketing_pv_store_dc_only_enable"] = _entry(
@@ -3843,7 +3882,7 @@ def validate_storage_config(
         ),
         severity="warning" if dm_aux_ac_storage_requested else "ok",
         message=(
-            'Die gewählte Zusatzwechselrichterladung ist mangels belastbarem Prognosenachweis nicht freigegeben; nur E3DC-PV bleibt zulässig. Im Config-Editor unter „Tarif & Strompreise“ das Feld „AC-Speicherroute“ prüfen.' if dm_aux_ac_storage_requested else 'Nur direkte PV-Leistung des E3DC-Wechselrichters ist als Quelle für PV-Speichern freigegeben.'
+            'Die gewählte Zusatzwechselrichterladung ist mangels belastbarem Prognosenachweis nicht freigegeben; nur E3DC-PV bleibt zulässig. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „AC-Speicherroute“ prüfen.' if dm_aux_ac_storage_requested else 'Nur direkte PV-Leistung des E3DC-Wechselrichters ist als Quelle für PV-Speichern freigegeben.'
         ),
     )
     aux_ac_validation_warning = bool(
@@ -3878,7 +3917,7 @@ def validate_storage_config(
             else "info"
         ),
         message=(
-            'Die Speicherroute des Zusatzwechselrichters ist unbekannt; verwendet wird „Aus“. Im Config-Editor unter „Tarif & Strompreise“ das Feld „AC-Speicherroute“ prüfen; eine Auswahl ersetzt den fehlenden Nachweis nicht.' if dm_aux_ac_mode_source.endswith('_invalid') else 'Die gewählte Zusatzwechselrichterladung wird durch die Einstellung für ausschließliche E3DC-PV-Ladung überstimmt; sie bleibt aus. Im Config-Editor unter „Tarif & Strompreise“ das Feld „AC-Speicherroute“ prüfen; eine Auswahl ersetzt den fehlenden Nachweis nicht.' if dm_aux_ac_storage_requested and dm_pv_store_legacy_dc_only_veto else 'Die Zusatzwechselrichterladung ist gespeichert, aber Flächenzuordnung und belastbarer gemeinsamer Prognosenachweis fehlen; nur E3DC-PV bleibt zulässig. Im Config-Editor unter „Tarif & Strompreise“ das Feld „AC-Speicherroute“ prüfen; eine Auswahl ersetzt den fehlenden Nachweis nicht.' if dm_aux_ac_storage_requested and (not dm_aux_ac_topology_ready) else 'Die Zusatzwechselrichterladung ist gespeichert, aber mangels belastbarem gemeinsamen Prognosenachweis nicht freigegeben; nur E3DC-PV bleibt zulässig. Im Config-Editor unter „Tarif & Strompreise“ das Feld „AC-Speicherroute“ prüfen; eine Auswahl ersetzt den fehlenden Nachweis nicht.' if dm_aux_ac_storage_requested else 'Die Speicherladung aus dem Zusatzwechselrichter ist aus; direkte E3DC-PV-Leistung bleibt die vorgesehene Quelle.'
+            'Die Speicherroute des Zusatzwechselrichters ist unbekannt; verwendet wird „Aus“. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „AC-Speicherroute“ prüfen; eine Auswahl ersetzt den fehlenden Nachweis nicht.' if dm_aux_ac_mode_source.endswith('_invalid') else 'Die gewählte Zusatzwechselrichterladung wird durch die Einstellung für ausschließliche E3DC-PV-Ladung überstimmt; sie bleibt aus. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „AC-Speicherroute“ prüfen; eine Auswahl ersetzt den fehlenden Nachweis nicht.' if dm_aux_ac_storage_requested and dm_pv_store_legacy_dc_only_veto else 'Die Zusatzwechselrichterladung ist gespeichert, aber Flächenzuordnung und belastbarer gemeinsamer Prognosenachweis fehlen; nur E3DC-PV bleibt zulässig. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „AC-Speicherroute“ prüfen; eine Auswahl ersetzt den fehlenden Nachweis nicht.' if dm_aux_ac_storage_requested and (not dm_aux_ac_topology_ready) else 'Die Zusatzwechselrichterladung ist gespeichert, aber mangels belastbarem gemeinsamen Prognosenachweis nicht freigegeben; nur E3DC-PV bleibt zulässig. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „AC-Speicherroute“ prüfen; eine Auswahl ersetzt den fehlenden Nachweis nicht.' if dm_aux_ac_storage_requested else 'Die Speicherladung aus dem Zusatzwechselrichter ist aus; direkte E3DC-PV-Leistung bleibt die vorgesehene Quelle.'
         ),
     )
     price["direct_marketing_aux_inverter_ac_storage_enable"] = _entry(
@@ -3904,7 +3943,7 @@ def validate_storage_config(
             else "info"
         ),
         message=(
-            'Die alte Freigabe wird als Auswahl übernommen, erlaubt mangels belastbarem Prognosenachweis aber keine Zusatzwechselrichterladung. Im Config-Editor unter „Tarif & Strompreise“ das Nachfolgefeld „AC-Speicherroute“ verwenden.' if dm_aux_ac_mode_source == 'legacy_bool_explicit_true' else 'Die alte Freigabe wird durch die Beschränkung auf E3DC-PV überstimmt; Zusatzwechselrichterladung bleibt aus. Im Config-Editor unter „Tarif & Strompreise“ das Nachfolgefeld „AC-Speicherroute“ verwenden.' if dm_aux_ac_storage_requested and dm_pv_store_legacy_dc_only_veto else 'Die alte Freigabe zeigt nur die gespeicherte Auswahl an; sie erlaubt derzeit keine Zusatzwechselrichterladung. Im Config-Editor unter „Tarif & Strompreise“ das Nachfolgefeld „AC-Speicherroute“ verwenden.' if dm_aux_ac_storage_requested else 'Die alte Freigabe wird nur angezeigt; Speicherladung aus dem Zusatzwechselrichter ist aus.'
+            'Die alte Freigabe wird als Auswahl übernommen, erlaubt mangels belastbarem Prognosenachweis aber keine Zusatzwechselrichterladung. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Nachfolgefeld „AC-Speicherroute“ verwenden.' if dm_aux_ac_mode_source == 'legacy_bool_explicit_true' else 'Die alte Freigabe wird durch die Beschränkung auf E3DC-PV überstimmt; Zusatzwechselrichterladung bleibt aus. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Nachfolgefeld „AC-Speicherroute“ verwenden.' if dm_aux_ac_storage_requested and dm_pv_store_legacy_dc_only_veto else 'Die alte Freigabe zeigt nur die gespeicherte Auswahl an; sie erlaubt derzeit keine Zusatzwechselrichterladung. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Nachfolgefeld „AC-Speicherroute“ verwenden.' if dm_aux_ac_storage_requested else 'Die alte Freigabe wird nur angezeigt; Speicherladung aus dem Zusatzwechselrichter ist aus.'
         ),
     )
     market_value_source_ok = dm_market_value_solar_source in {"netztransparenz_hochrechnung_solar"}
@@ -3919,7 +3958,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "direct_marketing_market_value_solar_enable") else "default",
         severity="warning" if dm_market_value_solar_enabled and (not nt_client_id or not nt_client_secret or not market_value_source_ok) else "ok",
         message=(
-            'Die Marktwert-Solar-Auswertung ist an, aber Zugangsdaten oder Quelle fehlen; die Auswertung kann nicht vollständig arbeiten. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Monatswert-Trend berechnen“ prüfen.' if dm_market_value_solar_enabled and (not nt_client_id or not nt_client_secret or (not market_value_source_ok)) else 'Die Marktwert-Solar-Auswertung ist an; sie liest Daten und ändert die Regelung nicht.' if dm_market_value_solar_enabled else 'Die Marktwert-Solar-Auswertung ist ausgeschaltet.'
+            'Die Marktwert-Solar-Auswertung ist an, aber Zugangsdaten oder Quelle fehlen; die Auswertung kann nicht vollständig arbeiten. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Monatswert-Trend berechnen“ prüfen.' if dm_market_value_solar_enabled and (not nt_client_id or not nt_client_secret or (not market_value_source_ok)) else 'Die Marktwert-Solar-Auswertung ist an; sie liest Daten und ändert die Regelung nicht.' if dm_market_value_solar_enabled else 'Die Marktwert-Solar-Auswertung ist ausgeschaltet.'
         ),
     )
     price["direct_marketing_market_value_solar_source"] = _entry(
@@ -3932,7 +3971,7 @@ def validate_storage_config(
         effective=dm_market_value_solar_source,
         source="user" if _has_user_value(cfg, "direct_marketing_market_value_solar_source") else "default",
         severity="warning" if dm_market_value_solar_enabled and not market_value_source_ok else "ok",
-        message='Die gewählte Datenquelle ist für die Marktwert-Solar-Auswertung verwendbar.' if market_value_source_ok else 'Die Marktwert-Solar-Quelle ist unbekannt; ihre Daten können nicht zugeordnet werden. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Quelle“ prüfen.',
+        message='Die gewählte Datenquelle ist für die Marktwert-Solar-Auswertung verwendbar.' if market_value_source_ok else 'Die Marktwert-Solar-Quelle ist unbekannt; ihre Daten können nicht zugeordnet werden. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Quelle“ prüfen.',
     )
     price["netztransparenz_client_id"] = _entry(
         key="netztransparenz_client_id",
@@ -3944,7 +3983,7 @@ def validate_storage_config(
         effective=bool(nt_client_id),
         source="user" if _has_user_value(cfg, "netztransparenz_client_id") else "default",
         severity="warning" if dm_market_value_solar_enabled and not nt_client_id else "ok",
-        message='Die Zugangskennung für die Marktwert-Solar-Auswertung ist eingetragen.' if nt_client_id else 'Die Zugangskennung für Netztransparenz fehlt; die Marktwert-Solar-Auswertung kann sich nicht anmelden. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Netztransparenz Client-ID“ prüfen.',
+        message='Die Zugangskennung für die Marktwert-Solar-Auswertung ist eingetragen.' if nt_client_id else 'Die Zugangskennung für Netztransparenz fehlt; die Marktwert-Solar-Auswertung kann sich nicht anmelden. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Netztransparenz Client-ID“ prüfen.',
     )
     price["netztransparenz_client_secret"] = _entry(
         key="netztransparenz_client_secret",
@@ -3956,7 +3995,7 @@ def validate_storage_config(
         effective=bool(nt_client_secret),
         source="user" if _has_user_value(cfg, "netztransparenz_client_secret") else "default",
         severity="warning" if dm_market_value_solar_enabled and not nt_client_secret else "ok",
-        message='Der Zugangsschlüssel für die Marktwert-Solar-Auswertung ist eingetragen und wird nicht angezeigt.' if nt_client_secret else 'Der Zugangsschlüssel für Netztransparenz fehlt; die Marktwert-Solar-Auswertung kann sich nicht anmelden. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Netztransparenz Client-Secret“ prüfen.',
+        message='Der Zugangsschlüssel für die Marktwert-Solar-Auswertung ist eingetragen und wird nicht angezeigt.' if nt_client_secret else 'Der Zugangsschlüssel für Netztransparenz fehlt; die Marktwert-Solar-Auswertung kann sich nicht anmelden. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Netztransparenz Client-Secret“ prüfen.',
     )
     price["direct_marketing_aux_inverter_shelly_contract_status"] = _entry(
         key="direct_marketing_aux_inverter_shelly_contract_status",
@@ -3969,7 +4008,7 @@ def validate_storage_config(
         source=str(dm_aux_migration.get("source") or "safe_defaults"),
         severity="warning" if dm_aux_contract_blocked else "ok",
         message=(
-            'Die Angaben zum Zusatzwechselrichter sind widersprüchlich oder unvollständig; seine zentrale Steuerung bleibt aus. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Steuerung“ prüfen.' if dm_aux_contract_blocked else 'Die Steuerungsangaben des Zusatzwechselrichters sind vollständig und widersprechen einander nicht.'
+            'Die Angaben zum Zusatzwechselrichter sind widersprüchlich oder unvollständig; seine zentrale Steuerung bleibt aus. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Steuerung“ prüfen.' if dm_aux_contract_blocked else 'Die Steuerungsangaben des Zusatzwechselrichters sind vollständig und widersprechen einander nicht.'
         ),
     )
     price["direct_marketing_aux_inverter_shelly_override"] = _entry(
@@ -3983,7 +4022,7 @@ def validate_storage_config(
         source=str(dm_aux_migration.get("source") or "default"),
         severity="warning" if dm_aux_contract_blocked else "ok",
         message=(
-            'Die Steuerungsangaben widersprechen einander; das lokale Shelly-Skript bleibt zuständig. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Steuerung“ prüfen.' if dm_aux_contract_blocked else 'E3DC-Control übernimmt die Shelly-Relaissteuerung für den ungeregelten Zusatzwechselrichter.' if dm_aux_shelly_override else 'Die lokale Shelly-Steuerung bleibt für den Zusatzwechselrichter zuständig; E3DC-Control sendet keine Relaisbefehle.'
+            'Die Steuerungsangaben widersprechen einander; das lokale Shelly-Skript bleibt zuständig. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Steuerung“ prüfen.' if dm_aux_contract_blocked else 'E3DC-Control übernimmt die Shelly-Relaissteuerung für den ungeregelten Zusatzwechselrichter.' if dm_aux_shelly_override else 'Die lokale Shelly-Steuerung bleibt für den Zusatzwechselrichter zuständig; E3DC-Control sendet keine Relaisbefehle.'
         ),
     )
     price["direct_marketing_aux_inverter_shelly_ip"] = _entry(
@@ -3997,7 +4036,7 @@ def validate_storage_config(
         source=str(dm_aux_migration.get("source") or "default"),
         severity="warning" if dm_aux_shelly_override and not dm_aux_shelly_ip_valid else "ok",
         message=(
-            'Die zentrale Shelly-Steuerung ist an, aber ihre IPv4-Adresse fehlt oder ist ungültig; das Relais kann nicht angesprochen werden. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Shelly-IP“ prüfen.' if dm_aux_shelly_override and (not dm_aux_shelly_ip_valid) else 'Die eingetragene Shelly-Adresse ist für die Relaissteuerung verwendbar.' if dm_aux_shelly_ip else 'Es ist keine Shelly-Adresse eingetragen; solange die zentrale Relaissteuerung aus ist, wird sie nicht benötigt.'
+            'Die zentrale Shelly-Steuerung ist an, aber ihre IPv4-Adresse fehlt oder ist ungültig; das Relais kann nicht angesprochen werden. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Shelly-IP“ prüfen.' if dm_aux_shelly_override and (not dm_aux_shelly_ip_valid) else 'Die eingetragene Shelly-Adresse ist für die Relaissteuerung verwendbar.' if dm_aux_shelly_ip else 'Es ist keine Shelly-Adresse eingetragen; solange die zentrale Relaissteuerung aus ist, wird sie nicht benötigt.'
         ),
     )
     price["direct_marketing_aux_inverter_shelly_invert"] = _entry(
@@ -4011,7 +4050,7 @@ def validate_storage_config(
         source=str(dm_aux_migration.get("source") or "default"),
         severity="warning" if dm_aux_shelly_override and dm_aux_shelly_invert else "ok",
         message=(
-            'Die umgekehrte Relaissteuerung ist an; ein eingeschaltetes Relais schaltet den Zusatzwechselrichter aus. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Invertiert / NC-Schütz“ nur für ein passendes, stromlos geschlossenes Schütz eingeschaltet lassen.' if dm_aux_shelly_override and dm_aux_shelly_invert else 'Invertiert aktiv: Shelly-Relais EIN bedeutet Zusatzwechselrichter AUS (NC-Schütz/stromlos geschlossen).' if dm_aux_shelly_invert else 'Normale Logik: Shelly-Relais EIN bedeutet Zusatzwechselrichter EIN.'
+            'Die umgekehrte Relaissteuerung ist an; ein eingeschaltetes Relais schaltet den Zusatzwechselrichter aus. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Invertiert / NC-Schütz“ nur für ein passendes, stromlos geschlossenes Schütz eingeschaltet lassen.' if dm_aux_shelly_override and dm_aux_shelly_invert else 'Invertiert aktiv: Shelly-Relais EIN bedeutet Zusatzwechselrichter AUS (NC-Schütz/stromlos geschlossen).' if dm_aux_shelly_invert else 'Normale Logik: Shelly-Relais EIN bedeutet Zusatzwechselrichter EIN.'
         ),
     )
     price["direct_marketing_aux_inverter_shelly_dynamic_unblock_enable"] = _entry(
@@ -4025,7 +4064,7 @@ def validate_storage_config(
         source=str(dm_aux_migration.get("source") or "default"),
         severity="warning" if dm_aux_shelly_override and dm_aux_shelly_dynamic_unblock else "ok",
         message=(
-            'Die dynamische Freigabe ist an und verwendet aktuelle Netz- und Lastwerte mit 600 s Mindestabstand zwischen Schaltungen; die Lastschwelle allein garantiert keine vollständige Vermeidung von Einspeisung. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Dynamische Last-Freigabe“ nur für diesen bewusst gewünschten Betrieb eingeschaltet lassen.' if dm_aux_shelly_dynamic_unblock else 'Die dynamische Lastfreigabe ist aus; bei Negativpreisen bleibt der Zusatzwechselrichter abgeschaltet.'
+            'Die dynamische Freigabe ist an und verwendet aktuelle Netz- und Lastwerte mit 600 s Mindestabstand zwischen Schaltungen; die Lastschwelle allein garantiert keine vollständige Vermeidung von Einspeisung. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Dynamische Last-Freigabe“ nur für diesen bewusst gewünschten Betrieb eingeschaltet lassen.' if dm_aux_shelly_dynamic_unblock else 'Die dynamische Lastfreigabe ist aus; bei Negativpreisen bleibt der Zusatzwechselrichter abgeschaltet.'
         ),
     )
     price["direct_marketing_aux_inverter_shelly_unblock_threshold_w"] = _entry(
@@ -4039,7 +4078,7 @@ def validate_storage_config(
         source=str(dm_aux_migration.get("source") or "default"),
         severity="warning" if dm_aux_shelly_dynamic_unblock and not (100.0 <= dm_aux_shelly_unblock_threshold_w <= 100000.0) else "ok",
         message=(
-            f'Die Lastschwelle von {dm_aux_shelly_unblock_threshold_w:g} W liegt außerhalb 100 bis 100000 W; verwendet werden mindestens 100 W. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Last-Freigabe ab“ prüfen.' if dm_aux_shelly_dynamic_unblock and (not 100.0 <= dm_aux_shelly_unblock_threshold_w <= 100000.0) else 'Last-Freigabeschwelle ist plausibel; sie muss zur Leistung des Zusatzwechselrichters und der schaltbaren Last passen.'
+            f'Die Lastschwelle von {dm_aux_shelly_unblock_threshold_w:g} W liegt außerhalb 100 bis 100000 W; verwendet werden mindestens 100 W. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Last-Freigabe ab“ prüfen.' if dm_aux_shelly_dynamic_unblock and (not 100.0 <= dm_aux_shelly_unblock_threshold_w <= 100000.0) else 'Last-Freigabeschwelle ist plausibel; sie muss zur Leistung des Zusatzwechselrichters und der schaltbaren Last passen.'
         ),
     )
 
@@ -4065,7 +4104,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "direct_marketing_variable_fee_basis") else "default",
         severity="warning" if dm_fee_pct > 0.0 and (not variable_fee_basis_known or not variable_fee_basis_ready) else "ok",
         message=(
-            'Die variable Gebühr ist an, aber ihre Abrechnungsbasis fehlt oder ist unbekannt; die Kostenbewertung ist unvollständig. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Basis variable Gebühr“ prüfen.' if dm_fee_pct > 0.0 and (not variable_fee_basis_known or not variable_fee_basis_ready) else 'Die variable Gebühr wird auf die konfigurierte Abrechnungsbasis gerechnet.'
+            'Die variable Gebühr ist an, aber ihre Abrechnungsbasis fehlt oder ist unbekannt; die Kostenbewertung ist unvollständig. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Basis variable Gebühr“ prüfen.' if dm_fee_pct > 0.0 and (not variable_fee_basis_known or not variable_fee_basis_ready) else 'Die variable Gebühr wird auf die konfigurierte Abrechnungsbasis gerechnet.'
         ),
     )
     price["direct_marketing_input_vat_recoverable"] = _entry(
@@ -4079,7 +4118,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "direct_marketing_input_vat_recoverable") else "default",
         severity="warning" if dm_enabled and (dm_fee_pct > 0.0 or dm_monthly_fee > 0.0 or dm_balancing_cost_estimate > 0.0) and not _has_user_value(cfg, "direct_marketing_input_vat_recoverable") else "ok",
         message=(
-            'Die Vorsteuerbehandlung ist nicht festgelegt; dadurch ist die Kostenbewertung steuerlich ungeklärt. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Vorsteuer abziehbar“ prüfen.' if dm_enabled and (dm_fee_pct > 0.0 or dm_monthly_fee > 0.0 or dm_balancing_cost_estimate > 0.0) and (not _has_user_value(cfg, 'direct_marketing_input_vat_recoverable')) else 'Vorsteuer wird kostenmindernd berücksichtigt.' if dm_input_vat_recoverable else 'Umsatzsteuer wird als Kostenbestandteil berücksichtigt.'
+            'Die Vorsteuerbehandlung ist nicht festgelegt; dadurch ist die Kostenbewertung steuerlich ungeklärt. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Vorsteuer abziehbar“ prüfen.' if dm_enabled and (dm_fee_pct > 0.0 or dm_monthly_fee > 0.0 or dm_balancing_cost_estimate > 0.0) and (not _has_user_value(cfg, 'direct_marketing_input_vat_recoverable')) else 'Vorsteuer wird kostenmindernd berücksichtigt.' if dm_input_vat_recoverable else 'Umsatzsteuer wird als Kostenbestandteil berücksichtigt.'
         ),
     )
 
@@ -4114,7 +4153,7 @@ def validate_storage_config(
         ),
         severity="ok" if protected_target_valid else "warning",
         message=(
-            'Leer bedeutet automatisch: wirksame Notstrom-/Haus-/Nachtreserve.' if dm_aux_ac_protected_target_raw is None else 'Der eingestellte Reserve-Zielstand liegt im gültigen Bereich von 0 bis 100 %.' if protected_target_valid else 'Das geschützte Speicherziel liegt außerhalb 0 bis 100 % und ist ungültig. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Geschütztes Reserve-Ziel“ prüfen.'
+            'Leer bedeutet automatisch: wirksame Notstrom-/Haus-/Nachtreserve.' if dm_aux_ac_protected_target_raw is None else 'Der eingestellte Reserve-Zielstand liegt im gültigen Bereich von 0 bis 100 %.' if protected_target_valid else 'Das geschützte Speicherziel liegt außerhalb 0 bis 100 % und ist ungültig. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Geschütztes Reserve-Ziel“ prüfen.'
         ),
     )
     dm_numeric_checks = (
@@ -4177,64 +4216,64 @@ def validate_storage_config(
         if check_active:
             if minimum is not None and value < minimum:
                 severity = "warning"
-                message = (f'Der Wert von {value:g} {unit} liegt unter der Mindestgrenze von {minimum:g} {unit}. Kein eigenes Feld im Config-Editor; die Konfiguration durch den Fachbetrieb prüfen lassen.') if key == "direct_marketing_aux_inverter_ac_grid_import_guard_w" else (f'Der Wert von {value:g} {unit} liegt unter der Mindestgrenze von {minimum:g} {unit}. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.')
+                message = (f'Der Wert von {value:g} {unit} liegt unter der Mindestgrenze von {minimum:g} {unit}. Kein eigenes Feld im Config-Editor; die Konfiguration durch den Fachbetrieb prüfen lassen.') if key == "direct_marketing_aux_inverter_ac_grid_import_guard_w" else (f'Der Wert von {value:g} {unit} liegt unter der Mindestgrenze von {minimum:g} {unit}. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.')
             elif maximum is not None and value > maximum:
                 severity = "warning"
-                message = (f'Der Wert von {value:g} {unit} liegt über der Obergrenze von {maximum:g} {unit}. Kein eigenes Feld im Config-Editor; die Konfiguration durch den Fachbetrieb prüfen lassen.') if key == "direct_marketing_aux_inverter_ac_grid_import_guard_w" else (f'Der Wert von {value:g} {unit} liegt über der Obergrenze von {maximum:g} {unit}. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.')
+                message = (f'Der Wert von {value:g} {unit} liegt über der Obergrenze von {maximum:g} {unit}. Kein eigenes Feld im Config-Editor; die Konfiguration durch den Fachbetrieb prüfen lassen.') if key == "direct_marketing_aux_inverter_ac_grid_import_guard_w" else (f'Der Wert von {value:g} {unit} liegt über der Obergrenze von {maximum:g} {unit}. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.')
             elif key == "direct_marketing_safety_margin_ct_per_kwh" and value < 0.0:
                 severity = "warning"
-                message = f'Die negative Preiskorrektur von {value:g} ct/kWh lässt kleinere Preisvorteile genügen; die Mindestmarge bleibt wirksam. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Die negative Preiskorrektur von {value:g} ct/kWh lässt kleinere Preisvorteile genügen; die Mindestmarge bleibt wirksam. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.'
             elif key == "direct_marketing_min_margin_pct" and value < 10.0:
                 severity = "warning"
-                message = f'Die Mindestmarge von {value:g} % liegt unter 10 %; kleinere erwartete Gewinne reichen für eine Speicheraktion. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Die Mindestmarge von {value:g} % liegt unter 10 %; kleinere erwartete Gewinne reichen für eine Speicheraktion. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.'
             elif key == "direct_marketing_max_export_w" and dm_export_enabled and value <= 0.0:
                 severity = "warning"
-                message = f'Batterieeinspeisung ist freigegeben, aber 0 W Basisentladung erlauben keine Entladeleistung. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Batterieeinspeisung ist freigegeben, aber 0 W Basisentladung erlauben keine Entladeleistung. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.'
             elif key == "direct_marketing_max_grid_charge_w" and dm_grid_charge_enabled and value <= 0.0:
                 severity = "warning"
-                message = f'Netzladen ist freigegeben, aber 0 W maximale Netzladeleistung erlauben keine Ladung. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Netzladen ist freigegeben, aber 0 W maximale Netzladeleistung erlauben keine Ladung. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.'
             elif key == "direct_marketing_pv_store_min_surplus_w" and dm_pv_store_enabled and value < 300.0:
                 severity = "warning"
-                message = f'Der Mindestüberschuss von {value:g} W liegt unter 300 W; PV-Speichern kann dadurch häufig ein- und ausschalten oder Messrauschen folgen. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Der Mindestüberschuss von {value:g} W liegt unter 300 W; PV-Speichern kann dadurch häufig ein- und ausschalten oder Messrauschen folgen. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.'
             elif key == "direct_marketing_pv_store_import_guard_w" and dm_pv_store_enabled and value > 300.0:
                 severity = "warning"
-                message = f'Die zulässige Bezugsgrenze von {value:g} W ist hoch; beim PV-Speichern kann Netzstrom bezogen werden. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Die zulässige Bezugsgrenze von {value:g} W ist hoch; beim PV-Speichern kann Netzstrom bezogen werden. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.'
             elif key == "direct_marketing_pv_store_max_w" and dm_pv_store_enabled and value <= 0.0:
                 message = 'Bei 0 W bestimmt die Speicherregelung die Ladeleistung aus der Systemgrenze und dem tatsächlich verfügbaren PV-Überschuss.'
             elif key == "direct_marketing_pv_store_min_hold_s" and dm_pv_store_enabled and value < 300.0:
                 severity = "warning"
-                message = f'Die Mindesthaltezeit von {value:g} s liegt unter 5 Minuten; PV-Speichern kann häufig ein- und ausschalten. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Die Mindesthaltezeit von {value:g} s liegt unter 5 Minuten; PV-Speichern kann häufig ein- und ausschalten. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.'
             elif key == "direct_marketing_pv_store_ramp_step_w" and dm_pv_store_enabled and value > 3000.0:
                 severity = "warning"
-                message = f'Die Leistungsänderung von {value:g} W je Zyklus ist groß; die PV-Ladeleistung kann sprunghaft wechseln. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Die Leistungsänderung von {value:g} W je Zyklus ist groß; die PV-Ladeleistung kann sprunghaft wechseln. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.'
             elif key == "direct_marketing_aux_inverter_ac_deadband_wh" and value == 0.0:
                 message = 'Bei 0 wird die Mindestenergiemenge automatisch bestimmt; sie beträgt mindestens 500 Wh, 2 % der Speicherkapazität und die Energie für einen Zeitabschnitt bei Mindestleistung.'
             elif key == "direct_marketing_aux_inverter_ac_min_margin_ct_per_kwh" and value == 0.0:
                 message = 'Bei 0 muss Laden aus dem Zusatzwechselrichter nach Verlusten einen positiven Preisvorteil haben; ein höherer eingestellter Mindestvorteil gilt zusätzlich.'
             elif key == "direct_marketing_aux_inverter_ac_grid_import_guard_w" and value > 0.0:
                 severity = "warning"
-                message = (f'Die Bezugsgrenze von {value:g} W erlaubt messbaren Netzbezug beim Laden aus dem Zusatzwechselrichter. Kein eigenes Feld im Config-Editor; die Konfiguration durch den Fachbetrieb prüfen lassen.') if key == "direct_marketing_aux_inverter_ac_grid_import_guard_w" else (f'Die Bezugsgrenze von {value:g} W erlaubt messbaren Netzbezug beim Laden aus dem Zusatzwechselrichter. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.')
+                message = (f'Die Bezugsgrenze von {value:g} W erlaubt messbaren Netzbezug beim Laden aus dem Zusatzwechselrichter. Kein eigenes Feld im Config-Editor; die Konfiguration durch den Fachbetrieb prüfen lassen.') if key == "direct_marketing_aux_inverter_ac_grid_import_guard_w" else (f'Die Bezugsgrenze von {value:g} W erlaubt messbaren Netzbezug beim Laden aus dem Zusatzwechselrichter. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.')
             elif (
                 key == "direct_marketing_pv_store_aux_ac_charge_efficiency_pct"
                 and value >= dm_pv_store_dc_charge_efficiency_pct
             ):
                 severity = "warning"
-                message = f'Der Ladewirkungsgrad aus dem Zusatzwechselrichter von {value:g} % liegt nicht unter den {dm_pv_store_dc_charge_efficiency_pct:g} % bei direkter PV-Ladung und ist damit technisch fragwürdig. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Der Ladewirkungsgrad aus dem Zusatzwechselrichter von {value:g} % liegt nicht unter den {dm_pv_store_dc_charge_efficiency_pct:g} % bei direkter PV-Ladung und ist damit technisch fragwürdig. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.'
             elif key == "direct_marketing_pv_store_export_limit_guard_w" and dm_pv_store_enabled and value > 500.0:
                 severity = "warning"
-                message = f'Die Einspeisetoleranz von {value:g} W ist hoch; bei Negativpreisen kann unnötige Resteinspeisung bleiben. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Die Einspeisetoleranz von {value:g} W ist hoch; bei Negativpreisen kann unnötige Resteinspeisung bleiben. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.'
             elif key == "direct_marketing_pv_store_export_limit_ramp_bypass_w" and dm_pv_store_enabled and value > 1000.0:
                 severity = "warning"
-                message = f'Die Schwelle von {value:g} W für sofortige Leistungsänderungen ist hoch; auf ein Einspeiselimit von 0 W wird spät reagiert. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Die Schwelle von {value:g} W für sofortige Leistungsänderungen ist hoch; auf ein Einspeiselimit von 0 W wird spät reagiert. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.'
             elif key == "direct_marketing_negative_headroom_lookahead_min" and dm_negative_headroom_enabled and value < 30.0:
                 severity = "warning"
-                message = f'Der Vorlauf von {value:g} min ist kurz; die Ladekurve kann vor Negativpreisen zu spät beruhigt werden. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Der Vorlauf von {value:g} min ist kurz; die Ladekurve kann vor Negativpreisen zu spät beruhigt werden. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.'
             elif key == "direct_marketing_negative_headroom_min_window_min" and dm_negative_headroom_enabled and value < 15.0:
                 severity = "warning"
-                message = f'Die Preisfensterdauer von {value:g} min liegt unter 15 Minuten; kurze Prognoseschwankungen können als nutzbares Fenster gelten. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Die Preisfensterdauer von {value:g} min liegt unter 15 Minuten; kurze Prognoseschwankungen können als nutzbares Fenster gelten. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.'
             elif key == "direct_marketing_negative_headroom_min_surplus_wh" and dm_negative_headroom_enabled and value < 300.0:
                 severity = "warning"
-                message = f'Der Mindestüberschuss von {value:g} Wh ist klein; Messrauschen kann unnötig freie Speicherkapazität auslösen. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ prüfen.'
+                message = f'Der Mindestüberschuss von {value:g} Wh ist klein; Messrauschen kann unnötig freie Speicherkapazität auslösen. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ prüfen.'
             elif key == "direct_marketing_price_max_age_s" and dm_enabled and value == 0.0:
                 message = 'Bei 0 gibt es keine feste Altersgrenze für Preise; ausdrücklich als veraltet gekennzeichnete Daten werden weiterhin nicht verwendet.'
         price[key] = _entry(
@@ -4275,7 +4314,7 @@ def validate_storage_config(
             else "info"
         ),
         message=(
-            'Der gespeicherte Prognosepunktwert liegt außerhalb 0 bis 100 %; er besitzt keine Steuerwirkung und ersetzt keinen belastbaren Prognosenachweis. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Legacy-Punktwert nur Diagnose“ prüfen.' if not dm_point_confidence_valid else 'Der gespeicherte Prognosepunktwert ist nur eine Diagnoseangabe und erlaubt keine Ladung aus dem Zusatzwechselrichter; der belastbare Prognosenachweis fehlt weiterhin. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Legacy-Punktwert nur Diagnose“ nur als Diagnoseangabe verwenden.' if dm_aux_ac_storage_requested else 'Der gespeicherte Prognosepunktwert dient nur zur Diagnose und steuert nichts; er ist weder eine statistisch geprüfte Prognosegrenze noch eine Risikoschwelle.'
+            'Der gespeicherte Prognosepunktwert liegt außerhalb 0 bis 100 %; er besitzt keine Steuerwirkung und ersetzt keinen belastbaren Prognosenachweis. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Legacy-Punktwert nur Diagnose“ prüfen.' if not dm_point_confidence_valid else 'Der gespeicherte Prognosepunktwert ist nur eine Diagnoseangabe und erlaubt keine Ladung aus dem Zusatzwechselrichter; der belastbare Prognosenachweis fehlt weiterhin. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Legacy-Punktwert nur Diagnose“ nur als Diagnoseangabe verwenden.' if dm_aux_ac_storage_requested else 'Der gespeicherte Prognosepunktwert dient nur zur Diagnose und steuert nichts; er ist weder eine statistisch geprüfte Prognosegrenze noch eine Risikoschwelle.'
         ),
     )
 
@@ -4339,7 +4378,7 @@ def validate_storage_config(
             effective=value,
             source="user" if _has_user_value(cfg, key) else "default",
             severity="warning" if dm_enabled and not value else "ok",
-            message='Die gewählte Funktion zur Vermeidung von Einspeisung bei ungünstigen Preisen ist eingeschaltet.' if value else f'Die Vermeidung von Einspeisung bei ungünstigen Preisen ist aus; ein späterer Verkauf zu solchen Preisen wäre möglich. Im Config-Editor unter „Tarif & Strompreise“ das Feld „{label}“ nur bei bewusst gewünschtem Betrieb ausgeschaltet lassen.',
+            message='Die gewählte Funktion zur Vermeidung von Einspeisung bei ungünstigen Preisen ist eingeschaltet.' if value else f'Die Vermeidung von Einspeisung bei ungünstigen Preisen ist aus; ein späterer Verkauf zu solchen Preisen wäre möglich. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „{label}“ nur bei bewusst gewünschtem Betrieb ausgeschaltet lassen.',
         )
     price["direct_marketing_low_price_curtail_enable"] = _entry(
         key="direct_marketing_low_price_curtail_enable",
@@ -4352,7 +4391,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "direct_marketing_low_price_curtail_enable") else "default",
         severity="ok",
         message=(
-            'Die zusätzliche Einspeisebegrenzung ist an und wirkt nur bei Negativpreisen; günstige positive Preise lösen keine harte Begrenzung aus. Im Config-Editor unter „Tarif & Strompreise“ das Feld „Negativpreis-Export begrenzen“ nur für diesen gewünschten Betrieb eingeschaltet lassen.' if dm_curtail_enabled else 'Zusätzliche harte Negativpreis-Einspeisebegrenzung ist aus.'
+            'Die zusätzliche Einspeisebegrenzung ist an und wirkt nur bei Negativpreisen; günstige positive Preise lösen keine harte Begrenzung aus. Im Config-Editor unter „Netz & Tarif › Direktvermarktung“ das Feld „Negativpreis-Export begrenzen“ nur für diesen gewünschten Betrieb eingeschaltet lassen.' if dm_curtail_enabled else 'Zusätzliche harte Negativpreis-Einspeisebegrenzung ist aus.'
         ),
     )
 
@@ -4377,7 +4416,7 @@ def validate_storage_config(
         source="user" if bluelink_user_set else "default",
         severity="warning" if (bluelink_active and not bluelink_user_set) else ("ok" if bluelink_user_set else "info"),
         message=(
-            'Die E-Mail-Adresse des Herstellerkontos fehlt; der Fahrzeugdienst bleibt ohne Zugangsdaten aus. Im Config-Editor unter „Wallbox & Fahrzeug“ im Abschnitt „Fahrzeug Integration (Bluelink)“ das Feld „Benutzer (E-Mail)“ prüfen.' if bluelink_active and (not bluelink_user_set) else 'Benutzer ist gesetzt.' if bluelink_user_set else 'Bluelink ist nicht konfiguriert.'
+            'Die E-Mail-Adresse des Herstellerkontos fehlt; der Fahrzeugdienst bleibt ohne Zugangsdaten aus. Im Config-Editor unter „Peripherie › Verbraucher › Fahrzeug“ im Abschnitt „Fahrzeug Integration (Bluelink)“ das Feld „Benutzer (E-Mail)“ prüfen.' if bluelink_active and (not bluelink_user_set) else 'Benutzer ist gesetzt.' if bluelink_user_set else 'Bluelink ist nicht konfiguriert.'
         ),
     )
     wallbox["bluelink_password"] = _entry(
@@ -4391,7 +4430,7 @@ def validate_storage_config(
         source="user" if bluelink_password_set else "default",
         severity="warning" if (bluelink_active and not bluelink_password_set) else ("ok" if bluelink_password_set else "info"),
         message=(
-            'Das Passwort des Herstellerkontos fehlt; der Fahrzeugdienst kann sich nicht anmelden. Im Config-Editor unter „Wallbox & Fahrzeug“ im Abschnitt „Fahrzeug Integration (Bluelink)“ das Feld „Passwort“ prüfen.' if bluelink_active and (not bluelink_password_set) else 'Passwort ist gesetzt.' if bluelink_password_set else 'Bluelink ist nicht konfiguriert.'
+            'Das Passwort des Herstellerkontos fehlt; der Fahrzeugdienst kann sich nicht anmelden. Im Config-Editor unter „Peripherie › Verbraucher › Fahrzeug“ im Abschnitt „Fahrzeug Integration (Bluelink)“ das Feld „Passwort“ prüfen.' if bluelink_active and (not bluelink_password_set) else 'Passwort ist gesetzt.' if bluelink_password_set else 'Bluelink ist nicht konfiguriert.'
         ),
     )
     bluelink_pin_valid = bluelink_pin_raw == "" or bluelink_pin_raw.isdigit()
@@ -4406,7 +4445,7 @@ def validate_storage_config(
         source="user" if bluelink_pin_raw else "default",
         severity="warning" if not bluelink_pin_valid else "ok",
         message=(
-            'Die PIN enthält andere Zeichen als Ziffern und wird ignoriert. Im Config-Editor unter „Wallbox & Fahrzeug“ im Abschnitt „Fahrzeug Integration (Bluelink)“ das Feld „PIN“ prüfen.' if not bluelink_pin_valid else 'PIN ist gesetzt.' if bluelink_pin_raw else 'PIN ist optional (nur für Konten mit PIN-Pflicht).'
+            'Die PIN enthält andere Zeichen als Ziffern und wird ignoriert. Im Config-Editor unter „Peripherie › Verbraucher › Fahrzeug“ im Abschnitt „Fahrzeug Integration (Bluelink)“ das Feld „PIN“ prüfen.' if not bluelink_pin_valid else 'PIN ist gesetzt.' if bluelink_pin_raw else 'PIN ist optional (nur für Konten mit PIN-Pflicht).'
         ),
     )
     bluelink_brand_valid = bluelink_brand_raw in {"", "hyundai", "kia"}
@@ -4421,7 +4460,7 @@ def validate_storage_config(
         source="user" if (bluelink_brand_raw and bluelink_brand_valid) else "default",
         severity="warning" if not bluelink_brand_valid else "ok",
         message=(
-            'Die Fahrzeugmarke ist unbekannt; verwendet wird Hyundai. Im Config-Editor unter „Wallbox & Fahrzeug“ im Abschnitt „Fahrzeug Integration (Bluelink)“ das Feld „Marke“ prüfen.' if not bluelink_brand_valid else 'Marke des Herstellerkontos (Hyundai Bluelink oder Kia Connect).'
+            'Die Fahrzeugmarke ist unbekannt; verwendet wird Hyundai. Im Config-Editor unter „Peripherie › Verbraucher › Fahrzeug“ im Abschnitt „Fahrzeug Integration (Bluelink)“ das Feld „Marke“ prüfen.' if not bluelink_brand_valid else 'Marke des Herstellerkontos (Hyundai Bluelink oder Kia Connect).'
         ),
     )
 
@@ -4442,11 +4481,11 @@ def validate_storage_config(
         repeat_warning = not repeat_valid or 0 < repeat_value < 10 or repeat_value > 3600
         repeat_message = f"Gültige aktuelle Messwerte werden alle {repeat_effective:g} s erneut gesendet; bei 0 s ist die Wiederholung aus."
         if not repeat_valid:
-            repeat_message = f'Der Wiederholabstand ist keine nichtnegative ganze Sekundenzahl; die Wiederholung bleibt aus. Im Config-Editor unter „Schnittstellen & MQTT“ das Feld „Werte zyklisch wiederholen (s)“ prüfen.'
+            repeat_message = f'Der Wiederholabstand ist keine nichtnegative ganze Sekundenzahl; die Wiederholung bleibt aus. Im Config-Editor unter „System › Schnittstellen (MQTT, Home Assistant, Matter)“ das Feld „Werte zyklisch wiederholen (s)“ prüfen.'
         elif 0 < repeat_value < 10:
-            repeat_message = f'Der Wiederholabstand liegt unter 10 s; verwendet werden 10 s. Im Config-Editor unter „Schnittstellen & MQTT“ das Feld „Werte zyklisch wiederholen (s)“ prüfen.'
+            repeat_message = f'Der Wiederholabstand liegt unter 10 s; verwendet werden 10 s. Im Config-Editor unter „System › Schnittstellen (MQTT, Home Assistant, Matter)“ das Feld „Werte zyklisch wiederholen (s)“ prüfen.'
         elif repeat_value > 3600:
-            repeat_message = f'Der Wiederholabstand liegt über 3600 s; verwendet werden 3600 s. Im Config-Editor unter „Schnittstellen & MQTT“ das Feld „Werte zyklisch wiederholen (s)“ prüfen.'
+            repeat_message = f'Der Wiederholabstand liegt über 3600 s; verwendet werden 3600 s. Im Config-Editor unter „System › Schnittstellen (MQTT, Home Assistant, Matter)“ das Feld „Werte zyklisch wiederholen (s)“ prüfen.'
         consumer["mqtt_hub_repeat_interval_s"] = _entry(
             key="mqtt_hub_repeat_interval_s", label='Werte zyklisch wiederholen (s)', unit="s",
             configured=repeat_raw, live_value=None, live_key=None, effective=repeat_effective,
@@ -4460,7 +4499,7 @@ def validate_storage_config(
         configured="[maskiert]" if names is not None else "", live_value=None, live_key=None,
         effective="offen" if names is None else "begrenzt" if valid else "gesperrt",
         source="default" if names is None else "user", severity="ok" if valid else "warning",
-        message=('Die MQTT-Fahrzeugfreigabe verwendet genaue, kommagetrennte Namen ohne Platzhalter; sie gilt nur für allgemeine MQTT-Fahrzeuge.' if valid else 'Die Fahrzeugfreigabeliste ist ungültig; allgemeine MQTT-Fahrzeuge bleiben gesperrt. Im Config-Editor unter „Schnittstellen & MQTT“ das Feld „MQTT-Fahrzeug-Freigabeliste (optional)“ auf exakte, kommagetrennte Namen ohne Platzhalter prüfen.'),
+        message=('Die MQTT-Fahrzeugfreigabe verwendet genaue, kommagetrennte Namen ohne Platzhalter; sie gilt nur für allgemeine MQTT-Fahrzeuge.' if valid else 'Die Fahrzeugfreigabeliste ist ungültig; allgemeine MQTT-Fahrzeuge bleiben gesperrt. Im Config-Editor unter „System › Schnittstellen (MQTT, Home Assistant, Matter)“ das Feld „MQTT-Fahrzeug-Freigabeliste (optional)“ auf exakte, kommagetrennte Namen ohne Platzhalter prüfen.'),
     )
     wp_topic = str(cfg.get("wp_power_topic") or "").strip()
     base = str(cfg.get("mqtt_hub_topic") or "e3dc").strip().strip('/') or 'e3dc'
@@ -4484,7 +4523,7 @@ def validate_storage_config(
         key="wp_power_topic", label='MQTT-Leistungsthema der Wärmepumpe', unit="-", configured=wp_topic,
         live_value=None, live_key=None, effective=wp_topic or "Feste WP-Leistungseingänge",
         source="user" if wp_topic else "default", severity="warning" if invalid or conflict else "ok",
-        message=('Das MQTT-Leistungsthema enthält Platzhalter oder ist ungültig; es wird keine automatische Ersatzquelle verwendet. Im Config-Editor unter „Schnittstellen & MQTT“ das Feld „WP-Leistungs-Topic (optional)“ auf ein exaktes Thema prüfen.' if invalid else 'Das MQTT-Leistungsthema wird schon für eine andere Funktion verwendet; die Zuordnung ist widersprüchlich. Im Config-Editor unter „Schnittstellen & MQTT“ im Feld „WP-Leistungs-Topic (optional)“ ein eigenes Thema wählen.' if conflict else 'Das MQTT-Thema liefert die Wärmepumpenleistung als gültige Zahl in Watt an den zentralen Nachrichtenserver. Zum Übernehmen im Einrichtungsplan den Dienst neu starten; eine Gerätekennung aus Home Assistant ist kein MQTT-Thema.'),
+        message=('Das MQTT-Leistungsthema enthält Platzhalter oder ist ungültig; es wird keine automatische Ersatzquelle verwendet. Im Config-Editor unter „System › Schnittstellen (MQTT, Home Assistant, Matter)“ das Feld „WP-Leistungs-Topic (optional)“ auf ein exaktes Thema prüfen.' if invalid else 'Das MQTT-Leistungsthema wird schon für eine andere Funktion verwendet; die Zuordnung ist widersprüchlich. Im Config-Editor unter „System › Schnittstellen (MQTT, Home Assistant, Matter)“ im Feld „WP-Leistungs-Topic (optional)“ ein eigenes Thema wählen.' if conflict else 'Das MQTT-Thema liefert die Wärmepumpenleistung als gültige Zahl in Watt an den zentralen Nachrichtenserver. Zum Übernehmen im Einrichtungsplan den Dienst neu starten; eine Gerätekennung aus Home Assistant ist kein MQTT-Thema.'),
     )
 
     warnings = _warning_count(storage, wallbox, consumer, price, forecast)

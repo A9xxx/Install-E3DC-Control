@@ -76,7 +76,7 @@ LIVE_PLAUSIBILITY_DIAG_BUDGET_S = 0.25
 LIVE_PLAUSIBILITY_DIAG_SUSPEND_S = 300.0
 # Je Episode höchstens 30 Frames (60 s im 2-s-Takt) mit Diagnose, einschließlich
 # des Erholungsframes. Das deckt das Persistfenster der Netz/PM-Abweichung (20 s)
-# und das Budget-Timeout der Wallbox (45 s) mit Reserve ab. Weitere Frames werden
+# und die gemeinsame Datenfrist der Wallbox (60 s) ab. Weitere Frames werden
 # nur gezählt und nicht mehr ausgewertet, damit ein Dauerfehler weder Laufzeit
 # noch Logdatei belastet.
 LIVE_PLAUSIBILITY_EPISODE_FRAME_LIMIT = 30
@@ -4484,7 +4484,7 @@ def run_test(host, port, user, pw, aes_pw, cfg, loops=1, interval=2, write=False
                     os.makedirs(ramdisk_dir, exist_ok=True)
                     logger.warning("Ramdisk-Verzeichnis %s fehlte und wurde angelegt; tmpfs-Mount prüfen", ramdisk_dir)
                 with open(tmp_path, 'w', encoding='utf-8') as f:
-                    json.dump(clean, f, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+                    f.write(json.dumps(clean, ensure_ascii=False, separators=(',', ':'), allow_nan=False))
                 os.replace(tmp_path, out_path)  # Atomares Schreiben (kein halb-geschriebenes JSON)
                 os.chmod(out_path, 0o664)       # www-data muss lesend zugreifen können
                 _live_log_limiter.recovery(logger, "live_write", "Live-Daten können wieder geschrieben werden")

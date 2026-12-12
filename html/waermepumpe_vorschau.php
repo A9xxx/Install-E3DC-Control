@@ -131,7 +131,7 @@ function wpv_buffer_sensor($raw): string
 function wpv_page_allowed(array $conf): array
 {
     if (!cfgBool($conf['wp_page_preview_enable'] ?? false, false)) {
-        return ['ok' => false, 'why' => 'Die neue Wärmepumpen-Ansicht ist ausgeschaltet (Konfiguration, Wärmequelle: „Neue Wärmepumpen-Ansicht“).'];
+        return ['ok' => false, 'why' => 'Die neue Wärmepumpen-Ansicht ist ausgeschaltet (Konfiguration, Wärmepumpe › Anbindung: „Neue Ansichten mit Anlagenbild (Vorschau)“).'];
     }
     if ((int)($conf['wp_type'] ?? -1) === 2 || !isHeatpumpEnabledConfig($conf)) {
         return ['ok' => false, 'why' => 'Die neue Ansicht gibt es nur für eine aktive Wärmepumpe.'];
@@ -163,31 +163,11 @@ function wpv_temp_color(float $t): string
     return $c[count($c) - 1];
 }
 
-/** Wetterlage der aktuellen Stunde (WMO-Code) aus weather_alerts.json; ohne Beleg neutral. */
+/** Wetterlage der aktuellen Stunde (WMO-Code) aus weather_alerts.json; ohne Beleg neutral. Gemeinsam mit der Energiefluss-Vorschau. */
 function wpv_weather(?array $alerts, int $now): array
 {
-    if (!is_array($alerts)) return ['wx' => 'none', 'why' => 'Keine Wetterdaten vorhanden'];
-    $fetched = is_string($alerts['fetched_at'] ?? null) ? strtotime((string)$alerts['fetched_at']) : false;
-    if ($fetched === false || abs($now - $fetched) > 3 * 3600) {
-        return ['wx' => 'none', 'why' => 'Wetterdaten älter als 3 Stunden'];
-    }
-    $risk = is_array($alerts['risk'] ?? null) ? $alerts['risk'] : [];
-    $code = $risk['weather_code'] ?? null;
-    $ts = wpv_num($risk['ts'] ?? null);
-    if (!is_int($code) && !(is_numeric($code) && (float)$code == (int)$code)) {
-        return ['wx' => 'none', 'why' => 'Kein Wettercode für die aktuelle Stunde'];
-    }
-    if ($ts === null || abs($now - $ts) > 3600) {
-        return ['wx' => 'none', 'why' => 'Der gemeldete Wettercode gilt nicht für die aktuelle Stunde'];
-    }
-    $code = (int)$code;
-    if ($code <= 1) $wx = 'klar';
-    elseif ($code === 2) $wx = 'leicht';
-    elseif (in_array($code, [3, 45, 48], true)) $wx = 'bedeckt';
-    elseif (($code >= 71 && $code <= 77) || $code === 85 || $code === 86) $wx = 'schnee';
-    elseif (($code >= 51 && $code <= 67) || ($code >= 80 && $code <= 82) || $code >= 95) $wx = 'regen';
-    else return ['wx' => 'none', 'why' => 'Unbekannter Wettercode ' . $code];
-    return ['wx' => $wx, 'why' => 'Wettercode ' . $code . ' (Open-Meteo, aktuelle Stunde)'];
+    $weather = e3dcSceneWeather($alerts, $now);
+    return ['wx' => $weather['wx'], 'why' => $weather['why']];
 }
 
 /** Betriebsart aus dem Klartext der Wärmepumpe. */
@@ -820,6 +800,27 @@ function wpv_span(array $value, int $decimals, string $unit, string $class = '',
         . ($value['why'] !== '' ? ' title="' . wpv_h($value['why']) . '"' : '') . '>' . wpv_h($text) . '</span>';
 }
 
+/**
+ * Register der Ansicht. Jedes Einstellungs-Register zeigt die passenden Kapitel der Konfiguration
+ * (Bereich „Verbraucher › Wärmepumpe“) eingebettet; gespeichert wird dort wie in der Konfiguration.
+ */
+function wpv_register(): array
+{
+    return [
+        'uebersicht' => ['titel' => 'Übersicht'],
+        'ww' => ['titel' => 'Warmwasser & Zeitprogramm', 'kapitel' => 'wp-ww', 'anker' => 'kap-wp-ww',
+            'text' => 'Zeitfenster und Temperaturen für Warmwasser und Zirkulation.'],
+        'tarif' => ['titel' => 'Tarifheizen', 'kapitel' => 'wp-tarif', 'anker' => 'kap-wp-tarif',
+            'text' => 'Netzstrom nach Preis: Zeitfenster, Wärmeziel und Preisgrenzen.'],
+        'pv' => ['titel' => 'PV-Boost', 'kapitel' => 'wp-pv', 'anker' => 'kap-wp-pv',
+            'text' => 'Mehr heizen bei PV-Überschuss: Zieltemperaturen, Start und Laufzeiten.'],
+        'quelle' => ['titel' => 'Quelle & Schutz', 'kapitel' => 'wp-quelle', 'anker' => 'kap-wp-quelle',
+            'text' => 'Erholung der Wärmequelle, manueller Boost und Schutzgrenzen.'],
+        'anbindung' => ['titel' => 'Anbindung', 'kapitel' => 'wp-grund,wp-anbindung', 'anker' => 'kap-wp-anbindung',
+            'text' => 'Wärmepumpentyp, Verbindung und Automatik.'],
+    ];
+}
+
 /** Darstellung. Erwartet den Zustand aus wpv_build_state(); liest und schreibt nichts. */
 function wpv_render(array $s): string
 {
@@ -959,7 +960,19 @@ function wpv_render(array $s): string
 #wpv-root .pill{font-size:12.5px;padding:3px 10px;border-radius:999px;border:1px solid var(--border);color:var(--muted);background:var(--surface-2)}
 #wpv-root .pill b{color:var(--text)}
 #wpv-root .tabs{display:flex;gap:4px;padding:10px 14px 0;flex-wrap:wrap}
-#wpv-root .tab{font:600 13.5px system-ui,sans-serif;padding:8px 14px;border-radius:10px 10px 0 0;border:1px solid transparent;border-bottom:none;background:transparent;color:var(--muted);cursor:default}
+#wpv-root .tab{font:600 13.5px system-ui,sans-serif;padding:8px 14px;border-radius:10px 10px 0 0;border:1px solid transparent;border-bottom:none;background:transparent;color:var(--muted);cursor:pointer}
+#wpv-root .tab:hover{color:var(--text)}
+#wpv-root .tab:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#wpv-root[data-register]:not([data-register="uebersicht"]) #wpv-card .panel,
+#wpv-root[data-register]:not([data-register="uebersicht"]) #wpv-card .foot{display:none}
+#wpv-root[data-register]:not([data-register="uebersicht"]) #wpv-card{border-bottom:0;border-radius:16px 16px 0 0}
+#wpv-root .wpv-einst{display:none;background:var(--surface-2);border:1px solid var(--border);border-top:1px solid var(--border);border-radius:0 0 16px 16px;padding:12px 14px 14px;box-shadow:var(--shadow)}
+#wpv-root .wpv-einst.aktiv{display:block}
+#wpv-root .wpv-einst-kopf{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:baseline;justify-content:space-between;font-size:13px;color:var(--muted);margin-bottom:8px}
+#wpv-root .wpv-einst-kopf a{color:var(--accent);text-decoration:none;white-space:nowrap}
+#wpv-root .wpv-einst-kopf a:hover{text-decoration:underline}
+#wpv-root .wpv-einst iframe{display:block;width:100%;height:420px;border:0;background:transparent}
+#wpv-root .wpv-einst-laedt{font-size:13px;color:var(--muted);padding:6px 2px}
 #wpv-root .tab[aria-selected=true]{background:var(--surface-2);color:var(--text);border-color:var(--border)}
 #wpv-root .panel{background:var(--surface-2);border-top:1px solid var(--border);padding:16px 18px;border-radius:0 0 16px 16px}
 #wpv-root .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}
@@ -1318,11 +1331,13 @@ function wpv_render(array $s): string
     <?php foreach ($s['extra_badges'] as [$cls, $text, $title]): ?><span class="wpv-badge <?= wpv_h($cls) ?>" title="<?= wpv_h($title) ?>"><?= wpv_h($text) ?></span><?php endforeach; ?>
   </div>
 
-  <div class="tabs" role="tablist">
-    <button class="tab" type="button" role="tab" aria-selected="true">Übersicht</button>
+  <div class="tabs" role="tablist" aria-label="Wärmepumpe">
+    <?php foreach (wpv_register() as $regId => $reg): ?>
+    <button class="tab" type="button" role="tab" id="wpvTab-<?= wpv_h($regId) ?>" data-wpv-register="<?= wpv_h($regId) ?>" aria-controls="<?= $regId === 'uebersicht' ? 'wpvPanel-uebersicht' : 'wpvEinst-' . wpv_h($regId) ?>" aria-selected="<?= $regId === 'uebersicht' ? 'true' : 'false' ?>" tabindex="<?= $regId === 'uebersicht' ? '0' : '-1' ?>"><?= wpv_h($reg['titel']) ?></button>
+    <?php endforeach; ?>
   </div>
   <div class="panel">
-    <section role="tabpanel" aria-label="Übersicht">
+    <section role="tabpanel" id="wpvPanel-uebersicht" aria-labelledby="wpvTab-uebersicht">
       <div class="grid">
         <?= wpv_tile('Außen (Ist / Mittel)', wpv_span($v['aussen'], 1, ' °C') . ' <span class="s">/ ' . wpv_span($v['mittel'], 1, ' °C') . '</span>') ?>
         <?= wpv_tile('Vorlauf' . ($s['wp_type'] === 1 ? ' (Ist / Soll)' : ''), wpv_span($v['vl'], 1, ' °C', 't-hot') . ($s['wp_type'] === 1 ? ' <span class="s">/ ' . wpv_span($v['vl_soll'], 1, ' °C') . '</span>' : '')) ?>
@@ -1349,93 +1364,27 @@ function wpv_render(array $s): string
     <span>Daten von <?= wpv_h($s['manufacturer']) ?> · Vorschau, nur Anzeige</span>
   </div>
 </div>
+<?php // Einstellungs-Register liegen außerhalb der Karte: die 10-s-Aktualisierung ersetzt nur die Karte, eingegebene Werte bleiben stehen. ?>
+<?php foreach (wpv_register() as $regId => $reg): if ($regId === 'uebersicht') continue; ?>
+<section class="wpv-einst" role="tabpanel" id="wpvEinst-<?= wpv_h($regId) ?>" aria-labelledby="wpvTab-<?= wpv_h($regId) ?>" data-wpv-einst="<?= wpv_h($regId) ?>" data-wpv-titel="<?= wpv_h($reg['titel']) ?>">
+  <div class="wpv-einst-kopf">
+    <span><?= wpv_h($reg['text']) ?> Gespeichert wird wie in der Konfiguration.</span>
+    <a href="<?= wpv_h($entry . '?seite=config#' . $reg['anker']) ?>">In der Konfiguration öffnen</a>
+  </div>
+  <div class="wpv-einst-laedt">Einstellungen werden geladen …</div>
+  <iframe title="<?= wpv_h('Einstellungen: ' . $reg['titel']) ?>" data-src="<?= wpv_h($entry . '?seite=config&embed=' . rawurlencode($reg['kapitel'])) ?>" loading="lazy"></iframe>
+</section>
+<?php endforeach; ?>
 </div>
+<?= e3dcSceneSkyScript() ?>
 <script>
 (function () {
   'use strict';
   if (window.__wpvBooted) return;
   window.__wpvBooted = true;
-  const NS = 'http://www.w3.org/2000/svg';
   const $ = (id) => document.getElementById(id);
-  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
-  const hex2rgb = (h) => { h = h.replace('#', ''); return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)); };
-  const rgb2hex = (a) => '#' + a.map(v => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, '0')).join('');
-  const mix = (a, b, t) => { const A = hex2rgb(a), B = hex2rgb(b); return rgb2hex(A.map((v, i) => v + (B[i] - v) * t)); };
-  const ELEV = [-18, -12, -6, -2, 2, 8, 20, 45];
-  function lerpKeys(vals, x) {
-    if (x <= ELEV[0]) return vals[0];
-    for (let i = 1; i < ELEV.length; i++) {
-      if (x <= ELEV[i]) {
-        const t = (x - ELEV[i - 1]) / (ELEV[i] - ELEV[i - 1]);
-        return typeof vals[0] === 'number' ? vals[i - 1] + (vals[i] - vals[i - 1]) * t : mix(vals[i - 1], vals[i], t);
-      }
-    }
-    return vals[vals.length - 1];
-  }
-  const PAL = {
-    dark: {
-      skyTop: ['#03060d', '#060b1a', '#141c44', '#262d66', '#39579a', '#3372b8', '#2c73bb', '#2a70b8'],
-      skyMid: ['#060a17', '#0c1430', '#28295c', '#5f4677', '#8a7ba6', '#6aa0d2', '#5c98d1', '#5896d1'],
-      skyBot: ['#0a1124', '#131c40', '#4a3b69', '#cf6f55', '#eaa672', '#b9dcf0', '#a6d3ef', '#a1d0ef'],
-      hillFar: ['#0f181c', '#121d22', '#1b2830', '#2b3739', '#3d5746', '#477652', '#4b7d55', '#4b7d55'],
-      hillNear: ['#0b1316', '#0e171b', '#152026', '#232f28', '#324d3a', '#3a6845', '#3d6e47', '#3d6e47'],
-      grass: ['#0d1812', '#101e16', '#17271c', '#253628', '#34532e', '#427634', '#488539', '#488539'],
-      wall: ['#2a2f38', '#2e333e', '#383d4a', '#565760', '#9a9ea6', '#bfc4cb', '#cacfd5', '#cacfd5'],
-      roof: ['#1c1513', '#201816', '#2a1e1b', '#462b24', '#66382d', '#783f30', '#7d4233', '#7d4233'],
-      lamp: [1, 1, .9, .6, .25, 0, 0, 0],
-      stars: [1, .85, .4, .06, 0, 0, 0, 0],
-      // Innenraum folgt dem Tageslicht, nicht dem UI-Modus: tagsüber helle Wände auch im Dunkelmodus
-      room: ['#1e232b', '#20252d', '#272c34', '#3b3e45', '#b8bdc5', '#e2e5e9', '#eceef1', '#eceef1'],
-      wallInner: ['#3a414b', '#3c434d', '#434a54', '#595e66', '#aeb4bc', '#c9ced5', '#d2d6dc', '#d2d6dc'],
-      screed: ['#3f3b36', '#413d38', '#47423c', '#5a544c', '#b3aa9c', '#d2c9bb', '#d9d0c3', '#d9d0c3'],
-      cloudNight: '#2c3342', cloudDay: '#dde4ec', veil: '#2a303a', storm: '#5a6270'
-    },
-    light: {
-      skyTop: ['#6878b2', '#6f80ba', '#8589c4', '#b596bd', '#8cb1e0', '#6cb0e9', '#58a8e9', '#52a4e8'],
-      skyMid: ['#8794c6', '#909ccb', '#ada4d1', '#dfb0b7', '#c4d4ee', '#a7d2f2', '#9accf2', '#95caf2'],
-      skyBot: ['#aab5dd', '#b2bce0', '#d8bdcf', '#fdcaa3', '#fadfbd', '#dceffb', '#d4ebfb', '#d0e9fb'],
-      hillFar: ['#7e90ab', '#8395af', '#8c9cb1', '#a0a79a', '#8cae89', '#84b680', '#80b77d', '#80b77d'],
-      hillNear: ['#6c819f', '#7186a3', '#7b8da5', '#919884', '#739e6e', '#67a662', '#63a85e', '#63a85e'],
-      grass: ['#778ca3', '#7c91a7', '#8898a6', '#98a580', '#7dae67', '#6db155', '#67b24f', '#67b24f'],
-      wall: ['#dde1ec', '#e0e4ee', '#e6e7ef', '#f1eae4', '#f5f2ee', '#f7f7f5', '#f9f9f7', '#f9f9f7'],
-      roof: ['#8a6977', '#8e6b78', '#996e74', '#ae6f5e', '#b2634e', '#af5d47', '#ae5a44', '#ae5a44'],
-      lamp: [.85, .85, .7, .45, .2, 0, 0, 0],
-      stars: [.85, .65, .28, .05, 0, 0, 0, 0],
-      room: ['#e4dfe9', '#e6e1eb', '#ebe5ea', '#f2ece6', '#f7f4ef', '#fbfaf7', '#fbfaf7', '#fbfaf7'],
-      wallInner: ['#c6c9d6', '#c8cbd8', '#cdcfd9', '#d6d6d9', '#d9dde3', '#d9dde3', '#d9dde3', '#d9dde3'],
-      screed: ['#cfc9d2', '#d1cbd3', '#d6cfd1', '#dcd4ca', '#ddd6cb', '#ddd6cb', '#ddd6cb', '#ddd6cb'],
-      cloudNight: '#c0c6de', cloudDay: '#ffffff', veil: '#9aa3b0', storm: '#7d8794'
-    }
-  };
-
-  // Sonne und Mond (Formeln nach SunCalc)
-  function sunPosition(date, lat, lon) {
-    const rad = Math.PI / 180, dayMs = 86400000, J1970 = 2440588, J2000 = 2451545;
-    const d = date.valueOf() / dayMs - 0.5 + J1970 - J2000;
-    const M = rad * (357.5291 + 0.98560028 * d);
-    const C = rad * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M) + 0.0003 * Math.sin(3 * M));
-    const L = M + C + rad * 102.9372 + Math.PI;
-    const e = rad * 23.4397;
-    const dec = Math.asin(Math.sin(e) * Math.sin(L));
-    const ra = Math.atan2(Math.sin(L) * Math.cos(e), Math.cos(L));
-    const lw = rad * -lon, phi = rad * lat;
-    const H = rad * (280.16 + 360.9856235 * d) - lw - ra;
-    const alt = Math.asin(Math.sin(phi) * Math.sin(dec) + Math.cos(phi) * Math.cos(dec) * Math.cos(H));
-    const az = Math.atan2(Math.sin(H), Math.cos(H) * Math.sin(phi) - Math.tan(dec) * Math.cos(phi));
-    return { alt: alt / rad, az: az / rad + 180 };
-  }
-  function moonAge(date) {
-    const jd = date.valueOf() / 86400000 + 2440587.5;
-    const p = ((jd - 2451550.26) / 29.530588853) % 1;
-    return p < 0 ? p + 1 : p;
-  }
-  function moonPath(r, p) {
-    const k = Math.cos(2 * Math.PI * p), rx = Math.abs(k) * r, waxing = p < 0.5;
-    const outer = waxing ? 1 : 0, inner = ((k > 0) === waxing) ? 0 : 1;
-    return `M0,${-r} A${r},${r} 0 0 ${outer} 0,${r} A${rx},${r} 0 0 ${inner} 0,${-r} Z`;
-  }
-  function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
-  function el(name, attrs, parent) { const n = document.createElementNS(NS, name); for (const k in attrs) n.setAttribute(k, attrs[k]); if (parent) parent.appendChild(n); return n; }
+  // Paletten, Sonne, Mond und Zufall: gemeinsamer Himmel der Anlagenbilder (helpers.php, e3dcSceneSkyScript)
+  const { NS, clamp, mix, lerpKeys, PAL, sunPosition, moonAge, moonPath, rng, el } = window.E3DCSceneSky;
   const show = (n, on) => { if (n) n.style.display = on ? '' : 'none'; };
 
   let S = null;
@@ -1458,14 +1407,7 @@ function wpv_render(array $s): string
     for (let i = 0; i < 80; i++) { el('circle', { class: 'flake', cx: (R() * 1200).toFixed(1), cy: (R() * 380).toFixed(1), r: (1.2 + R() * 1.8).toFixed(1), style: `animation-delay:${(-R() * 7).toFixed(2)}s` }, snow); }
   }
 
-  function effectiveTheme() {
-    const h = document.documentElement;
-    const b = document.body;
-    // index.php setzt das Thema am html-Element, mobile.php beim Laden nur am body
-    const t = h.getAttribute('data-bs-theme') || h.getAttribute('data-theme')
-      || (b && (b.getAttribute('data-bs-theme') || b.getAttribute('data-theme'))) || '';
-    return t === 'dark' ? 'dark' : 'light';
-  }
+  const effectiveTheme = window.E3DCSceneSky.effectiveTheme;
   function sceneDate() { return (S && S.timeOverrideMs) ? new Date(S.timeOverrideMs) : new Date(); }
   const WX_TEXT = { klar: 'klar', leicht: 'leicht bewölkt', bedeckt: 'bedeckt', regen: 'Regen', schnee: 'Schnee', none: 'Wetter --' };
 
@@ -1582,13 +1524,97 @@ function wpv_render(array $s): string
         if (!text) return;
         const fresh = new DOMParser().parseFromString(text, 'text/html').getElementById('wpv-card');
         const cur = $('wpv-card');
-        if (fresh && cur) { cur.replaceWith(document.importNode(fresh, true)); init(); }
+        if (fresh && cur) { cur.replaceWith(document.importNode(fresh, true)); init(); registerZeigen(aktivesRegister, false); }
       })
       .catch(() => {})
       .finally(() => { busy = false; });
   }
 
+  // Register: Übersicht in der Karte, Einstellungen darunter als eingebettete Kapitel der Konfiguration.
+  // Das gewählte Register bleibt bei der Aktualisierung und beim Neuladen nach dem Speichern stehen.
+  // Jedes Einstellungsregister enthält das ganze Formular der Konfiguration. Damit ein älteres Register beim Speichern
+  // nichts zurücksetzt, was inzwischen gespeichert wurde, ist nur das gezeigte Register geladen, und zwar frisch:
+  // Beim Verlassen wird es entladen, bei ungespeicherten Änderungen erst nach Rückfrage.
+  let aktivesRegister = 'uebersicht';
+  try { aktivesRegister = sessionStorage.getItem('e3dc.wpvRegister') || 'uebersicht'; } catch (e) {}
+  function einstUngespeichert(frame) {
+    try {
+      const leiste = frame.contentDocument && frame.contentDocument.getElementById('cfgSpeicherleiste');
+      return !!(leiste && leiste.classList.contains('hat-aenderungen'));
+    } catch (e) { return false; }
+  }
+  // Liefert die zu entladenden Register oder null, wenn der Wechsel abgebrochen wird.
+  function einstVerlassen(panels, zielId, ungespeichert, bestaetigen) {
+    const entladen = [];
+    for (const panel of panels) {
+      const frame = panel.querySelector('iframe');
+      if (!frame || panel.getAttribute('data-wpv-einst') === zielId || !frame.hasAttribute('data-geladen')) continue;
+      if (ungespeichert(frame) && !bestaetigen(panel)) return null;
+      entladen.push(panel);
+    }
+    return entladen;
+  }
+  function registerZeigen(id, merken) {
+    const root = $('wpv-root');
+    if (!root) return false;
+    if (!root.querySelector('[data-wpv-register="' + id + '"]')) id = 'uebersicht';
+    const panels = Array.from(root.querySelectorAll('[data-wpv-einst]'));
+    const entladen = einstVerlassen(panels, id, einstUngespeichert, panel => window.confirm('In „'
+      + (panel.getAttribute('data-wpv-titel') || 'diesem Register') + '“ gibt es ungespeicherte Änderungen. Verwerfen und wechseln?'));
+    if (entladen === null) return false;
+    entladen.forEach(panel => {
+      const frame = panel.querySelector('iframe');
+      frame.removeAttribute('data-geladen');
+      frame.setAttribute('src', 'about:blank');
+      if (!panel.querySelector('.wpv-einst-laedt')) {
+        const laedt = document.createElement('div');
+        laedt.className = 'wpv-einst-laedt';
+        laedt.textContent = 'Einstellungen werden geladen …';
+        frame.before(laedt);
+      }
+    });
+    aktivesRegister = id;
+    root.setAttribute('data-register', id);
+    root.querySelectorAll('[data-wpv-register]').forEach(tab => {
+      const an = tab.getAttribute('data-wpv-register') === id;
+      tab.setAttribute('aria-selected', an ? 'true' : 'false');
+      tab.tabIndex = an ? 0 : -1;
+    });
+    panels.forEach(panel => {
+      const an = panel.getAttribute('data-wpv-einst') === id;
+      panel.classList.toggle('aktiv', an);
+      const frame = panel.querySelector('iframe');
+      if (an && frame && !frame.hasAttribute('data-geladen')) {
+        frame.setAttribute('data-geladen', '');
+        frame.addEventListener('load', () => { const l = panel.querySelector('.wpv-einst-laedt'); if (l) l.remove(); }, { once: true });
+        frame.setAttribute('src', frame.getAttribute('data-src'));
+      }
+    });
+    if (merken) { try { sessionStorage.setItem('e3dc.wpvRegister', id); } catch (e) {} }
+    return true;
+  }
+  document.addEventListener('click', (ev) => {
+    const tab = ev.target.closest && ev.target.closest('#wpv-root [data-wpv-register]');
+    if (tab) registerZeigen(tab.getAttribute('data-wpv-register'), true);
+  });
+  document.addEventListener('keydown', (ev) => {
+    const tab = ev.target.closest && ev.target.closest('#wpv-root [data-wpv-register]');
+    if (!tab || (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft')) return;
+    const tabs = Array.from(document.querySelectorAll('#wpv-root [data-wpv-register]'));
+    const next = tabs[(tabs.indexOf(tab) + (ev.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+    if (registerZeigen(next.getAttribute('data-wpv-register'), true)) next.focus();
+    ev.preventDefault();
+  });
+  // Die eingebettete Konfiguration meldet ihre Höhe; so braucht das Register keine eigene Bildlaufleiste.
+  window.addEventListener('message', (ev) => {
+    if (ev.origin !== location.origin || !ev.data || ev.data.typ !== 'e3dc-cfg-hoehe') return;
+    document.querySelectorAll('#wpv-root .wpv-einst iframe').forEach(frame => {
+      if (frame.contentWindow === ev.source) frame.style.height = Math.max(120, Number(ev.data.hoehe) || 0) + 'px';
+    });
+  });
+
   init();
+  registerZeigen(aktivesRegister, false);
   // Rückmeldung nach einem Knopf nur kurz zeigen; die Aktualisierung ersetzt nur die Karte darunter
   setTimeout(() => { const f = $('wpvFlash'); if (f) f.remove(); }, 20000);
   setInterval(tickAge, 1000);

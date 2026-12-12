@@ -167,7 +167,7 @@ unter `Wallbox-Leistung per MQTT` eintragen (nächster Abschnitt).
 
 Wenn Home Assistant nicht beteiligt sein soll, kann der MQTT-Hub die Wallbox-Leistung
 direkt abonnieren. In der Web-Konfiguration steht das unter
-`Schnittstellen & MQTT` -> `Wallbox-Leistung per MQTT`.
+`System › Schnittstellen (MQTT, Home Assistant, Matter)` -> `Wallbox-Leistung per MQTT`.
 
 Beispiel evcc:
 
@@ -277,7 +277,7 @@ Die Daten werden sofort nach Abschluss des Setups an Ihr System gestreamt!
 
 ## Werte zyklisch wiederholen
 
-Unter **Schnittstellen & MQTT** steuert „Werte zyklisch wiederholen (s)“
+Unter **System › Schnittstellen (MQTT, Home Assistant, Matter)** (früher „Schnittstellen & MQTT“) steuert „Werte zyklisch wiederholen (s)“
 (`mqtt_hub_repeat_interval_s`) den Abstand in ganzen Sekunden. Standard `0`
 schaltet die Wiederholung aus. Werte von 1 bis 9 wirken als 10 Sekunden,
 Werte über 3600 als 3600 Sekunden; die Konfigurationsprüfung warnt beratend.

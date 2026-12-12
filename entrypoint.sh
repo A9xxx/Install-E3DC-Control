@@ -28,7 +28,6 @@ ml_prediction.json
 storage_plan.json
 epex_daten.json
 awattar_cache.json
-price_boost_plan.json
 daily_peaks.json
 live_history.txt
 "

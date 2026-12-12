@@ -249,7 +249,7 @@ von den Live-Treibern und Zusatzheizungen:
 - `heizstab`: Manager für Heizstäbe, Shelly-Heizverbraucher und Shelly-Pro3EM-Messungen. Als Heizstab/BWWP darf er parallel zu Luxtronik, IDM, Stiebel oder Dimplex laufen. Bei WP-Typ Shelly Pro3EM ohne native WP ist er zugleich die einzige WP-Messung; der Wärmepumpen-Manager wird dann ohne SG-Ready-Shelly nicht installiert.
 
 Die Live-Treiber arbeiten read-only. Für ihre Einrichtung werden unter
-**Smart Home & Verbrauchsprognose** der Schalter **WP-/Verbrauchslogging aktivieren**,
+**Peripherie › Verbraucher › Wärmepumpe** (früher „Smart Home & Verbrauchsprognose“) der Schalter **WP-/Verbrauchslogging aktivieren**,
 der passende **Wärmepumpen Typ** und die zugehörige IP-Adresse gesetzt.
 Für einen zusätzlichen Heizstab reichen dagegen **Heizstab aktiv** oder eine
 Heizstab-/Shelly-Adresse; WP-/Verbrauchslogging ist dafür keine Voraussetzung.

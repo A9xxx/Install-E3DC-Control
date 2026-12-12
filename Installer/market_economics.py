@@ -241,24 +241,6 @@ def managed_vehicle_phase_w(snapshot, now_s):
     return tuple(values)
 
 
-def grid_charge_phase_replacement_w(live, budget, now_s):
-    """Akku-Ist gegen Auftrag tauschen, ohne den schnellen Messdeckel zu öffnen."""
-    row = budget if isinstance(budget, dict) else {}
-    stamp, end, target = (row.get(k) for k in ("ts", "valid_until_ts", "target_w"))
-    measured = live.get("Battery_Power")
-    if (row.get("active") is not True or live.get("Battery_Power_Valid") is False
-            or any(type(v) not in (int, float) or not math.isfinite(v)
-                for v in (stamp, end, target, measured))
-            or not 0 <= now_s - stamp < 45 or not now_s < end or target < 0):
-        return (0.0, 0.0, 0.0)
-    count = row.get("phase_count")
-    if type(count) is not int or count not in (1, 3):
-        return (0.0, 0.0, 0.0)
-    # Ein kleineres Ziel gibt nie mehr frei als der bestehende gemessene Deckel.
-    extra = max(0.0, target - measured) / count
-    return (extra, extra, extra) if count == 3 else (extra, 0.0, 0.0)
-
-
 def market_charge_schedule(capacity_wh, soc, target, limit_w, device_w, profile,
                            now_ms, window_start_ms, window_end_ms, target_ms,
                            previous=None, job_storage_wh=None, prices=None):
@@ -1118,8 +1100,8 @@ def market_charge_profile_contract(config):
     Schlüsseln (inkl. direct_marketing_*-Rückfall). Fehlender/leerer Schlüssel -> Ableitung wie die Migration
     (source_class 'derived'); unbekannter Wert -> economic ('default_fallback', konservativstes Profil).
     Komfort: price_limit_ct aus market_price_limit_ct (> 0, 'config'), sonst None -> Mittelpreis des gebundenen
-    Tarifhorizonts ('tariff_mean'); comfort_max_soc_pct = cheap_grid_battery_max_soc (Default 80).
-    cheap_grid_price_limit_ct behält ausschließlich die Negativpreis-Bedeutung und wird nie gesperrt.
+    Tarifhorizonts ('tariff_mean'); comfort_max_soc_pct = market_comfort_max_soc_pct, ohne gespeicherten Wert
+    der bisherige gemeinsame Wert cheap_grid_battery_max_soc (Default 80).
     """
     config = config if isinstance(config, dict) else {}
     raw = str(config.get("market_charge_profile") or "").strip().lower()
@@ -1166,7 +1148,7 @@ def market_charge_profile_contract(config):
             price_limit_source = "config"
         else:
             price_limit_source = "tariff_mean"
-        comfort_max_soc_pct = _clamp(safe_float(config.get("cheap_grid_battery_max_soc"), DEFAULT_COMFORT_MAX_SOC_PCT), 0.0, 100.0)
+        comfort_max_soc_pct = _clamp(safe_float(_comfort_max_soc_raw(config), DEFAULT_COMFORT_MAX_SOC_PCT), 0.0, 100.0)
     return {
         "profile": profile,
         "min_margin_pct": round(min_margin_pct, 2),
@@ -1211,6 +1193,14 @@ def _market_enabled(config, key, default=False):
     if raw is None or str(raw).strip() == "":
         return bool(default)
     return cfg_bool(raw, default)
+
+
+def _comfort_max_soc_raw(config):
+    """Komfort-Ziel „Speicher max.“: eigener Schlüssel, ohne gespeicherten Wert der bisherige gemeinsame Wert."""
+    raw = config.get("market_comfort_max_soc_pct") if isinstance(config, dict) else None
+    if raw is None or str(raw).strip() == "":
+        raw = config.get("cheap_grid_battery_max_soc") if isinstance(config, dict) else None
+    return raw
 
 
 def _negative_price_consumer_release(config):
@@ -1297,8 +1287,8 @@ def current_market_consumer_release(storage_plan, device, config=None, now_ms=No
     """Return the active market-plan release for one external consumer.
 
     This helper is intentionally read-only. It lets Wallbox, heatpump and heater
-    managers consume the same Storage-Manager-owned market contract without
-    reading the legacy price_boost_plan for normal price windows.
+    managers consume the same Storage-Manager-owned market contract, also for
+    the negative-price boost (``negative_price`` in the result).
     """
     config = config or {}
     plan = storage_plan if isinstance(storage_plan, dict) else {}
@@ -1355,10 +1345,6 @@ def current_market_consumer_release(storage_plan, device, config=None, now_ms=No
             result["reason"] = "negative_price_boost_disabled"
         else:
             result["reason"] = "consumer_release_disabled"
-        return result
-    cheap = plan.get("cheap_grid_charge") if isinstance(plan.get("cheap_grid_charge"), dict) else {}
-    if device != "storage" and action == "grid_charge" and cfg_bool(cheap.get("active"), False):
-        result["reason"] = "legacy_price_boost_active"
         return result
     result["allowed"] = True
     return result
@@ -2779,6 +2765,68 @@ def _price_action_contract(
     }
 
 
+def negative_price_storage_target(config, annotated, current_idx, current_soc, capacity_wh, target_soc,
+                                  target_timeline=None, now_ms=None):
+    """Speicherziel im Negativpreis-Boost: min(Höchst-SoC, Ladeziel − erwartete PV nach dem Fenster − Puffer).
+
+    Das Fenster ist die zusammenhängende Folge negativer Viertelstunden ab jetzt. Die erwartete PV ist der
+    prognostizierte Überschuss (PV über Haus, WP, Klima und geplanten Lasten) vom Fensterende bis zum Ende der
+    Zielkurve (ohne Zielkurve 24 h). Liegt das Ziel unter dem Ladestand, gilt der Ladestand: der Speicher hält.
+    Fehlen Kapazität oder Ladestand, ist das Ziel unbekannt (None) und es wird nicht aus dem Netz geladen.
+    """
+    config = config if isinstance(config, dict) else {}
+    result = {
+        "target_soc_pct": None,
+        "max_soc_pct": None,
+        "pv_buffer_pct": None,
+        "window_end_ts": None,
+        "future_pv_wh": None,
+        "pv_space_target_soc_pct": None,
+        "reason": "",
+    }
+    if not annotated or not 0 <= int(current_idx) < len(annotated):
+        result["reason"] = "price_slots_missing"
+        return result
+    # Das Fensterende ist eine Preisangabe und gilt auch bei unbekanntem Ladestand (Vertragsende).
+    window_end = int(annotated[current_idx]["end_ts"])
+    for slot in annotated[current_idx + 1:]:
+        if int(slot["ts"]) > window_end + 1000 or not slot.get("is_negative_billing"):
+            break
+        window_end = int(slot["end_ts"])
+    result["window_end_ts"] = window_end
+    soc = _finite_float(current_soc, None)
+    capacity = _finite_float(capacity_wh, None)
+    if soc is None or not 0.0 <= soc <= 100.0 or capacity is None or capacity <= 0.0:
+        result["reason"] = "storage_state_unknown"
+        return result
+    goal = _finite_float(target_soc, None)
+    goal = 100.0 if goal is None else _clamp(goal, 0.0, 100.0)
+    max_soc = _clamp(safe_float(config.get("cheap_grid_battery_max_soc"), 80.0), 0.0, 100.0)
+    buffer_pct = _clamp(safe_float(config.get("cheap_grid_pv_buffer_pct"), 2.0), 0.0, 100.0)
+    now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    horizon_end = now_ms + 24 * 3600 * 1000
+    if isinstance(target_timeline, list) and target_timeline:
+        last = target_timeline[-1] if isinstance(target_timeline[-1], dict) else {}
+        horizon_end = int(safe_float(last.get("ts"), horizon_end))
+    future_pv_wh = sum(
+        max(0.0, safe_float(slot.get("surplus_wh"), 0.0))
+        for slot in annotated
+        if window_end <= int(slot["ts"]) <= horizon_end
+    )
+    pv_space_target = goal - future_pv_wh / capacity * 100.0 - buffer_pct
+    target = min(max_soc, goal, max(soc, pv_space_target))
+    result.update({
+        "target_soc_pct": round(_clamp(target, 0.0, 100.0), 1),
+        "max_soc_pct": round(max_soc, 1),
+        "pv_buffer_pct": round(buffer_pct, 1),
+        "window_end_ts": window_end,
+        "future_pv_wh": round(future_pv_wh, 0),
+        "pv_space_target_soc_pct": round(pv_space_target, 1),
+        "reason": "pv_space" if pv_space_target < min(max_soc, goal) else "max_soc",
+    })
+    return result
+
+
 def _new_contract(slot, action, reason, forecast=None, economics=None, consumers=None):
     contract = {
         "start_ts": int(slot["ts"]),
@@ -3664,6 +3712,9 @@ def build_market_economics_plan(
         and current_price_complete
         and any_negative_consumer_released
     ):
+        forecast["negative_price_storage"] = negative_price_storage_target(
+            config, annotated, current_idx, current_soc, capacity, target_soc, target_timeline, now_ms,
+        )
         active_contract = _new_contract(
             current,
             "negative_price_absorb",
@@ -3672,6 +3723,13 @@ def build_market_economics_plan(
             economics=economics,
             consumers=negative_consumers,
         )
+        # Wie der Netzladevertrag gilt der Negativvertrag bis zum Ende des zusammenhängenden Negativfensters, nicht
+        # nur bis zum Slotende: Der Folgeplan liegt erst einige Sekunden nach der Viertelstundengrenze vor, und in
+        # dieser Lücke fiele der Speicher sonst aus dem Negativzustand. valid_until_ts (+15 min) bleibt Stale-Wächter.
+        negative_window_end_ts = int(safe_float(forecast["negative_price_storage"].get("window_end_ts"), 0.0))
+        if negative_window_end_ts > int(active_contract["end_ts"]):
+            active_contract["end_ts"] = negative_window_end_ts
+            active_contract["end_t"] = _format_t(negative_window_end_ts)
     elif (
         current.get(grid_low_key)
         and any_grid_consumer_released

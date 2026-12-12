@@ -114,36 +114,66 @@ function expireLiveWallboxMeasurements(data, now = Date.now() / 1000 + (Number(g
     return next;
 }
 
-// Lokale Entwertung zum Originalzeitpunkt; kein weiterer Netzabruf und keine Haltefrist.
+// Lokale Entwertung zum Originalzeitpunkt der Probe; die Frist wird nie verlängert (Nachfrage im Dashboard siehe unten).
 function wallboxMeasurementExpiryDelay(records, now = Date.now() / 1000 + (Number(globalThis.E3DC_SERVER_CLOCK_OFFSET_S) || 0)) {
     const deadlines = records.filter(record => record?.sample_valid === true && Number.isFinite(record.valid_until_ts))
         .map(record => record.valid_until_ts);
     return deadlines.length ? Math.max(1, Math.floor((Math.min(...deadlines) - now) * 1000) + 1) : null;
 }
 
-function scheduleDashboardWallboxExpiry(data, render) {
+// Jede neue Antwort schließt das Nachfragefenster. Mit recheck (Dashboard) übergibt der Zeitgeber bei Fristablauf an
+// refreshDashboardWallboxExpiry, das einmal nachfragt; ohne recheck (keine Abfragefunktion) entwertet er sofort.
+function scheduleDashboardWallboxExpiry(data, render, recheck = null, recheckMs = 2000) {
     clearTimeout(window.E3DC_WALLBOX_EXPIRY_TIMER);
+    window.E3DC_WALLBOX_RECHECK_SINCE = null;
     const delay = wallboxMeasurementExpiryDelay([data.wb_measurement, data.wb2_measurement]);
     if (delay === null) return;
     window.E3DC_WALLBOX_EXPIRY_TIMER = setTimeout(() => {
         if (window.E3DC_LAST_LIVE_DATA !== data) return;
         const next = expireLiveWallboxMeasurements(data);
-        if (next !== data) {
+        if (next === data) {
+            scheduleDashboardWallboxExpiry(data, render, recheck, recheckMs);
+        } else if (typeof recheck === 'function') {
+            refreshDashboardWallboxExpiry(render, recheck, recheckMs);
+        } else {
             // Verbindungsbadge beschreibt den Transport, nicht die Messfrist.
             const badge = document.getElementById('connection-status');
             const badgeState = badge ? [badge.className, badge.textContent] : null;
             render(next);
             if (badgeState) [badge.className, badge.textContent] = badgeState;
-        } else {
-            scheduleDashboardWallboxExpiry(data, render);
         }
     }, delay);
 }
 
-function refreshDashboardWallboxExpiry(render) {
+// Nachfragefenster: Ist die Messung abgelaufen, öffnet der erste Beobachter (Zeitgeber bei Fristablauf oder Beginn einer
+// Abfrage, auch nach der Rückkehr in den Tab) das Fenster; ohne neue Antwort wird recheckMs nach Fensterbeginn entwertet,
+// nicht nach dem Probenalter. Ein offenes Fenster wird nicht neu geöffnet, damit Abfragen die Warnung nicht verschleppen.
+function refreshDashboardWallboxExpiry(render, recheck = null, recheckMs = 2000) {
     const data = window.E3DC_LAST_LIVE_DATA;
     const next = expireLiveWallboxMeasurements(data);
-    if (next && next !== data) render(next);
+    if (!next || next === data) return;
+    clearTimeout(window.E3DC_WALLBOX_EXPIRY_TIMER);
+    // Im versteckten Tab ruht die Nachfrage (gedrosselte Zeitgeber); nach der Rückkehr ist die erste Abfrage die Nachfrage.
+    if (document.hidden) {
+        window.E3DC_WALLBOX_RECHECK_SINCE = null;
+        return;
+    }
+    const now = Date.now();
+    const opened = !Number.isFinite(window.E3DC_WALLBOX_RECHECK_SINCE);
+    if (opened) window.E3DC_WALLBOX_RECHECK_SINCE = now;
+    const wait = window.E3DC_WALLBOX_RECHECK_SINCE + recheckMs - now;
+    if (wait > 0) {
+        // Zeitgeber vor der Nachfrage setzen: Eine Antwort plant über scheduleDashboardWallboxExpiry neu.
+        window.E3DC_WALLBOX_EXPIRY_TIMER = setTimeout(() => refreshDashboardWallboxExpiry(render, null, recheckMs), wait);
+        if (opened && typeof recheck === 'function') {
+            try { Promise.resolve(recheck()).catch(() => {}); } catch (error) { /* zählt wie keine Antwort */ }
+        }
+        return;
+    }
+    const badge = document.getElementById('connection-status');
+    const badgeState = badge ? [badge.className, badge.textContent] : null;
+    render(next);
+    if (badgeState) [badge.className, badge.textContent] = badgeState;
 }
 
 function wallboxDisplayTotal(data) {
@@ -169,6 +199,32 @@ function wallboxFlowPower(data, prefix, power) {
 
 function wallboxHouseLabel(data, fallback) {
     return data.house_includes_unknown_wallbox === true ? 'Haus inkl. Wallbox (unbekannt)' : fallback;
+}
+
+// Gemeinsame Regel „Haus inkl. …“ für das Dashboard und das Anlagenbild der Energiefluss-Vorschau:
+// Ein angezeigter Verbraucher ohne gültige Einzelmessung steckt im Hauswert und wird genannt.
+// shown.wp / shown.heater: Wärmepumpe bzw. Heizstab werden in der Ansicht gezeigt.
+function energyFlowHouseIncludes(data, shown) {
+    const d = data && typeof data === 'object' ? data : {};
+    const s = shown && typeof shown === 'object' ? shown : {};
+    const keys = [];
+    if (d.house_includes_unknown_wallbox === true) keys.push('wallbox');
+    const wpUnknown = s.wp === true && (d.wp_power_valid === false || d.wp === null || d.wp === undefined);
+    // E3DC-Leistungsmesser (Typ 6): Lage der WP nach der Aufteilung, unabhängig von der Gültigkeit der Messung
+    const wpInHome = String(d.wp_type ?? '') !== '6' || (d.wp_split_includes_wp ?? d.wp_home_includes_wp) === true;
+    if (d.home_includes_wp === true || (wpUnknown && wpInHome)) keys.push('wp');
+    if (d.home_includes_climate === true) keys.push('climate');
+    const hs = typeof d.hs_power === 'number' ? d.hs_power
+        : (typeof d.hs_power === 'string' && d.hs_power.trim() !== '' ? Number(d.hs_power) : NaN);
+    if (s.heater === true && !(Number.isFinite(hs) && hs >= 0)) keys.push('heater');
+    return keys;
+}
+
+function energyFlowHouseLabel(keys, fallback) {
+    const NAMES = { wallbox: 'Wallbox (unbekannt)', wp: 'WP', climate: 'Klima', heater: 'Heizstab' };
+    const names = (Array.isArray(keys) ? keys : []).map(key => NAMES[key] || key);
+    if (!names.length) return fallback;
+    return 'Haus inkl. ' + (names.length === 1 ? names[0] : names.slice(0, -1).join(', ') + ' und ' + names[names.length - 1]);
 }
 
 function wallboxConfiguredFlag(data, wallboxNo = 1) {
@@ -2784,6 +2840,162 @@ function marketSocXScale(view, timestamps, fallback) {
                 {timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'})}};
 }
 
+// Zielladen einer beobachteten openWB (experimentell, Standard aus): eigene Fensterart in der
+// Prognose, nur Anzeige. Quelle ist allein der frische Live-Hinweis aus get_live_json.php; ohne
+// gültigen Plan erscheint nichts. Die einzelnen Ladezeiten bestimmt weiter die openWB.
+const OPENWB_PLAN_TOOLTIP = 'Geplant von der openWB. E3DC-Control liest nur den Plan; wann die openWB innerhalb des Zeitraums lädt, zeigt sie in ihrer Statusmeldung.';
+
+// Stufe 0 ist der volle Text; die Stufen 1 bis 4 sind kürzere Fassungen für schmale Diagramme
+// (Handy), in denen Zielzeit und Ziel immer vollständig bleiben.
+function openwbScheduledPlanText(plan, wb, nowMs, level = 0) {
+    const deadlineMs = plan.deadline_ts * 1000;
+    const options = {timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'};
+    if (deadlineMs - nowMs >= 86400000) options.weekday = 'short';
+    const clock = new Intl.DateTimeFormat('de-DE', options).format(new Date(deadlineMs));
+    const target = typeof plan.target_soc === 'number'
+        ? `${Math.round(plan.target_soc)} %`
+        : `${(Math.round(plan.target_wh / 100) / 10).toLocaleString('de-DE')} kWh`;
+    if (level >= 4) return `${clock} · ${target}`;
+    if (level === 3) return `Ziel ${clock} · ${target}`;
+    let text = `Zielladen bis ${clock} auf ${target}`;
+    if (level === 0) text = `${wb === 2 ? 'Auto an Wallbox 2' : 'Auto'}: ${text}`;
+    if (level <= 1 && plan.price_based === true) text += ' (nach Strompreis)';
+    if (level === 0 && plan.plans_active > 1) text += ` · 1 von ${plan.plans_active} Plänen`;
+    return text;
+}
+
+function openwbScheduledPlanWindows(live, nowMs) {
+    const windows = [];
+    if (!live || typeof live !== 'object' || !Number.isFinite(nowMs)) return windows;
+    const finite = value => typeof value === 'number' && Number.isFinite(value);
+    for (const [wb, prefix] of [[1, 'wb_'], [2, 'wb2_']]) {
+        const plan = live[prefix + 'openwb_scheduled_plan'];
+        if (live[prefix + 'openwb_scheduled_plan_hint_valid'] !== true || !plan || typeof plan !== 'object') continue;
+        const soc = finite(plan.target_soc) && plan.target_soc > 0 && plan.target_soc <= 100;
+        const energy = finite(plan.target_wh) && plan.target_wh > 0;
+        // Genau ein Ziel, ein künftiger Termin und mindestens ein aktiver Plan; sonst keine Anzeige.
+        if (soc === energy || !finite(plan.deadline_ts) || plan.deadline_ts * 1000 <= nowMs
+            || !Number.isInteger(plan.plans_active) || plan.plans_active < 1) continue;
+        const target = {...plan, target_soc: soc ? plan.target_soc : null};
+        const texts = [0, 1, 2, 3, 4].map(level => openwbScheduledPlanText(target, wb, nowMs, level));
+        windows.push({wb, start_ts_ms: nowMs, end_ts_ms: plan.deadline_ts * 1000,
+            label: wb === 2 ? 'Zielladen openWB (Wallbox 2)' : 'Zielladen openWB',
+            text: texts[0], texts, tooltip: OPENWB_PLAN_TOOLTIP});
+    }
+    return windows;
+}
+
+function openwbScheduledPlanLiveWindows(nowMs = Date.now()) {
+    const received = window.E3DC_LAST_LIVE_DATA_RECEIVED_MS;
+    // Nur ein frisch empfangener Live-Stand zählt; ein alter Stand zeigt nichts.
+    if (!Number.isFinite(received) || nowMs - received > 120000 || received - nowMs > 5000) return [];
+    return openwbScheduledPlanWindows(window.E3DC_LAST_LIVE_DATA, nowMs);
+}
+
+function openwbPlanPixel(chart, value, timestamps) {
+    const scale = chart.scales?.x;
+    if (!scale) return null;
+    if (scale.type !== 'category') return scale.getPixelForValue(value);
+    // Kategorieachse: Position zwischen den Stützstellen der Prognose interpolieren.
+    let position = timestamps.length - 1;
+    for (let i = 0; i + 1 < timestamps.length; i += 1) {
+        if (value <= timestamps[i + 1]) {
+            const span = timestamps[i + 1] - timestamps[i];
+            position = span > 0 ? i + Math.max(0, value - timestamps[i]) / span : i + 1;
+            break;
+        }
+    }
+    const low = Math.floor(position), high = Math.min(timestamps.length - 1, low + 1);
+    const left = scale.getPixelForValue(low), right = scale.getPixelForValue(high);
+    return left + (right - left) * (position - low);
+}
+
+function openwbPlanTextRow(chart, index) {
+    const plans = chart.data.datasets.filter((dataset, i) => dataset.openwbPlanWindow && chart.isDatasetVisible(i));
+    return plans.indexOf(chart.data.datasets[index]);
+}
+
+const openwbPlanWindowsPlugin = {
+    id: 'openwbPlanWindows',
+    beforeDatasetsDraw(chart) {
+        const area = chart.chartArea;
+        if (!area || !chart.scales?.x) return;
+        const ctx = chart.ctx;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(area.left, area.top, area.right - area.left, area.bottom - area.top);
+        ctx.clip();
+        chart.data.datasets.forEach((dataset, index) => {
+            const plan = dataset.openwbPlanWindow;
+            if (!plan || !chart.isDatasetVisible(index)) return;
+            const left = openwbPlanPixel(chart, plan.start, plan.timestamps);
+            const right = openwbPlanPixel(chart, plan.end, plan.timestamps);
+            if (!Number.isFinite(left) || !Number.isFinite(right) || right <= left) return;
+            ctx.fillStyle = dataset.backgroundColor;
+            ctx.fillRect(left, area.top, right - left, area.bottom - area.top);
+            ctx.strokeStyle = dataset.borderColor;
+            ctx.lineWidth = 1;
+            ctx.setLineDash([3, 3]);
+            ctx.beginPath();
+            ctx.moveTo(right, area.top);
+            ctx.lineTo(right, area.bottom);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = dataset.borderColor;
+            ctx.font = '11px sans-serif';
+            // Die längste Fassung, die ganz ins Diagramm passt; sonst die kürzeste.
+            const texts = Array.isArray(plan.texts) && plan.texts.length ? plan.texts : [plan.text];
+            const text = texts.find(entry => ctx.measureText(entry).width <= area.right - area.left - 8) || texts[texts.length - 1];
+            const width = ctx.measureText(text).width;
+            const row = Math.max(0, openwbPlanTextRow(chart, index));
+            ctx.fillText(text, Math.max(area.left + 4, Math.min(left + 4, area.right - width - 4)), area.bottom - 6 - row * 14);
+        });
+        ctx.restore();
+    },
+    afterEvent(chart, args) {
+        if (!chart.canvas || !chart.chartArea) return;
+        const event = args.event;
+        const hit = event.type === 'mouseout' ? null : chart.data.datasets.find((dataset, index) => {
+            const plan = dataset.openwbPlanWindow;
+            if (!plan || !chart.isDatasetVisible(index)) return false;
+            const row = Math.max(0, openwbPlanTextRow(chart, index));
+            const bottom = chart.chartArea.bottom - row * 14;
+            return event.x >= openwbPlanPixel(chart, plan.start, plan.timestamps)
+                && event.x <= openwbPlanPixel(chart, plan.end, plan.timestamps)
+                && event.y <= bottom && event.y >= bottom - 16;
+        });
+        if (hit) {
+            chart.canvas.title = hit.openwbPlanWindow.text + '\n' + hit.openwbPlanWindow.tooltip;
+            chart.$openwbPlanTitle = true;
+        } else if (chart.$openwbPlanTitle) {
+            chart.canvas.title = '';
+            chart.$openwbPlanTitle = false;
+        }
+    }
+};
+
+function appendOpenwbPlanDatasets(datasets, windows, timestamps, yAxisID = 'y1') {
+    const ts = Array.isArray(timestamps) ? timestamps : [];
+    if (!Array.isArray(windows) || !windows.length || ts.length < 2
+        || !ts.every(value => typeof value === 'number' && Number.isFinite(value))) return 0;
+    const darkTheme = typeof document !== 'undefined' && document.documentElement?.getAttribute?.('data-bs-theme') === 'dark';
+    let added = 0;
+    windows.forEach(entry => {
+        const start = Math.max(ts[0], entry.start_ts_ms);
+        const end = Math.min(ts[ts.length - 1], entry.end_ts_ms);
+        if (!(end > start)) return;
+        // Ein eigener Datensatz ohne Werte: die Legende nennt die Fensterart, das Plugin zeichnet sie.
+        datasets.push({label: entry.label, data: ts.map(() => null),
+            openwbPlanWindow: {start, end, text: entry.text, texts: entry.texts, tooltip: entry.tooltip, timestamps: ts},
+            backgroundColor: darkTheme ? 'rgba(148,163,184,0.20)' : 'rgba(100,116,139,0.12)',
+            borderColor: darkTheme ? '#cbd5e1' : '#475569', showLine: false, pointRadius: 0,
+            pointHitRadius: 0, borderWidth: 0, yAxisID, order: 21});
+        added += 1;
+    });
+    if (added && typeof Chart !== 'undefined' && Chart.register) Chart.register(openwbPlanWindowsPlugin);
+    return added;
+}
+
 function scheduleMarketSocExpiry(chart, view, refresh) {
     if (chart.$marketExpiryTimer) clearTimeout(chart.$marketExpiryTimer);
     if (view.complete) chart.$marketExpiryTimer = setTimeout(() => {
@@ -3704,7 +3916,9 @@ function updateMobileRingFlow(data, values) {
         if (batIcon) batIcon.className = 'fas fa-car-battery';
         setRingRow('m-ring-bat-row', 'Speicher ruht', false, true);
     }
-    setRingRow('m-ring-home-row', wallboxHouseLabel(data, (data.home_includes_wp ? (data.home_includes_climate ? 'Haus inkl. WP und Klima ' : 'Haus inkl. WP ') : (data.home_includes_climate ? 'Haus inkl. Klima ' : 'Haus '))) + ' ' + homeDisplay, !Number.isFinite(home) || home !== 0);
+    // Gleiche Regel „Haus inkl. …“ wie Energiefluss und Anlagenbild (energyFlowHouseIncludes)
+    const ringHouseShown = { wp: !!document.getElementById('f-node-wp'), heater: !!document.getElementById('f-node-hs') };
+    setRingRow('m-ring-home-row', energyFlowHouseLabel(energyFlowHouseIncludes(data, ringHouseShown), 'Haus') + ' ' + homeDisplay, !Number.isFinite(home) || home !== 0);
     if (String(data.wp_type) === '7') {
         setRingRow('m-ring-wp-row', 'WP ' + (data.wp === null || data.wp_power_valid === false ? 'unbekannt' : formatRingPower(data.wp)), true);
     } else {
@@ -5876,7 +6090,6 @@ function storageOperationalDisplay(data = {}) {
         discharge: '#10b981',
         idle: '#6b7280',
         price_override: '#06b6d4',
-        cheap_grid_charge: '#22c55e',
         grid_charge: '#06b6d4',
         morning_autonomy: '#38bdf8',
         emergency_power: '#ef4444',
@@ -6998,6 +7211,22 @@ document.addEventListener('DOMContentLoaded', () => {
     initMobileStorageCurveTrigger();
 });
 
+// WW und RL der Wärmepumpe als Badges unter der Leistung: jedes nur mit gültigem Wert, unbekannt nie als 0.
+function wpTempBadgeText(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n.toLocaleString('de-DE', {minimumFractionDigits: 1, maximumFractionDigits: 1}) : null;
+}
+
+function updateWpTempBadges(data) {
+    const ww = wpTempBadgeText(data.wp_ww_temp);
+    $('#val-wp-ww').text(ww ?? '--');
+    $('#wp-ww-badge').toggle(ww !== null);
+    const rl = wpTempBadgeText(data.wp_rl_temp);
+    $('#val-wp-rl').text(rl ?? '--');
+    $('#wp-rl-badge').toggle(rl !== null);
+}
+
 function climateLivePower(data) {
     if (data.climate_power_valid === false) return null;
     return Math.max(0, parseFloat(data.climate_power_w ?? data.climate ?? 0) || 0);
@@ -7027,7 +7256,7 @@ function updateClimateMeterDisplay(data) {
         if (rows && !details) {
             details = document.createElement('div');
             details.id = 'climate-card-meters';
-            details.className = 'small text-muted';
+            details.className = 'small text-muted tile-detail';
             target.parentElement.appendChild(details);
         }
         if (details) { details.innerHTML = rows; details.hidden = !rows; }
@@ -7059,8 +7288,10 @@ function updateClimateMeterDisplay(data) {
             ring.dataset.climateDetailsBound = '1';
         }
     }
+    // Gleiche Regel wie das Anlagenbild der Energiefluss-Vorschau (energyFlowHouseIncludes)
+    const houseShown = { wp: !!document.getElementById('f-node-wp'), heater: !!document.getElementById('f-node-hs') };
     for (const node of document.querySelectorAll('[data-flow-label-key="home"]')) {
-        node.textContent = wallboxHouseLabel(data, data.home_includes_wp ? (data.home_includes_climate ? 'Haus inkl. WP und Klima' : 'Haus inkl. WP') : (data.home_includes_climate ? 'Haus inkl. Klima' : getFlowLabel('home')));
+        node.textContent = energyFlowHouseLabel(energyFlowHouseIncludes(data, houseShown), getFlowLabel('home'));
     }
 }
 
@@ -11868,6 +12099,8 @@ function loadJsForecastChart(file = '') {
                 yAxes['y2'] = { type: 'linear', display: true, position: 'right', grid: { drawOnChartArea: false }, ticks: { color: textColor } };
             }
 
+            // Zielladen der openWB (experimentell): eigene Fensterart, nur Anzeige ohne Werte.
+            appendOpenwbPlanDatasets(datasets, openwbScheduledPlanLiveWindows(), data.timestamps || [], 'y1');
             const marketBaseline = datasets.map(dataset => ({...dataset, data: Array.isArray(dataset.data) ? dataset.data.slice() : []}));
             applyMarketFlowSeries(datasets, marketFlowSeries(marketData, data.timestamps || []),
                 forecastBattery, forecastGrid, mapFlip, dashIfNeg);
@@ -11875,6 +12108,7 @@ function loadJsForecastChart(file = '') {
             const marketXScale = marketSocXScale(marketView, data.timestamps || [], forecastTimeContext.xScale);
             datasets = applyHiddenState(datasets);
             const forecastTooltipFilter = function(item) {
+                if (item.dataset && item.dataset.openwbPlanWindow) return false;
                 if (item.dataset && item.dataset.label && item.dataset.label.includes('__HIDDEN__')) return false;
                 return true;
             };
@@ -13176,6 +13410,8 @@ function publishE3dcLiveData(data) {
         if (node && measured) node.title = 'Messung per MQTT, keine Steuerung';
     }
     window.E3DC_LAST_LIVE_DATA = data;
+    // Empfangszeit für Anzeigen, die Live-Hinweise nur frisch übernehmen (Zielladen der openWB).
+    window.E3DC_LAST_LIVE_DATA_RECEIVED_MS = Date.now();
     if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
         window.dispatchEvent(new CustomEvent('e3dc:live-data', { detail: data }));
     }
@@ -13214,7 +13450,6 @@ function updateWallboxCoreStatus(data) {
     const details = Array.isArray(data?.wb_details) ? data.wb_details : [];
     const errors = new Map([
         ['electrical_limit', 'Grenze am Hausanschluss oder Ladepunkt erreicht.'],
-        ['battery_grid_priority', 'Akku lädt aus dem Netz und hat Vorrang. Ladestrom vorübergehend absenken.'],
         ['device_limit', 'Höchststrom der Ladestation erreicht.'],
         ['data_timeout', 'Messdaten oder Ladebudget fehlen.'],
         ['budget_timeout', 'Gültiges Ladebudget fehlt.'],
@@ -13241,13 +13476,15 @@ function updateWallboxCoreStatus(data) {
         const sentence = pvPartsUnknown ? ''
             : vehicleWaiting ? 'Fahrzeug lädt nicht. Das Ladeangebot bleibt bestehen.'
             : houseLimit ? (detail.simple_core_action === 'set_current'
-                ? 'Grenze am Hausanschluss erreicht. Ladestrom absenken.' : 'Grenze am Hausanschluss erreicht. Ladung beenden.')
+                ? (detail.simple_core_battery_note === true
+                    ? 'Grenze am Hausanschluss erreicht – der Akku lädt mit Vorrang aus dem Netz. Ladestrom absenken.'
+                    : 'Grenze am Hausanschluss erreicht. Ladestrom absenken.')
+                : 'Grenze am Hausanschluss erreicht. Ladung beenden.')
             : unknownLimit ? 'Elektrischer Rahmen begrenzt den Ladestrom.'
             : (errors.get(reason) || '');
         const label = pvPartsUnknown ? 'Wartet auf PV-Aufteilung'
             : vehicleWaiting ? 'Wartet'
             : houseLimit ? 'Hausanschluss'
-            : reason === 'battery_grid_priority' ? 'Vorrang Akku'
             : reason === 'electrical_limit' || reason === 'device_limit' ? 'Begrenzung' : sentence ? 'Störung' : '';
         const sentenceNode = el.querySelector('[data-wallbox-core-sentence]');
         const stateNode = el.querySelector('[data-wallbox-core-state]');
@@ -13482,7 +13719,7 @@ function processLiveData(data) {
     cacheStorageCurveData(data);
     renderDirectMarketingDashboardStatus(data);
     publishE3dcLiveData(data);
-    scheduleDashboardWallboxExpiry(data, processLiveData);
+    scheduleDashboardWallboxExpiry(data, processLiveData, typeof fetchData === 'function' ? fetchData : null);
     updateMqttHeatpumpDisplay(data);
     updateExtInverterCards(data);
 
@@ -14155,10 +14392,7 @@ function processLiveData(data) {
             mbBadge.addClass('pulsating').html(`<i class="fas ${icon} me-1"></i> ${text}`).show();
         } else { mbBadge.removeClass('pulsating').hide(); }
 
-        if (data.wp_ww_temp != null) { $('#val-wp-ww').text(data.wp_ww_temp.toFixed(1)); $('#wp-temps').show(); }
-        else { $('#val-wp-ww').text('--'); }
-        if (data.wp_rl_temp != null) { $('#wp-rl-label').text(data.wp_rl_source === 'external' ? 'RL-Ext:' : 'RL:'); $('#val-wp-rl').text(data.wp_rl_temp.toFixed(1)); $('#wp-rl-container').show(); $('#wp-temps').show(); }
-        else { $('#wp-temps').hide(); }
+        updateWpTempBadges(data);
 
         $('#val-bat-container').html(formatWatts(batAbs));
 
@@ -14481,7 +14715,7 @@ function processMobileData(data) {
         updateWallboxDataOutage(data);
     updateClimateMeterDisplay(data);
         publishE3dcLiveData(data);
-        scheduleDashboardWallboxExpiry(data, processMobileData);
+        scheduleDashboardWallboxExpiry(data, processMobileData, typeof updateDashboard === 'function' ? updateDashboard : null);
     updateMqttHeatpumpDisplay(data);
         updateExtInverterCards(data);
         const timeElem = document.getElementById('live-time');
@@ -15247,13 +15481,6 @@ function _formatStorageReason(reason) {
     const pv = field('PV');
     const state = text.includes('FREILAUF') ? 'Freilauf' : (text.split('] ')[1] || text).split('|')[0].trim();
 
-    if (text.includes('PRICE_BOOST_GRID')) {
-        return `${time}: Preis-Boost aktiv. Der Speicher wird im günstigen Stromfenster gezielt geladen und darf dafür Netzstrom nutzen; ` +
-            `Wallbox und Wärmepumpe werden nur freigegeben, wenn sie in der Konfiguration erlaubt sind. ` +
-            `Nach dem Preisfenster endet der Boost automatisch und die normale Ladekurve übernimmt wieder. ` +
-            `Aktuell: SoC ${soc || '--'}, Ziel ${target || '--'}, PV ${pv || '--'}, Netz ${grid || '--'}.`;
-    }
-
     if (text.includes('AUTO-RUHE') || text.includes('TL_AUTO_QUIET')) {
         return `${time}: Auto-Ruhe aktiv. Die sichere Ladeleistung ist gerade zu klein oder der Netzpunkt ist zu unruhig. ` +
             `Der E3DC darf kurz autonom regeln; sobald genug PV-Reserve da ist, folgt der Speicher wieder der Ladekurve. ` +
@@ -15494,7 +15721,7 @@ function _renderStorageCurveExplanation(meta, reason) {
         ? 'Blaue Linie: Für diesen Tag liegt noch keine eingefrorene Sollkurve vor; angezeigt wird die Vorschau aus der Simulation.'
         : (targetReachState === 'unreachable_auto'
             ? 'Blaue Linie: geplante Ladekurve bis zum Tagesziel. Sie bleibt sichtbar, auch wenn das Tagesziel laut aktueller Prognose nicht erreichbar ist; die voraussichtliche Speicherladung zeigt separat, ob der SoC dieser Planung folgt.'
-            : 'Blaue Linie: geplanter Tagespfad bis zum Freilauf-SoC. Sie ist kein harter Sekunden-Sollwert; die Regelung arbeitet mit Zielkorridor, Hysterese und ruhigem Nachladen. Liegt der Speicher unter der aktuellen Unterkante, wird zuerst in den Zielkorridor zurückgeladen. Ist das Tagesziel mit sicherer Rest-PV erreichbar, darf der gleitende Prognosehorizont die Ladung entspannen.')));
+            : 'Blaue Linie: geplanter Tagespfad bis zum Freilauf-SoC. Sie ist kein harter Sekunden-Sollwert; die Regelung arbeitet mit Zielkorridor, Hysterese und ruhigem Nachladen. Liegt der Speicher unter der aktuellen Unterkante, wird zuerst in den Zielkorridor zurückgeladen.')));
     const hasAdaptiveBand = adaptiveFloorSoc != null && adaptiveCeilingSoc != null
         && !isNaN(parseFloat(adaptiveFloorSoc)) && !isNaN(parseFloat(adaptiveCeilingSoc));
     const latestChargeText = fmtPlanTs(latestChargeStartTs);
@@ -15612,14 +15839,6 @@ function _renderStorageCurveExplanation(meta, reason) {
     }
 
     const reasonText = String(reason || '');
-    if (reasonText.includes('PRICE_BOOST_GRID')) {
-        rows.push({
-            icon:'fa-bolt',
-            color:'#22c55e',
-            title:'Preis-Boost',
-            text:'Günstiges Stromfenster: Der Speicher darf gezielt mit Netzstrom laden; freigegebene Verbraucher dürfen mitlaufen. Nach Fensterende folgt wieder die Ladekurve.'
-        });
-    }
     if (reasonText.includes('Zielnachlauf') || reasonText.includes('TL-Zielnachlauf') || reasonText.includes('Kurvennachlauf')) {
         rows.push({
             icon:'fa-arrow-up',
@@ -15649,7 +15868,6 @@ function _renderStorageCurveExplanation(meta, reason) {
         'WB-Rückfallziel': 130,
         'WB-Speicherboden': 130,
         'Abendziel-Risiko': 140,
-        'Preis-Boost': 150,
         'Zielnachlauf': 160
     };
     const orderedRows = rows

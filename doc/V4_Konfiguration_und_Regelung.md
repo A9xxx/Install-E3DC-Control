@@ -609,7 +609,8 @@ Datenwächter behalten Vorrang.
 - openWB Pro wird im Standalone-Betrieb ausschließlich über `connect.php`
   gesteuert: Lesen per `GET`, Sollstrom `ampere` (0 oder 6,0–32,0), Phasenziel
   `phasetarget` 1 oder 3, Weckruf `cp_interrupt=true`, Heartbeat `heartbeatenabled`.
-  `update=1` löst das Firmware-Update der Box aus und gehört nicht zur Regelung.
+  `update=1` löst das Firmware-Update der Box aus und gehört nicht zur Regelung;
+  E3DC-Control sendet es nur auf Klick auf den Knopf „Pro-Update“ der Seite „Wallbox“.
   Regelmäßiges Lesen und Steuern hält den Heartbeat aktiv.
 - openWB-Serien- und native MQTT-Wallboxen liefern reale Zählerwerte, wenn
   vorhanden. Langzeitberechnung und Hausverbrauch rechnen mit echten
@@ -663,8 +664,7 @@ Datenwächter behalten Vorrang.
   An `soc_ceiling_curve` endet diese Ausnahme hart; dort gilt die normale Kurve.
   Der bestehende Abregel-/Einspeiseschutz und AUTO-Freilauf bleiben wirksam.
   Hausanschluss-/Einspeisereserve, Abendfreigabe, Halt vor Kurvenstart, Pre-Dump,
-  Preis-/Slotfenster und Schutzzustände haben Vorrang. Innerhalb dieser Grenzen
-  geht der Korridorrest dem gleitenden Prognosehorizont und Landungshalten vor.
+  Preis-/Slotfenster und Schutzzustände haben Vorrang.
   Der Rest ist der gemessene Saldo `max(0, Akkuladung − Netzbezug)`, mit
   negativem Netzbezug bei Einspeisung und negativer Akkuladung bei Entladung.
   Haus, Wärmepumpe und jede Wallbox zählen dabei genau einmal.
@@ -907,7 +907,7 @@ Wichtige Schutzlogik:
   lädt (ein ab 500 W, aus erst nach 45 s gültig unter 300 W; Akkustützung,
   Punkt 3), die Entladung auf Hauslast plus
   Wärmepumpe minus PV zuzüglich der Reserve `wb_curve_pv_only_house_reserve_w`
-  (Standard 300 W, Mindestwert 300 W; Config-Editor, Wallbox → „Regelung:
+  (Standard 300 W, Mindestwert 300 W; Config-Editor, „Peripherie › Verbraucher › Wallbox › Laderegelung“ → „Regelung:
   PV-Überschuss und Hausakku“, Feld „Reserve unter der Kurve“). Die Wallboxen
   erhalten dann nur echten PV-Überschuss; die Reserve fängt Lastsprünge bis zum
   nächsten Heartbeat ab.
@@ -965,7 +965,7 @@ Wichtige Schutzlogik:
   AUTO wechseln und den Ladedeckel beispielsweise von 0 auf 1000 und zurück
   auf 0 W ändern. Daraus folgt kein Wallbox-Stopp oder Phasenbefehl.
 - Ob die Wärmepumpenleistung im E3DC-Hauswert steckt, legt
-  `storage_home_wp_split` fest (Config-Editor unter „Speicher & Konfiguration“,
+  `storage_home_wp_split` fest (Config-Editor unter „Peripherie › Verbraucher › Wallbox › Laderegelung“, früher „Speicher & Konfiguration“,
   Feld „Wärmepumpe im Hauswert“): `include` bedeutet im Hausverbrauch enthalten,
   `separate` bedeutet eigener Zähler außerhalb des Hauswerts. Altwert `auto`,
   leere und unbekannte Angaben gelten beim Lesen als `include`; eine
@@ -984,8 +984,8 @@ Wichtige Schutzlogik:
   `e3dc_pm_active_power` = Netzbezug je Phase vom E3DC-Wurzelzähler ÷
   Wechselrichter-Spannung plus gemessener Wallbox-Strom; `off` = fest 20 A) und
   `grid_pcc_imbalance_max_a` (Schieflast-Wächter, 10–32 A, Standard 20 A ≙
-  4,6 kVA) stehen im Config-Editor unter Wallbox → „Hausanschluss & gemeinsame
-  Grenzen“ → „Einphasiger Deckel openWB Pro (Messbasis)“. Voraussetzungen: eine einphasige Obergrenze über 20 A in `wb<n>_openwb_pro_1p_max_amp` (leer = 20 A), eine
+  4,6 kVA) stehen im Config-Editor unter „Netz & Tarif › Hausanschluss“ (früher „Wallbox & Fahrzeug“)
+  → „Einphasiger Deckel openWB Pro (Messbasis)“. Voraussetzungen: eine einphasige Obergrenze über 20 A in `wb<n>_openwb_pro_1p_max_amp` (leer = 20 A), eine
   gültige Hausabsicherung aus dem E3DC oder der Nutzereingabe und die Zuordnung
   `wb<n>_grid_phase`; der 35-A-Ersatzrahmen für PV-Laden zählt nicht. Ein höherer
   Nutzerwert überschreibt den E3DC-Wert erst nach ausdrücklicher Bestätigung.
@@ -1060,6 +1060,13 @@ Freigabe. Das Temperaturziel ist erst erreicht, wenn alle gültigen Kanäle
 ihr Ziel erreicht haben. Signalhalt, Mindestlaufzeit und Wiedereinschaltsperre
 bleiben wirksam. Luxtronik und iDM behalten ihre Sommer-/Winter-Umschaltung
 über die Heizgrenze und ihre bisherige Saisonanzeige.
+
+Eine Wärmepumpe mit direktem Startweg (etwa iDM) erhält für einen PV-Start
+ihre Startzuteilung erst, wenn der Überschuss über die Startverzögerung
+`pv_boost_delay` qualifiziert ist, auch wenn gerade kein nachrangiger
+Verbraucher läuft. Die Zuteilung gilt danach für die kurze Startfrist bis zur
+Verdichterannahme; anschließend zählt die gemessene Aufnahme. SG Ready behält
+sein Startfenster von mindestens 150 Sekunden.
 
 Im Luxtronik-Messwertbetrieb (`wp_pv_control_mode=measured`) bietet der
 Energy Manager den PV-Boost bei qualifiziertem Überschuss an. Die Startkante
@@ -1394,9 +1401,13 @@ Grundstellung; hohe Preise sperren sie nicht.
 
 Das Wärmeziel `heat_price_boost_scope` gilt für Tarif- und Negativpreis-Boost:
 nur WW, nur Heizung oder beides. Ungültige Werte sperren beide Pfade.
-Im Tariffenster gilt WW-Vorrang. `price_min_duration` ist die Mindest-Angebotszeit
-für neue Starts im verbleibenden Fenster. Ein laufender Boost endet dadurch
-nicht vorzeitig. `price_max_daily` begrenzt weiterhin die Tages-Auftragszeit.
+Im Tariffenster läuft immer nur ein Auftrag. Bei „beides“ heizt die Wärmepumpe ab
+Fensterbeginn; kurz vor Fensterende wechselt der Auftrag auf Warmwasser, damit es
+mit seiner erwarteten Dauer vor Fensterende fertig wird. `price_min_duration` ist
+die Mindest-Angebotszeit für neue Heizaufträge im verbleibenden Fenster. Ein
+laufender Boost endet dadurch nicht vorzeitig. `price_max_daily` begrenzt die
+Tages-Auftragszeit der Heizaufträge; Warmwasser zählt nicht, und es zählen nur
+Minuten mit laufendem Verdichter.
 
 Der Negativpreis-Netzboost arbeitet ausschließlich mit aktueller expliziter
 Negativpreisfreigabe. Er hat keine konfigurierbaren Zeitfenster und ignoriert
@@ -1442,7 +1453,7 @@ soweit die Verlaufsmessungen des Vortags und der Nacht vorliegen.
 
 ## Preislogik
 
-Der Marktpfad und der Negativpreis-/Preis-Boost sind Opt-in-Pfade.
+Der Marktpfad und der Negativpreis-Boost als sein Zusatz sind Opt-in-Pfade.
 Unbekannte externe Dauerlasten werden nicht geraten. Wenn ein BEV, eine
 Wärmepumpe oder ein anderer großer Verbraucher regelrelevant sein soll, muss
 seine Leistung eingebunden oder geplant sein.
@@ -1578,8 +1589,8 @@ Abfahrt“ fragt E3DC-Control die Wallbox im Ruhetakt mit höchstens vier Sekund
 Pause ab; eine gültige Messung läuft deshalb zwischen zwei Abfragen nicht ab,
 auch nicht im Dashboard.
 Bei reduzierter Bewegung bleibt die Hervorhebung ohne Animation sichtbar.
-Externe Lasten können im Config-Editor unter **Tarif & Strompreise → Geplante
-Lastfenster** abgesichert werden. Fehlt die Messung einer externen Wallbox,
+Externe Lasten können im Config-Editor unter **Peripherie › Verbraucher › Zusammenspiel und geplante Lasten →
+Geplante Lastfenster** (früher „Tarif & Strompreise“) abgesichert werden. Fehlt die Messung einer externen Wallbox,
 zählt das Lastfenster deren Leistung zum Hausverbrauch und greift wie ohne
 Wallbox.
 
@@ -1652,8 +1663,13 @@ gesendeter Start oder eine gesendete Erhöhung zählt mit dem gesendeten Strom,
 bis die Box ihn quittiert (Messung näher am neuen Wert, spätestens nach
 30 Sekunden); eine Absenkung zählt erst, wenn die Messung gesunken ist. Ein
 Angebot, das ein Auto nicht nimmt, belegt nichts. Erhöht wird nur im so
-gemessenen Rahmen und mit einem halben Ampere Abstand zum Deckel, damit kleine
-Schwankungen des Hauswerts den Sollstrom nicht pendeln lassen. Ein stehender
+gemessenen Rahmen und höchstens bis zum kleinsten Rahmen der letzten zwei
+Minuten, damit eine schwankende Last im Haus oder ein Akku, der seine
+Netzladeleistung nachführt, den Sollstrom nicht pendeln lässt; ein kurzer
+Lastsprung erlaubt die Anhebung also erst nach zwei Minuten Luft. Abgesenkt wird
+sofort, auf volle Ampere unter dem Rahmen. Die Wallboxen halten für einen
+Akku-Netzladeauftrag nichts vor: Sie regeln auf die gemessene Phasenlast, in der
+die tatsächlich fließende Akkuleistung steckt, und nutzen den Rest. Ein stehender
 Sollstrom bleibt bis zur gemeinsamen Zuteilung; so sinkt bei einer
 Überschreitung die nachrangige Box.
 
@@ -1721,7 +1737,7 @@ auch dort wirksam. Die Primary-Direktregelung verwendet denselben Kern.
 
 Fehlt nur der gültige PV-Teil, halten PV-Boxen höchstens den Mindeststrom,
 ohne Start oder Anhebung; Akkuboxen nutzen das gültige Gesamtbudget weiter.
-Veraltetes Gesamtbudget führt zum Mindeststrom, nach 45 Sekunden zum Stopp.
+Veraltetes Gesamtbudget führt zum Mindeststrom und rund 75 Sekunden nach dem letzten Budget zum Stopp (15 Sekunden bis zur Ungültigkeit plus 60-Sekunden-Datenfrist).
 Bei ungültigen Livewerten gelten zunächst zehn Sekunden Halt, danach
 Mindeststrom und nach 60 Sekunden ein Stopp über den bestehenden Befehlsweg.
 
@@ -1907,8 +1923,8 @@ bestehenden Regelung. Sie berechnet selbst:
   Auftrag ohne gültiges Ziel löst keine Aktion aus.
 - **Lastspitzen:** eigene abrechnungsfeste Viertelstunde, Entladekappe ohne
   Einspeisung, Pufferhalten und Nachladen aus dem Netz im Anschlussrahmen.
-- **Preis-Boost** aus dem Preisfenster des Plans und **geplante Lasten** als
-  Entladekappe der normalen Regelung.
+- **Negativpreis-Boost** aus dem Marktvertrag des Plans und **geplante Lasten**
+  als Entladekappe der normalen Regelung.
 - **Notstromreserve:** Die Vergleichsrechnung setzt die Entladegrenze auf 0 W,
   wenn E3DC-Control die Reserve hält. Eine alleinige Gerätereserve hält der
   E3DC selbst. Erlaubtes PV- und Netzladen bleiben verfügbar.
@@ -1924,8 +1940,7 @@ bestehenden Regelung. Sie berechnet selbst:
 - **Diagnose:** Smart-Charge-Sperre aus dem eigenen Ladeangebot.
 
 Abweichungen dieser Teile zur bestehenden Regelung zählen als Diagnose oder
-Klasse, nicht als Wirkung. Der gleitende Prognosehorizont (Option) ist nicht
-nachgebildet; ist er eingeschaltet, bleiben die Zyklen unvergleichbar.
+Klasse, nicht als Wirkung.
 
 Die Installationszentrale zeigt Stand, letzten Vergleich, Tagesanteile mit den
 Ursachen unvergleichbarer Zyklen, Schrankenkonflikte und Schreibwege,

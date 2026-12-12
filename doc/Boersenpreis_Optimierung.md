@@ -1,15 +1,15 @@
-# Börsenpreis-Optimierung und Preis-Boost
+# Börsenpreis-Optimierung und Negativpreis-Boost
 
 Diese Dokumentation trennt bewusst zwei Dinge, die in der Praxis oft vermischt
 werden:
 
-1. **Negativpreis-/Preis-Boost:** aktives Geld- oder Kostenvorteilsfenster,
+1. **Negativpreis-Boost:** Zusatz im Marktpfad für negative Gesamtpreise,
    explizit freigegeben durch den Nutzer.
 2. **Normale Speicherstrategie:** Ladekurve, Prognose, Pre-Dump und Autonomie
    ohne Raten unbekannter Großlasten.
 
 E3DC-Control öffnet über „Tarifvorschau“ in der Desktop-Navigation und im
-Mobilmenü direkt die Vorschau unter „Tarif & Strompreise“ im erweiterten
+Mobilmenü direkt die Vorschau unter „Netz & Tarif › Preisgesteuertes Laden“ (früher „Tarif & Strompreise“) im erweiterten
 Config-Editor. Die gespeicherte Wahl der Editoransicht bleibt erhalten.
 
 ## 1. Marktpfad öffnen
@@ -33,35 +33,42 @@ Abrechnungspreis, der Speicher ebenso. Im Marktpfad gilt bei dynamischem Tarif e
 Viertelstunde zusätzlich als günstig, wenn ihr Abrechnungspreis im unteren Viertel der
 Preisspanne des Planungszeitraums liegt, und im oberen Viertel als teuer.
 
-## 2. Negativpreis-/Preis-Boost
+## 2. Negativpreis-Boost
 
-Der Preis-Boost im Strompreisbereich ist ein eigener Weg für negative
-Gesamtpreise (Arbeitspreis einschließlich Netzentgelt, Umlagen und Steuern).
-Freigegebene Verbraucher nehmen dann zusätzlich Netzstrom auf. Speicher und
-Wallbox brauchen dafür keinen geöffneten Marktpfad, Wärmepumpe und Heizstab
-schon:
+Der Negativpreis-Boost (`cheap_grid_boost_enable`) ist ein Zusatz im Marktpfad
+für negative Gesamtpreise (Arbeitspreis einschließlich Netzentgelt, Umlagen und
+Steuern). Er wirkt nur bei geöffnetem Marktpfad. Ist der Boost eingeschaltet und
+der Marktpfad geschlossen, nennt die Konfigurationsprüfung das als Hinweis; der
+Marktpfad öffnet sich nicht von selbst.
 
-- Speicher laden,
-- Wallbox starten,
-- Wärmepumpe oder Heizstab freigeben,
-- vorher Speicherplatz lassen, wenn später günstiger Netzstrom erwartet wird.
+In jeder Viertelstunde mit negativem Gesamtpreis erzeugt der Marktplan einen
+Auftrag „Negativpreis-Aufnahme“. Freigegebene Verbraucher nehmen dann zusätzlich
+Netzstrom auf; jeder Verbraucher hat einen eigenen Schalter:
 
-Die Preisgrenze (`cheap_grid_price_limit_ct`, im Config-Editor „Preisgrenze
-(Legacy)“) kann die Freigabe nur verschärfen: Der Boost wird nur bei negativem
-Abrechnungspreis aktiv, also unter 0 ct/kWh. `0` bedeutet „jeder negative
-Preis“; ein negativer Wert verlangt mindestens diesen Preis (zum Beispiel `-2`
-erst ab −2 ct/kWh). Positive Werte öffnen den Boost nicht. Die Grenze gilt für
-Speicher und Wallbox im Preis-Boost; bei geöffnetem Marktpfad gilt für den
-Speicher und für Ladepunkte in `Sofort bis Preislimit` jeder negative Gesamtpreis.
+- **Speicher** (`cheap_grid_battery_enable`): lädt bis zum Speicherziel und hält
+  danach. Das Speicherziel ist der kleinere Wert aus „Speicher max.“
+  (`cheap_grid_battery_max_soc`) und Ladeziel minus erwarteter PV-Überschuss
+  nach dem Fenster minus PV-Puffer (`cheap_grid_pv_buffer_pct`). Liegt der
+  Ladestand schon darüber, hält der Speicher, ohne aus dem Netz zu laden. Ein
+  neuer Netzladeauftrag beginnt erst, wenn der Ladestand um die Zielhysterese
+  des Marktpfads unter das Ziel fällt. PV lädt beim Halten weiter.
+- **Wallbox** (`cheap_grid_wallbox_enable`): lädt in allen geregelten
+  Betriebsarten. Beobachten, Pause und die Ladepunktsperre bleiben unberührt.
+- **Wärmepumpe** und **Heizstab** (`cheap_grid_heatpump_enable`,
+  `cheap_grid_heater_enable`): einzeln freigebbar, ab Werk aus; ihre
+  Mindestlaufzeiten gelten weiter.
+
+Notstromreserve, Hausanschluss je Phase und die Leistungsgrenzen gelten vor dem
+Boost. Fehlen Preis, Ladestand oder Kapazität, gibt der Boost nichts frei: Bei
+unbekanntem Speicherziel hält der Speicher, ohne aus dem Netz zu laden.
 
 Dieser Block ist nicht die allgemeine Antwort auf unbekannte hohe Hauslasten.
-Er arbeitet nur mit freigegebenen Verbrauchern und klarer Preisgrenze.
+Er arbeitet nur mit freigegebenen Verbrauchern.
 
-Seit der Marktpfad-Härtung gilt zusätzlich: Preiswechsel allein erzeugen keinen
-Speicher-Owner. Wenn PV-Prognose, aktueller SoC und vorhandene Reserven den
-kommenden Bedarf decken, bleibt die normale Ladekurve führend. Der Preis-Boost
-wird erst aktiv, wenn daraus ein plausibler, freigegebener Lade- oder
-Halteauftrag entsteht.
+Preisgrenze, Mindestdauer und Hysterese des früheren Preis-Boosts
+(`cheap_grid_price_limit_ct`, `cheap_grid_min_duration_min`,
+`cheap_grid_soc_hysteresis_pct`) entfallen. Gespeicherte Werte haben keine
+Wirkung mehr; die Konfigurationsprüfung nennt gespeicherte Werte, die bisher anders wirkten.
 
 ## 3. Preis-Mindestmarge / Mindest-Preisvorteil
 
@@ -281,7 +288,7 @@ der Speicher im selben Fenster gehalten; daraus entsteht kein neuer Start.
 
 ### Kosten und Mindestmenge der Speicher-Netzladung
 
-Im Config-Editor unter **Tarif & Strompreise → Details zur Speicher-Netzladung**
+Im Config-Editor unter **Netz & Tarif › Preisgesteuertes Laden → Details zur Speicher-Netzladung**
 sind folgende profilunabhängige Werte einstellbar. Die Mindestmenge beträgt
 standardmäßig 5 % der nutzbaren Kapazität ohne festen Sockel: bei 11,7 kWh
 585 Wh, bei 35 kWh 1 750 Wh. Gespeicherte eigene Werte bleiben erhalten:
@@ -342,8 +349,8 @@ gelten Notstromreserve, Hausanschlussgrenze, Reserven und das Ladeziel;
 fehlende Preis- oder Prognosedaten führen nie zu einer Freigabe. Beim Update
 wird das Profil aus den vorhandenen Werten gesetzt: Standardwerte →
 Wirtschaftlich, abweichende Werte → Eigene Einstellungen; das Verhalten ändert
-sich dadurch nicht. Die Preisgrenze des Negativpreis-Boosts
-(`cheap_grid_price_limit_ct`) bleibt davon getrennt.
+sich dadurch nicht. Das Speicherziel des Negativpreis-Boosts bleibt davon
+getrennt.
 
 Wirksame Schlüssel:
 
@@ -351,7 +358,8 @@ Wirksame Schlüssel:
 |---|---|
 | `market_charge_profile` | Ladeprofil: `economic`, `balanced`, `comfort`, `custom` |
 | `market_price_limit_ct` | Komfort-Preislimit in ct/kWh; leer = Mittelpreis des Tarifs |
-| `cheap_grid_battery_max_soc` | Komfort-Ziel „Speicher max.“ (Standard 80 %), zugleich Obergrenze des Speichers im Preis-Boost. Ein länger hoher Ladestand beschleunigt die kalendarische Alterung. |
+| `market_comfort_max_soc_pct` | Komfort-Ziel „Speicher max.“; leer = Wert von `cheap_grid_battery_max_soc` (Standard 80 %). Ein länger hoher Ladestand beschleunigt die kalendarische Alterung. |
+| `cheap_grid_battery_max_soc` | Obergrenze des Speicherziels im Negativpreis-Boost (Standard 80 %) |
 | `market_min_margin_pct` | Mindestmarge (vom Profil gesetzt, frei bei Eigene Einstellungen) und Preistoleranz für das nächste Fenster |
 | `market_safety_correction_ct_per_kwh` | Sicherheitskorrektur (vom Profil gesetzt, frei bei Eigene Einstellungen) |
 | `market_autarky_horizon_buffer_wh` | Prognosepuffer im Sollbestand am Fensterende und in der Autarkieprüfung (Standard 500 Wh) |
@@ -403,14 +411,13 @@ Relevante Dateien:
 |---|---|
 | `epex_daten.json` | Rohpreise und Zeitfenster |
 | `eco_score.json` | Nutzerpreis, Marktpreis, Börsenpreis-Index |
-| `price_boost_plan.json` | erkannte Boost-Fenster |
 | `storage_manager_state.json` | aktueller Preis-/Speicherzustand |
 | `storage_plan.json` | Speicherplan des Storage Simulators mit Marktplan (`market_plan`), Netzladejob und Fensterdiagnose (`grid_charge_window_fill`) |
 | Wallbox-Entscheidungen | Preisfreigabe, Ladeplan, Netzfreigabe |
 
 Wenn ein System bei günstigem Preis nicht lädt, zuerst prüfen:
 
-1. Ist der Boost aktiv und ist die Preisgrenze erreicht?
+1. Ist der Negativpreis-Boost eingeschaltet, der Marktpfad geöffnet und der Gesamtpreis negativ?
 2. Ist Speicherladen als freigegebener Verbraucher aktiv?
 3. Ist das Speicherziel bereits erreicht?
 4. Blockiert Pre-Dump, Notreserve, Abregelschutz oder ein manueller Zustand?

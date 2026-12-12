@@ -66,7 +66,7 @@ Die Einrichtung erfolgt im Frontend, nicht durch manuelles Setzen von
 Roh-Keys.
 
 1. Config-Editor öffnen.
-2. Bereich **Smart Home & Verbrauchsprognose** öffnen.
+2. Bereich **Peripherie › Verbraucher › Wärmepumpe** (früher „Smart Home & Verbrauchsprognose“) öffnen.
 3. **WP-/Verbrauchslogging aktivieren** einschalten.
 4. Bei **Wärmepumpen Typ** den Eintrag **Stiebel Eltron ISG / WPM** wählen.
 5. **ISG IP-Adresse** eintragen, z.B. `192.0.2.233`.
@@ -641,9 +641,9 @@ sudo docker exec e3dc-control sh -lc 'tail -n 80 /var/www/html/logs/stiebel_live
 
 Prüfen:
 
-- Ist im Config-Editor unter **Smart Home & Verbrauchsprognose** der Schalter
+- Ist im Config-Editor unter **Peripherie › Verbraucher › Wärmepumpe** der Schalter
   **WP-/Verbrauchslogging aktivieren** eingeschaltet?
-- Ist bei **Wärmepumpen Typ** **Stiebel Eltron ISG / WPM** ausgewaehlt?
+- Ist bei **Wärmepumpen Typ** **Stiebel Eltron ISG / WPM** ausgewählt?
 - Ist die **ISG IP-Adresse** korrekt eingetragen?
 - Für reines Live-Monitoring darf **Automatik darf Geräte steuern**
   ausgeschaltet bleiben.

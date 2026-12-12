@@ -10,7 +10,7 @@ Das System ist modular aufgebaut und kann in zwei Hauptkonfigurationen genutzt w
 
 ### a) Nur Ladeplanung (Wallbox)
 *   **Zielgruppe:** Anwender, die **keine steuerbare Wärmepumpe** (Luxtronik) besitzen, aber die intelligente Ladeplanung über ihre Wallbox (E3DC, openWB/openWB Pro oder go-e) nutzen möchten.
-*   **Installation:** Im Installer den Hauptmenüpunkt **7) Expertenmenü** öffnen und unter „Erweiterungen & Smart Home“ den Punkt **42) Native Wallbox Manager** ausführen. Danach im Config-Editor die Wallbox-Regelung einschalten: Einfache Ansicht, Abschnitt „Wallbox“, Schalter **Wallbox-Regelung aktiv** und Auswahl **Wallbox 1** (Erweiterte Ansicht: Gruppe „Wallbox & Fahrzeug“, Schalter **Native Python-Regelung aktivieren**, Auswahl **Wallbox 1 Modell / API**).
+*   **Installation:** Im Installer den Hauptmenüpunkt **7) Expertenmenü** öffnen und unter „Erweiterungen & Smart Home“ den Punkt **42) Native Wallbox Manager** ausführen. Danach im Config-Editor die Wallbox-Regelung einschalten: Einfache Ansicht, Abschnitt „Wallbox“, Schalter **Wallbox-Regelung aktiv** und Auswahl **Wallbox 1** (Erweiterte Ansicht: „Peripherie › Verbraucher › Wallbox“, früher „Wallbox & Fahrzeug“, Schalter **Native Python-Regelung aktivieren**, Auswahl **Wallbox 1 Modell / API**).
 *   **Funktion:** In diesem Modus werden nur die Wallbox-bezogenen Steuerungsoptionen aktiviert.
 
 ### b) Energy Manager (Wallbox & Wärmepumpe)

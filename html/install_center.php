@@ -5485,7 +5485,7 @@ function renderConfigEditor(payload) {
                 <strong><i class="fas fa-pen-to-square text-info me-1"></i>Direkt bearbeiten</strong>
                 <span class="text-secondary small">Backup wird vor dem Speichern automatisch angelegt.</span>
             </div>
-            <p class="small text-secondary">Hausabsicherung und Bestätigung im <a href="index.php?seite=config&amp;focus=grid_max_amps">Config-Editor unter „Wallbox &amp; Fahrzeug“</a> eintragen.</p>
+            <p class="small text-secondary">Hausabsicherung und Bestätigung im <a href="index.php?seite=config&amp;focus=grid_max_amps">Config-Editor unter „Netz &amp; Tarif › Hausanschluss“</a> eintragen.</p>
             <div class="config-edit-grid">${formFields}</div>
             <div id="configModalSaveState" class="config-save-state text-secondary"></div>
         </form>

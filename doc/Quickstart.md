@@ -2,7 +2,7 @@
 
 Diese Anleitung fasst die schnellsten Schritte zusammen, um E3DC-Control auf einem frischen Raspberry Pi OS (oder ähnlichem Debian-System) zu installieren.
 
-Aktueller Stable-Stand: `v5.6.1`.
+Aktueller Stable-Stand: `v5.6.2`.
 
 Was sich in den einzelnen Versionen geändert hat, steht in den
 [Release Notes](../RELEASE_NOTES.md) und im [Changelog](../CHANGELOG.md).
@@ -266,7 +266,7 @@ Hauptcontainer auch bei laufendem Watchtower ausgenommen. Einzelheiten stehen
 in der [Docker-Dokumentation](Docker_Dokumentation.md), Abschnitt „Updates:
 Weboberfläche, Host und Watchtower“.
 
-**Docker-Rückfall von v5.6.1 auf den veröffentlichten Docker-Rollback-Root:**
+**Docker-Rückfall von v5.6.2 auf den veröffentlichten Docker-Rollback-Root:**
 
 Der aktuelle Host-Updater ist für die private Rückmigration zwingend. Aus
 Bridge zuerst dieselbe aktuelle Runtime-Version im Hostprofil neu aufbauen
@@ -368,7 +368,7 @@ Auf Bare Metal kannst Du den Installer nach der Installation über `bash "$E3DC_
   systemctl is-active e3dc-live e3dc-storage-manager e3dc-wallbox-manager apache2
   journalctl -u e3dc-live -n 80 --no-pager
   ```
-  `e3dc-wallbox-manager` läuft nur, wenn im Config-Editor unter „Wallbox & Fahrzeug“
+  `e3dc-wallbox-manager` läuft nur, wenn im Config-Editor unter „Peripherie › Verbraucher › Wallbox“ (früher „Wallbox & Fahrzeug“)
   der Schalter „Wallbox-Regelung aktiv“ eingeschaltet ist.
 
 ### Fehlende Watchtower-Umgebung

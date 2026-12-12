@@ -58,7 +58,7 @@ nicht erforderlich.
 ## Schritt 3 — Konfiguration im Web-UI
 
 Öffne den Konfiguration Editor im Dashboard:
-**Einstellungen -> Konfiguration Editor -> V4 Smart Home (Regelung & KI)**
+**Einstellungen -> Konfiguration Editor -> Erweiterte Ansicht -> Peripherie › Verbraucher › Wärmepumpe** (früher „Smart Home & Verbrauchsprognose“)
 
 Dort im Abschnitt **Wärmepumpen Typ**:
 

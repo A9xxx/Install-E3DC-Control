@@ -66,7 +66,7 @@ def _atomic_write_json(path: str, payload: Dict[str, Any], mode: int = 0o664) ->
     tmp = f"{path}.tmp.{os.getpid()}"
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
+        handle.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
     try:
         os.chmod(tmp, mode)
     except Exception:

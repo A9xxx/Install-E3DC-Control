@@ -54,7 +54,7 @@ E3DC-Control lässt die automatische Übernahme ausgesetzt. Der Hauptrechner ste
 
 ## 4. Konfiguration & Features
 
-Der **Config Editor** zeigt in der Kategorie **HA Master/Slave Cluster** den Warm Standby und bietet das Sync-Intervall und „Auto-Recover“ zur Einstellung an. Der Installer hinterlegt Rolle und Partner im System. Das Rollenfeld im Config Editor zeigt die hinterlegte Rolle an.
+Der **Config Editor** zeigt im Bereich **System › Zweitsystem (Master/Slave, Shadow)** (früher „HA Master/Slave Cluster“) den Warm Standby und bietet das Sync-Intervall und „Auto-Recover“ zur Einstellung an. Der Installer hinterlegt Rolle und Partner im System. Das Rollenfeld im Config Editor zeigt die hinterlegte Rolle an.
 
 ### Konfiguration einspielen und Ersatzhardware
 Import und Rollback behalten Rolle, Partner und Gerätenamen eines HA-Knotens bei; die HA-Rolle aus der Datei wird nicht übernommen. Maßgeblich für Ersatzhardware und Rollenwechsel ist die folgende Tabelle. Eine bestandene Rollenprüfung bestätigt weder laufende Dienste noch die tatsächliche Hardwaresteuerung. Die fertig zusammengeführte Konfiguration darf beim Import, Rollback und normalen Speichern höchstens **64 KiB (65.536 Byte)** groß sein, einschließlich Formatierung und abschließendem Zeilenumbruch. Größere Dateien würden die Dienste nicht lesen; deshalb wird das Speichern vor jeder Änderung abgelehnt.

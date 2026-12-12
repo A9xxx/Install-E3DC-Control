@@ -34,7 +34,8 @@ def _peak_context(peak, ts, now):
 
 
 def apply(config, live, payload, request, *, now, reserve_pct, previous_state=None,
-          min_interval_s=30.0, deadband_w=200, grid_boost_signal=None):
+          min_interval_s=30.0, deadband_w=200, grid_boost_signal=None, kern=None):
+    # ``kern``: Fakten des gesendeten Kernschritts (Führungsbetrieb, über ``kern_vertrag``); sonst der alte Regler.
     result = copy.deepcopy(payload)
     boost_active = grid_boost_active(config, grid_boost_signal, now)
     if not boost_active and config.get('heat_tariff_shift_mode', 'off') not in ('shadow', 'active'):
@@ -84,7 +85,6 @@ def apply(config, live, payload, request, *, now, reserve_pct, previous_state=No
                 and live.get('Notstrom_Status', live.get('ems_emergency_power_status')) in (0, 2, 3)
                 and (not result.get('safety_veto') or reserve_locked)
                 and not result.get('suppress_rscp_output')
-                and not result.get('heatpump_pv_set_power_only')
                 and ((result.get('mode') == 0 and (not result.get('protected') or peak_owner))
                      or battery_not_feeding)
                 and not result.get('hard_mode_guard_errors')
@@ -129,6 +129,16 @@ def apply(config, live, payload, request, *, now, reserve_pct, previous_state=No
         contract['reason'] = 'measurement_missing_balance_unchanged'
         return result
     contract.update(hold_w=measured, reason='measured_heatpump_hold')
+    if kern is not None:
+        # Kernbefehl: Den Halt rechnet allein der Kern. Belegt ist er nur, wenn der Kern die frisch gemessene WP als
+        # netzgedeckte Senke aus seinem Entladedeckel herausrechnet; sonst bleibt die Bilanz unverändert.
+        if kern.get('wp_netzgedeckt') is not True:
+            contract.update(hold_w=None, reason='measurement_missing_balance_unchanged')
+        elif (request.get('active') and limit.get('enabled') is True and limit.get('release') is False
+                and number(limit.get('max_discharge_w')) is not None):
+            # Gesendeter Kerndeckel; kein changed_ts, damit ein Rückweg ohne Schreibbremse beginnt.
+            contract.update(active=True, discharge_cap_w=int(limit['max_discharge_w']))
+        return result
     peak_values = _peak_context(peak, ts, now) if peak_enabled else None
     if not request.get('active'):
         if peak_enabled and peak_values is None:
@@ -202,3 +212,31 @@ def apply(config, live, payload, request, *, now, reserve_pct, previous_state=No
     result['auto_limit'] = auto
     contract.update(active=True, discharge_cap_w=auto['max_discharge_w'], changed_ts=changed_ts)
     return result
+
+
+def kern_vertrag(config, live, ausgang, beleg, request, *, now, reserve_pct, grid_boost_signal=None):
+    """Vertrag im Führungsbetrieb aus dem gesendeten Kernbefehl, mit denselben Sicherheitsbedingungen und Gründen.
+
+    ``ausgang``: der gesendete Ausgang des Kernschritts; ``beleg``: dessen Fakten (``kern_projektion.waerme_beleg``).
+    Der Befehl bleibt unverändert; zurück kommt nur der Vertrag (oder None, wenn kein Tarifmodus wirkt)."""
+    limit = ausgang.get('auto_limit') if isinstance(ausgang.get('auto_limit'), dict) else {}
+    halt = (ausgang.get('mode') == 0 and limit.get('enabled') is True and limit.get('release') is False
+            and number(limit.get('max_discharge_w')) == 0)
+    soc, reserve = number(live.get('SOC')), number(reserve_pct)
+    befehl = {'mode': ausgang.get('mode'), 'auto_limit': copy.deepcopy(limit), 'protected': False,
+              # Ohne gesendeten Kernbefehl (Insel, keine Vorgabe) oder mit ungültigem Kernbudget kein Beleg.
+              'suppress_rscp_output': bool(ausgang.get('suppress_rscp_output') is True
+                                           or ausgang.get('speicherkern_ohne_vorgabe') is True
+                                           or beleg.get('gueltig') is not True)}
+    if beleg.get('spitze') is True:
+        # Die Lastspitzenkappung führt den Akku: Besitzer wie im alten Regler.
+        befehl.update(priority='peak_shaving', protected=True)
+    if beleg.get('reserve_halt') is True and halt:
+        # Der Kern hält die Reserve per EMS-Grenze 0 W: derselbe Beleg wie der Reserve-Halt des alten Reglers.
+        befehl.update(state='ep_reserve_discharge_hold', ep_reserve_mode='ems_hold', discharge_allowed=False,
+                      safety_veto=True)
+    elif beleg.get('reserve_halt') is not True and soc is not None and reserve is not None and soc <= reserve:
+        # Ohne Reserve-Halt des Kerns hält der E3DC die Reserve selbst: Veto ohne Beleg wie device_self_held.
+        befehl['safety_veto'] = True
+    return apply(config, live, befehl, request, now=now, reserve_pct=reserve_pct,
+                 grid_boost_signal=grid_boost_signal, kern=beleg).get('heat_tariff_shift')

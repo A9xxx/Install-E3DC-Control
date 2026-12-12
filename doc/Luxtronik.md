@@ -32,7 +32,7 @@ Betriebsarten. **Messwertgeführt mit Wh-Kontingenten** verwendet eine plausible
 Startleistung und danach die gemessene Aufnahme. **Vollständige
 Vorreservierung** erhält die bisherige strenge Energiezusage. Bestehende
 Konfigurationen bleiben beim Update in ihrer bisherigen Betriebsart. Der
-Wechsel erfolgt ausdrücklich im Config Editor unter **PV-Überschuss-Boost →
+Wechsel erfolgt ausdrücklich im Config Editor unter **Peripherie › Verbraucher › Wärmepumpe › PV-Überschuss →
 Luxtronik: PV-Automatik und Wolkenüberbrückung**.
 
 Akku und Netz dürfen nur mit ausdrücklich eingeräumter Leistung und Energie
@@ -700,7 +700,8 @@ startet.
 
 Im Messwertbetrieb endet eine Quell-Erholung, wenn der vorhandene PV-Vertrag
 die WP-Startleistung samt Startreserve über die normale Qualifizierungszeit
-deckt und die gültige Prognose genug Energie für Speicherziel und Wärme meldet.
+deckt. Die Quell-Erholung verzögert einen PV-Start damit nicht; die Prognose
+der Ladekurve ist dafür keine Bedingung und erscheint nur in der Diagnose.
 Die Freigabe nennt die Prognoseepisode im Entscheidungsdatensatz. Solange
 diese Deckung besteht, beginnt für dieselbe Episode keine neue Pause; fällt
 sie weg, gilt die bestehende Abkühlzeit vor einer erneuten Pause. Änderungen
@@ -709,7 +710,7 @@ gültiger Deckung keine neue Qualifizierung. Ein einzelnes Messbild entzieht
 einen bestehenden PV-Auftrag nicht: Quell-Erholung nutzt die vorhandene
 zeitliche Rücknahmebestätigung. Schutzfälle und Nutzer-Aus wirken sofort.
 
-Ohne gültige Prognose oder ausreichenden gemessenen PV-Rahmen bleibt die
+Ohne ausreichenden gemessenen PV-Rahmen bleibt die
 bisherige Pausenregel bestehen. Geplante Netz-, Preis-, Tarif- und
 Pre-Dump-Fenster sowie „Warmwasser sofort“ behalten ihre bisherigen Regeln.
 Nutzer-Aus, Notstrom, harter Quellenschutz, Verdichter-Mindestlaufzeit und
@@ -873,32 +874,66 @@ Bis zum nächsten prognostizierten Abschnitt mit verbleibendem PV-Überschuss wi
 der erwartete elektrische Wärmebedarf ermittelt. Der Überschuss dieses Abschnitts
 wird angerechnet. Ohne einen solchen Abschnitt gilt höchstens ein 24-Stunden-
 Horizont. Nur die fehlende Energiemenge kommt für einen Tarifauftrag infrage.
+Heizaufträge zehren sie auf: E3DC-Control zieht die am selben Tag gezählte
+Energie der Tarifaufträge ab, und ein neuer Heizauftrag startet nur, wenn der
+Rest bei der eingetragenen Wärmepumpen-Höchstleistung für seine Mindestdauer
+reicht. Warmwasser liegt wie beim Tagesmaximum außerhalb dieses Kontos: Es
+startet, solange die Prognose überhaupt eine fehlende Energiemenge zeigt. Deckt
+die PV den Bedarf, startet auch kein Warmwasser.
 Fehlen frische, zusammengehörende Prognosedaten, bleibt der Tarifstart gesperrt.
 Diese Prognose ersetzt keine Komfort- oder Frostschutzregelung.
 
-Das Wärmeziel erlaubt nur WW, nur Heizung oder beides. Bei beidem hat
-Warmwasser Vorrang. Es verwendet das vorhandene WW-Boost-Ziel der Saison. Die Planung berücksichtigt die letzten acht vollständig beobachteten,
+Das Wärmeziel erlaubt nur WW, nur Heizung oder beides. Im Fenster läuft immer
+nur ein Tarifauftrag. Bei beidem heizt die Wärmepumpe ab Fensterbeginn; kurz vor
+Fensterende wechselt der Auftrag auf Warmwasser. Die Wechselzeit liegt so, dass
+Warmwasser mit seiner erwarteten Dauer vor Fensterende fertig wird; die Energie
+des Heizblocks davor sperrt diesen Auftrag nicht. Liegt Warmwasser schon über
+seinem Ziel, läuft die Heizung bis Fensterende.
+Sinkt Warmwasser während der Heizung unter sein Ziel, folgt es zur geplanten
+Wechselzeit, nicht sofort. Warmwasser verwendet das vorhandene WW-Boost-Ziel der
+Saison. Die Planung berücksichtigt die letzten acht vollständig beobachteten,
 am Sollwert abgeschlossenen WW-Läufe. Ab drei Läufen gilt deren oberes Quartil.
 Bis dahin gilt der einstellbare Vorlauf von 90 Minuten; dieser vorsichtige
 Ausgangswert ist an die tatsächliche Anlage anzupassen. Zusätzlich bleiben zehn
 Minuten Reserve vor Fensterende. Der späteste WW-Start lässt bis Fensterende
 Platz für die erwartete Dauer plus Reserve, mindestens aber für die
-Mindest-Angebotszeit. Geplant wird der Start zehn Minuten vor diesem spätesten
-Zeitpunkt, damit ihn ein Regeltakt sicher trifft. Wenn anschließend Heizen
-nötig ist, beginnt WW um die Mindestdauer früher, damit dafür Zeit bleibt. Ein
-verspäteter WW-Start, bei dem die erwartete Dauer nicht mehr passt, ist gesperrt. Eine tatsächliche
+Verdichter-Mindestlaufzeit, damit ein Warmwasser-Auftrag nicht über das
+Fensterende hinaus gehalten wird. Die Wechselzeit liegt zehn Minuten vor diesem
+spätesten Zeitpunkt, damit ihn ein Regeltakt sicher trifft. Ein verspäteter
+WW-Start, bei dem die erwartete Dauer nicht mehr passt, ist gesperrt; dann
+bereitet die Wärmepumpe Warmwasser im Normalbetrieb. Eine tatsächliche
 Fertigstellung kann die Prognose nicht garantieren.
 
-Heizen folgt erst nach der bestätigten WW-Rücknahme und nutzt das vorhandene
-Heizungs-Boost-Ziel. Die bestehende Sommergrenze gilt: oberhalb der Heizgrenze
-gibt es keinen Heizungsboost. Es wird keine zusätzliche Temperatur-Anhebung
-konfiguriert. Mindestdauer und Tagesmaximum verwenden die bestehenden Felder
-`price_min_duration` (Standard 60 Minuten) und `price_max_daily` (180 Minuten).
-Die Mindestdauer ist die Mindest-Angebotszeit: Ein neuer Boost startet nur, wenn
-mindestens diese Zeit im aktuellen Fenster bleibt. Ein laufender Boost wird
-wegen kürzer werdender Restzeit nicht beendet. Das Tagesmaximum bleibt eine
-Obergrenze für die gesamte Tarif-Auftragszeit. Beide Felder wirken nicht beim
-Negativpreis-Boost.
+Heizen nutzt das vorhandene Heizungs-Boost-Ziel. Die bestehende Sommergrenze
+gilt: oberhalb der Heizgrenze gibt es keinen Heizungsboost. Es wird keine
+zusätzliche Temperatur-Anhebung konfiguriert. Mindestdauer und Tagesmaximum
+verwenden die bestehenden Felder `price_min_duration` (Standard 60 Minuten) und
+`price_max_daily` (180 Minuten). Die Mindestdauer gilt für Heizaufträge: Ein
+neuer Heizauftrag startet nur, wenn bis zur Wechselzeit (bei Warmwasserbedarf)
+bzw. bis Fensterende mindestens diese Zeit bleibt. Mit dem Standard (60 Minuten,
+länger als die Verdichter-Mindestlaufzeit) endet die Heizung so zur Wechselzeit
+nach ihrer Mindestlaufzeit. Ein laufender Auftrag wird wegen kürzer werdender
+Restzeit nicht beendet. Ist das Warmwasser fertig, startet im selben Fenster
+nur noch ein Heizauftrag, für den bis Fensterende die Mindestdauer bleibt und
+den Tagesmaximum und Restbedarf zulassen. Mit beobachteten WW-Läufen bleibt
+dafür in der Regel keine Zeit; solange der vorsichtige Vorlauf gilt, kommt es
+vor, wenn das Warmwasser früher fertig ist. Das Tagesmaximum zählt nur die
+Zeit der Heizaufträge;
+Warmwasser zählt nicht. Tagesmaximum und gezählte Energie berücksichtigen nur
+Minuten mit laufendem Verdichter und dessen gemessene Leistungsaufnahme; steht
+der Verdichter laut gültiger Messung still, etwa bis die Wärmepumpe nach ihrer
+eigenen Hysterese anläuft, zählt beides nichts. Ist der Verdichterzustand
+unbekannt, fehlt die Leistungsmessung oder liegt ein Dienstneustart dazwischen,
+zählt E3DC-Control vorsichtig die Auftragszeit und die eingetragene
+Wärmepumpen-Höchstleistung. Nach einer Unterbrechung darf ein Neustart jeden
+Rest nutzen; die Verdichter-Mindestlaufzeit kann das Tagesmaximum dabei je
+Unterbrechung um höchstens ihre Dauer überschreiten. Beide Felder wirken nicht
+beim Negativpreis-Boost.
+
+Für Anlagen ohne Warmwasser-Zeitprogramm (Timer aus) stellt E3DC-Control beim
+Ende des Heizauftrags die Warmwasser-Grundstellung her. Diese Rücknahme ohne
+eigene Wirkung setzt keine Haltezeit am Warmwasser-Kanal; der Warmwasser-Auftrag
+folgt deshalb auch ohne Timer zur Wechselzeit.
 
 Für HZ-Angebote beider Netz-/Tarifboost-Funktionen gilt zusätzlich
 `heat_grid_boost_max_outdoor_c`: Standard 10 °C, leer ohne Temperaturgrenze.
@@ -911,7 +946,12 @@ Warmwasser ist ausgenommen. Fehlende neue Werte gelten als Laufzeitstandard und
 werden durch die Installer-Startdefaults nicht nachträglich persistiert.
 Der normale WW-Timer bleibt die Grundstellung. Schutzbedingungen, Nutzer-Aus,
 Ferienmodus, Quellentemperatur, Notstromreserve, Hausanschluss und
-Wiedereinschaltsperre haben Vorrang. Ausnahme an der Notstromreserve: Ist sie
+Wiedereinschaltsperre haben Vorrang. Die Wiedereinschaltsperre zählt ab dem
+gemessenen Verdichterstillstand; läuft der Verdichter laut frischer Beobachtung,
+wartet ein Auftragswechsel nicht auf sie. Nach einem Schutzstopp, etwa durch
+den Quellenschutz, endet der Auftrag sofort; ein Folgeauftrag wartet die
+Wiedereinschaltsperre ab, und das Tarifprotokoll nennt den Haltegrund. Ausnahme
+an der Notstromreserve: Ist sie
 in E3DC-Control eingetragen, sperrt die Speicherregelung dort nur die
 Akkuentladung, und ein Tarifauftrag startet und läuft aus dem Netz (siehe
 unten). Hält der E3DC die Reserve selbst, endet der Tarifauftrag an der

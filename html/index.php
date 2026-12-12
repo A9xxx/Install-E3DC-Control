@@ -92,6 +92,8 @@ $nativeWallboxStatusEnabled = hasNativeWallboxStatusConfig($_c ?? []);
 $protectedPages = ['config', 'wallbox', 'waermepumpe', 'klima'];
 // Neue Wärmepumpen-Ansicht (Vorschau): gleiche Anmeldepflicht wie die bisherige Seite.
 $protectedPages[] = 'waermepumpe_vorschau';
+// Energiefluss als Anlagenbild (Vorschau): gleiche Anmeldepflicht.
+$protectedPages[] = 'energiefluss_vorschau';
 $protectedPages[] = 'matter';
 $protectedPages[] = 'vitals';
 
@@ -312,6 +314,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] == '1') {
         body.detail-compact #dashboard-status-cards .tile-kwh-badge,
         body.detail-compact #dashboard-status-cards .status-tile-meta,
         body.detail-compact .dashboard-consumer-badge .tile-kwh-badge,
+        body.detail-compact .dashboard-consumer-badge .wp-temp-meta,
         body.detail-compact .dashboard-consumer-badge .wallbox-car-badge,
         body.detail-compact .dashboard-consumer-badge [id$="-session-container"],
         body.detail-compact .dashboard-consumer-badge #wp-morning-boost,
@@ -592,6 +595,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] == '1') {
 	            opacity: 0.74;
 	        }
 	        body.frontend-modern.detail-normal #right-column-cards .dashboard-consumer-badge.modern-inactive .tile-kwh-badge,
+	        body.frontend-modern.detail-normal #right-column-cards .dashboard-consumer-badge.modern-inactive .wp-temp-meta,
 	        body.frontend-modern.detail-normal #right-column-cards .dashboard-consumer-badge.modern-inactive .wallbox-car-badge,
 	        body.frontend-modern.detail-normal #right-column-cards .dashboard-consumer-badge.modern-inactive [id$="-session-container"],
 	        body.frontend-modern.detail-normal #right-column-cards .dashboard-consumer-badge.modern-inactive #wp-morning-boost,
@@ -2179,6 +2183,10 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                                     <div class="d-flex justify-content-between align-items-center">
                                         <div>
                                             <div class="val-large text-body" id="val-wp" style="line-height:1;">0<span class="val-unit">W</span></div>
+                                            <div class="d-flex gap-1 flex-wrap mt-1 wp-temp-meta" id="wp-temp-meta">
+                                                <span id="wp-ww-badge" class="badge bg-body-tertiary text-body border border-secondary-subtle tile-kwh-badge wp-temp-badge" style="display:none;" title="Warmwasser"><i class="fas fa-shower text-info me-1"></i>WW <span id="val-wp-ww">--</span> °C</span>
+                                                <span id="wp-rl-badge" class="badge bg-body-tertiary text-body border border-secondary-subtle tile-kwh-badge wp-temp-badge" style="display:none;" title="Rücklauf Heizung"><i class="fas fa-temperature-half text-danger me-1"></i>RL <span id="val-wp-rl">--</span> °C</span>
+                                            </div>
                                             <div id="wp-peak-detail" style="display:none;" class="small text-muted mt-1 tile-detail"><i class="fas fa-arrow-up text-danger opacity-75"></i> <span id="val-wp-max" class="fw-bold">--</span> (Max)</div>
                                         </div>
                                         <div class="d-flex flex-column align-items-end gap-1 ms-2">
@@ -2194,10 +2202,6 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                                     </div>
                                     <div class="d-flex justify-content-between align-items-end mt-1">
                                         <div id="wp-forecast-details" class="small text-muted tile-detail" style="display:none; font-size: 0.75rem;">KI-Prog: <span id="val-wp-forecast" class="fw-bold">--</span></div>
-                                        <div class="text-end small text-muted d-flex gap-2 tile-detail" id="wp-temps" style="display:none; font-size: 0.75rem;">
-                                            <div>WW: <span id="val-wp-ww" class="fw-bold text-body">--</span>°C</div>
-                                            <div id="wp-rl-container"><span id="wp-rl-label">RL:</span> <span id="val-wp-rl" class="fw-bold text-body">--</span>°C</div>
-                                        </div>
                                     </div>
                                 </div>
                             </div>
@@ -2460,6 +2464,15 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                     </div>
                     <?php $wpvFlash = function_exists('e3dcWpViewTakeFlash') ? e3dcWpViewTakeFlash() : null; ?>
                     <?php include 'waermepumpe_vorschau.php'; ?>
+                </div>
+            </div>
+        <?php elseif ($seite === 'energiefluss_vorschau' && cfgBool(($_c ?? [])['wp_page_preview_enable'] ?? false, false)): ?>
+            <div class="row justify-content-center">
+                <div class="col-12 col-xxl-10">
+                    <div class="mb-3">
+                        <a href="index.php" class="btn btn-outline-secondary btn-sm"><i class="fas fa-arrow-left me-2"></i>Zurück zum Dashboard</a>
+                    </div>
+                    <?php include 'energiefluss_vorschau.php'; ?>
                 </div>
             </div>
         <?php elseif ($seite === 'klima'): ?>
@@ -2966,11 +2979,6 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
             if (typeof cacheStorageCurveData === 'function') {
                 cacheStorageCurveData(data);
             }
-            if (Object.prototype.hasOwnProperty.call(data, 'cheap_grid_charge')) {
-                window._cheapGridCharge = data.cheap_grid_charge || {};
-            } else if (!window._cheapGridCharge) {
-                window._cheapGridCharge = {};
-            }
 
             // --- Storage Manager + Simulator Debug Panel (WB Status Bar) ---
             // Nur wenn WB-Banner sichtbar ist (Auto angeschlossen)
@@ -2987,10 +2995,6 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                         return m ? m[1].replace('.', ',') + ' %-Punkte' : null;
                     };
                     const time = (text.match(/^\[([0-9:]+)\]/) || [])[1] || '--:--';
-                    if (text.includes('PRICE_BOOST_GRID')) {
-                        return `${time}: Preis-Boost - Speicher lädt im günstigen Stromfenster gezielt; ` +
-                               `nach dem Fenster übernimmt wieder die Ladekurve.`;
-                    }
                     if (text.includes('AUTO-RUHE') || text.includes('TL_AUTO_QUIET')) {
                         return `${time}: Auto-Ruhe - sichere Ladeleistung ist gerade zu klein oder der Netzpunkt zu unruhig. ` +
                                `Der E3DC regelt kurz autonom; sobald genug PV-Reserve da ist, folgt der Speicher wieder der Ladekurve.`;
@@ -3024,10 +3028,6 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                     if (text.includes('ERHOLUNG-AUTO')) return `${time}: Erholung - E3DC arbeitet autonom, bis der Morgenpuffer wieder erreicht ist.`;
                     if (text.includes('MORGEN-AUTO')) return `${time}: Morgenpuffer - E3DC arbeitet autonom, bis der eingestellte Morgen-SoC erreicht ist.`;
                     if (text.includes('NACHTFREIGABE') || text.includes('TL-NACHTFREIGABE')) return `${time}: Nachtfreigabe - E3DC arbeitet autonom und versorgt das Haus; die Tageskurve wird nachts nicht mehr erzwungen.`;
-                    if (text.includes('NETZLADEN') && text.includes('Preis-Boost')) {
-                        return `${time}: Preis-Boost - Speicher lädt aus dem Netz bis ${field('Ziel') || '--'} ` +
-                               `mit Hysterese ${field('Hyst') || '--'}; PV-Freiraum bleibt reserviert.`;
-                    }
                     return text;
                 };
                 // Storage-Seite
@@ -3118,12 +3118,9 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                 } else if (storReasonEl && weatherReserveActive) {
                     storReasonEl.textContent = weatherReserveText;
                     storReasonEl.title = storagePlanMeta.weather_reserve_reason || storageCurveMeta.weather_reserve_reason || weatherReserveText;
-                } else if (storReasonEl && data.cheap_grid_boost_active && data.cheap_grid_charge && data.cheap_grid_charge.active) {
-                    const cg = data.cheap_grid_charge;
-                    const target = cg.target_soc != null ? parseFloat(cg.target_soc).toFixed(1) + '%' : '--';
-                    const watts = cg.charge_w != null ? Math.round(cg.charge_w) + ' W' : '--';
-                    const reserve = cg.future_pv_wh != null ? (parseFloat(cg.future_pv_wh) / 1000).toFixed(1) + ' kWh' : '--';
-                    storReasonEl.textContent = `Preis-Boost aktiv: Netzladen bis ${target} mit ${watts}; ${reserve} PV-Freiraum bleibt reserviert.`;
+                } else if (storReasonEl && data.cheap_grid_boost_active && data.cheap_grid_boost_allow && data.cheap_grid_boost_allow.battery) {
+                    const target = data.cheap_grid_boost_target_soc != null ? parseFloat(data.cheap_grid_boost_target_soc).toFixed(1) + '%' : '--';
+                    storReasonEl.textContent = `Negativpreis-Boost aktiv: Netzladen bis ${target}, danach halten; PV-Freiraum bleibt reserviert.`;
                     storReasonEl.title = data.storage_reason || storReasonEl.textContent;
                 } else if (storReasonEl && data.cheap_grid_boost_enabled && data.cheap_grid_boost_next_window && !data.cheap_grid_boost_active) {
                     const w = data.cheap_grid_boost_next_window;
@@ -3132,7 +3129,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                     const end = w.end_local || fmtTs(w.end_timestamp);
                     const priceRaw = w.min_price_ct ?? w.min_billing_price ?? w.avg_billing_price;
                     const minPrice = priceRaw != null ? parseFloat(priceRaw).toFixed(2) + ' ct/kWh' : '';
-                    storReasonEl.textContent = `Preis-Boost bereit: nächstes Fenster ${start}-${end} ${minPrice}.`;
+                    storReasonEl.textContent = `Negativpreis-Boost bereit: nächstes Fenster ${start}-${end} ${minPrice}.`;
                     storReasonEl.title = data.storage_reason || storReasonEl.textContent;
                 } else if (storReasonEl && data.storage_reason) {
                     const r = data.storage_reason || '--';
@@ -3719,6 +3716,8 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
         }
 
         function fetchData() {
+            // Eingebettete Konfiguration (Register der Wärmepumpenseite): keine eigenen Live-Abfragen, die umgebende Seite aktualisiert selbst.
+            if (document.documentElement.hasAttribute('data-cfg-einbettung')) return Promise.resolve(null);
             if (typeof refreshDashboardWallboxExpiry === 'function') refreshDashboardWallboxExpiry(processLiveData);
             if (typeof e3dcLiveAuthBlocked === 'function' && e3dcLiveAuthBlocked()) return Promise.resolve(null);
             if (desktopLiveFetchPromise) return desktopLiveFetchPromise;
@@ -3842,6 +3841,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
 
         // Watchdog Status prüfen
         function checkWatchdog() {
+            if (document.documentElement.hasAttribute('data-cfg-einbettung')) return;
             const setWatchdogUnknown = function() {
                 const badge = $('#watchdog-badge');
                 badge.show()

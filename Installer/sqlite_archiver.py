@@ -870,64 +870,6 @@ def _final_exact_from_history(rows):
     final, _sources = _final_exact_and_sources_from_history(rows)
     return final
 
-def _integrated_energy_from_history(rows):
-    totals = {"pv": 0.0, "pv_dc": 0.0, "home": 0.0, "wb": 0.0, "wb2": 0.0, "wp": 0.0, "climate": 0.0}
-    last = None
-    incomplete = set()
-    marked_seen = False
-    had_interval = False
-    for row in rows:
-        marked_seen = marked_seen or row.get("wallbox_history_version") == 1
-        if last is not None:
-            try:
-                ts = datetime.datetime.fromisoformat(str(row.get("ts", "")).replace("Z", "+00:00")).timestamp()
-                last_ts = datetime.datetime.fromisoformat(str(last.get("ts", "")).replace("Z", "+00:00")).timestamp()
-            except Exception:
-                ts = last_ts = 0.0
-            dt = ts - last_ts
-            marked = any(sample.get("wallbox_history_version") == 1 for sample in (last, row))
-            limit = 120.0 if marked else 3600.0
-            if marked and not 0.0 < dt < limit:
-                incomplete.update(totals)
-            if 0.0 < dt < limit:
-                had_interval = True
-                hours = dt / 3600.0
-                for key in totals:
-                    if marked:
-                        def power(sample):
-                            if key == "home":
-                                return _clean_history_home_power(sample)
-                            if key == "pv_dc":
-                                phases = [_nullable_number(sample.get(k)) for k in ("dc0_w", "dc1_w")]
-                                return sum(phases) if None not in phases else None
-                            if key in ("wb", "wb2") and sample.get("wallbox_history_version") == 1:
-                                return _marked_history_wallbox_power(sample, key)
-                            if sample.get(key + "_power_valid") is False:
-                                return None
-                            return _nullable_number(sample.get(key))
-                        left, right = power(last), power(row)
-                        if left is None or right is None:
-                            incomplete.add(key)
-                        else:
-                            p = (left + right) / 2.0
-                            totals[key] += (p if key == "home" else max(0.0, p)) * hours / 1000.0
-                        continue
-                    if key == "home":
-                        p = max(0.0, (_clean_history_home_power(row) + _clean_history_home_power(last)) / 2.0)
-                    elif key == "pv_dc":
-                        now_dc = max(0.0, _float_value(row.get("dc0_w"), 0.0) + _float_value(row.get("dc1_w"), 0.0))
-                        last_dc = max(0.0, _float_value(last.get("dc0_w"), 0.0) + _float_value(last.get("dc1_w"), 0.0))
-                        p = max(0.0, (now_dc + last_dc) / 2.0)
-                    else:
-                        p = max(0.0, (_float_value(row.get(key), 0.0) + _float_value(last.get(key), 0.0)) / 2.0)
-                    totals[key] += p * hours / 1000.0
-        last = row
-    if marked_seen and not had_interval:
-        incomplete.update(totals)
-    for key in incomplete:
-        totals[key] = None
-    return totals
-
 def repair_wallbox_exact_counter_rollout_once(days=30, today=None):
     """Run the broader wallbox counter repair once after this rollout."""
     marker = os.path.join(DB_DIR, ".wallbox_exact_counter_sanity_20260623.done")

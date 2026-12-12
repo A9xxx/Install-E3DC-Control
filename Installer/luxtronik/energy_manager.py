@@ -257,7 +257,7 @@ def write_json_atomic_tolerant(path, payload, mode=0o664, warn_label="Session-Da
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(tmp_path, "w") as f:
-            json.dump(payload, f)
+            f.write(json.dumps(payload))
         try:
             os.chmod(tmp_path, mode)
         except Exception:
@@ -3243,8 +3243,6 @@ LEGACY_CONFIG_PATH = os.path.join(
     "e3dc.config.txt",
 )
 STORAGE_PLAN_PATH = "/var/www/html/ramdisk/storage_plan.json"
-PRICE_BOOST_PLAN_PATH = "/var/www/html/ramdisk/price_boost_plan.json"
-PRICE_BOOST_PLAN_MAX_AGE_S = 45 * 60
 PRICE_BOOST_CONSUMER_CONFIG = {
     "battery": ("cheap_grid_battery_enable", True),
     "wallbox": ("cheap_grid_wallbox_enable", False),
@@ -7067,7 +7065,7 @@ def write_manager_json_atomic(path, payload, mode=0o664):
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False)
+            f.write(json.dumps(payload, ensure_ascii=False))
         try:
             os.chmod(tmp_path, mode)
         except Exception:
@@ -7305,6 +7303,32 @@ def read_heat_tariff_storage_hold(config, checkpoint, *, now):
     except (OSError, ValueError, TypeError, AttributeError, ImportError):
         return {}
     return holds
+
+
+HEAT_RELEASE_OWNER_TEXT = {"tariff": "Tarif", "pv": "PV", "price": "Preis", "predump": "Pre-Dump",
+                           "manual": "manuell"}
+
+
+def heat_release_channels_text(checkpoint):
+    """Kanäle mit eigener Wirkung vor einer Rücknahme samt Besitzer, etwa „HZ (Tarif)“; nur Diagnose."""
+    channels = checkpoint.get("channels") if isinstance(checkpoint, dict) else None
+    names = ["%s (%s)" % (name.upper(), HEAT_RELEASE_OWNER_TEXT.get(state.get("owner"), state.get("owner") or "?"))
+             for name, state in sorted((channels if isinstance(channels, dict) else {}).items())
+             if isinstance(state, dict) and state.get("possible_effect") is True]
+    return ", ".join(names) or "ohne eigene Wirkung"
+
+
+def heat_release_safety_text(*, grid_safety_stop, policy_owner, emergency_veto):
+    """Benennt die Ursache eines unabhängigen Sicherheitsstopps; nur Diagnose."""
+    if policy_owner == "source_protection":
+        return "Quellenschutz"
+    if policy_owner == "hardware_protection":
+        return "Geräteschutz"
+    if grid_safety_stop:
+        return "Netz-Sicherheitsstopp"
+    if emergency_veto == "emergency_power":
+        return "Inselbetrieb"
+    return "Netz-, Hardware- oder Herstellerschranke"
 
 
 def run_heat_tariff_cycle(config, ctx, checkpoint, runtime, *, now):
@@ -9039,7 +9063,9 @@ def source_recovery_pv_release_state(ctx, previous, *, clock_sample):
     required = start + margin if start is not None and margin is not None and margin >= 0 else None
     surplus_covers = bool(capacity is not None and required is not None and required > 0
                           and capacity >= required)
-    covered = bool(valid and forecast_covers and surplus_covers and not planned and not protected
+    # Die Kurvenprognose ist Halteevidenz und Diagnose, keine Startbedingung: Die Quell-Erholung verzögert
+    # den PV-Start nicht.
+    covered = bool(valid and surplus_covers and not planned and not protected
         and edge and request.get("owner") == "source_recovery_heatpump"
         and request.get("active") is True
         and _safe_float(request.get("expires_ts"), 0.0) >= now_s - 5)
@@ -11110,113 +11136,30 @@ def current_price_boost_consumer_allowed(config, device):
     return _config_flag(config.get(config_key), default)
 
 
-def _price_boost_plan_allows_device(plan, device):
-    """Lässt nur einen expliziten booleschen Verbraucher-Vertrag passieren."""
-    if not isinstance(plan, dict):
-        return False
-    allow = plan.get("allow")
-    if not isinstance(allow, dict):
-        return False
-    return allow.get(str(device or "").strip().lower()) is True
+# Ein Eintrag: der zuletzt dekodierte Speicherplan, gebunden an Pfad, Gerät, Inode, Änderungszeit (ns) und Größe
+# (Muster Heat/plan_forecast.read_plan_forecast).
+_STORAGE_MARKET_PLAN_CACHE = {}
 
-
-def _read_price_boost_context(device):
-    """Liest aktuelle Freigabe und exakt dazugehörige Plan-Dateievidenz."""
-    try:
-        with open(V4_CONFIG_PATH, "r", encoding="utf-8") as handle:
-            config = json.load(handle)
-        if not current_price_boost_consumer_allowed(config, device):
-            return None, None
-
-        now_s = time.time()
-        with open(PRICE_BOOST_PLAN_PATH, "r", encoding="utf-8") as handle:
-            metadata = os.fstat(handle.fileno())
-            plan = json.load(handle)
-        if str((plan or {}).get("tariff_axis") or "") == "configured_recurring":
-            if configured_tariff_type(config) != "octopus_heat":
-                return None, None
-            file_age_s = now_s - float(metadata.st_mtime)
-            if file_age_s < 0.0 or file_age_s > PRICE_BOOST_PLAN_MAX_AGE_S:
-                return None, None
-        return plan, int(now_s * 1000)
-    except Exception:
-        return None, None
-
-
-def active_price_boost_window(plan, now_ms=None):
-    """Wertet nur frische konfigurierte Tariffenster an der Slotgrenze aus."""
-    if not isinstance(plan, dict) or not plan.get("enabled"):
-        return None
-    if plan.get("context_valid", True) is False or plan.get("release_valid", True) is False:
-        return None
-
-    now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
-    recurring_axis = str(plan.get("tariff_axis") or "") == "configured_recurring"
-    if recurring_axis:
-        try:
-            generated_ms = int(plan.get("ts", 0) or 0)
-            valid_until_ms = int(plan.get("valid_until_ts_ms", 0) or 0)
-        except (TypeError, ValueError):
-            return None
-        if (
-            str(plan.get("timezone") or "") != TARIFF_TIMEZONE_NAME
-            or generated_ms <= 0
-            or now_ms < generated_ms
-            or now_ms - generated_ms > PRICE_BOOST_PLAN_MAX_AGE_S * 1000
-            or valid_until_ms < now_ms
-            or valid_until_ms > generated_ms + PRICE_BOOST_PLAN_MAX_AGE_S * 1000
-        ):
-            return None
-        candidates = plan.get("windows") if isinstance(plan.get("windows"), list) else []
-    else:
-        if not plan.get("active"):
-            return None
-        candidates = [plan.get("active_window") or {}]
-
-    for raw_window in candidates:
-        if not isinstance(raw_window, dict):
-            continue
-        try:
-            start_ms = int(raw_window.get("start_timestamp", 0) or 0)
-            end_ms = int(raw_window.get("end_timestamp", 0) or 0)
-        except (TypeError, ValueError):
-            continue
-        if start_ms > 0 and start_ms <= now_ms < end_ms:
-            return raw_window
-    return None
-
-
-def price_boost_allows(device):
-    """Zentraler EPEX-Preisboost: Geraete nur einschalten, wenn explizit erlaubt."""
-    plan, now_ms = _read_price_boost_context(device)
-    return bool(
-        active_price_boost_window(plan, now_ms=now_ms) is not None
-        and _price_boost_plan_allows_device(plan, device)
-    ) if isinstance(plan, dict) else False
-
-def price_boost_window_end_ts(device):
-    """Return active cheap-grid window end timestamp in seconds for diagnostics/guards."""
-    plan, now_ms = _read_price_boost_context(device)
-    if not isinstance(plan, dict):
-        return None
-    try:
-        win = active_price_boost_window(plan, now_ms=now_ms)
-        if win is None or not _price_boost_plan_allows_device(plan, device):
-            return None
-        end_ms = int(win.get("end_timestamp", 0) or 0)
-        return end_ms / 1000.0 if end_ms > 0 else None
-    except Exception:
-        return None
 
 def read_storage_market_plan():
+    """Liefert den Speicherplan; das Objekt ist zwischengespeichert und geteilt, Aufrufer lesen es nur."""
     try:
         if not os.path.exists(STORAGE_PLAN_PATH):
             return {}
         if time.time() - os.path.getmtime(STORAGE_PLAN_PATH) > 1800:
             return {}
+        info = os.stat(STORAGE_PLAN_PATH)
+        key = (STORAGE_PLAN_PATH, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+        cached = _STORAGE_MARKET_PLAN_CACHE.get(key)
+        if cached is not None:
+            return cached
+        # Den alten Stand vor dem Dekodieren freigeben: nie zwei Pläne zugleich im Speicher.
+        _STORAGE_MARKET_PLAN_CACHE.clear()
         with open(STORAGE_PLAN_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, dict) else {}
+        data = data if isinstance(data, dict) else {}
+        _STORAGE_MARKET_PLAN_CACHE[key] = data
+        return data
     except Exception:
         return {}
 
@@ -11225,7 +11168,8 @@ def market_plan_allows(device, config=None, storage_plan=None):
     try:
         plan = storage_plan if isinstance(storage_plan, dict) else read_storage_market_plan()
         ctx = current_market_consumer_release(plan, device, config)
-        return ctx if isinstance(ctx, dict) else {"allowed": False}
+        # Das Ergebnis verweist auf den Vertrag im geteilten Plan und verlässt diese Funktion nur als Kopie.
+        return copy.deepcopy(ctx) if isinstance(ctx, dict) else {"allowed": False}
     except Exception:
         return {"allowed": False, "reason": "market_plan_error"}
 
@@ -15318,8 +15262,7 @@ def main():
                     )
                     # Die Wärmepumpe akzeptiert den Negativpreis-Sonderpfad
                     # ausschließlich aus dem Storage-Manager-Vertrag und nur
-                    # unter der zentralen Heat Policy. Der historische
-                    # price_boost_plan bleibt für diesen Aktor wirkungslos.
+                    # unter der zentralen Heat Policy.
                     market_heatpump_active = bool(
                         market_heatpump_requested
                         and heat_policy_runtime_enabled
@@ -16576,8 +16519,11 @@ def main():
                                     "reason": _manual_ww_end_reason,
                                 })
                             (logger.info if _release_ends_own_signal else logger.debug)(
-                                "Beende positive Wärmefreigabe: %s. WW-Kanal: %s.",
-                                "Netz-, Hardware- oder Herstellerschranke"
+                                "Beende positive Wärmefreigabe: %s. Kanäle: %s. WW-Grundstellung: %s.",
+                                heat_release_safety_text(
+                                    grid_safety_stop=heatpump_grid_safety_stop,
+                                    policy_owner=getattr(heat_policy_decision, "owner", None),
+                                    emergency_veto=heatpump_emergency_veto)
                                 if heatpump_signal_independent_safety_stop
                                 else heatpump_soc_state["text"] if heatpump_soc_stop
                                 else "Notstrom-/Inselveto"
@@ -16589,6 +16535,8 @@ def main():
                                 else luxtronik_pv_withdrawal_text(heatpump_pv_output)
                                 if heatpump_pv_output.get("withdraw")
                                 else "fachliche Nachfrage im aktuellen Zyklus beendet",
+                                heat_release_channels_text(
+                                    getattr(heatpump_channel_controller, "checkpoint", None)),
                                 "unverändert, normaler Timer besitzt den Auftrag"
                                 if _ww_withdrawal_scope.get("touch_ww") is False
                                 else "zurückgenommen (%s)"

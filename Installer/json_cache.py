@@ -125,7 +125,7 @@ def atomic_write_json(path: str, data: Dict[str, Any], *, indent: Optional[int] 
     fd, tmp_path = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=indent, separators=None if indent else (",", ":"))
+            handle.write(json.dumps(data, ensure_ascii=False, indent=indent, separators=None if indent else (",", ":")))
             if indent:
                 handle.write("\n")
         try:

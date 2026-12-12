@@ -418,7 +418,6 @@ $defaults = [
     "maximaleentladeleistung" => "11000",
     "ep_reserve_pct" => "",
     "storage_curve_target_mode" => "anchored",
-    "storage_curve_sliding_horizon_enable" => "0",
     // Prognose-100 später Vollstand nur mit Grund, Kurvenende-Puffer (Standardwerte wie im Simulator).
     "storage_forecast100_late_full_guard_enable" => "1",
     "storage_curve_end_guard_min" => "45",
@@ -484,14 +483,14 @@ $defaults = [
     "peak_shaving_control_margin_w" => "300", "peak_shaving_hysteresis_w" => "600",
     "peak_shaving_soc_hysteresis_pct" => "1.0", "peak_shaving_max_sample_gap_s" => "10",
     "awattar" => "0", "awmwst" => "19.0", "awnebenkosten" => "16.18", "awreserve" => "10.0", "awsimulation" => "0",
-    "cheap_grid_boost_enable" => "0", "cheap_grid_price_limit_ct" => "0.0", "cheap_grid_min_duration_min" => "15",
+    "cheap_grid_boost_enable" => "0",
     "cheap_grid_battery_enable" => "1", "cheap_grid_wallbox_enable" => "0", "cheap_grid_heatpump_enable" => "0", "cheap_grid_heater_enable" => "0",
-    "cheap_grid_battery_max_soc" => "80", "cheap_grid_battery_max_w" => "0", "cheap_grid_pv_buffer_pct" => "2.0", "cheap_grid_soc_hysteresis_pct" => "0.5",
+    "cheap_grid_battery_max_soc" => "80", "cheap_grid_battery_max_w" => "0", "cheap_grid_pv_buffer_pct" => "2.0",
     "heat_policy_runtime_enable" => "0", "ems_budget_runtime_enable" => "0",
     "heat_heater_grid_boost_enable" => "0", "heat_heater_grid_boost_ack" => "0",
     "heat_heater_grid_boost_price_limit_ct" => "0.0", "heat_heater_grid_boost_max_w" => "3000",
     "heat_heater_min_temp_c" => "45.0", "heat_heater_max_temp_c" => "60.0", "heat_wp_daily_kwh" => "",
-    "market_charge_profile" => "", "market_price_limit_ct" => "",
+    "market_charge_profile" => "", "market_price_limit_ct" => "", "market_comfort_max_soc_pct" => "",
     // Leer erhält den bisherigen Rückfall; wirksame Werte stehen am Eingabefeld.
     "market_degradation_ct_per_kwh" => "", "market_roundtrip_efficiency_pct" => "",
     "market_grid_charge_min_job_wh" => "", "market_grid_charge_min_job_pct" => "",
@@ -659,6 +658,7 @@ $defaults = [
     "wb_native_enable" => "0", "wb_native_type" => "e3dc_auto", "wb_native_ip" => "", "wb1_topic_prefix" => "", "wb_native_type2" => "", "wb_native_ip2" => "", "wb2_topic_prefix" => "", "wb_native_mode" => "0", "dvcarlimit" => "0.0",
     "wb1_e3dc_wbchar6_compat_enable" => "1", "wb2_e3dc_wbchar6_compat_enable" => "1",
     "wb_e3dc_direct_phase_control_enable" => "0", // Experimenteller E3DC-Direktvertrag, Standard aus
+    "wb_openwb_plan_forecast_enable" => "0", // Experimentell: Zielladen der openWB in der Prognose, Standard aus
     "smart_wbhour_enable" => "0", "car_capacity" => "72.0", "car_target_unit" => "soc", "car_target_kwh" => "20", "car_target_soc" => "80", "car_max_soc_si" => "90", "car_charge_power" => "11.0",
     "bluelink_interval" => "15", "bluelink_vin" => "", "bluelink_car_name" => "", "bluelink_user" => "", "bluelink_password" => "", "bluelink_pin" => "", "bluelink_brand" => "hyundai", "bluelink_ignore_plug_status" => "0",
     "v2h_enable" => "0", "v2h_min_soc" => "40", "v2h_bat_soc_limit" => "10",
@@ -778,7 +778,6 @@ $tooltips = [
     "ep_reserve_pct"         => "Leer oder 0: Der E3DC hält seine eigene Reserve; E3DC-Control sperrt dann nur eigene Entladebefehle. Leer bedeutet Rückfall 8 %, falls die Gerätereserve fehlt oder niedriger liegt. Für den Freilauf das Feld leeren oder 0 eintragen. Eine eingetragene Reserve bleibt als zusätzlicher Boden wirksam; der höhere Wert gilt. Sie sperrt darunter nur die Entladung und lädt nicht nach: Ohne PV-Überschuss sinkt der Akku durch den Eigenverbrauch des Speichers langsam darunter. Für eine sichere Notstromreserve die Reserve im E3DC einstellen; diese lädt der E3DC selbst nach. Wh werden auf die Gesamtspeicherkapazität umgerechnet.",
     "einspeiselimit"         => "Einspeisebegrenzung in kW (z.B. 7.0). Der Abregelschutz nutzt diesen Wert als Ziel-Netzpunkt, sofern er unter dem per RSCP gemeldeten E3DC-Derating liegt. Mit 0 ist die eingetragene Grenze aus; ohne eingetragene und ohne gemeldete Grenze gilt Export als zulässige Einspeisung, und der Speicher lädt oberhalb der Ladekurve nur den Anteil oberhalb der Wechselrichterleistung.",
     "storage_curve_target_mode" => "Zielkurven-Modus. Ankerkurve nutzt Morgen-Puffer, Zwischenziele und Tagesziel wie bisher. Prognose auf 100% berechnet die Speicher-Zielkurve allein aus PV- und Verbrauchsprognose bis zum Tagesziel am Freilauf. Normal sind 100%; bei aktivem PV + Akku und unzureichender gemeinsamer PV-Deckung kann die heutige PV-Kurve bei wbminSoC enden. Bedarf 0 senkt nichts, unbekannter Bedarf zählt nach bestätigter Ladung weiter, nur am selben Kurventag und in derselben Steck-Episode; nach 60 Minuten unter 300 W bei ausreichendem PV- und Stromangebot endet dieser Beleg. Für alle Wallboxen gelten mögliche bzw. konfigurierte Phasen und mindestens der konfigurierte Mindeststrom (mindestens 6 A), bei gemeldetem Gerätewert der höhere. Der Ladebeleg schaltet ab 500 W ein, nach 45 s unter 300 W aus. Folgetage und Netzladeziele bleiben normal; Schutzpfade, Pre-Dump und Abregelreserve bleiben aktiv.",
-    "storage_curve_sliding_horizon_enable" => "Optionaler erweiterter Modus: erlaubt dem 100%-Prognosepfad, die Ladung über einen gleitenden Prognosehorizont zu entspannen, wenn Vertrauen, Zielerreichbarkeit und Abregeldruck sicher sind. Nur bei Zielkurven-Modus 'Prognose auf 100%' aktivierbar.",
     "storage_forecast100_late_full_guard_enable" => "Nur im Zielkurven-Modus 'Prognose auf 100%'. An (Standard): 100 % werden erst kurz vor dem PV-Ende geplant, aber nur mit Grund – Einspeiselimit unter der erwarteten PV-Spitze, Abregeldruck in der Prognose, Direktvermarktung aktiv oder Pre-Dump geplant. So bleibt Platz für Spitzen, die sonst abgeregelt würden. Ein einmal eingetretener Grund gilt bis zum Ende des Tages. Ohne Grund endet die Kurve am letzten nutzbaren Überschuss minus Kurvenende-Puffer: Überschuss geht mittags in den Speicher statt ins Netz, und Wolken am Nachmittag gefährden das Ziel weniger. Aus: nie spätes Kurvenende.",
     "storage_curve_end_guard_min" => "Puffer in Minuten zwischen Kurvenende und dem letzten nutzbaren PV-Überschuss (Prognose auf 100% mit Grund: vor dem PV-Ende). Größer = Speicher früher voll und mehr Reserve gegen Wolken und Prognosefehler, kleiner = später voll. Bereich 30–120, Standard 45.",
     "storage_forecast_shortfall_aux_ac_charge_enable" => "Nicht wählbar und ohne Wirkung. Beim Speichern steht der Wert immer auf Aus.",
@@ -845,6 +844,7 @@ $tooltips = [
     "wb_native_floor_retry_enable" => "E3DC-Wallbox: Darf nach einem eigenen Stopp (wbminSoC-Untergrenze, Wolke, Akku- oder Netzstopp) in derselben Stecksession wieder gestartet werden? Aus (Standard): gesperrt bis zum Dienstneustart. Ein: neuer Startimpuls nur nach frischem Leerlauf-Readback, mit Budget und Überschuss über dem Phasenminimum, ohne Netzbezug oder Entladung – geprüft unmittelbar vor dem Impuls.",
     "wb_openwb_auto_discovery" => "Liest openWB Software 2.x read-only aus und erkennt vorhandene Ladepunkte automatisch.",
     "wb_openwb_auto_role_enable" => "Passt den openWB-Treiber an die erkannte Primary-/Secondary-Rolle an, ohne die openWB-Konfiguration zu ändern.",
+    "wb_openwb_plan_forecast_enable" => "Experimentell, Standard aus. Ein: Ist an der openWB Zielladen eingestellt und das Auto angesteckt, zeigt die Prognose den Plan von jetzt bis zur Zielzeit mit Ziel-Ladestand oder Energiemenge. Quelle ist die Vorlage am Ladepunkt der openWB. Nur Anzeige: Speicherplan, Hauslast und Wallbox-Regelung bleiben unverändert; wann die openWB innerhalb des Zeitraums lädt, zeigt sie in ihrer Statusmeldung.",
     "wb_openwb_command_fail_limit" => "Anzahl nicht bestätigter openWB-Schreibbefehle, bevor der Fehler im Frontend gemeldet und kurz pausiert wird.",
     "wb_openwb_command_block_s" => "Pausenzeit in Sekunden nach wiederholt nicht angenommenen openWB-Schreibbefehlen.",
     "wb_shadow_start_delay_s" => "Shadow-Wallbox: simulierte Startverzögerung vom Ampere-Befehl bis zur realen Ladeleistung.",
@@ -900,7 +900,7 @@ $tooltips = [
     "strompreis_cheap" => "Günstiger Octopus-Heat-Zeitpreis in ct/kWh, täglich von 02–06 und 12–16 Uhr. Außerhalb dieser und der Hochpreiszeiten gilt der Arbeitspreis.",
     "strompreis_uht" => "Hoher Octopus-Heat-Zeitpreis in ct/kWh, täglich von 18–21 Uhr. Von 02–06 und 12–16 Uhr gilt der günstige Zeitpreis, sonst der Arbeitspreis.",
     "strompreis_spezial"     => "Spezialtarif als Tagesprofil: Startzeit und Preis in ct/kWh, z.B. '00:00 20' und '04:00 40'. Der Preis gilt bis zum nächsten Eintrag.",
-    "grid_friendly_mode"     => "Öffnet den normalen Marktpfad für zeitvariable Tarife: bei niedrigen Preisen laden oder den Speicher halten (netzdienlich). Ohne freigegebenen Verbraucher startet nichts; Bedarf, Prognose und Preisvorteil werden zusätzlich geprüft. Aus bleibt aus. Der Preis-Boost bei negativem Gesamtpreis ist ein eigener Weg; nur Wärmepumpe und Heizstab brauchen auch dort den geöffneten Marktpfad.",
+    "grid_friendly_mode"     => "Öffnet den normalen Marktpfad für zeitvariable Tarife: bei niedrigen Preisen laden oder den Speicher halten (netzdienlich). Ohne freigegebenen Verbraucher startet nichts; Bedarf, Prognose und Preisvorteil werden zusätzlich geprüft. Aus bleibt aus. Der Negativpreis-Boost bei negativem Gesamtpreis ist ein Zusatz in diesem Marktpfad und wirkt nur bei geöffnetem Marktpfad.",
     "tariff_provider"        => "Anbieter für dynamische Preise. Tibber nutzt den echten Tarifpreis aus der API; SMARD bleibt Standard, ENTSO-E kann als 15-Minuten-Fallback dienen, aWATTar bleibt der grobe Stunden-Fallback.",
     "tibber_api_token"       => "Tibber API-Token für direkte Tarifpreise. Wird nur lokal in der Konfiguration gespeichert und nicht in Diagnose/Statusdateien ausgegeben.",
     "tibber_home_id"         => "Optionale Tibber Home-ID. Leer lassen, wenn das erste Tibber-Zuhause mit Preisinfo verwendet werden soll.",
@@ -920,13 +920,11 @@ $tooltips = [
     "awnebenkosten"          => "Zusätzliche Nebenkosten in ct/kWh (Netzentgelte, Umlagen etc.).",
     "awreserve"              => "Aufschlag in % für Preis-Toleranz.",
     "awsimulation" => "Historischer Schalter für die Preissimulation, Editorstandard: 0. Der aktuelle Preisleser wertet ihn nicht aus; auch leer oder 0 verändert dort keine Preise.",
-    "cheap_grid_boost_enable" => "Preis-Boost: eigener Weg für negative Gesamtpreise (Arbeitspreis einschließlich Netzentgelt, Umlagen und Steuern unter 0 ct/kWh). Freigegebene Verbraucher nehmen dann zusätzlich Netzstrom auf. Speicher und Wallbox brauchen dafür keinen geöffneten Marktpfad, Wärmepumpe und Heizstab schon. Normale günstige Fenster gehören zum Marktpfad.",
-    "cheap_grid_price_limit_ct" => "Optionale Preisgrenze des Preis-Boosts in ct/kWh: 0 = jeder negative Gesamtpreis, ein negativer Wert verlangt mindestens diesen Preis. Sie gilt für Speicher und Wallbox im Preis-Boost. Bei geöffnetem Marktpfad gilt für den Speicher und für Ladepunkte in „Sofort bis Preislimit“ jeder negative Gesamtpreis.",
-    "cheap_grid_min_duration_min" => "Mindestdauer eines günstigen Fensters in Minuten. Kurze Einzelspitzen werden ignoriert, damit keine Taktung entsteht.",
-    "cheap_grid_battery_enable" => "Gibt den Speicher für den Preis-Boost frei: Netzladen bei negativem Gesamtpreis. Der normale Marktpfad hat eigene, standardmäßig ausgeschaltete Speicherfreigaben.",
-    "cheap_grid_wallbox_enable" => "Gibt die Wallbox für den Preis-Boost frei: Laden bei negativem Gesamtpreis. Standard aus, damit kein Auto ungeplant Netzstrom zieht.",
+    "cheap_grid_boost_enable" => "Negativpreis-Boost: Zusatz im Marktpfad für negative Gesamtpreise (Arbeitspreis einschließlich Netzentgelt, Umlagen und Steuern unter 0 ct/kWh). Freigegebene Verbraucher nehmen dann zusätzlich Netzstrom auf. Der Boost wirkt nur bei geöffnetem Marktpfad; ist der Marktpfad geschlossen, nennt die Konfigurationsprüfung das als Hinweis. Normale günstige Fenster gehören zum Marktpfad.",
+    "cheap_grid_battery_enable" => "Gibt den Speicher für den Negativpreis-Boost frei: Bei negativem Gesamtpreis lädt der Speicher aus dem Netz bis zum Speicherziel und hält danach. Speicherziel = Höchst-SoC oder, wenn niedriger, Ladeziel abzüglich der erwarteten PV nach dem Negativfenster und des PV-Puffers. Der normale Marktpfad hat eigene, standardmäßig ausgeschaltete Speicherfreigaben.",
+    "cheap_grid_wallbox_enable" => "Gibt die Wallbox für den Negativpreis-Boost frei: Bei negativem Gesamtpreis laden alle Ladepunkte in einer geregelten Betriebsart aus dem Netz. Beobachten, Pause und Sperre bleiben unberührt, die Grenze des Hausanschlusses je Phase gilt weiter. Standard aus, damit kein Auto ungeplant Netzstrom zieht.",
     "cheap_grid_heatpump_enable" => "Separate Wärmepumpen-Freigabe ausschließlich für echte Negativpreise. Standard aus; die allgemeine Preisverschiebung bleibt davon getrennt.",
-    "cheap_grid_heater_enable" => "Gibt den Heizstab bei negativem Gesamtpreis frei. Braucht zusätzlich den geöffneten Marktpfad. Standard aus.",
+    "cheap_grid_heater_enable" => "Gibt den Heizstab bei negativem Gesamtpreis frei. Standard aus.",
     "heat_policy_runtime_enable" => "Aus: Wärmepumpe und Heizstab verwenden weiterhin die bisherige Regelung. Ein: Die gemeinsame Planung darf Wärmefreigaben begrenzen; bei fehlenden oder veralteten Daten bleibt die sichere bisherige Regelung zuständig. Dieser Schalter allein aktiviert keinen Wärmepumpen-Preis-Boost.",
     "ems_budget_runtime_enable" => "Aus: Speicher, Wallbox und Wärme verwenden weiterhin ihre bisherigen Regeln. Ein: Nur eine gültige und bestätigte Gesamtplanung darf zusätzliche Leistung verteilen; fehlen aktuelle Daten, wird nichts zusätzlich freigegeben.",
     "heat_heater_grid_boost_enable" => "Erlaubt der zentralen Wärme-Policy, Heizstab-Netzboost überhaupt zu prüfen. Ohne Runtime-Schalter bleibt das nur Diagnose.",
@@ -936,10 +934,11 @@ $tooltips = [
     "heat_heater_min_temp_c" => "Unterhalb dieser Temperatur darf ein Heizstab-Boost Bedarf haben.",
     "heat_heater_max_temp_c" => "Ab dieser Temperatur sperrt die Policy den Heizstab-Boost.",
     "heat_wp_daily_kwh" => "Fallback-Wärmebedarf pro 24h, wenn keine empirischen Messdaten vorhanden sind. Leer bedeutet: erst ML/Historie, dann konservativer wissenschaftlicher Fallback.",
-    "cheap_grid_battery_max_soc" => "Obergrenze für das Netzladen des Speichers im Preis-Boost und Ladeziel des Profils „Komfort“ (Standard 80 %). Die PV-Prognose begrenzt das Laden zusätzlich, damit Platz für Solarstrom bleibt. Ein über längere Zeit hoher Ladestand beschleunigt die kalendarische Alterung des Akkus.",
+    "cheap_grid_battery_max_soc" => "Höchst-SoC für das Netzladen des Speichers im Negativpreis-Boost (Standard 80 %). Die PV-Prognose begrenzt das Laden zusätzlich, damit Platz für Solarstrom bleibt. Ein über längere Zeit hoher Ladestand beschleunigt die kalendarische Alterung des Akkus.",
+    "market_comfort_max_soc_pct" => "Ladeziel des Profils „Komfort“ in Prozent. Leer übernimmt den Höchst-SoC des Negativpreis-Boosts (Standard 80 %). Ein über längere Zeit hoher Ladestand beschleunigt die kalendarische Alterung des Akkus.",
     "cheap_grid_battery_max_w" => "Maximale Netzladeleistung in Watt. 0 = Systemlimit aus der Speicher-Konfiguration nutzen.",
     "market_charge_profile" => "Ladeprofil für preisbasiertes Speicher-Netzladen. Wirtschaftlich: nur bei Prognosedefizit und 10 % Marge. Ausgeglichen: nur bei Prognosedefizit, ohne Marge. Komfort: im Preisfenster bis zum Zielstand am Fensterende, PV wird zuerst angerechnet, kein Defizit nötig. Eigene Einstellungen: alle Felder frei. Notstromreserve, Hausanschluss und Reserven gelten in jedem Profil.",
-    "market_price_limit_ct" => "Komfort-Preislimit in ct/kWh: bis zu diesem Abrechnungspreis wird im Preisfenster geladen. Leer = Mittelpreis des Tarifs (Octopus Heat aus den festen Fenstern) bzw. des gebundenen Preishorizonts, je Plan bestimmt. Nur im Profil Komfort wirksam; der Negativpreis-Boost nutzt weiterhin seine eigene Preisgrenze.",
+    "market_price_limit_ct" => "Komfort-Preislimit in ct/kWh: bis zu diesem Abrechnungspreis wird im Preisfenster geladen. Leer = Mittelpreis des Tarifs (Octopus Heat aus den festen Fenstern) bzw. des gebundenen Preishorizonts, je Plan bestimmt. Nur im Profil Komfort wirksam; der Negativpreis-Boost gilt bei jedem negativen Gesamtpreis.",
     "market_degradation_ct_per_kwh" => "Verschleißkosten je später nutzbarer kWh (mindestens 0). Ersatzkosten durch Vollzyklen bis zum Lebensende und nutzbare Kapazität teilen. Beispiel: 4.000 € ÷ (10.000 × 10 kWh) = 4 ct/kWh. Ohne eigenen Wert gilt der Wert aus der Direktvermarktung oder als Rückfall 4 ct/kWh. Profilwechsel ändern den Wert nicht.",
     "market_roundtrip_efficiency_pct" => "Speicher-Wirkungsgrad für Laden und Entladen zusammen, 1 bis 100 %. Ohne eigenen Wert gilt der Wert aus der Direktvermarktung, sonst 85 %. Bleibt bei jedem Profilwechsel unverändert.",
     "market_grid_charge_min_job_wh" => "Mindestmenge: kleinere Ladeaufträge werden nicht ausgeführt; gilt für die aus dem Netz bezogene Energie je Auftrag. Es gilt der größere Wert aus Wh-Mindestmenge und nutzbarer Speicherkapazität × Kapazitätsanteil / 100. Standard 0 Wh: 5 % der nutzbaren Kapazität ohne festen Sockel. 0 hebt das Minimum nur auf, wenn auch der Kapazitätsanteil 0 ist.",
@@ -1065,15 +1064,14 @@ $tooltips = [
     "planned_load_row_power_w" => "Erwartete konstante Leistung in Watt. Mindestens 2 kW; kleinere Werte werden beim Speichern abgewiesen. Nur statische, nachvollziehbare Lasten eintragen.",
     "planned_load_row_weekdays" => "Optionale Wochentage. Leer oder 'alle' bedeutet jeden Tag. Möglich sind z.B. Mo,Di,Mi oder 0-6 für Montag bis Sonntag.",
     "planned_load_row_delete" => "Entfernt diesen Slot beim nächsten Speichern vollständig aus der Konfiguration.",
-    "cheap_grid_pv_buffer_pct" => "Zusatz-Puffer in Prozentpunkten, der nach dem Preis-Boost für spätere PV frei bleiben soll.",
-    "cheap_grid_soc_hysteresis_pct" => "SoC-Hysterese in Prozentpunkten für Start/Stop des Netzladens. Empfehlung: 0.5.",
+    "cheap_grid_pv_buffer_pct" => "Zusatz-Puffer in Prozentpunkten, der beim Speicherziel des Negativpreis-Boosts für spätere PV frei bleibt.",
 
     // Energy Manager / Smart Home
     "luxtronik"              => "Aktiviert WP-/Verbrauchslogging und, falls erlaubt, den Energy Manager. Historischer Config-Key: luxtronik. Muss bei Luxtronik, IDM, Stiebel, Dimplex oder SG-Ready per Shelly aktiv sein.",
     "wp_type"                => "Wärmepumpen-Typ: -1=Keine WP, 0=Luxtronik (WebSocket), 1=IDM Navigator 2.0 (Modbus-TCP), 2=Heizstab/Shelly, 3=Shelly Pro3EM ohne native WP, 4=Stiebel Eltron ISG/WPM, 5=Dimplex WPM Touch/NWPM, 6=E3DC Leistungsmesser (PM), 7=MQTT-Wärmepumpe (nur Anzeige, Steuerung weiter über SG-Ready/Shelly bzw. extern).",
     "wp_e3dc_pm_index"       => "PM-Index des E3DC-Leistungsmessers für die Wärmepumpe (0..7, üblich: 1..6). Plausibilität vor dem Speichern testen.",
     "wp_source_type"         => "Wärmequelle der Wärmepumpe. Sie bestimmt die Anzeige der Wärmequelle und die Farbbewertung von COP und Arbeitszahl; bei „Unbekannt“ werden die Werte nicht farblich bewertet. Quell-Erholung ist nur für speichernde Quellen wie Sole/Erdreich, Grundwasser oder Direktverdampfung sinnvoll; Luft blockiert diesen Pausenmodus.",
-    "wp_page_preview_enable" => "Experimentell, Standard aus. Ein: Die Wärmepumpen-Seite zeigt einen Link zur neuen Ansicht mit Anlagenbild (Vorschau). Die neue Ansicht zeigt nur Messwerte; die Knöpfe Boost, Warmwasser und Automatik nutzen dieselben Aktionen wie die bisherige Seite.",
+    "wp_page_preview_enable" => "Experimentell, Standard aus. Ein: zwei neue Ansichten mit Anlagenbild (Vorschau). Die Wärmepumpen-Seite zeigt einen Link zur neuen Wärmepumpen-Ansicht; sie zeigt nur Messwerte, die Knöpfe Boost, Warmwasser und Automatik nutzen dieselben Aktionen wie die bisherige Seite. Der Energiefluss im Dashboard zeigt den Link „Anlagenbild“ zum Energiefluss als Bild von Anlage und Haus; diese Ansicht zeigt nur Messwerte und hat keine Bedienung.",
     "wp_buffer_sensor"       => "Pufferfühler für die neue Wärmepumpen-Ansicht: keiner (Standard, kein Puffer im Anlagenbild), externer Rücklauf der Luxtronik (Ruecklauf_Extern) oder Pufferfühler der Stiebel-ISG. Ob der externe Rücklauf im Puffer sitzt, weiß nur der Betreiber. Nur Anzeige, keine Regelwirkung.",
     "wp_heating_circuit_pump" => "Ausgangssignal der Luxtronik für die Umwälzpumpe des Heizkreises: HUP (Standard), FUP 1 oder ZUP. Nach der tatsächlichen Hydraulik wählen; gleichzeitig eingeschaltete Ausgänge bedeuten nicht mehrere Pumpen. Ein frisches Ein-Signal bewegt den Heizkreis in der neuen Ansicht, auch bei stehendem Verdichter. Keine Durchflussmessung. Ohne Signalwahl bleibt der Heizkreis mit Puffer ruhig; ohne Puffer folgt er Verdichter und Heizbetrieb. Fehlende, ungültige oder über 120 Sekunden alte Daten bleiben ruhig. Nur Anzeige, keine Regelwirkung.",
     "stiebel_isg_ip"        => "IP-Adresse des Stiebel-Eltron ISG im lokalen Netz.",
@@ -1127,7 +1125,7 @@ $tooltips = [
     "idm_cooling_boost_min_at" => "Ab dieser gemittelten Außentemperatur darf E3DC-Control bei iDM zusätzlich Kühlung anfordern. Darunter bleibt der Sommer-Boost bei Warmwasser und Register-74-Überschuss.",
     "auto_mode"              => "Automatik-Regelung: 1=Aktiv, 0=Automatik aus. Eigene Aufträge enden sofort; ein laufender Verdichter behält seine Mindestlaufzeit. Danach nimmt E3DC-Control eigene Freigaben einmal zurück. Die Messung läuft weiter.",
     "grid_start_limit"       => "Der Betrag legt das benötigte freie Verbraucherbudget nach Akkuladung fest, nicht die Einspeisung am Netzpunkt. Negativ eintragen: -4500 steht für 4500 W benötigtes Budget. Das Vorzeichen bleibt für die PV-Pause wichtig: Deren laufender Ende-Timer wird bei Netzleistung über Start-Grenze plus 500 W zurückgesetzt. Bei +4500 geschieht das erst über 5000 W Netzbezug, bei -4500 sobald die Einspeisung unter 4000 W fällt. Die Zuteilung benötigt mindestens 1500 W; mit kleinerem Betrag startet die WP nicht. Verbraucherprioritäten gelten weiterhin.",
-    "pv_boost_delay"         => "Durchgehende Freigabe vor dem PV-Boost in Sekunden; schützt vor kurzen Wolkenlücken. Standard: 30 s. SG Ready reserviert mindestens 150 s, bei langen Verzögerungen mindestens Verzögerung plus 120 s. Bei SG Ready weist die Konfigurationsprüfung ab 150 s auf die lange Budgetbindung hin.",
+    "pv_boost_delay"         => "Durchgehende Freigabe vor dem PV-Boost in Sekunden; schützt vor kurzen Wolkenlücken. Standard: 30 s. Direkte Startwege (etwa iDM) erhalten ihre Startzuteilung erst nach dieser Zeit. SG Ready reserviert mindestens 150 s, bei langen Verzögerungen mindestens Verzögerung plus 120 s. Bei SG Ready weist die Konfigurationsprüfung ab 150 s auf die lange Budgetbindung hin.",
     "stop_delay_minutes"     => "Minuten nach denen der Boost gestoppt wird wenn das Limit unterschritten bleibt. Standard: 10 Min.",
     "wp_min_runtime_min"     => "Mindestlaufzeiten schützen vor kurzen Verdichtertakten; nur benannte Schutzfälle verkürzen sie. Bei Luxtronik im Messwertbetrieb gilt der Schutz auch beim Wh-Kontingentende und bei Unterstützung auf 0. Nutzer-Aus und Notstromreserve nehmen den PV-Auftrag zurück, die Mindestlaufzeit läuft für Heizung und Warmwasser zu Ende. Inselbetrieb, Hausanschlussgrenze, Gerätefehler und SoC-Sicherheitsabschaltung wirken sofort. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen WP-Netzanteil über 2.500 W, höchstens Netzbezug minus 200 W. Im Tariffenster gilt für Tarifaufträge und den Tarifstart stattdessen der eingetragene elektrische Profilwert, mindestens 2.500 W. Ohne frische WP-Einzelmessung (fehlend, ungültig oder älter als 45 Sekunden) zählt der gesamte Netzbezug abzüglich 200 W. Die Frist beträgt auch dann 30 Sekunden zusammenhängend mit frischen Netzwerten; ein Wechsel der Messgrundlage beginnt sie neu. Die Wärmepumpe darf selbst stoppen.",
     "wp_restart_block_min"   => "Wiedereinschaltsperre nach einem PV-Boost-Stopp in Minuten. Glättet Wolkenwechsel und verhindert Start/Stop-Pendeln.",
@@ -1157,16 +1155,16 @@ $tooltips = [
 
     // Preis-Boost
     "price_boost_enable"     => "Experimenteller Netzboost für Luxtronik, standardmäßig aus. Erlaubt den vorhandenen Negativpreis-Boost bei gemeinsamer Wärmeplanung, separater Negativpreisfreigabe und einer aktuellen Speicherzusage. Allgemeine günstige Preisfenster sind noch nicht aktiv. Schutzgrenzen und Automatik-Aus haben Vorrang.",
-    "heat_price_boost_scope" => "Wärmeziel für Tarif- und Negativpreis-Boost: Warmwasser, Heizung oder beides. Im Sommer nur freigegebenes Warmwasser, im Winter gemäß Wärmeziel. Im Tariffenster hat Warmwasser Vorrang. Ungültige Werte sperren den Boost.",
+    "heat_price_boost_scope" => "Wärmeziel für Tarif- und Negativpreis-Boost: Warmwasser, Heizung oder beides. Im Sommer nur freigegebenes Warmwasser, im Winter gemäß Wärmeziel. Im Tariffenster heizt die Wärmepumpe bei beidem ab Fensterbeginn; kurz vor Fensterende folgt Warmwasser. Ungültige Werte sperren den Boost.",
     "heat_price_boost_windows" => "Optionale lokale Zeitfenster im Format HH:MM-HH:MM, eines pro Zeile. Leer erlaubt den experimentellen Netzboost ganztägig, sofern alle weiteren Freigaben vorliegen. Ungültige Einträge sperren ihn.",
     "price_limit"            => "Unter diesem Preis darf ein Wärme-Candidate entstehen. Ohne vollständige Evidenz und Aktivierungsvertrag startet dadurch keine Wärmepumpe.",
     "price_hard_limit"       => "Historische Sehr-günstig-Schwelle des Candidates. -99 deaktiviert sie; auch ein Unterschreiten ist keine eigenständige Aktorfreigabe.",
     "price_pause_limit"      => "Über diesem Preis wird der Wärme-Candidate verworfen (Hochpreis-Schutz).",
-    "price_min_duration"     => "Mindest-Angebotszeit im aktuellen Tariffenster in Minuten. Bei kürzerer Restzeit kein neuer Start; laufende Angebote werden dadurch nicht beendet. Wirkt nicht beim Negativpreis-Boost.",
-    "price_max_daily"        => "Tagesmaximum des Tariffenster-Auftrags in Minuten, einschließlich noch unbestätigter eigener Angebote; Standard 180 Minuten.",
+    "price_min_duration"     => "Mindest-Angebotszeit eines Tarif-Heizauftrags in Minuten: Bei kürzerer Restzeit bis zum Warmwasser-Wechsel bzw. bis Fensterende kein neuer Heizauftrag; laufende Aufträge werden dadurch nicht beendet. Warmwasser plant mit seiner Dauer plus 10 Minuten Reserve, mindestens der Verdichter-Mindestlaufzeit. Wirkt nicht beim Negativpreis-Boost.",
+    "price_max_daily"        => "Tagesmaximum der Tarif-Heizaufträge in Minuten; Warmwasser zählt nicht. Nach einer Unterbrechung darf der Rest genutzt werden; die Verdichter-Mindestlaufzeit kann das Maximum je Unterbrechung um höchstens ihre Dauer überschreiten. Standard 180 Minuten.",
     "heat_tariff_shift_mode" => "Tariffenster-Heizen (experimentell), Standard Aus. Aus: keine Wirkung. Schatten: berechnet die Entscheidung nur für das Diagnoseprotokoll, ohne Wärmepumpenbefehl und ohne Akku-Halt. Aktiv: Boost nur, wenn alle Freigaben vorliegen: Octopus Heat, Luxtronik mit Automatik, gemeinsame Wärmeplanung, gültiges Tariffenster, Restwärmebedarf nach PV-Prognose, frische Daten und keine Schutzsperre. Der Tarifboost hängt nicht von der Lastspitzenkappung ab. Bei aktiver Kappung kappt der Akku Viertelstundenspitzen auch während des Boosts; diese Entladung hat Vorrang vor dem Tarif-Halt.",
     "heat_tariff_shift_windows" => "Günstige Tariffenster im Format HH:MM-HH:MM, je Zeile ein Fenster (Octopus Heat: 02:00-06:00 und 12:00-16:00). Ein Boost startet nur innerhalb dieser Fenster. Leer oder ungültig: kein Tarifbetrieb. Der Negativpreis-Boost nutzt diese Fenster nicht.",
-    "heat_tariff_shift_ww_lead_min" => "Angenommene Dauer einer Warmwasserbereitung in Minuten (Standard 90), solange noch keine eigene Historie vorliegt. Ab drei vollständig beobachteten WW-Läufen gilt das obere Quartil der letzten acht. Warmwasser wird ans Fensterende gelegt und soll 10 Minuten vor Fensterende fertig sein; bei zusätzlichem Heizbedarf startet es um die Mindest-Angebotszeit früher. Reicht die Restzeit nicht mehr, startet keine neue WW-Bereitung.",
+    "heat_tariff_shift_ww_lead_min" => "Angenommene Dauer einer Warmwasserbereitung in Minuten (Standard 90), solange noch keine eigene Historie vorliegt. Ab drei vollständig beobachteten WW-Läufen gilt das obere Quartil der letzten acht. Warmwasser wird ans Fensterende gelegt und soll 10 Minuten vor Fensterende fertig sein; die Planung reserviert dafür mindestens die Verdichter-Mindestlaufzeit. Reicht die Restzeit nicht mehr, startet keine neue WW-Bereitung.",
     "heat_grid_boost_max_outdoor_c" => "Obergrenze der mittleren Außentemperatur für den Netz- und Tarifboost der Heizung (Standard 10 °C, leer: keine Grenze). Start nur unter der Grenze; ein laufendes Heizungsangebot endet erst 1 K darüber, damit es nicht flattert. Ohne gültigen Mittelwert kein Heizungsboost. Warmwasser ist ausgenommen.",
 
     // PV-Pause
@@ -1797,22 +1795,24 @@ function e3dc_config_setting_requirements() {
         'summary' => true, 'note' => 'Das Profil setzt Marge, Sicherheitskorrektur und Preislimit. Notstromreserve, Hausanschluss, Reserven und Ladeziel gelten in jedem Profil.'];
     $rules['market_price_limit_ct'] = ['label' => 'Komfort-Preislimit', 'requirements' => [$eco, $marketTariff,
         ['when' => ['type' => 'equals', 'key' => 'market_charge_profile', 'value' => 'comfort'], 'reason' => 'Ladeprofil „Komfort“ wählen.']],
-        'note' => 'Leer = Mittelpreis des Tarifs bzw. des gebundenen Preishorizonts. Der Negativpreis-Boost behält seine eigene Preisgrenze.'];
+        'note' => 'Leer = Mittelpreis des Tarifs bzw. des gebundenen Preishorizonts. Der Negativpreis-Boost gilt bei jedem negativen Gesamtpreis.'];
+    $rules['market_comfort_max_soc_pct'] = ['label' => 'Komfort-Ziel: Speicher max.', 'requirements' => [$eco, $marketTariff,
+        ['when' => ['type' => 'equals', 'key' => 'market_charge_profile', 'value' => 'comfort'], 'reason' => 'Ladeprofil „Komfort“ wählen.']],
+        'note' => 'Leer übernimmt den Höchst-SoC des Negativpreis-Boosts.'];
     foreach ([
         'cheap_grid_battery_enable' => 'Speicher im Negativpreis-Boost',
         'cheap_grid_wallbox_enable' => 'Wallbox im Negativpreis-Boost',
         'cheap_grid_heatpump_enable' => 'Wärmepumpe im Negativpreis-Boost',
         'cheap_grid_heater_enable' => 'Heizstab im Negativpreis-Boost',
     ] as $key => $label) {
-        $rules[$key] = ['label' => $label, 'requirements' => [$spotTariff, $negativeBoost],
+        // Alle Verbraucher folgen dem Vertrag für negative Gesamtpreise; den gibt es nur bei geöffnetem Marktpfad.
+        $rules[$key] = ['label' => $label, 'requirements' => [$eco, $spotTariff, $negativeBoost],
             'note' => 'Getrennte Freigabe nur für den Negativpreis-Boost. Sie aktiviert kein normales günstiges Netzladen.'];
     }
     $rules['cheap_grid_wallbox_enable']['requirements'][] = $wallbox;
-    // Wärmepumpe und Heizstab folgen dem Vertrag für negative Gesamtpreise; den gibt es nur bei geöffnetem Marktpfad.
-    $rules['cheap_grid_heater_enable']['requirements'][] = $eco;
-    $rules['cheap_grid_heatpump_enable']['requirements'] = array_merge($rules['cheap_grid_heatpump_enable']['requirements'], [$eco, $heat, $heatAuto]);
-    $rules['cheap_grid_boost_enable'] = ['label' => 'Negativpreis-Boost', 'requirements' => [$spotTariff], 'summary' => true,
-        'note' => 'Verbraucher unten getrennt freigeben. Ein günstiges Zeitfenster allein ist kein Negativpreis-Slot.'];
+    $rules['cheap_grid_heatpump_enable']['requirements'] = array_merge($rules['cheap_grid_heatpump_enable']['requirements'], [$heat, $heatAuto]);
+    $rules['cheap_grid_boost_enable'] = ['label' => 'Negativpreis-Boost', 'requirements' => [$eco, $spotTariff], 'summary' => true,
+        'note' => 'Zusatz im Marktpfad: wirkt nur bei geöffnetem Marktpfad. Verbraucher unten getrennt freigeben. Ein günstiges Zeitfenster allein ist kein Negativpreis-Slot.'];
     $rules['auto_mode'] = ['label' => 'WP-Automatik', 'requirements' => [$heat],
         'note' => 'Die ausgewählte Geräteanbindung bestimmt, ob nur Messwerte oder auch Steuerbefehle möglich sind.'];
     $rules['wp_type'] = ['label' => 'Wärmepumpentyp', 'requirements' => [
@@ -1867,9 +1867,6 @@ function e3dc_config_setting_requirements() {
             ['when' => ['type' => 'equals', 'key' => 'direct_marketing_profit_profile', 'value' => 'standard'], 'reason' => 'Diese Startgrenze gilt im Profitprofil „Standard“. „Aggressiv“ und „Experte“ verwenden sie nicht; die harten Schutzgrenzen bleiben bestehen.'],
         ]];
     }
-    $rules['storage_curve_sliding_horizon_enable'] = ['label' => 'Gleitender Prognosehorizont', 'requirements' => [
-        ['when' => ['type' => 'equals', 'key' => 'storage_curve_target_mode', 'value' => 'forecast_100'], 'reason' => 'Den Zielkurven-Modus „Prognose auf 100%“ wählen. In der Ankerkurve bleibt diese Auswahl ohne Wirkung.'],
-    ], 'summary' => true, 'note' => 'Nur im Prognose-100-Modus wirksam; beim Wechsel zur Ankerkurve bleibt die Auswahl für den Rückwechsel gespeichert.'];
     return $rules;
 }
 
@@ -4901,7 +4898,7 @@ $groups = [
         "wb2_openwb_username", "wb2_openwb_password", "wb2_openwb_tls_binding",
         "wb_native_enable", "wb_native_mode", "wb_native_type", "wb_native_ip", "wb_native_cp_id", "wb1_topic_prefix", "wb_native_type2", "wb_native_ip2", "wb2_topic_prefix", "wb_native_eco", "dvcarlimit",
         "wb1_e3dc_wbchar6_compat_enable", "wb2_e3dc_wbchar6_compat_enable",
-        "wb_e3dc_direct_phase_control_enable",
+        "wb_e3dc_direct_phase_control_enable", "wb_openwb_plan_forecast_enable",
         "wbminsoc", "wbcostpowers", "wbmaxladestrom", "wb1_max_amp", "wb2_max_amp", "wb1_current_step_amp", "wb2_current_step_amp",
         "grid_max_amps", "grid_max_amps_confirmed", "grid_max_amps_l1", "grid_max_amps_l2", "grid_max_amps_l3",
         "grid_wallbox_reserve_amps", "grid_wallbox_reserve_amps_l1", "grid_wallbox_reserve_amps_l2", "grid_wallbox_reserve_amps_l3",
@@ -4920,7 +4917,7 @@ $groups = [
     // Nur noch, was storage_manager.py wirklich als Rückfallwert benötigt
     "Speicher & Konfiguration" => [
         "speichergroesse", "maximumladeleistung", "maximaleentladeleistung", "einspeiselimit", "ep_reserve_pct",
-        "storage_curve_target_mode", "storage_curve_sliding_horizon_enable",
+        "storage_curve_target_mode",
         "storage_forecast100_late_full_guard_enable", "storage_curve_end_guard_min",
         "storage_dc_first_charge_limit_enable",
         "storage_forecast_shortfall_aux_ac_charge_enable",
@@ -4971,14 +4968,14 @@ $groups = [
         "peak_shaving_enable", "peak_shaving_grid_import_limit_w", "peak_shaving_reserve_soc_pct", "peak_shaving_max_discharge_w",
         "peak_shaving_grid_recharge_enable", "peak_shaving_recharge_max_w", "peak_shaving_control_margin_w",
         "peak_shaving_hysteresis_w", "peak_shaving_soc_hysteresis_pct", "peak_shaving_max_sample_gap_s",
-        "cheap_grid_boost_enable", "cheap_grid_price_limit_ct", "cheap_grid_min_duration_min",
+        "cheap_grid_boost_enable",
         "cheap_grid_battery_enable", "cheap_grid_wallbox_enable", "cheap_grid_heater_enable",
-        "cheap_grid_battery_max_soc", "cheap_grid_battery_max_w", "cheap_grid_pv_buffer_pct", "cheap_grid_soc_hysteresis_pct",
+        "cheap_grid_battery_max_soc", "cheap_grid_battery_max_w", "cheap_grid_pv_buffer_pct",
         "ems_budget_runtime_enable",
         "heat_heater_grid_boost_enable", "heat_heater_grid_boost_ack",
         "heat_heater_grid_boost_price_limit_ct", "heat_heater_grid_boost_max_w",
         "heat_heater_min_temp_c", "heat_heater_max_temp_c", "heat_wp_daily_kwh",
-        "market_charge_profile", "market_price_limit_ct",
+        "market_charge_profile", "market_price_limit_ct", "market_comfort_max_soc_pct",
         "market_degradation_ct_per_kwh", "market_roundtrip_efficiency_pct",
         "market_grid_charge_min_job_wh", "market_grid_charge_min_job_pct",
         "market_min_margin_pct", "market_safety_correction_ct_per_kwh",
@@ -5064,6 +5061,8 @@ $frontendHiddenKeys = [
     'wallbox_live_stale_guard_s',
     // Altlast ohne Wirkung; nach zwei Releases entfernbar.
     'peak_shaving_release_debounce_s',
+    // Gleitender Prognosehorizont entfallen (wirkte seit 5.4.3 nicht mehr); nach zwei Releases entfernbar.
+    'storage_curve_sliding_horizon_enable',
     'tl_enable', 'storage_pv_floor_ratio', 'storage_pv_floor_threshold_w', 'storage_pv_floor_max_w',
     'heat_heater_grid_boost_requires_deficit',
     'wb_phase_down_delay_s', 'wb1_phase_down_delay_s', 'wb2_phase_down_delay_s',
@@ -5484,12 +5483,290 @@ foreach (array_unique(array_merge(array_keys($defaults), array_keys($config), ar
     if (array_key_exists($key, $defaults)) $defaults[$key] = '';
 }
 
+// Gliederung der erweiterten Ansicht: Bereich › Seite › Kapitel. Schlüssel, Datei und Speicherweg bleiben gleich.
+// Die bestehenden Blöcke melden beim Rendern mit e3dc_kapitel() ihr Kapitel; ausgegeben wird danach in dieser Reihenfolge.
+function e3dc_config_gliederung(): array {
+    $k = static function (string $id, string $titel, string $text, array $alt, array $extra = []): array {
+        return ['id' => $id, 'titel' => $titel, 'text' => $text, 'alt' => $alt] + $extra;
+    };
+    $smartHome = 'Smart Home & Verbrauchsprognose';
+    $wallbox = 'Wallbox & Fahrzeug';
+    $speicher = 'Speicher & Konfiguration';
+    $feintuning = 'Erweitertes Feintuning';
+    $tarif = 'Tarif & Strompreise';
+    $wpLeer = 'Erscheint mit WP-/Verbrauchslogging, Automatik und einer steuerbaren Wärmepumpe (Kapitel „Grundschalter und Automatik“ und „Anbindung“).';
+    return [
+        ['id' => 'speicher', 'titel' => 'E3DC-Heimspeicher', 'gruppe' => '', 'icon' => 'fa-battery-three-quarters',
+            'text' => 'Verbindung zum E3DC, Speichergrenzen, Ladekurve, Pre-Dump und Unwetterwächter.',
+            'seiten' => [
+                ['id' => 'speicher', 'titel' => 'E3DC-Heimspeicher', 'kapitel' => [
+                    $k('e3dc-verbindung', 'Verbindung und Leistungsmesser', 'Zugang zum E3DC (RSCP) und Leistungsmesser am Netzpunkt.', ['E3DC System-Verbindung'], ['woerter' => 'rscp aes wurzelzähler phasendiagnose']),
+                    $k('speicher-grenzen', 'Speicherdaten und Grenzen', 'Kapazität, Lade- und Entladeleistung, Einspeisegrenze, Notstromreserve.', [$speicher], ['woerter' => 'batterie akku kapazität']),
+                    $k('ladekurve', 'Ladekurve und Tagesziele', 'Zielmodus, Morgen-, Zwischen- und Tagesziel, Kurvenbegrenzung.', [$speicher, $feintuning], ['woerter' => 'zwischenziel morgenpuffer trajektorie']),
+                    $k('predump', 'Pre-Dump (Akku vorab leeren)', 'Akku vor PV-Spitzen gezielt entladen und welche Verbraucher dafür laufen dürfen.', [$speicher, $feintuning], ['verweise' => [['Reihenfolge der Verbraucher', 'zusammenspiel']]]),
+                    $k('abregelschutz', 'Abregelschutz', 'Puffer gegen Abregelung an der Einspeisegrenze.', [$feintuning]),
+                    $k('unwetter', 'Unwetterwächter', 'Akku vor Unwetterwarnungen vorladen.', [$speicher], ['woerter' => 'dwd gewitter sturm']),
+                    $k('experimentell', 'Experimentelle Speicherregelung', 'Notstrom-Vorhaltung und zentrale PV-Aufteilung (experimentell).', [$speicher]),
+                    $k('batterie-manuell', 'Manuelle Batteriesteuerung', 'Akku von Hand laden oder entladen, mit Ablaufzeit.', [$speicher], ['woerter' => 'override laden entladen']),
+                ]],
+            ]],
+        ['id' => 'erzeuger', 'titel' => 'Erzeuger', 'gruppe' => 'Peripherie', 'icon' => 'fa-solar-panel',
+            'text' => 'PV-Anlage mit Dachflächen, Wechselrichtern und Zusatzwechselrichtern.',
+            'seiten' => [
+                ['id' => 'pv-anlage', 'titel' => 'PV-Anlage', 'kapitel' => [
+                    $k('pv-dachflaechen', 'PV-Anlage: Dachflächen', 'Ausrichtung, Neigung und Leistung je Dachfläche.', ['Standort & PV-Prognose'], ['verweise' => [['Standort der Anlage', 'standort']], 'woerter' => 'forecast kwp neigung ausrichtung']),
+                    $k('pv-wechselrichter', 'PV-Anlage: Wechselrichter, Strings und Solcast', 'Zuordnung der Dachflächen zu Wechselrichtern, Leistungsgrenzen, Solcast-Zugänge.', ['Standort & PV-Prognose'], ['woerter' => 'topologie string']),
+                ]],
+                ['id' => 'zusatz-wr', 'titel' => 'Zusatzwechselrichter', 'kapitel' => [
+                    $k('zusatz-wr', 'Zusatzwechselrichter', 'Externer Wechselrichter per Modbus.', ['Zusatzwechselrichter'], ['woerter' => 'modbus']),
+                ]],
+            ]],
+        ['id' => 'verbraucher', 'titel' => 'Verbraucher', 'gruppe' => 'Peripherie', 'icon' => 'fa-plug',
+            'text' => 'Wallbox, Fahrzeug, Wärmepumpe, Heizstab, Klimaanlage und ihr Zusammenspiel.',
+            'seiten' => [
+                ['id' => 'wallbox', 'titel' => 'Wallbox', 'text' => 'Ladepunkte, Laderegelung, Ströme, Phasen und Schaltzeiten.', 'kapitel' => [
+                    $k('wallbox-geraete', 'Wallbox: Geräte und Betriebsart', 'Typ, Adresse und Rolle der Ladepunkte, Beobachten, Ladepriorität.', [$wallbox, $feintuning], ['verweise' => [['Absicherung am Hausanschluss', 'hausanschluss'], ['Leistung einer externen Wallbox per MQTT', 'schnittstellen']], 'woerter' => 'openwb e3dc go-e ladepunkt']),
+                    $k('wallbox-regelung', 'Wallbox: Laderegelung', 'PV-Überschuss, Hausakku-Stützung, Untergrenze.', [$wallbox]),
+                    $k('wallbox-zeiten', 'Wallbox: Ströme, Phasen und Zeiten', 'Ladeströme, Phasenwahl, Start-, Wolken- und Stoppzeiten, Fahrzeug wecken.', [$wallbox, $feintuning]),
+                ]],
+                ['id' => 'fahrzeug', 'titel' => 'Fahrzeug', 'kapitel' => [
+                    $k('fahrzeug', 'Fahrzeug', 'Ladeziel, Kapazität, Fahrzeugzugang (Bluelink), V2H.', [$wallbox], ['verweise' => [['Fahrzeug-Ladestand per MQTT', 'schnittstellen']], 'woerter' => 'auto ladeziel bluelink']),
+                ]],
+                ['id' => 'waermepumpe', 'titel' => 'Wärmepumpe', 'text' => 'Grundschalter, Anbindung, PV-Überschuss, Warmwasser, Preissteuerung und Schutz der Wärmepumpe.', 'kapitel' => [
+                    $k('wp-grund', 'Wärmepumpe: Grundschalter und Automatik', 'Wärmepumpe und Verbrauchsaufzeichnung ein, Automatik.', [$smartHome], ['woerter' => 'logging luxtronik']),
+                    $k('wp-anbindung', 'Wärmepumpe: Anbindung', 'Gerätetyp, Adresse, Wärmequelle, Pufferfühler, SG-Ready.', [$smartHome], ['leer' => 'Erscheint, sobald unter „Grundschalter und Automatik“ das WP-/Verbrauchslogging eingeschaltet ist.', 'woerter' => 'luxtronik idm stiebel dimplex shelly']),
+                    $k('wp-pv', 'Wärmepumpe: PV-Überschuss', 'Zieltemperaturen, Freigabe, Saison, PV-Automatik.', [$smartHome], ['leer' => $wpLeer, 'verweise' => [['Reihenfolge Wärmepumpe, Wallbox und Heizstab', 'zusammenspiel']], 'woerter' => 'boost']),
+                    $k('wp-ww', 'Wärmepumpe: Warmwasser und Zirkulation', 'Zeitprogramm für Warmwasser und Zirkulation.', [$smartHome], ['leer' => $wpLeer, 'woerter' => 'zeitprogramm']),
+                    $k('wp-tarif', 'Wärmepumpe: Preis und Netzstrom', 'Tariffenster-Heizen, Wärmeziel, Negativpreis-Netzboost.', [$smartHome], ['verweise' => [['Tarif selbst einstellen', 'tarif'], ['Negative Preise für Akku und Wallbox', 'negativpreis']], 'woerter' => 'tarifheizen']),
+                    $k('wp-quelle', 'Wärmepumpe: Quelle und Schutz', 'Quell-Erholung, Mindesttemperatur der Quelle, manueller Boost.', [$smartHome]),
+                ]],
+                ['id' => 'heizstab', 'titel' => 'Heizstab und Warmwasser-Wärmepumpe', 'kapitel' => [
+                    $k('heizstab', 'Heizstab und Warmwasser-Wärmepumpe', 'Heizstab oder Brauchwasser-WP als Zusatzverbraucher.', [$smartHome], ['leer' => 'Ist der Heizstab als Wärmepumpentyp eingerichtet, stehen seine Einstellungen unter „Wärmepumpe › Anbindung“.', 'woerter' => 'bwwp']),
+                ]],
+                ['id' => 'klima', 'titel' => 'Klimaanlage', 'kapitel' => [
+                    $k('klima', 'Klimaanlage', 'Messung, Profile und Steuerung der Klimaanlage.', [$smartHome], ['woerter' => 'toshiba']),
+                ]],
+                ['id' => 'zusammenspiel', 'titel' => 'Zusammenspiel und geplante Lasten', 'kapitel' => [
+                    $k('zusammenspiel', 'Zusammenspiel und geplante Lasten', 'Reihenfolge der Verbraucher, zentrale Steuerung, geplante Großverbraucher.', [$smartHome, $tarif], ['woerter' => 'priorität lastfenster']),
+                ]],
+            ]],
+        ['id' => 'netz', 'titel' => 'Netz & Tarif', 'gruppe' => '', 'icon' => 'fa-network-wired',
+            'text' => 'Hausanschluss, Lastspitzen, Stromtarif, preisgesteuertes Laden, Einspeisevergütung und Direktvermarktung.',
+            'seiten' => [
+                ['id' => 'netz', 'titel' => 'Netz & Tarif', 'kapitel' => [
+                    $k('hausanschluss', 'Hausanschluss', 'Absicherung je Phase und Reserve für die Wallboxen.', [$wallbox], ['verweise' => [['Ladeströme der Wallboxen', 'wallbox-zeiten']], 'woerter' => 'sicherung sls phase ampere']),
+                    $k('lastspitzen', 'Lastspitzenbegrenzung', 'Netzbezug am Anschluss begrenzen.', [$tarif], ['woerter' => 'peak shaving']),
+                    $k('tarif', 'Stromtarif', 'Tarifart, Preise, Anbieter und Preisquellen.', [$tarif], ['verweise' => [['Wie die Wärmepumpe den Tarif nutzt', 'wp-tarif']], 'woerter' => 'strompreise manuell arbeitspreis festpreis fixtarif epex octopus spezialtarif tibber entso-e awattar']),
+                    $k('preisladen', 'Preisgesteuertes Laden', 'Akku und Verbraucher bei günstigen Preisen laden.', [$tarif], ['woerter' => 'marktpfad tarifvorschau ladeprofil']),
+                    $k('negativpreis', 'Negative Strompreise', 'Netzladen bei negativen Preisen.', [$tarif], ['woerter' => 'negativpreis boost']),
+                    $k('eeg', 'Einspeisevergütung (EEG)', 'Vergütung, Inbetriebnahme, Förderdauer.', [$tarif]),
+                    $k('dv', 'Direktvermarktung', 'Marktwert, Gebühren, Abregelweg und Zusatzwechselrichter-Route.', [$tarif]),
+                ]],
+            ]],
+        ['id' => 'standort', 'titel' => 'Standort & Prognose', 'gruppe' => '', 'icon' => 'fa-location-dot',
+            'text' => 'Standort der Anlage, Wetterdienst und Prognosen.',
+            'seiten' => [
+                ['id' => 'standort', 'titel' => 'Standort & Prognose', 'kapitel' => [
+                    $k('standort', 'Standort', 'Breiten- und Längengrad der Anlage.', ['Standort & PV-Prognose'], ['verweise' => [['PV-Dachflächen und Solcast für die PV-Prognose', 'pv-dachflaechen']], 'woerter' => 'gps']),
+                    $k('verbrauchsprognose', 'Wetter und Prognose', 'Wetterdienst, Grenzen der Verbrauchsprognose, Prognose-Diagnose und wie die PV-Prognose entsteht.', ['Standort & PV-Prognose'], ['woerter' => 'ml ki open-meteo verbrauchsprognose']),
+                ]],
+            ]],
+        ['id' => 'system', 'titel' => 'System', 'gruppe' => '', 'icon' => 'fa-gear',
+            'text' => 'Sicherheit, Oberfläche, Updates, Benachrichtigungen, Schnittstellen, Zweitsystem und Sicherung.',
+            'seiten' => [
+                ['id' => 'system', 'titel' => 'System', 'kapitel' => [
+                    $k('sicherheit', 'Sicherheit und Zugang', 'Web-PIN und Schutz von Zugangsdaten.', ['Sicherheit, Webansicht & Updates'], ['woerter' => 'pin passwort']),
+                    $k('oberflaeche', 'Oberfläche', 'Darstellung, Detailgrad, hell oder dunkel.', ['Sicherheit, Webansicht & Updates'], ['woerter' => 'webansicht frontend dunkel']),
+                    $k('updates', 'Updates', 'Updateprüfung und automatische Updates.', ['Sicherheit, Webansicht & Updates']),
+                    $k('benachrichtigungen', 'Benachrichtigungen', 'Telegram und Web-Push.', ['Benachrichtigungen'], ['woerter' => 'telegram push']),
+                    $k('schnittstellen', 'Schnittstellen (MQTT, Home Assistant, Matter)', 'Broker, Leistungswerte per MQTT, Home Assistant, Matter.', ['Schnittstellen & MQTT', $smartHome], ['woerter' => 'mqtt home assistant matter']),
+                    $k('zweitsystem', 'Zweitsystem (Master/Slave, Shadow)', 'Ausfallsicherung und Lesekopie.', ['HA Master/Slave Cluster'], ['woerter' => 'ha cluster master slave shadow']),
+                    $k('werkzeuge', 'Sicherung und Werkzeuge', 'Konfigurationssicherung, weitere Parameter, neue Variable.', [], ['woerter' => 'backup download upload rollback variable']),
+                ]],
+            ]],
+    ];
+}
+
+// Anzeigename einer bisherigen Gruppe (Suchwort „jetzt unter …“).
+function e3dc_config_alte_gruppe_anzeige(string $titel): string {
+    return $titel === 'V4 Smart Home (Regelung & KI)' ? 'Smart Home & Verbrauchsprognose' : $titel;
+}
+
+// Ab hier geht die Ausgabe in das genannte Kapitel. „_hülle“ nimmt die bisherigen Gruppenrahmen auf, die nicht mehr erscheinen.
+// Das Gewicht ordnet Teile verschiedener Gruppen innerhalb eines Kapitels (kleiner zuerst, sonst Renderfolge).
+function e3dc_kapitel(string $kapitel, int $gewicht = 50): void {
+    $z = &$GLOBALS['e3dcKapitelZustand'];
+    if (!is_array($z)) $z = ['aktiv' => null, 'gewicht' => 50, 'nr' => 0, 'puffer' => []];
+    if ($z['aktiv'] !== null) {
+        $z['puffer'][$z['aktiv']][] = [$z['gewicht'], $z['nr']++, (string)ob_get_clean()];
+    }
+    $z['aktiv'] = $kapitel;
+    $z['gewicht'] = $gewicht;
+    ob_start();
+}
+
+function e3dc_kapitel_ende(): array {
+    $z = &$GLOBALS['e3dcKapitelZustand'];
+    if (!is_array($z)) return [];
+    if ($z['aktiv'] !== null) {
+        $z['puffer'][$z['aktiv']][] = [$z['gewicht'], $z['nr']++, (string)ob_get_clean()];
+    }
+    $ergebnis = [];
+    foreach ($z['puffer'] as $id => $teile) {
+        usort($teile, static fn($a, $b) => [$a[0], $a[1]] <=> [$b[0], $b[1]]);
+        $ergebnis[$id] = implode('', array_column($teile, 2));
+    }
+    $z = null;
+    return $ergebnis;
+}
+
+// Leer: kein Eingabefeld, keine Grafik, kein Knopf und kein Text (die Funktion fehlt bei der aktuellen Auswahl).
+function e3dc_kapitel_leer(string $html): bool {
+    $ohneSkript = preg_replace('#<script\b.*?</script>#is', '', $html) ?? $html;
+    if (preg_match('/<(select|textarea|canvas|button|table|img)\b/i', $ohneSkript)) return false;
+    if (preg_match('/<input\b(?![^>]*\btype="hidden")/i', $ohneSkript)) return false;
+    return trim(html_entity_decode(strip_tags($ohneSkript), ENT_QUOTES, 'UTF-8')) === '';
+}
+
+function e3dc_config_gliederung_ausgeben(array $puffer, array $groups, array $einbettung = []): void {
+    $plan = e3dc_config_gliederung();
+    $h = static fn($s): string => htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
+    $kurz = static function (string $titel): string {
+        $i = strpos($titel, ': ');
+        return $i !== false ? substr($titel, $i + 2) : $titel;
+    };
+    $bekannt = [];
+    foreach ($plan as $b) foreach ($b['seiten'] as $s) foreach ($s['kapitel'] as $k) $bekannt[$k['id']] = $s['id'];
+    // Sicherheitsnetz: Inhalt ohne bekanntes Kapitel und Felder in einem Gruppenrahmen gehen nie verloren.
+    $rest = '';
+    foreach ($puffer as $id => $html) {
+        if ($id === '_hülle') {
+            if (preg_match('/name="values\[|<canvas\b|<script\b/i', $html)) $rest .= $html;
+        } elseif (!isset($bekannt[$id])) {
+            $rest .= $html;
+        }
+    }
+
+    $nav = '<div class="list-group list-group-flush cfg-nav-liste">';
+    $letzteGruppe = '';
+    foreach ($plan as $b) {
+        if ($b['gruppe'] !== '' && $b['gruppe'] !== $letzteGruppe) {
+            $nav .= '<div class="cfg-nav-gruppe">' . $h($b['gruppe']) . '</div>';
+        } elseif ($b['gruppe'] === '' && $letzteGruppe !== '') {
+            $nav .= '<div class="cfg-nav-gruppe cfg-nav-trenner"></div>';
+        }
+        $letzteGruppe = $b['gruppe'];
+        $ersteSeite = $b['seiten'][0]['id'];
+        $nav .= '<a class="list-group-item cfg-nav-bereich" href="#seite-' . $h($ersteSeite) . '" data-cfg-nav-bereich="' . $h($b['id'])
+            . '" data-cfg-ziel-seite="' . $h($ersteSeite) . '"><i class="fas ' . $h($b['icon']) . ' fa-fw"></i>' . $h($b['titel']) . '</a>';
+        $nav .= '<div class="cfg-nav-unter" data-cfg-nav-unter="' . $h($b['id']) . '">';
+        if (count($b['seiten']) > 1) {
+            foreach ($b['seiten'] as $s) {
+                $nav .= '<a class="list-group-item" href="#seite-' . $h($s['id']) . '" data-cfg-ziel-seite="' . $h($s['id']) . '">' . $h($s['titel']) . '</a>';
+            }
+        } else {
+            foreach ($b['seiten'][0]['kapitel'] as $k) {
+                $nav .= '<a class="list-group-item" href="#kap-' . $h($k['id']) . '" data-cfg-ziel-kapitel="' . $h($k['id']) . '">' . $h($k['titel']) . '</a>';
+            }
+        }
+        $nav .= '</div>';
+    }
+    $nav .= '</div>';
+
+    $einbettung = array_values(array_filter($einbettung, static fn($id) => isset($bekannt[$id])));
+    echo '<div class="cfg-layout" id="cfgLayout"' . ($einbettung ? ' data-cfg-einbettung="' . $h(implode(',', $einbettung)) . '"' : '') . '>';
+    echo '<nav class="cfg-nav" aria-label="Bereiche der Konfiguration">' . $nav . '</nav>';
+    echo '<div class="cfg-haupt">';
+    echo '<details class="card cfg-nav-mobil" id="cfgNavMobil"><summary><i class="fas fa-bars me-2"></i><span data-cfg-mobil-titel>Bereich wählen</span>'
+        . '<i class="fas fa-chevron-down ms-auto"></i></summary><div class="p-2">' . $nav . '</div></details>';
+    $kapitelDaten = [];
+    foreach ($plan as $b) {
+        $mehrSeiten = count($b['seiten']) > 1;
+        foreach ($b['seiten'] as $s) {
+            $krumen = implode(' › ', array_filter([$b['gruppe'], $b['titel'], $mehrSeiten ? $s['titel'] : '']));
+            $seitenTitel = $mehrSeiten ? $s['titel'] : $b['titel'];
+            $seitenText = $s['text'] ?? (count($s['kapitel']) === 1 ? $s['kapitel'][0]['text'] : $b['text']);
+            echo '<section class="cfg-seite" id="seite-' . $h($s['id']) . '" data-cfg-seite="' . $h($s['id']) . '" data-cfg-bereich="' . $h($b['id'])
+                . '" data-cfg-titel="' . $h($krumen) . '" hidden>';
+            echo '<div class="cfg-krumen">Konfiguration › ' . $h($krumen) . '</div>';
+            echo '<h5 class="cfg-seitentitel">' . $h($seitenTitel) . '</h5>';
+            echo '<div class="small text-body-secondary">' . $h($seitenText) . '</div>';
+            if (count($s['kapitel']) > 1) {
+                echo '<div class="cfg-chips">';
+                foreach ($s['kapitel'] as $k) {
+                    echo '<button type="button" class="btn btn-sm btn-outline-secondary rounded-pill" data-cfg-ziel-kapitel="' . $h($k['id']) . '">' . $h($kurz($k['titel'])) . '</button>';
+                }
+                echo '</div>';
+            } else {
+                echo '<div class="mb-3"></div>';
+            }
+            foreach ($s['kapitel'] as $i => $k) {
+                $inhalt = $puffer[$k['id']] ?? '';
+                $leer = e3dc_kapitel_leer($inhalt);
+                $pfad = $kurz($k['titel']) === $seitenTitel ? $krumen : $krumen . ' › ' . $kurz($k['titel']);
+                $kapitelDaten[$k['id']] = ['seite' => $s['id'], 'pfad' => $pfad, 'titel' => $k['titel'], 'alt' => $k['alt']];
+                // Ohne mbstring (nicht überall installiert) nur ASCII klein; die Suche im Browser normalisiert ohnehin beide Seiten.
+                $suchText = implode(' ', [$k['titel'], $k['text'], implode(' ', $k['alt']), $k['woerter'] ?? '']);
+                $suchText = function_exists('mb_strtolower') ? mb_strtolower($suchText, 'UTF-8') : strtolower($suchText);
+                echo '<details class="card config-card cfg-kapitel" id="kap-' . $h($k['id']) . '" data-cfg-kapitel="' . $h($k['id']) . '" data-cfg-pfad="' . $h($pfad)
+                    . '" data-search-text="' . $h($suchText) . '"' . ($i === 0 ? ' open data-default-open' : '') . ($leer ? ' data-cfg-leer' : '') . '>';
+                echo '<summary class="cfg-kapitel-kopf"><div><div class="fw-bold">' . $h($kurz($k['titel'])) . '</div><div class="small text-body-secondary">' . $h($k['text'])
+                    . '</div></div><i class="fas fa-chevron-down cfg-chev"></i></summary>';
+                echo '<div class="cfg-kapitel-inhalt">';
+                foreach ($k['verweise'] ?? [] as [$text, $ziel]) {
+                    if (!isset($bekannt[$ziel])) continue;
+                    $zielPfad = '';
+                    foreach ($plan as $zb) foreach ($zb['seiten'] as $zs) foreach ($zs['kapitel'] as $zk) {
+                        if ($zk['id'] === $ziel) $zielPfad = $zb['titel'] . ' › ' . $zk['titel'];
+                    }
+                    echo '<div class="cfg-verweis"><i class="fas fa-link me-1"></i>' . $h($text) . ': <a href="#kap-' . $h($ziel) . '" class="link-info" data-cfg-ziel-kapitel="'
+                        . $h($ziel) . '">' . $h($zielPfad) . '</a></div>';
+                }
+                if ($leer) {
+                    echo '<div class="cfg-leer small text-body-secondary"><i class="fas fa-circle-info me-1"></i>'
+                        . $h($k['leer'] ?? 'Für die aktuelle Auswahl gibt es hier keine Einstellungen.') . '</div>';
+                }
+                echo $inhalt;
+                if ($k['id'] === 'werkzeuge' && trim($rest) !== '') {
+                    echo '<div class="alert alert-warning small mt-3 mb-2"><i class="fas fa-triangle-exclamation me-1"></i>Weitere Einstellungen ohne Kapitel:</div>' . $rest;
+                }
+                echo '</div></details>';
+            }
+            echo '</section>';
+        }
+    }
+    echo '<section class="cfg-suchergebnis" id="cfgSuchergebnis" hidden aria-live="polite"></section>';
+    echo '</div></div>';
+
+    $altGruppe = [];
+    foreach ($groups as $titel => $keys) {
+        foreach ((array)$keys as $key) $altGruppe[strtolower((string)$key)] = e3dc_config_alte_gruppe_anzeige((string)$titel);
+    }
+    $alteAnker = ['group-luxtronik' => 'wp-grund', 'group-native-wallbox' => 'wallbox-geraete', 'group-tarif-preise' => 'tarif',
+        'group-ha-cluster' => 'zweitsystem', 'group-benachrichtigungen' => 'benachrichtigungen'];
+    foreach (['Speicher & Konfiguration' => 'speicher-grenzen', 'Standort & PV-Prognose' => 'standort', 'Erweitertes Feintuning' => 'ladekurve',
+        'Schnittstellen & MQTT' => 'schnittstellen', 'E3DC System-Verbindung' => 'e3dc-verbindung', 'Zusatzwechselrichter' => 'zusatz-wr',
+        'Sicherheit, Webansicht & Updates' => 'sicherheit'] as $titel => $ziel) {
+        $alteAnker['group-' . md5($titel)] = $ziel;
+    }
+    $aliase = ['smart home' => 'Smart Home & Verbrauchsprognose', 'monitoring' => 'Smart Home & Verbrauchsprognose',
+        'v4' => 'Smart Home & Verbrauchsprognose', 'feintuning' => 'Erweitertes Feintuning', 'webansicht' => 'Sicherheit, Webansicht & Updates',
+        'system-verbindung' => 'E3DC System-Verbindung', 'cluster' => 'HA Master/Slave Cluster', 'master/slave' => 'HA Master/Slave Cluster'];
+    $daten = ['kapitel' => $kapitelDaten, 'altGruppe' => $altGruppe, 'alteAnker' => $alteAnker, 'aliase' => $aliase];
+    echo '<script>window.E3DC_CFG = ' . json_encode($daten, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP) . ';'
+        . '(function(){var z=null;try{z=sessionStorage.getItem("e3dc.configSeite");}catch(e){}'
+        . 'var s=(z&&document.getElementById("seite-"+z))||document.querySelector("#cfgLayout .cfg-seite");if(s)s.removeAttribute("hidden");})();</script>';
+}
+
 ?>
 
 <script>
 (function() {
     try {
-        const view = localStorage.getItem('e3dc.configEditorView') === 'advanced' ? 'advanced' : 'simple';
+        // Einbettung (Register der Wärmepumpenseite): immer die erweiterte Ansicht, ohne die gemerkte Wahl zu ändern.
+        const einbettung = window.self !== window.top && new URLSearchParams(window.location.search).get('embed');
+        if (einbettung) document.documentElement.setAttribute('data-cfg-einbettung', '');
+        const view = einbettung || localStorage.getItem('e3dc.configEditorView') === 'advanced' ? 'advanced' : 'simple';
         document.documentElement.setAttribute('data-e3dc-config-editor-view', view);
     } catch (_e) {
         document.documentElement.setAttribute('data-e3dc-config-editor-view', 'simple');
@@ -6444,9 +6721,85 @@ async function readConfirmedConfigJson(response) {
             grid-column: 1 !important;
         }
     }
+
+    /* Gliederung der erweiterten Ansicht: Bereichsliste links, je Bereich eine Seite, Kapitel als Karten. */
+    .cfg-layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 1.1rem; align-items: start; padding: 0 .25rem; }
+    .cfg-nav { position: sticky; top: 4.5rem; max-height: calc(100vh - 5.5rem); overflow-y: auto; }
+    .cfg-nav-mobil { display: none; margin-bottom: .6rem; }
+    .cfg-nav-mobil > summary { list-style: none; cursor: pointer; padding: .65rem .85rem; display: flex; align-items: center; gap: .3rem; font-weight: 600; }
+    .cfg-nav-mobil > summary::-webkit-details-marker { display: none; }
+    .cfg-nav-liste .list-group-item { cursor: pointer; border: 0; border-radius: 8px !important; padding: .42rem .65rem; background: transparent; color: var(--bs-body-color); }
+    .cfg-nav-liste .list-group-item:hover { background: rgba(13, 202, 240, .08); }
+    .cfg-nav-liste .list-group-item.active { background: rgba(13, 202, 240, .14); color: var(--bs-info-text-emphasis); font-weight: 600; }
+    .cfg-nav-liste .list-group-item i.fa-fw { margin-right: .45rem; }
+    .cfg-nav-gruppe { font-size: .66rem; text-transform: uppercase; letter-spacing: .06em; color: var(--bs-secondary-color); padding: .55rem .65rem .15rem; }
+    .cfg-nav-trenner { padding: .25rem 0 0; }
+    .cfg-nav-unter { display: none; }
+    .cfg-nav-unter.offen { display: block; }
+    .cfg-nav-unter .list-group-item { padding-left: 2.15rem; font-size: .84rem; }
+    .cfg-krumen { font-size: .8rem; color: var(--bs-secondary-color); }
+    .cfg-seitentitel { margin: .15rem 0 .2rem; font-weight: 700; }
+    /* Ausgeblendete Seiten bleiben für die Browsersuche erreichbar (hidden="until-found"); Bootstrap blendet [hidden] sonst hart aus. */
+    @supports (content-visibility: hidden) {
+        .cfg-seite[hidden="until-found"] { display: block !important; content-visibility: hidden; }
+    }
+    .cfg-chips { display: flex; flex-wrap: wrap; gap: .35rem; margin: .5rem 0 .9rem; }
+    .cfg-chips .btn { white-space: nowrap; }
+    details.cfg-kapitel { border-radius: 12px; margin-bottom: .6rem; scroll-margin-top: 5rem; }
+    details.cfg-kapitel > summary.cfg-kapitel-kopf { list-style: none; cursor: pointer; padding: .75rem .95rem; display: flex; align-items: center; gap: .6rem; }
+    details.cfg-kapitel > summary.cfg-kapitel-kopf::-webkit-details-marker { display: none; }
+    details.cfg-kapitel > summary .cfg-chev { margin-left: auto; transition: transform .15s; color: var(--bs-secondary-color); }
+    details.cfg-kapitel[open] > summary .cfg-chev { transform: rotate(180deg); }
+    details.cfg-kapitel[open] > summary.cfg-kapitel-kopf { border-bottom: 1px solid var(--bs-border-color); }
+    .cfg-kapitel-inhalt { padding: .9rem .95rem 1rem; }
+    .cfg-verweis { font-size: .8rem; border-left: 3px solid rgba(13, 202, 240, .55); padding: .35rem .6rem; margin: 0 0 .7rem; background: rgba(13, 202, 240, .06); border-radius: 0 6px 6px 0; }
+    .cfg-leer { border: 1px dashed var(--bs-border-color); border-radius: 8px; padding: .5rem .7rem; margin-bottom: .5rem; }
+    .cfg-alt { border: 1px solid rgba(255, 193, 7, .5); background: rgba(255, 193, 7, .07); border-radius: 10px; padding: .6rem .8rem; margin-bottom: .7rem; font-size: .86rem; }
+    .cfg-treffer-liste .list-group-item { cursor: pointer; }
+    .cfg-pfad { font-size: .74rem; color: var(--bs-secondary-color); }
+    .cfg-key-inline { font-family: ui-monospace, Consolas, monospace; font-size: .7rem; color: var(--bs-info-text-emphasis); margin-left: .4rem; opacity: .8; }
+    .cfg-speicherleiste { position: sticky; bottom: .5rem; z-index: 20; margin: 1rem .25rem 0; display: flex; flex-wrap: wrap; gap: .7rem; align-items: center; padding: .6rem .8rem; border-radius: 14px; background: var(--bs-tertiary-bg); border: 1px solid var(--bs-border-color); box-shadow: 0 4px 14px rgba(0, 0, 0, .18); }
+    .cfg-alle { margin-left: auto; font-size: .78rem; font-weight: 500; white-space: nowrap; color: var(--bs-info-text-emphasis); text-decoration: none; }
+    .cfg-alle:hover { text-decoration: underline; }
+    .cfg-speicherleiste.hat-aenderungen { border-color: rgba(13, 202, 240, .7); }
+    .cfg-speicherleiste.hat-aenderungen #cfgAenderungen { color: var(--bs-info-text-emphasis) !important; font-weight: 600; }
+    /* Einbettung (Register der Wärmepumpenseite): nur die gewählten Kapitel, ohne Seitenrahmen; gespeichert wird weiter das ganze Formular. */
+    html[data-cfg-einbettung] body { visibility: hidden; animation: cfgEinbettungZeigen 0s 2.5s forwards; background: transparent !important; padding: 0 !important; margin: 0 !important; }
+    html[data-cfg-einbettung][data-cfg-bereit] body { visibility: visible; animation: none; }
+    @keyframes cfgEinbettungZeigen { to { visibility: visible; } }
+    html[data-cfg-einbettung][data-cfg-bereit] body > :not(#cfgEditor):not(.modal):not(.modal-backdrop):not(.toast-container):not(.tooltip):not(.popover) { display: none !important; }
+    html[data-cfg-einbettung] #cfgEditor { padding: 0 0 .5rem !important; }
+    html[data-cfg-einbettung] #cfgEditor > :not(#configEditorForm):not(.alert):not(.modal),
+    html[data-cfg-einbettung] #configSimpleView,
+    html[data-cfg-einbettung] #configAdvancedHint,
+    html[data-cfg-einbettung] .cfg-nav,
+    html[data-cfg-einbettung] .cfg-nav-mobil,
+    html[data-cfg-einbettung] #cfgSuchergebnis,
+    html[data-cfg-einbettung] .cfg-seite > :not(.cfg-kapitel),
+    html[data-cfg-einbettung] .cfg-seite:not(.cfg-eingebettet),
+    html[data-cfg-einbettung] .cfg-kapitel:not(.cfg-eingebettet) { display: none !important; }
+    html[data-cfg-einbettung] .cfg-layout { grid-template-columns: minmax(0, 1fr); padding: 0; gap: 0; }
+    html[data-cfg-einbettung] .cfg-speicherleiste { margin: .6rem 0 0; bottom: 0; }
+    @media (max-width: 991.98px) {
+        .cfg-layout { grid-template-columns: minmax(0, 1fr); }
+        .cfg-nav { display: none; }
+        .cfg-nav-mobil { display: block; }
+        .cfg-chips { flex-wrap: nowrap; overflow-x: auto; padding-bottom: .3rem; }
+    }
+    @media (max-width: 575.98px) {
+        .cfg-kapitel-inhalt { padding-left: .85rem; padding-right: .85rem; }
+        .cfg-kapitel .row > [class*="col-6"] { flex: 0 0 100%; max-width: 100%; width: 100%; }
+        .cfg-kapitel .config-label { display: block; width: 100%; margin-bottom: .35rem; line-height: 1.28; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+        .cfg-kapitel .form-check .config-label,
+        .cfg-kapitel .form-check-label.config-label { display: inline; width: auto; }
+        .cfg-kapitel .config-input,
+        .cfg-kapitel .form-select { width: 100%; min-height: 42px; }
+        .cfg-kapitel .input-group > .config-input { min-width: 0; }
+        .cfg-speicherleiste .btn { width: 100%; }
+    }
 </style>
 
-<div class="px-2 pb-5">
+<div class="px-2 pb-5" id="cfgEditor">
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 px-1">
         <h5 class="fw-bold m-0 text-body">Konfiguration Editor</h5>
         <div class="config-view-switch" role="group" aria-label="Ansicht umschalten">
@@ -6469,10 +6822,12 @@ async function readConfirmedConfigJson(response) {
         <div class="small text-body-secondary mt-2" id="storageRegulationState" role="status" aria-live="polite">Status der Speicherregelung wird geladen …</div>
         <div class="small text-body-secondary mt-1">Vor dem Start eines externen Speicherreglers die bestätigte Limitfreigabe abwarten. „Aus“ sperrt die Batterie nicht: E3DC beziehungsweise der externe Regler übernimmt.</div>
     </div>
+    <?php if (!is_string($_GET['embed'] ?? null) || trim($_GET['embed']) === ''): // Eingebettete Register zeigen den Schalter nicht und fragen seinen Status nicht ab. ?>
     <script src="storage_regulation.js?v=2" defer></script>
+    <?php endif; ?>
 
     <div class="px-1" id="configAdvancedSearch">
-        <input type="text" id="configSearch" class="form-control" placeholder="🔍 Einstellung suchen: Name, Beschriftung oder Hilfetext" aria-label="Einstellung suchen" onkeyup="filterConfig()">
+        <input type="search" id="configSearch" class="form-control" placeholder="🔍 Einstellung suchen: Name, Beschriftung, Hilfetext oder früherer Gruppenname" aria-label="Einstellung suchen" oninput="filterConfig()" autocomplete="off">
     </div>
 
     <form method="POST" id="configEditorForm">
@@ -6617,7 +6972,7 @@ async function readConfirmedConfigJson(response) {
             </div>
             <div class="config-simple-grid">
                 <section class="config-simple-section" id="config-simple-e3dc">
-                    <div class="config-simple-section-title"><i class="fas fa-plug text-info"></i>E3DC Verbindung</div>
+                    <div class="config-simple-section-title"><i class="fas fa-plug text-info"></i>E3DC Verbindung<a href="#kap-e3dc-verbindung" class="cfg-alle" data-cfg-alle="kap-e3dc-verbindung">Alle Einstellungen</a></div>
                     <div class="row g-2">
                         <div class="col-md-8">
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['server_ip'] ?? '') ?>">E3DC IP-Adresse</label>
@@ -6639,7 +6994,7 @@ async function readConfirmedConfigJson(response) {
                 </section>
 
                 <section class="config-simple-section" id="config-simple-storage">
-                    <div class="config-simple-section-title"><i class="fas fa-battery-half text-success"></i>Speicherbetrieb</div>
+                    <div class="config-simple-section-title"><i class="fas fa-battery-half text-success"></i>Speicherbetrieb<a href="#seite-speicher" class="cfg-alle" data-cfg-alle="seite-speicher">Alle Einstellungen</a></div>
                     <div class="row g-2">
                         <div class="col-md-6">
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['speichergroesse'] ?? '') ?>">Speichergröße (kWh)</label>
@@ -6668,7 +7023,7 @@ async function readConfirmedConfigJson(response) {
                 </section>
 
                 <section class="config-simple-section" id="config-simple-tariff">
-                    <div class="config-simple-section-title"><i class="fas fa-hand-holding-dollar" style="color:#6ee7b7;"></i>Tarif</div>
+                    <div class="config-simple-section-title"><i class="fas fa-hand-holding-dollar" style="color:#6ee7b7;"></i>Tarif<a href="#seite-netz" class="cfg-alle" data-cfg-alle="seite-netz">Alle Einstellungen</a></div>
                     <div class="row g-2">
                         <div class="col-md-6">
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['stromtarif_typ'] ?? '') ?>">Abrechnungs-Typ</label>
@@ -6790,7 +7145,7 @@ async function readConfirmedConfigJson(response) {
                 </section>
 
                 <section class="config-simple-section" id="config-simple-wallbox">
-                    <div class="config-simple-section-title"><i class="fas fa-car-side text-info"></i>Wallbox</div>
+                    <div class="config-simple-section-title"><i class="fas fa-car-side text-info"></i>Wallbox<a href="#seite-wallbox" class="cfg-alle" data-cfg-alle="seite-wallbox">Alle Einstellungen</a></div>
                     <input type="hidden" name="values[wb_native_enable]" value="0" data-simple-config-field>
                     <div class="form-check form-switch p-0 ps-5 mb-2">
                         <input class="form-check-input" type="checkbox" name="values[wb_native_enable]" value="1" id="simple_wb_native_enable" data-simple-config-field <?= $simpleBool('wb_native_enable') ? 'checked' : '' ?>>
@@ -6832,7 +7187,7 @@ async function readConfirmedConfigJson(response) {
                 </section>
 
                 <section class="config-simple-section" id="config-simple-heatpump">
-                    <div class="config-simple-section-title"><i class="fas fa-temperature-half text-warning"></i>Wärmepumpe / Verbraucher</div>
+                    <div class="config-simple-section-title"><i class="fas fa-temperature-half text-warning"></i>Wärmepumpe / Verbraucher<a href="#seite-waermepumpe" class="cfg-alle" data-cfg-alle="seite-waermepumpe">Alle Einstellungen</a></div>
                     <div class="config-simple-hint mb-2">
                         Konfiguriert: <?= htmlspecialchars($simpleWpSummary, ENT_QUOTES) ?>
                     </div>
@@ -6908,7 +7263,7 @@ async function readConfirmedConfigJson(response) {
                 </section>
 
                 <section class="config-simple-section" id="config-simple-site">
-                    <div class="config-simple-section-title"><i class="fas fa-cloud-sun text-info"></i>Standort & PV</div>
+                    <div class="config-simple-section-title"><i class="fas fa-cloud-sun text-info"></i>Standort & PV<a href="#seite-standort" class="cfg-alle" data-cfg-alle="seite-standort">Alle Einstellungen</a></div>
                     <div class="row g-2">
                         <div class="col-md-6">
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['hoehe'] ?? '') ?>">Breitengrad</label>
@@ -6930,7 +7285,7 @@ async function readConfirmedConfigJson(response) {
         </div>
 
         <div class="mb-3 px-1" id="configAdvancedHint">
-            <span class="text-muted small">Feldnamen eingeben</span>
+            <span class="text-muted small">Links einen Bereich wählen oder oben suchen. Gespeichert werden immer alle Bereiche.</span>
         </div>
 
         <div id="configAdvancedView">
@@ -6946,6 +7301,7 @@ async function readConfirmedConfigJson(response) {
 
         // Render-Funktion für eine Gruppe
         $renderGroup = function($title, $keys) use ($config, $configSecretStates, $openwbTrustConfigured, $defaults, $tooltipMap, $eba_groups, $configValidationMarker, $peakEffectiveReservePct, $peakEffectiveStorageKwh, $peakReserveSourceLabel, $v4_config_file_path, $install_path, $configInstallCenterUrl, $pv_topology_raw_ui, $pv_topology_json_ui, $pv_topology_has_explicit_ui, $pv_topology_stored_valid_ui) {
+            e3dc_kapitel('_hülle');
             $items = [];
             $groupSearchText = htmlspecialchars(strtolower($title . ' ' . implode(' ', (array)$keys)));
 
@@ -7051,7 +7407,7 @@ async function readConfirmedConfigJson(response) {
                 <i class="fas fa-chevron-down small position-absolute" style="right: 15px;"></i>
             </summary>
             <div class="p-3">
-
+                <?php e3dc_kapitel('heizstab'); ?>
                 <?php if (!$isLuxEnabled && !in_array($wp_type_val, ['2', '7'], true)): ?>
                 <div class="row g-2 mb-3" id="independentHeaterSettings">
                     <div class="col-12"><strong>Heizstab / Zusatzverbraucher</strong><div class="small text-muted">Die Einrichtung benötigt kein WP-/Verbrauchslogging. Die Gerätefreigaben bleiben separat eingestellt.</div></div>
@@ -7060,6 +7416,7 @@ async function readConfirmedConfigJson(response) {
                     <div class="col-md-4"><label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['shelly_heiz_ip'] ?? '') ?>">Shelly-Heizverbraucher IP-Adresse</label><input name="values[shelly_heiz_ip]" class="form-control config-input" value="<?= $val('shelly_heiz_ip') ?>"></div>
                 </div>
                 <?php endif; ?>
+                <?php e3dc_kapitel('wp-grund'); ?>
                 <h6 class="text-muted small fw-bold mt-1 mb-2 border-bottom pb-1">Allgemeine Einstellungen</h6>
                 <div class="row g-2 mb-3">
                     <div class="col-md-6">
@@ -7086,6 +7443,9 @@ async function readConfirmedConfigJson(response) {
                                     : "Aus: keine Smart-Home-Erfassung und keine WP-Schaltbefehle.")) ?>
                         </div>
                     </div>
+                </div>
+                <?php e3dc_kapitel('wp-anbindung'); ?>
+                <div class="row g-2 mb-3">
                     <?php if ($isLuxEnabled || in_array($wp_type_val, ['2', '7'], true)): ?>
                     <div class="col-md-6">
                         <div class="row g-2">
@@ -7112,7 +7472,10 @@ async function readConfirmedConfigJson(response) {
                                 <label class="config-label text-info" data-tooltip="<?= htmlspecialchars($tooltipMap['wp_source_type'] ?? '') ?>">Wärmequelle</label>
                                 <select class="form-select config-input" name="values[wp_source_type]" id="conf_wp_source_type">
                                     <option value="auto" <?= ($wpSourceType === 'auto') ? 'selected' : '' ?>>Unbekannt / keine Quell-Erholung</option>
-                                    <option value="sole" <?= in_array($wpSourceType, ['sole','brine','ground','earth','erdreich','erdsonde','kollektor','geothermal'], true) ? 'selected' : '' ?>>Sole / Erdreich</option>
+                                    <?php /* Sole: Erdsonde oder Flachkollektor; die Regelung sieht beides als „sole“. Ein gespeicherter Wert der Gruppe bleibt beim Speichern erhalten. */ ?>
+                                    <?php $wpSourceSoleProbe = in_array($wpSourceType, ['sole','brine','ground','earth','erdreich','erdsonde','geothermal'], true); ?>
+                                    <option value="<?= htmlspecialchars($wpSourceSoleProbe ? $wpSourceType : 'sole') ?>" <?= $wpSourceSoleProbe ? 'selected' : '' ?>>Sole – Erdsonde</option>
+                                    <option value="kollektor" <?= ($wpSourceType === 'kollektor') ? 'selected' : '' ?>>Sole – Flachkollektor</option>
                                     <option value="water" <?= in_array($wpSourceType, ['water','grundwasser','groundwater'], true) ? 'selected' : '' ?>>Grundwasser</option>
                                     <option value="air" <?= in_array($wpSourceType, ['air','luft'], true) ? 'selected' : '' ?>>Luft</option>
                                     <option value="direct" <?= in_array($wpSourceType, ['direct','direct_evaporation','direktverdampfung'], true) ? 'selected' : '' ?>>Direktverdampfung</option>
@@ -7126,7 +7489,7 @@ async function readConfirmedConfigJson(response) {
                                 <div class="form-check form-switch m-0">
                                     <input type="hidden" name="values[wp_page_preview_enable]" value="0">
                                     <input class="form-check-input" type="checkbox" name="values[wp_page_preview_enable]" value="1" id="conf_wp_page_preview_enable" <?= $isTrue('wp_page_preview_enable') ? 'checked' : '' ?>>
-                                    <label class="form-check-label ms-2 config-label" for="conf_wp_page_preview_enable" data-tooltip="<?= htmlspecialchars($tooltipMap['wp_page_preview_enable'] ?? '') ?>">Neue Wärmepumpen-Ansicht (Vorschau) <span class="badge text-bg-warning ms-1">Experimentell</span></label>
+                                    <label class="form-check-label ms-2 config-label" for="conf_wp_page_preview_enable" data-tooltip="<?= htmlspecialchars($tooltipMap['wp_page_preview_enable'] ?? '') ?>">Neue Ansichten mit Anlagenbild (Vorschau) <span class="badge text-bg-warning ms-1">Experimentell</span></label>
                                     <?= $configValidationMarker('wp_page_preview_enable') ?>
                                 </div>
                             </div>
@@ -7181,7 +7544,7 @@ async function readConfirmedConfigJson(response) {
                                 </div>
                                 <div class="col-6 col-md-4">
                                     <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['idm_pv_surplus_deadband_kw'] ?? '') ?>">Deadband kW</label>
-                                    <input type="number" step="0.05" min="0.02" name="values[idm_pv_surplus_deadband_kw]" class="form-control config-input" value="<?= $val('idm_pv_surplus_deadband_kw') ?>">
+                                    <input type="number" step="0.01" min="0.02" name="values[idm_pv_surplus_deadband_kw]" class="form-control config-input" value="<?= $val('idm_pv_surplus_deadband_kw') ?>">
                                 </div>
                                 <div class="col-6 col-md-4">
                                     <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['idm_pv_surplus_heartbeat_s'] ?? '') ?>">Heartbeat s</label>
@@ -7548,6 +7911,9 @@ async function readConfirmedConfigJson(response) {
                         </div>
                     </div>
                     <?php endif; ?>
+                </div>
+                <?php e3dc_kapitel('heizstab'); ?>
+                <div class="row g-2 mb-3">
                     <?php if ($isLuxEnabled && $wp_type_val !== '2'): ?>
                     <?php $heizstabAuxActive = $isTrue('heizstab'); ?>
                     <div class="col-12 mt-3">
@@ -7614,6 +7980,9 @@ async function readConfirmedConfigJson(response) {
                         </div>
                     </div>
                     <?php endif; ?>
+                </div>
+                <?php e3dc_kapitel('klima'); ?>
+                <div class="row g-2 mb-3">
                     <?php
                     $climateActive = $isTrue('climate_enable');
                     $climateControlActive = $isTrue('climate_control_enable');
@@ -7824,6 +8193,9 @@ async function readConfirmedConfigJson(response) {
                             </div>
                         </div>
                     </div>
+                </div>
+                <?php e3dc_kapitel('wp-anbindung'); ?>
+                <div class="row g-2 mb-3">
                     <?php if ($showShellySgControls): ?>
                     <div class="col-12 col-md-6">
                         <label class="config-label text-warning" data-tooltip="<?= htmlspecialchars($tooltipMap['shelly_sg_ip'] ?? '') ?>">SG-Ready Shelly IP (Boost)</label>
@@ -7835,7 +8207,7 @@ async function readConfirmedConfigJson(response) {
                     </div>
                     <?php endif; ?>
                 </div>
-
+                <?php e3dc_kapitel('schnittstellen', 90); ?>
                 <h6 class="text-muted small fw-bold mt-4 mb-2 border-bottom pb-1">Smart Home Integrationen</h6>
                 <div class="form-check form-switch mb-2 config-item border-0 p-0 ps-5">
                     <input type="hidden" name="values[matter_bridge]" value="0">
@@ -7843,7 +8215,7 @@ async function readConfirmedConfigJson(response) {
                     <label class="form-check-label ms-2 config-label" for="conf_matter_bridge" data-tooltip="<?= htmlspecialchars($tooltipMap['matter_bridge'] ?? '') ?>">Matter Bridge aktivieren</label>
                     <div class="small text-muted mt-1">Optionaler Node.js Dienst für Apple Home, Google Home und Matter Controller.</div>
                 </div>
-
+                <?php e3dc_kapitel('zusammenspiel'); ?>
                 <h6 class="text-muted small fw-bold mt-4 mb-2 border-bottom pb-1">Verbraucherpriorität</h6>
                 <div class="row g-2 mb-2">
                     <div class="col-12 col-md-8">
@@ -7866,7 +8238,7 @@ async function readConfirmedConfigJson(response) {
                         <?= $configValidationMarker('consumer_priority_wp_runon_s') ?>
                     </div>
                 </div>
-
+                <?php e3dc_kapitel('wp-tarif'); ?>
                 <?php
                 $wpHeatTariff = strtolower(trim((string)$val('stromtarif_typ')));
                 $showWpTariffShift = $wp_type_val === '0' && $wpHeatTariff === 'octopus_heat';
@@ -7877,7 +8249,7 @@ async function readConfirmedConfigJson(response) {
                     <h6 class="fw-bold">Wärmepumpe: Netzstrom und Preissteuerung</h6>
                     <div id="heatTariffShiftSettings" class="border rounded p-3 my-3" <?= $showWpTariffShift ? '' : 'hidden' ?>>
                         <h6>Tariffenster-Heizen (experimentell)</h6>
-                        <p class="small">Nur Luxtronik mit Automatik und gemeinsamer Wärmeplanung. Nutzt die günstigen Octopus-Heat-Fenster bei belegtem Restbedarf. Warmwasser hat Vorrang, danach folgt Heizung. Keine Sperrung zu hohen Preisen.</p>
+                        <p class="small">Nur Luxtronik mit Automatik und gemeinsamer Wärmeplanung. Nutzt die günstigen Octopus-Heat-Fenster bei belegtem Restbedarf. Bei Wärmeziel „beides“ heizt die Wärmepumpe ab Fensterbeginn, kurz vor Fensterende folgt Warmwasser. Keine Sperrung zu hohen Preisen.</p>
                         <div class="row g-3">
                             <div class="col-md-4">
                                 <label class="config-label" for="conf_heat_tariff_shift_mode" data-tooltip="<?= htmlspecialchars($tooltipMap['heat_tariff_shift_mode'] ?? '') ?>">Modus</label>
@@ -8020,6 +8392,7 @@ async function readConfirmedConfigJson(response) {
 
                     </div>
                 </section>
+                <?php e3dc_kapitel('wp-pv'); ?>
                 <?php if ($showWpBoostControls): ?>
                 <h6 class="text-muted small fw-bold mt-4 mb-2 border-bottom pb-1">PV-Überschuss-Boost</h6>
                 <div class="border rounded p-3 mb-3" id="wpBoostTargets">
@@ -8229,7 +8602,7 @@ async function readConfirmedConfigJson(response) {
                 </div>
                 </div>
                 <?php endif; ?>
-
+                <?php e3dc_kapitel('wp-ww'); ?>
                 <h6 class="text-muted small fw-bold mt-4 mb-2 border-bottom pb-1">Warmwasser & Zirkulation (Software-Timer)</h6>
                 <div class="form-check form-switch mb-2 config-item ps-5 border-0 bg-transparent">
                     <input type="hidden" name="values[ww_timer_enable]" value="0">
@@ -8256,7 +8629,7 @@ async function readConfirmedConfigJson(response) {
                         </div>
                     </div>
                 </div>
-
+                <?php e3dc_kapitel('wp-quelle'); ?>
                 <h6 class="text-muted small fw-bold mt-4 mb-2 border-bottom pb-1">Quell-Erholung</h6>
                 <div class="row g-3 align-items-start">
                   <div class="col-12 col-md-5">
@@ -8293,14 +8666,14 @@ async function readConfirmedConfigJson(response) {
                   </div>
                 </div>
                 <?php endif; ?>
-
+                <?php e3dc_kapitel('wp-grund'); ?>
                 <input type="hidden" name="values[morning_boost_enable]" value="0">
                 <input type="hidden" name="values[super_intelligence_enable]" value="0">
                 <div class="alert alert-secondary border-0 small mt-4 mb-3">
                     <strong>Speicher-Entladung:</strong> Morgen-Boost und die frühere Verbrauchsoptimierung sind im Energy Manager abgelöst.
                     Pre-Dump, Ladekurve und Wetterreaktion werden jetzt zentral durch Storage Manager und Storage Simulator geregelt.
                 </div>
-
+                <?php e3dc_kapitel('wp-quelle'); ?>
                 <h6 class="text-muted small fw-bold mt-4 mb-2 border-bottom pb-1">Manuelle Steuerung & Schutz</h6>
                 <div class="row g-2 mb-2">
                     <div class="col-6">
@@ -8327,7 +8700,7 @@ async function readConfirmedConfigJson(response) {
                     <?php endif; ?>
                     <?php endif; ?>
                 </div>
-
+                <?php e3dc_kapitel('_hülle'); ?>
             </div>
         </details>
         <?php
@@ -8402,6 +8775,7 @@ async function readConfirmedConfigJson(response) {
                 <i class="fas fa-chevron-down small position-absolute" style="right: 15px;"></i>
             </summary>
             <div class="p-3">
+                <?php e3dc_kapitel('wallbox-geraete'); ?>
                 <div class="row g-3 mb-3" id="openwb_accounts">
                 <?php foreach ([1, 2] as $openwbSlot):
                     $prefix = 'wb' . $openwbSlot . '_openwb_';
@@ -8739,6 +9113,17 @@ async function readConfirmedConfigJson(response) {
                                     <input type="number" name="values[wb_openwb_modbus_offset]" class="form-control config-input" value="<?= htmlspecialchars($val('wb_openwb_modbus_offset')) ?>" min="-1" max="0" <?= $openWbAutoRole ? 'disabled aria-disabled="true"' : '' ?>>
                                 </div>
                             </div>
+                            <?php /* Experimentell, Standard aus; nur Anzeige in der Prognose, kein Eingang in die Regelung. */ ?>
+                            <div class="row g-3 mt-1">
+                                <div class="col-md-6">
+                                    <label class="config-label text-muted" data-tooltip="<?= htmlspecialchars($tooltipMap['wb_openwb_plan_forecast_enable'] ?? '') ?>">Zielladen der openWB in der Prognose zeigen (experimentell)</label>
+                                    <select name="values[wb_openwb_plan_forecast_enable]" class="form-select config-input">
+                                        <option value="0" <?= !$isTrue('wb_openwb_plan_forecast_enable') ? 'selected' : '' ?>>Aus</option>
+                                        <option value="1" <?= $isTrue('wb_openwb_plan_forecast_enable') ? 'selected' : '' ?>>Ein</option>
+                                    </select>
+                                    <?= $configValidationMarker('wb_openwb_plan_forecast_enable') ?>
+                                </div>
+                            </div>
                         </div>
                     </div>
 
@@ -8844,7 +9229,7 @@ async function readConfirmedConfigJson(response) {
                         </select>
                     </div>
                 </div>
-
+                <?php e3dc_kapitel('fahrzeug'); ?>
                 <h6 class="text-muted small fw-bold mt-4 mb-2 border-bottom pb-1">Fahrzeug Integration (Bluelink)</h6>
                 <div class="row g-2 mb-3">
                     <div class="col-12 col-md-6 config-item">
@@ -9009,6 +9394,7 @@ async function readConfirmedConfigJson(response) {
                         . '<div class="config-flow-step ' . $tone . '"><strong>' . $if . '</strong> <span class="config-flow-then">&rarr; ' . $then . '</span></div>';
                 };
                 ?>
+                <?php e3dc_kapitel('hausanschluss'); ?>
                 <h6 class="text-muted small fw-bold mt-4 mb-2 border-bottom pb-1">Hausanschluss & gemeinsame Grenzen</h6>
                 <div class="wallbox-limits-grid" data-wallbox-count="<?= $hasSecondWallbox ? '2' : '1' ?>">
                     <div class="col-6 col-lg-4">
@@ -9115,7 +9501,9 @@ async function readConfirmedConfigJson(response) {
                             </div>
                         </div>
                     </details>
-
+                </div>
+                <?php e3dc_kapitel('wallbox-zeiten'); ?>
+                <div class="wallbox-limits-grid" data-wallbox-count="<?= $hasSecondWallbox ? '2' : '1' ?>">
                     <details class="col-12 mt-2">
                         <summary class="small fw-bold text-muted">Ladepunkte: Ströme und Phasen (optional)</summary>
                         <div class="row g-2 mt-1">
@@ -9197,8 +9585,10 @@ async function readConfirmedConfigJson(response) {
                             </div>
                         </div>
                     </details>
-
-                    <details class="col-12 mt-3" data-wallbox-common>
+                </div>
+                <?php e3dc_kapitel('wallbox-regelung'); ?>
+                <div class="wallbox-limits-grid" data-wallbox-count="<?= $hasSecondWallbox ? '2' : '1' ?>">
+                    <details class="col-12 mt-3" data-wallbox-common open data-default-open>
                         <summary class="small fw-bold text-muted">Regelung: PV-Überschuss und Hausakku</summary>
                         <div class="row g-2 mt-2">
                             <div class="col-6 col-lg-4">
@@ -9272,7 +9662,9 @@ async function readConfirmedConfigJson(response) {
                             </div>
                         </div>
                     </details>
-
+                </div>
+                <?php e3dc_kapitel('wallbox-zeiten'); ?>
+                <div class="wallbox-limits-grid" data-wallbox-count="<?= $hasSecondWallbox ? '2' : '1' ?>">
                     <details class="col-12 mt-2" data-wallbox-common>
                         <summary class="small fw-bold text-muted">Schaltzeiten: Start, Wolken, Stopp</summary>
                         <div class="row g-2 mt-2">
@@ -9439,6 +9831,7 @@ async function readConfirmedConfigJson(response) {
                         </div>
                     </details>
                 </div>
+                <?php e3dc_kapitel('_hülle'); ?>
             </div>
         </details>
         <?php
@@ -9483,6 +9876,7 @@ async function readConfirmedConfigJson(response) {
                 <i class="fas fa-chevron-down small position-absolute" style="right: 15px;"></i>
             </summary>
             <div class="p-3">
+                <?php e3dc_kapitel('zweitsystem'); ?>
                 <div class="webui-panel mt-1" data-ha-cluster-panel>
                     <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
                         <div>
@@ -9591,6 +9985,7 @@ async function readConfirmedConfigJson(response) {
                         </div>
                     </div>
                 </div>
+                <?php e3dc_kapitel('_hülle'); ?>
             </div>
         </details>
         <?php
@@ -9683,6 +10078,7 @@ async function readConfirmedConfigJson(response) {
                 <i class="fas fa-chevron-down small position-absolute" style="right: 15px;"></i>
             </summary>
             <div class="p-3">
+                <?php e3dc_kapitel('tarif'); ?>
                 <div class="alert alert-info border-info-subtle small py-2 mb-3">
                     <i class="fas fa-bolt me-1 text-warning"></i> E3DC-Control berücksichtigt den Tarif bei Speicher-, Wallbox- und Wärmeplanung. Schutzgrenzen und ausdrückliche Freigaben haben immer Vorrang.
                 </div>
@@ -9801,7 +10197,7 @@ async function readConfirmedConfigJson(response) {
                         Verbindungstest nutzt die aktuell eingetragenen Werte und speichert nichts.
                     </div>
                 </div>
-
+                <?php e3dc_kapitel('lastspitzen'); ?>
                 <section class="tariff-feature-card mt-3" id="opt_peak_shaving" data-config-section="peak_shaving">
                     <div class="d-flex flex-wrap align-items-start justify-content-between gap-3">
                         <div>
@@ -9921,7 +10317,7 @@ async function readConfirmedConfigJson(response) {
                         </div>
                     </div>
                 </section>
-
+                <?php e3dc_kapitel('preisladen'); ?>
                 <?php
                 // Ladeprofil (Select) – Vorbelegung identisch zur Migration/Vertrag; gesperrte Felder
                 // sind readonly (nie disabled, sonst fehlt der Schlüssel beim Speichern).
@@ -9962,13 +10358,14 @@ async function readConfirmedConfigJson(response) {
                                 <?= $configValidationMarker('market_price_limit_ct') ?>
                             </div>
                             <div data-market-profile-only="comfort" style="display: <?= $marketChargeProfile === 'comfort' ? '' : 'none' ?>;">
-                                <?php // Spiegelfeld ohne name: der reale Schlüssel cheap_grid_battery_max_soc liegt im Negativpreis-Block (immer im DOM); JS koppelt beide. ?>
-                                <label class="config-label" for="conf_market_comfort_max_soc_mirror" data-tooltip="<?= htmlspecialchars($tooltipMap['cheap_grid_battery_max_soc'] ?? '') ?>">Komfort-Ziel: Speicher max.</label>
+                                <?php $marketComfortFallback = $val('cheap_grid_battery_max_soc') !== '' ? $val('cheap_grid_battery_max_soc') : '80'; ?>
+                                <label class="config-label" for="conf_market_comfort_max_soc_pct" data-tooltip="<?= htmlspecialchars($tooltipMap['market_comfort_max_soc_pct'] ?? '') ?>">Komfort-Ziel: Speicher max.</label>
                                 <div class="input-group">
-                                    <input type="number" step="0.5" min="0" max="100" id="conf_market_comfort_max_soc_mirror" class="form-control" value="<?= $val('cheap_grid_battery_max_soc') !== '' ? $val('cheap_grid_battery_max_soc') : '80' ?>" data-market-comfort-max-soc-mirror>
+                                    <input type="number" step="0.5" min="0" max="100" name="values[market_comfort_max_soc_pct]" id="conf_market_comfort_max_soc_pct" class="form-control config-input" value="<?= $val('market_comfort_max_soc_pct') ?>" placeholder="leer = <?= htmlspecialchars($marketComfortFallback) ?>">
                                     <span class="input-group-text bg-body-tertiary">%</span>
                                 </div>
-                                <div class="small text-muted">Ziel zum Fensterende = min(Ladeziel, Speicher max. <span data-market-comfort-max-soc><?= number_format((float)($val('cheap_grid_battery_max_soc') !== '' ? $val('cheap_grid_battery_max_soc') : '80'), 1, ',', '') ?></span> %); PV wird zuerst angerechnet. (Feld ‚Speicher max.‘ im Block ‚Netzladen bei negativen Preisen‘).</div>
+                                <div class="small text-muted">Ziel zum Fensterende = min(Ladeziel, Speicher max. <span data-market-comfort-max-soc><?= number_format((float)($val('market_comfort_max_soc_pct') !== '' ? $val('market_comfort_max_soc_pct') : $marketComfortFallback), 1, ',', '') ?></span> %); PV wird zuerst angerechnet. Leer übernimmt den Höchst-SoC des Negativpreis-Boosts.</div>
+                                <?= $configValidationMarker('market_comfort_max_soc_pct') ?>
                             </div>
                             <div>
                                 <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['market_min_margin_pct'] ?? '') ?>">Preis-Mindestmarge</label>
@@ -10129,13 +10526,13 @@ async function readConfirmedConfigJson(response) {
                             <div class="col-lg-4">
                                 <div class="p-2 rounded-3 border border-info-subtle h-100" data-market-heatpump-route>
                                     <div class="small fw-bold text-info"><i class="fas fa-fire-flame-simple me-1"></i>Wärmepumpe</div>
-                                    <a class="small" href="#wpGridBoostSettings" onclick="openAdvancedConfigGroup('group-luxtronik', 'wpGridBoostSettings'); return false;">WP-Freigaben, Wärmeziel und Zeitfenster im Smart-Home-Bereich einstellen</a>
+                                    <a class="small" href="#wpGridBoostSettings" onclick="openAdvancedConfigGroup('group-luxtronik', 'wpGridBoostSettings'); return false;">WP-Freigaben, Wärmeziel und Zeitfenster unter „Wärmepumpe“ einstellen</a>
                                 </div>
                             </div>
                         </div>
                     </div>
                 </div>
-
+                <?php e3dc_kapitel('tarif'); ?>
                 <div class="row g-3 mt-1" id="opt_awattar_settings" style="display: <?= $showEpexSettings ? 'flex' : 'none' ?>;">
                     <div class="col-md-3">
                         <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['awmwst'] ?? '') ?>">Börsen-MwSt (%)</label>
@@ -10157,11 +10554,11 @@ async function readConfirmedConfigJson(response) {
                         </select>
                     </div>
                 </div>
-
+                <?php e3dc_kapitel('negativpreis'); ?>
                 <div class="mt-3 p-3 rounded-3 border border-success-subtle" id="opt_cheap_grid_boost" style="display: <?= $showCheapGridBoost ? 'block' : 'none' ?>; background: rgba(16,185,129,0.08);">
                     <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
                         <div>
-                            <div class="fw-bold text-success"><i class="fas fa-plug-circle-bolt me-2"></i>Preis-Boost: Netzladen bei negativen Preisen</div>
+                            <div class="fw-bold text-success"><i class="fas fa-plug-circle-bolt me-2"></i>Negativpreis-Boost: Netzladen bei negativen Preisen</div>
                         </div>
                         <div class="form-check form-switch m-0">
                             <input type="hidden" name="values[cheap_grid_boost_enable]" value="0">
@@ -10169,57 +10566,35 @@ async function readConfirmedConfigJson(response) {
                             <label class="form-check-label ms-2 config-label" for="conf_cheap_grid_boost" data-tooltip="<?= htmlspecialchars($tooltipMap['cheap_grid_boost_enable'] ?? '') ?>">Gezielt freigeben</label>
                         </div>
                     </div>
-                    <div class="small text-muted mt-1 mb-3 pe-md-5">Eigener Weg für negative Gesamtpreise (einschließlich Netzentgelt, Umlagen und Steuern): Freigegebene Verbraucher nehmen dann zusätzlich Netzstrom auf. Speicher und Wallbox brauchen dafür keinen geöffneten Marktpfad, Wärmepumpe und Heizstab schon. Markt- und PV-Planung laufen unabhängig davon weiter.</div>
+                    <div class="small text-muted mt-1 mb-3 pe-md-5">Zusatz im Marktpfad für negative Gesamtpreise (einschließlich Netzentgelt, Umlagen und Steuern): Freigegebene Verbraucher nehmen dann zusätzlich Netzstrom auf. Der Speicher lädt bis zum Speicherziel und hält danach. Der Boost wirkt nur bei geöffnetem Marktpfad; ist er geschlossen, nennt die Konfigurationsprüfung das als Hinweis.</div>
                     <div id="cheap_grid_boost_details" style="<?= $isTrue('cheap_grid_boost_enable') ? '' : 'display:none;' ?>">
 
                     <div class="row g-3 border-top border-success-subtle pt-3">
-                        <div class="col-md-3">
-                            <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['cheap_grid_price_limit_ct'] ?? '') ?>">Preisgrenze (Legacy)</label>
-                            <div class="input-group">
-                                <input type="number" step="0.01" name="values[cheap_grid_price_limit_ct]" class="form-control config-input" value="<?= $val('cheap_grid_price_limit_ct') ?>">
-                                <span class="input-group-text bg-body-tertiary">ct/kWh</span>
-                            </div>
-                            <?= $configValidationMarker('cheap_grid_price_limit_ct') ?>
-                        </div>
-                        <div class="col-md-3">
-                            <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['cheap_grid_min_duration_min'] ?? '') ?>">Mindestdauer</label>
-                            <div class="input-group">
-                                <input type="number" step="1" min="0" name="values[cheap_grid_min_duration_min]" class="form-control config-input" value="<?= $val('cheap_grid_min_duration_min') ?>">
-                                <span class="input-group-text bg-body-tertiary">min</span>
-                            </div>
-                        </div>
-                        <div class="col-md-3">
+                        <div class="col-md-4">
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['cheap_grid_battery_max_soc'] ?? '') ?>">Speicher max.</label>
                             <div class="input-group">
                                 <input type="number" step="0.5" min="0" max="100" name="values[cheap_grid_battery_max_soc]" class="form-control config-input" value="<?= $val('cheap_grid_battery_max_soc') ?>">
                                 <span class="input-group-text bg-body-tertiary">%</span>
                             </div>
                         </div>
-                        <div class="col-md-3">
+                        <div class="col-md-4">
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['cheap_grid_battery_max_w'] ?? '') ?>">Speicher max.</label>
                             <div class="input-group">
                                 <input type="number" step="100" min="0" name="values[cheap_grid_battery_max_w]" class="form-control config-input" value="<?= $val('cheap_grid_battery_max_w') ?>">
                                 <span class="input-group-text bg-body-tertiary">W</span>
                             </div>
                         </div>
-                    </div>
-
-                    <div class="row g-3 mt-1">
-                        <div class="col-md-3">
+                        <div class="col-md-4">
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['cheap_grid_pv_buffer_pct'] ?? '') ?>">PV-Puffer</label>
                             <div class="input-group">
                                 <input type="number" step="0.1" min="0" max="30" name="values[cheap_grid_pv_buffer_pct]" class="form-control config-input" value="<?= $val('cheap_grid_pv_buffer_pct') ?>">
                                 <span class="input-group-text bg-body-tertiary">%</span>
                             </div>
                         </div>
-                        <div class="col-md-3">
-                            <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['cheap_grid_soc_hysteresis_pct'] ?? '') ?>">Hysterese</label>
-                            <div class="input-group">
-                                <input type="number" step="0.1" min="0.2" max="5" name="values[cheap_grid_soc_hysteresis_pct]" class="form-control config-input" value="<?= $val('cheap_grid_soc_hysteresis_pct') ?>">
-                                <span class="input-group-text bg-body-tertiary">%</span>
-                            </div>
-                        </div>
-                        <div class="col-md-6">
+                    </div>
+
+                    <div class="row g-3 mt-1">
+                        <div class="col-md-12">
                             <div class="small fw-bold text-muted mb-2">Boost-Verbraucher</div>
                             <div class="d-flex flex-wrap gap-3">
                                 <?php foreach ([
@@ -10238,7 +10613,7 @@ async function readConfirmedConfigJson(response) {
                     </div>
                     </div>
                 </div>
-
+                <?php e3dc_kapitel('zusammenspiel'); ?>
                 <section class="mt-3 p-3 rounded-3 border border-warning-subtle" id="opt_central_consumer_control" style="background: rgba(245,158,11,0.06);">
                     <div class="fw-bold text-warning mb-1"><i class="fas fa-sliders me-2"></i>Zentrale Verbrauchersteuerung</div>
                     <div class="small text-muted mb-3">Diese optionalen Schalter legen fest, ob die neue gemeinsame Planung Verbraucher aktiv begrenzen darf. Aus bedeutet: Die bisherige Speicher-, Wallbox- und Wärmeregelung bleibt zuständig; die neue Planung beobachtet nur.</div>
@@ -10322,7 +10697,7 @@ async function readConfirmedConfigJson(response) {
                         </div>
                     </div>
                 </section>
-
+                <?php e3dc_kapitel('eeg'); ?>
                 <div class="mt-3 p-3 rounded-3 border border-success-subtle" id="eeg_feed_in_tariff_settings" style="background: rgba(34,197,94,0.07);">
                     <div class="d-flex flex-wrap align-items-start justify-content-between gap-2">
                         <div>
@@ -10402,7 +10777,7 @@ async function readConfirmedConfigJson(response) {
                     </div>
                     </div>
                 </div>
-
+                <?php e3dc_kapitel('dv'); ?>
                 <div class="mt-3 p-3 rounded-3 border border-warning-subtle" id="opt_direct_marketing" style="background: rgba(245,158,11,0.08);">
                     <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
                         <div>
@@ -11131,7 +11506,7 @@ async function readConfirmedConfigJson(response) {
                         </div>
                     </div>
                 </div>
-
+                <?php e3dc_kapitel('zusammenspiel'); ?>
                 <div class="mt-3 p-3 rounded-3 border border-info-subtle" style="background: rgba(14,165,233,0.08);">
                     <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 pb-3 border-bottom border-info-subtle">
                         <div>
@@ -11232,8 +11607,10 @@ async function readConfirmedConfigJson(response) {
                     <div id="plannedLoadValidationMessage" class="alert alert-warning py-2 px-3 mt-2 mb-0 d-none"></div>
                 </div>
 
+                <?php e3dc_kapitel('tarif'); ?>
                 <!-- Versteckte Altfelder, um Duplikate in „Sonstiges“ zu vermeiden -->
                 <input type="hidden" name="values[awsimulation]" value="<?= $val('awsimulation') ?>">
+                <?php e3dc_kapitel('_hülle'); ?>
             </div>
         </details>
         <?php
@@ -11279,6 +11656,7 @@ async function readConfirmedConfigJson(response) {
                 <i class="fas fa-chevron-down small position-absolute" style="right: 15px;"></i>
             </summary>
             <div class="p-3">
+                <?php e3dc_kapitel('benachrichtigungen'); ?>
                 <div class="webui-panel mt-1" data-notification-panel>
                     <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
                         <div>
@@ -11448,7 +11826,9 @@ async function readConfirmedConfigJson(response) {
                         </div>
                     </div>
                 </div>
+                <?php e3dc_kapitel('_hülle'); ?>
             </div>
+            <?php e3dc_kapitel('benachrichtigungen'); ?>
             <script>
             async function urlBase64ToUint8Array(base64String) {
                 const padding = '='.repeat((4 - base64String.length % 4) % 4);
@@ -11600,6 +11980,7 @@ async function readConfirmedConfigJson(response) {
                 }
             }
             </script>
+            <?php e3dc_kapitel('_hülle'); ?>
         </details>
         <?php
             return;
@@ -11627,6 +12008,7 @@ async function readConfirmedConfigJson(response) {
                 <i class="fas fa-chevron-down small position-absolute" style="right: 15px;"></i>
             </summary>
             <div class="p-3">
+                <?php e3dc_kapitel($title === 'Zusatzwechselrichter' ? 'zusatz-wr' : '_hülle'); ?>
                 <div class="row g-3">
                 <?php
                 // Gruppen nur für den Assistenten: Generische Eingaben werden NICHT gerendert.
@@ -11678,6 +12060,7 @@ async function readConfirmedConfigJson(response) {
                 <?php endif; ?>
 
                 <?php if ($title === "E3DC System-Verbindung"): ?>
+                <?php e3dc_kapitel('e3dc-verbindung'); ?>
                 <?php
                     $e3dcRaw = function($k) use ($config, $defaults) {
                         $v = $config[$k]['value'] ?? null;
@@ -11786,6 +12169,7 @@ async function readConfirmedConfigJson(response) {
                     $webSecretMode = e3dc_config_secret_mode(['config_secret_protection_mode' => $webRaw('config_secret_protection_mode')]);
                     $webRemoteWithoutPin = trim($webRaw('web_remote_pin_optout')) === '1';
                 ?>
+                <?php e3dc_kapitel('sicherheit'); ?>
                 <div class="webui-panel mt-1" data-webui-config-panel>
                     <div class="rounded-3 border border-secondary border-opacity-25 p-3 mb-3" data-webui-security-panel>
                         <div class="fw-bold mb-2"><i class="fas fa-lock me-2 text-warning"></i>Sicherheit</div>
@@ -11812,7 +12196,9 @@ async function readConfirmedConfigJson(response) {
                             </div>
                         </div>
                     </div>
-
+                </div>
+                <?php e3dc_kapitel('oberflaeche'); ?>
+                <div class="webui-panel mt-1">
                     <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
                         <div>
                             <div class="fw-bold text-info"><i class="fas fa-desktop me-2"></i>Oberfläche</div>
@@ -11859,7 +12245,7 @@ async function readConfirmedConfigJson(response) {
                     </div>
 
                     <div class="row g-3">
-                        <div class="col-12 col-lg-6">
+                        <div class="col-12">
                             <div class="rounded-3 border border-secondary border-opacity-25 p-3 h-100">
                                 <div class="fw-bold mb-2"><i class="fas fa-sliders-h me-2 text-info"></i>Darstellung</div>
                                 <div class="row g-2">
@@ -11880,7 +12266,12 @@ async function readConfirmedConfigJson(response) {
 	                                </div>
 	                            </div>
 	                        </div>
-                        <div class="col-12 col-lg-6">
+                    </div>
+                </div>
+                <?php e3dc_kapitel('updates'); ?>
+                <div class="webui-panel mt-1">
+                    <div class="row g-3">
+                        <div class="col-12">
                             <div class="rounded-3 border border-secondary border-opacity-25 p-3 h-100">
                                 <div class="fw-bold mb-2"><i class="fas fa-cloud-download-alt me-2 text-primary"></i>Updates</div>
                                 <div class="row g-2">
@@ -11919,6 +12310,7 @@ async function readConfirmedConfigJson(response) {
                 <?php endif; ?>
 
                 <?php if ($title === "Schnittstellen & MQTT"): ?>
+                <?php e3dc_kapitel('schnittstellen'); ?>
                 <?php
                     $mv = function($k) use ($config, $defaults) {
                         $v = $config[$k]['value'] ?? null;
@@ -12119,6 +12511,7 @@ async function readConfirmedConfigJson(response) {
                 <?php endif; ?>
 
                 <?php if ($title === "Speicher & Konfiguration"): ?>
+                <?php e3dc_kapitel('speicher-grenzen'); ?>
                 <?php
                     // Aktuelle Werte für den Assistenten
                     $svRaw = function($k) use ($config, $defaults) {
@@ -12141,8 +12534,6 @@ async function readConfirmedConfigJson(response) {
                     if (!in_array($curveChargeServoMode, ['steady'], true)) {
                         $curveChargeServoMode = 'dynamic';
                     }
-                    $slidingHorizonEnabled = $sbool('storage_curve_sliding_horizon_enable');
-                    $slidingHorizonAllowed = ($curveTargetMode === 'forecast_100');
                     $notstromReservePct = null;
                     $notstromReserveSource = 'kein Live-Signal';
                     $emsMaxChargePowerW = null;
@@ -12257,7 +12648,7 @@ async function readConfirmedConfigJson(response) {
                         </div>
                     </div>
                 </div>
-
+                <?php e3dc_kapitel('ladekurve'); ?>
                 <!-- Ladekurve -->
                 <div class="rounded-3 p-3 mb-4" style="background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.2);">
                     <div class="fw-bold mb-1" style="color:#34d399; font-size:0.9rem;">
@@ -12328,29 +12719,12 @@ async function readConfirmedConfigJson(response) {
                                 </div>
                             </div>
                         </div>
-                        <div class="col-12 d-none" data-forecast100-curve-setting>
-                            <div class="rounded-3 p-2" data-sliding-horizon-box style="background:rgba(14,165,233,0.07); border:1px solid rgba(14,165,233,0.18);">
-                                <div class="form-check form-switch mb-1">
-                                    <input type="hidden" name="values[storage_curve_sliding_horizon_enable]" value="0">
-                                    <input class="form-check-input config-input" type="checkbox"
-                                           name="values[storage_curve_sliding_horizon_enable]"
-                                           value="1"
-                                           id="conf_storage_curve_sliding_horizon_enable"
-                                           data-sliding-horizon-toggle
-                                           data-requires-target-mode="forecast_100"
-                                           <?= $slidingHorizonEnabled ? 'checked' : '' ?>>
-                                    <label class="form-check-label config-label fw-bold text-info" for="conf_storage_curve_sliding_horizon_enable" data-tooltip="<?= htmlspecialchars($tooltipMap['storage_curve_sliding_horizon_enable'] ?? '') ?>">
-                                        <i class="fas fa-wave-square me-1"></i>Gleitender Prognosehorizont
-                                    </label>
-                                </div>
-                                <div class="text-muted" data-sliding-horizon-hint style="font-size:0.72rem;">
-                                    <?= $slidingHorizonAllowed
-                                        ? 'Aktiviert den gleitenden Prognosehorizont für den 100%-Prognosepfad. Die Regelung darf nur entspannen, wenn Prognosevertrauen, Abendziel und Abregeldruck passen.'
-                                        : 'Nur aktivierbar, wenn der Zielkurven-Modus auf Prognose auf 100% steht.' ?>
-                                </div>
-                            </div>
-                        </div>
-                        <details class="col-12 mt-2">
+                    </div>
+                </div>
+                <?php e3dc_kapitel('experimentell'); ?>
+                <div class="rounded-3 p-3 mb-4" style="background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.2);">
+                    <div class="row g-3">
+                        <details class="col-12 mt-2" open data-default-open>
                             <summary class="small fw-bold text-muted">Experimentelle Speicherregelung</summary>
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['storage_central_pv_split_enable'] ?? '') ?>">Zentrale PV-Aufteilung Akku/Wallbox (experimentell)</label>
                             <select class="form-select config-input" name="values[storage_central_pv_split_enable]">
@@ -12388,6 +12762,11 @@ async function readConfirmedConfigJson(response) {
                             <input type="number" step="0.01" class="form-control config-input" name="values[storage_backup_grid_price_limit_ct]" value="<?= $sv('storage_backup_grid_price_limit_ct') ?>">
                             <?= $configValidationMarker('storage_backup_grid_price_limit_ct') ?>
                         </details>
+                    </div>
+                </div>
+                <?php e3dc_kapitel('ladekurve'); ?>
+                <div class="rounded-3 p-3 mb-4" style="background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.2);">
+                    <div class="row g-3">
                         <?php /* Später Vollstand nur mit Grund (nur Prognose auf 100%). */ ?>
                         <div class="col-12 d-none" data-forecast100-curve-setting>
                             <div class="rounded-3 p-2" style="background:rgba(14,165,233,0.07); border:1px solid rgba(14,165,233,0.18);">
@@ -12428,6 +12807,11 @@ async function readConfirmedConfigJson(response) {
                             <input type="number" min="30" max="120" step="5" name="values[storage_curve_end_guard_min]" class="form-control config-input" value="<?= $sv('storage_curve_end_guard_min') ?>" placeholder="45">
                             <div class="text-muted" style="font-size:0.72rem;">Abstand zum letzten nutzbaren Überschuss</div>
                         </div>
+                    </div>
+                </div>
+                <?php e3dc_kapitel('predump'); ?>
+                <div class="rounded-3 p-3 mb-4" style="background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.2);">
+                    <div class="row g-3">
                         <div class="col-12">
                             <div class="rounded-3 p-2 mt-1" style="background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.22);">
                                 <div class="form-check form-switch mb-2">
@@ -12537,7 +12921,9 @@ async function readConfirmedConfigJson(response) {
                             </div>
                         </div>
                     </div>
-
+                </div>
+                <?php e3dc_kapitel('ladekurve'); ?>
+                <div class="rounded-3 p-3 mb-4" style="background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.2);" data-anchored-curve-setting>
                     <!-- Einstellbare Zwischenziele -->
                     <div class="row g-3 mt-1" data-anchored-curve-setting>
                         <div class="col-12">
@@ -12571,7 +12957,7 @@ async function readConfirmedConfigJson(response) {
                         </div>
                     </div>
                 </div>
-
+                <?php e3dc_kapitel('unwetter'); ?>
                 <!-- Unwetterwächter -->
                 <div class="rounded-3 p-3 mb-4" style="background:rgba(14,165,233,0.06); border:1px solid rgba(14,165,233,0.22);">
                     <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1">
@@ -12646,6 +13032,7 @@ async function readConfirmedConfigJson(response) {
                 <?php endif; // Speicher & Konfiguration Wizard ?>
 
                 <?php if ($title === "Speicher & Konfiguration"): ?>
+                <?php e3dc_kapitel('batterie-manuell'); ?>
                 <?php
                     $override_file = '/var/www/html/ramdisk/manual_bat_override.json';
                     $bat_override  = [];
@@ -12838,8 +13225,10 @@ async function readConfirmedConfigJson(response) {
                     $de_mitte_lon = '10.447683';
                     // Vorschlag für forecast1: kWp aus RSCP, Süd=0°, Dach 35°
                     $wizard_fc1 = $rscp_pv_kwp ? '35/0/' . $rscp_pv_kwp : '35/0/10.0';
+                    $pvBoxAuf = '<div class="rounded-3 p-3 mb-3" style="background:rgba(99,102,241,0.07); border:1px solid rgba(99,102,241,0.3);">';
                 ?>
-                <div class="mt-4 rounded-3 p-3" style="background:rgba(99,102,241,0.07); border:1px solid rgba(99,102,241,0.3);">
+                <?php e3dc_kapitel('pv-dachflaechen'); ?>
+                <div class="rounded-3 p-3 mb-3" style="background:rgba(99,102,241,0.07); border:1px solid rgba(99,102,241,0.3);">
                     <!-- KOPFZEILE -->
 	                    <div class="config-pv-quick-header mb-3">
 	                        <div class="config-pv-quick-title fw-bold" style="font-size:0.88rem; color:#a5b4fc;">
@@ -12894,7 +13283,9 @@ async function readConfirmedConfigJson(response) {
                         <?php endif; ?>
 
                     </div>
-
+                </div>
+                <?php e3dc_kapitel('standort'); ?>
+                <?= $pvBoxAuf ?>
                     <!-- VERSTECKTE FELDER: hoehe, laenge und forecast1/2/3 rendert der Assistent als echte Eingaben. -->
                     <!-- STANDORT als Formular-Felder -->
 	                    <div class="mb-3 pb-3 border-bottom border-secondary border-opacity-25">
@@ -12933,7 +13324,9 @@ async function readConfirmedConfigJson(response) {
                         </div>
                         <div id="gps-status" class="small mt-1" style="min-height:1em; color:#9ca3af; font-size:0.72rem;"></div>
                     </div>
-
+                </div>
+                <?php e3dc_kapitel('pv-dachflaechen'); ?>
+                <?= $pvBoxAuf ?>
                     <!-- DACHFLÄCHEN: schrittweise Offenlegung -->
                     <?php
                         if (!function_exists('parseFC')) {
@@ -13070,7 +13463,9 @@ async function readConfirmedConfigJson(response) {
                     <?php if (!$show_fc3): ?><input type="hidden" name="values[forecast3]" value=""><?php endif; ?>
 
                     <div id="wizard-result" class="small mt-1 mb-3" style="min-height:1.2em;"></div>
-
+                </div>
+                <?php e3dc_kapitel('verbrauchsprognose'); ?>
+                <?= $pvBoxAuf ?>
                     <!-- ML + openmeteo -->
                     <div class="mb-3 pb-3 border-bottom border-secondary border-opacity-25">
                         <label class="config-label fw-bold mb-2" style="color:#a5b4fc; font-size:0.82rem;">
@@ -13148,7 +13543,9 @@ async function readConfirmedConfigJson(response) {
                             </div>
                         </details>
                     </div>
-
+                </div>
+                <?php e3dc_kapitel('pv-wechselrichter'); ?>
+                <?= $pvBoxAuf ?>
                     <!-- SOLCAST-FELD -->
                     <div class="mt-2 pt-3 border-top border-secondary border-opacity-25">
                         <div class="d-flex justify-content-between align-items-center mb-2">
@@ -13887,8 +14284,7 @@ async function readConfirmedConfigJson(response) {
                         alert('PV-Topologie kann nicht gespeichert werden:\n' + errors.join('\n'));
                         if (errors.includes('Für den externen AC-WR fehlt die WR-Leistung.')) {
                             const field = document.getElementById('pv_external_ac_inverter_limit_w');
-                            const group = field?.closest('.config-group-el');
-                            if (group) openAdvancedConfigGroup(group.id, field.id);
+                            if (field) openAdvancedConfigGroup('', field.id);
                         }
                         return false;
                     }
@@ -14120,7 +14516,7 @@ async function readConfirmedConfigJson(response) {
                 });
                 </script>
 
-
+                <?php e3dc_kapitel('verbrauchsprognose'); ?>
                 <div class="mt-4 rounded-3 p-3" style="background:rgba(6,182,212,0.06); border:1px solid rgba(6,182,212,0.25);">
                     <div class="fw-bold mb-2" style="font-size:0.85rem; color:#22d3ee;">
                         <i class="fas fa-brain me-2"></i>KI-Ensemble Prognose — Wie die Modelle kombiniert werden
@@ -14172,6 +14568,7 @@ async function readConfirmedConfigJson(response) {
                         return htmlspecialchars((string)$v);
                     };
                 ?>
+                <?php e3dc_kapitel('predump', 10); ?>
                 <div class="storage-curve-preview p-2 mb-4" data-storage-curve-preview>
                     <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
                         <div class="fw-bold" style="font-size:0.82rem; color:#38bdf8;">
@@ -14191,6 +14588,7 @@ async function readConfirmedConfigJson(response) {
                         <i class="fas fa-circle-notch fa-spin me-1"></i>Lade Prognosedaten...
                     </div>
                 </div>
+                <?php e3dc_kapitel('ladekurve'); ?>
                 <div class="mt-4 rounded-3 p-3 mb-4" style="background:rgba(59,130,246,0.06); border:1px solid rgba(59,130,246,0.2);">
                     <div class="fw-bold mb-1" style="color:#3b82f6; font-size:0.9rem;">
                         <i class="fas fa-tachometer-alt me-2"></i>Trajectory-Clamping (Ladekurven-Tracking)
@@ -14221,7 +14619,7 @@ async function readConfirmedConfigJson(response) {
                         </div>
                     </div>
                 </div>
-
+                <?php e3dc_kapitel('wallbox-zeiten'); ?>
                 <div class="rounded-3 p-3 mb-4 d-none" data-shadow-regler-diagnostics style="background:rgba(14,165,233,0.06); border:1px solid rgba(14,165,233,0.2);">
                     <div class="fw-bold mb-1" style="color:#0ea5e9; font-size:0.9rem;">
                         <i class="fas fa-vials me-2"></i>Shadow-Regler-Prüfstand
@@ -14260,7 +14658,7 @@ async function readConfirmedConfigJson(response) {
                         </div>
                     </div>
                 </div>
-
+                <?php e3dc_kapitel('abregelschutz'); ?>
                 <div class="rounded-3 p-3" style="background:rgba(245,158,11,0.06); border:1px solid rgba(245,158,11,0.2);">
                     <div class="fw-bold mb-1" style="color:#f59e0b; font-size:0.9rem;">
                         <i class="fas fa-shield-alt me-2"></i>Abregelschutz & Hysterese
@@ -14288,34 +14686,23 @@ async function readConfirmedConfigJson(response) {
                 </div>
                 <?php endif; // Erweitertes Feintuning ?>
 
-
+                <?php e3dc_kapitel('_hülle'); ?>
             </div>
         </details>
         <?php }; // End renderGroup function ?>
 
 
 
-        <!-- ABSCHNITT: WEBUI UND ERWEITERUNGEN -->
-        <details class="card config-card mb-4 main-section-el">
-            <summary class="config-header fs-5 bg-body-tertiary text-info border-bottom-0" style="border-radius: 16px;">
-                <span class="fw-bold"><i class="fas fa-globe me-2"></i>Web-UI & Smart Home (A9x)</span>
-                <i class="fas fa-chevron-down"></i>
-            </summary>
-            <div class="p-3 border-top border-secondary-subtle">
-                <div class="alert alert-secondary small py-2 mb-3 mx-1"><i class="fas fa-info-circle me-1"></i><strong>Tipp:</strong> Weitere Parameter: Leere Geheimnisfelder unverändert lassen; gespeicherte Geheimnisse ausschließlich mit „Wert löschen“ entfernen. Andere nicht benötigte Werte können leer gespeichert werden.</div>
-                <?php foreach ($a9x_groups as $title) { $renderGroup($title, $groups[$title]); } ?>
-            </div>
-        </details>
+        <!-- Gliederung: Die Gruppen rendern wie bisher; e3dc_kapitel() ordnet ihre Blöcke den Kapiteln zu. -->
+        <?php
+        $configEinbettung = array_values(array_filter(explode(',', preg_replace('/[^a-z0-9,-]/', '', strtolower(is_string($_GET['embed'] ?? null) ? $_GET['embed'] : '')) ?? '')));
+        e3dc_kapitel('_hülle');
+        foreach ($a9x_groups as $title) { $renderGroup($title, $groups[$title]); }
+        e3dc_kapitel('werkzeuge');
+        ?>
+                <div class="alert alert-secondary small py-2 mb-3"><i class="fas fa-info-circle me-1"></i><strong>Tipp:</strong> Weitere Parameter: Leere Geheimnisfelder unverändert lassen; gespeicherte Geheimnisse ausschließlich mit „Wert löschen“ entfernen. Andere nicht benötigte Werte können leer gespeichert werden.</div>
 
-        <!-- ABSCHNITT: WERKZEUGE -->
-        <details class="card config-card mb-4 main-section-el">
-            <summary class="config-header fs-5 bg-body-tertiary text-secondary border-bottom-0" style="border-radius: 16px;">
-                <span class="fw-bold"><i class="fas fa-tools me-2"></i>System-Werkzeuge</span>
-                <i class="fas fa-chevron-down"></i>
-            </summary>
-            <div class="p-3 border-top border-secondary-subtle">
-
-	        <details class="card config-card config-group-el mb-3" id="group-config-backup-tools" data-search-text="system werkzeuge download upload rollback backup konfiguration import wiederherstellen">
+	        <details class="card config-card config-group-el mb-3" id="group-config-backup-tools" open data-default-open data-search-text="system werkzeuge download upload rollback backup konfiguration import wiederherstellen">
 	            <summary class="config-header position-relative" style="justify-content: center;">
 	                <span class="fs-6 fw-bold"><i class="fas fa-shield-halved me-2 text-info"></i>Konfigurationssicherung</span>
 	                <i class="fas fa-chevron-down small position-absolute" style="right: 15px;"></i>
@@ -14390,19 +14777,20 @@ async function readConfirmedConfigJson(response) {
                     <input type="text" id="new_value_input" name="new_value" class="form-control config-input" placeholder="z.B. true oder 123">
                 </div>
                 <div class="form-text text-muted small">
-                    Mit „Variable hinzufügen“ wird ausschließlich dieser neue Eintrag gespeichert. Er erscheint danach in der Gruppe „Weitere Parameter“; die übrigen Formularwerte bleiben unverändert.
+                    Mit „Variable hinzufügen“ wird ausschließlich dieser neue Eintrag gespeichert. Er erscheint danach im Abschnitt „Weitere Parameter“; die übrigen Formularwerte bleiben unverändert.
                 </div>
                 <button type="submit" name="add_key" value="1" class="btn btn-sm btn-outline-success rounded-pill px-3 fw-bold mt-3" data-config-isolated-action formnovalidate>
                     <i class="fas fa-plus me-1"></i>Variable hinzufügen
                 </button>
             </div>
         </details>
-
-            </div>
-        </details>
+        <?php e3dc_config_gliederung_ausgeben(e3dc_kapitel_ende(), $groups, $configEinbettung); ?>
         </div>
 
-        <button type="submit" name="save_all" value="1" class="btn btn-info w-100 rounded-pill py-3 fw-bold text-dark mt-3 shadow">💾 ALLE ÄNDERUNGEN SPEICHERN</button>
+        <div class="cfg-speicherleiste" id="cfgSpeicherleiste">
+            <span class="small text-body-secondary me-auto" id="cfgAenderungen" aria-live="polite">Keine ungespeicherten Änderungen</span>
+            <button type="submit" name="save_all" value="1" class="btn btn-info rounded-pill px-4 fw-bold text-dark shadow-sm"><i class="fas fa-floppy-disk me-1"></i>Alle Änderungen speichern</button>
+        </div>
     </form>
 </div>
 
@@ -15364,32 +15752,14 @@ function setConfigEditorView(view, persist = true) {
     updateConfigSettingRequirements();
 }
 
+// Öffnet die erweiterte Ansicht an einer Stelle. groupId darf eine frühere Gruppen-id (group-…), ein Kapitel (kap-…) oder leer sein;
+// ein vorhandenes focusId-Element geht vor.
 function openAdvancedConfigGroup(groupId, focusId, persistView = true) {
     setConfigEditorView('advanced', persistView);
-    const group = document.getElementById(groupId);
-    if (!group) return;
-
-    const mainSection = group.closest('.main-section-el');
-    if (mainSection) {
-        document.querySelectorAll('.main-section-el').forEach(other => {
-            if (other !== mainSection && accordionEnabled) other.removeAttribute('open');
-        });
-        mainSection.open = true;
-    }
-
-    document.querySelectorAll('.config-group-el').forEach(other => {
-        if (other !== group && accordionEnabled) other.removeAttribute('open');
-    });
-    group.open = true;
-
-    window.setTimeout(() => {
-        const target = focusId ? document.getElementById(focusId) : null;
-        const scrollTarget = target || group;
-        scrollTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        if (target && typeof target.focus === 'function') {
-            target.focus({ preventScroll: true });
-        }
-    }, 80);
+    cfgSucheLeeren();
+    const target = focusId ? document.getElementById(focusId) : null;
+    if (target && cfgZuElement(target)) return;
+    cfgAnkerOeffnen(groupId);
 }
 
 function updateWallboxBudgetDisplay() {
@@ -15535,92 +15905,333 @@ function configSearchFieldText(input) {
     return input.configSearchText;
 }
 
-function filterConfig() {
-    var input = document.getElementById('configSearch');
-    if (!input) return;
-    var filter = input.value.trim().toLowerCase();
-    var groups = document.getElementsByClassName('config-group-el');
-    var oldHits = document.querySelectorAll('.config-search-hit');
-    for (var oh = 0; oh < oldHits.length; oh++) {
-        oldHits[oh].classList.remove('config-search-hit');
+// Gliederung der erweiterten Ansicht: je Bereich eine Seite, Kapitel als Karten, Suche mit Pfad und alten Gruppennamen.
+// Alle Seiten bleiben im Formular und werden immer mitgespeichert; ausgeblendete Seiten findet auch die Browsersuche (Strg+F).
+let cfgAktuelleSeite = null;
+let cfgAenderungsBasis = null;
+
+function cfgDaten() {
+    return window.E3DC_CFG || {kapitel: {}, altGruppe: {}, alteAnker: {}, aliase: {}};
+}
+
+function cfgText(text) {
+    return String(text || '').toLocaleLowerCase('de-DE');
+}
+
+function cfgEsc(text) {
+    return String(text ?? '').replace(/[&<>"']/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]));
+}
+
+function cfgSeiteZeigen(seitenId, merken = true) {
+    const layout = document.getElementById('cfgLayout');
+    if (!layout) return null;
+    const seite = (seitenId && document.getElementById('seite-' + seitenId)) || layout.querySelector('.cfg-seite');
+    if (!seite) return null;
+    const ergebnis = document.getElementById('cfgSuchergebnis');
+    if (ergebnis) ergebnis.hidden = true;
+    layout.querySelectorAll('.cfg-seite').forEach(s => {
+        if (s === seite) s.removeAttribute('hidden');
+        else s.setAttribute('hidden', 'until-found');
+    });
+    const bereich = seite.getAttribute('data-cfg-bereich');
+    layout.querySelectorAll('[data-cfg-nav-bereich]').forEach(a => a.classList.toggle('active', a.getAttribute('data-cfg-nav-bereich') === bereich));
+    layout.querySelectorAll('[data-cfg-nav-unter]').forEach(u => u.classList.toggle('offen', u.getAttribute('data-cfg-nav-unter') === bereich));
+    layout.querySelectorAll('.cfg-nav-unter [data-cfg-ziel-seite]').forEach(a => a.classList.toggle('active', a.getAttribute('data-cfg-ziel-seite') === seite.dataset.cfgSeite));
+    layout.querySelectorAll('[data-cfg-mobil-titel]').forEach(t => { t.textContent = seite.dataset.cfgTitel || 'Bereich wählen'; });
+    const mobil = document.getElementById('cfgNavMobil');
+    if (mobil) mobil.open = false;
+    const wechsel = cfgAktuelleSeite !== seite.dataset.cfgSeite;
+    cfgAktuelleSeite = seite.dataset.cfgSeite;
+    if (merken) {
+        try { sessionStorage.setItem('e3dc.configSeite', cfgAktuelleSeite); } catch (_e) {}
     }
+    if (wechsel) document.dispatchEvent(new CustomEvent('e3dc:cfg-seite', {detail: {seite: cfgAktuelleSeite}}));
+    return seite;
+}
 
-    for (var j = 0; j < groups.length; j++) {
-        var groupTitle = (groups[j].querySelector('.config-header')?.textContent || '').toLowerCase();
-        var groupSearchText = (groups[j].getAttribute('data-search-text') || groupTitle).toLowerCase();
-        var items = groups[j].querySelectorAll('.config-item');
-        var groupMatches = configSearchMatches(filter, groupSearchText);
+// Beim Seitenwechsel nur nach oben rollen, wenn der Seitenanfang nicht mehr sichtbar ist.
+function cfgNachOben() {
+    const layout = document.getElementById('cfgLayout');
+    if (!layout) return;
+    const oben = layout.getBoundingClientRect().top + window.scrollY - 80;
+    if (window.scrollY > oben) window.scrollTo({top: Math.max(0, oben), behavior: 'smooth'});
+}
 
-        for (var i = 0; i < items.length; i++) {
-            var key = items[i].getAttribute('data-search-key') || '';
-            var isDefaultHidden = items[i].getAttribute('data-default-hidden') === 'true';
-            var itemLabel = items[i].querySelector('.config-label');
-            var itemText = [key, itemLabel ? itemLabel.textContent : '', itemLabel ? itemLabel.getAttribute('data-tooltip') : ''].join(' ');
+function cfgKapitelOeffnen(kapitelId, scrollen = true) {
+    const kapitel = document.getElementById('kap-' + kapitelId);
+    if (!kapitel) return null;
+    const seite = kapitel.closest('.cfg-seite');
+    if (seite) cfgSeiteZeigen(seite.dataset.cfgSeite);
+    kapitel.open = true;
+    if (scrollen) window.setTimeout(() => kapitel.scrollIntoView({behavior: 'smooth', block: 'start'}), 40);
+    return kapitel;
+}
 
-            if (filter.length > 0) {
-                if (configSearchMatches(filter, itemText)) { items[i].style.display = ""; items[i].classList.add('config-search-hit'); }
-                else if (groupMatches && !isDefaultHidden) { items[i].style.display = ""; }
-                else { items[i].style.display = "none"; }
-            } else {
-                items[i].style.display = isDefaultHidden ? "none" : "";
-            }
-        }
-
-        var groupItems = groups[j].querySelectorAll('.config-item');
-        var hasVisibleItems = false;
-        for (var k = 0; k < groupItems.length; k++) {
-            if (groupItems[k].style.display !== 'none') {
-                hasVisibleItems = true;
-                break;
-            }
-        }
-        if (filter.length > 0 && groupMatches && groupItems.length === 0) {
-            hasVisibleItems = true;
-        }
-
-        if (filter.length > 0) {
-            var customInputs = groups[j].querySelectorAll('input[name^="values["], select[name^="values["], textarea[name^="values["]');
-            for (var ci = 0; ci < customInputs.length; ci++) {
-                if (customInputs[ci].type === 'hidden') continue;
-                if (configSearchMatches(filter, configSearchFieldText(customInputs[ci]))) {
-                    hasVisibleItems = true;
-                    configSearchFieldBox(customInputs[ci]).classList.add('config-search-hit');
-                    var parentDet = customInputs[ci].closest('details');
-                    while (parentDet) {
-                        parentDet.open = true;
-                        parentDet = parentDet.parentElement ? parentDet.parentElement.closest('details') : null;
-                    }
-                }
-            }
-            groups[j].open = hasVisibleItems;
-            groups[j].style.display = hasVisibleItems ? "" : "none";
-        } else {
-            groups[j].open = false;
-            groups[j].style.display = "";
-        }
+// Springt zu einem Element der erweiterten Ansicht: Seite zeigen, alle umgebenden Klappbereiche öffnen, Feld hervorheben.
+function cfgZuElement(element, fokus = true) {
+    if (!element) return false;
+    const seite = element.closest('.cfg-seite');
+    if (!seite) return false;
+    cfgSeiteZeigen(seite.dataset.cfgSeite);
+    let details = element.closest('details');
+    while (details) {
+        details.open = true;
+        details = details.parentElement ? details.parentElement.closest('details') : null;
     }
-
-    var mainSections = document.getElementsByClassName('main-section-el');
-    for (var s = 0; s < mainSections.length; s++) {
-        if (filter.length > 0) {
-            var sectionGroups = mainSections[s].querySelectorAll('.config-group-el');
-            var hasVisibleGroup = false;
-            for (var g = 0; g < sectionGroups.length; g++) {
-                if (sectionGroups[g].style.display !== 'none') {
-                    hasVisibleGroup = true;
-                    break;
-                }
-            }
-            mainSections[s].open = hasVisibleGroup;
-            mainSections[s].style.display = hasVisibleGroup ? "" : "none";
-        } else {
-            mainSections[s].open = false;
-            mainSections[s].style.display = "";
+    const istFeld = element.matches('input, select, textarea');
+    const rahmen = !istFeld ? element
+        : (element.type === 'hidden' ? (element.closest('.config-item') || element.closest('.row') || element.parentElement) : configSearchFieldBox(element));
+    window.setTimeout(() => {
+        (rahmen || element).scrollIntoView({behavior: 'smooth', block: 'center'});
+        if (fokus && typeof element.focus === 'function' && element.type !== 'hidden') element.focus({preventScroll: true});
+        if (rahmen && rahmen.classList) {
+            rahmen.classList.remove('config-focus-pulse');
+            void rahmen.offsetWidth;
+            rahmen.classList.add('config-focus-pulse');
+            window.setTimeout(() => rahmen.classList.remove('config-focus-pulse'), 2600);
         }
+    }, 80);
+    return true;
+}
+
+// Alte Sprungziele (Gruppen-ids, #kap-…, #seite-… oder ein Element-id) auf die neue Gliederung abbilden.
+function cfgAnkerOeffnen(anker, fokus = false) {
+    const id = String(anker || '').replace(/^#/, '');
+    if (!id) return false;
+    const daten = cfgDaten();
+    if ((daten.alteAnker || {})[id]) return Boolean(cfgKapitelOeffnen(daten.alteAnker[id]));
+    if (id.indexOf('kap-') === 0) return Boolean(cfgKapitelOeffnen(id.slice(4)));
+    if (id.indexOf('seite-') === 0 && document.getElementById(id)) {
+        cfgSeiteZeigen(id.slice(6));
+        cfgNachOben();
+        return true;
+    }
+    return cfgZuElement(document.getElementById(id), fokus);
+}
+
+function cfgSucheLeeren() {
+    const input = document.getElementById('configSearch');
+    if (input) input.value = '';
+    const ergebnis = document.getElementById('cfgSuchergebnis');
+    if (ergebnis) {
+        ergebnis.hidden = true;
+        ergebnis.innerHTML = '';
     }
 }
 
-let accordionEnabled = true;
+function cfgSucheHtml(filter) {
+    const daten = cfgDaten();
+    const q = cfgText(filter);
+    const woerter = q.split(/\s+/).filter(Boolean);
+    const passt = text => woerter.every(w => cfgText(text).indexOf(w) !== -1);
+    let html = '<div class="cfg-krumen">Konfiguration › Suche</div><h5 class="cfg-seitentitel">Treffer für „' + cfgEsc(filter) + '“</h5>';
+
+    // Frühere Gruppennamen: wohin ihre Einstellungen umgezogen sind, mit Anzahl je Kapitel.
+    const alteGruppen = new Set();
+    Object.entries(daten.aliase || {}).forEach(([wort, gruppe]) => {
+        const w = cfgText(wort);
+        if (w.indexOf(q) !== -1 || q.indexOf(w) !== -1) alteGruppen.add(gruppe);
+    });
+    new Set(Object.values(daten.altGruppe || {})).forEach(gruppe => { if (passt(gruppe)) alteGruppen.add(gruppe); });
+    alteGruppen.forEach(gruppe => {
+        const ziele = new Map();
+        Object.entries(daten.altGruppe || {}).forEach(([key, g]) => {
+            if (g !== gruppe) return;
+            const kapitel = configFocusTarget(key)?.closest('.cfg-kapitel');
+            if (kapitel) ziele.set(kapitel.dataset.cfgKapitel, (ziele.get(kapitel.dataset.cfgKapitel) || 0) + 1);
+        });
+        if (!ziele.size) return;
+        html += '<div class="cfg-alt"><i class="fas fa-route me-1 text-warning"></i>Früher „' + cfgEsc(gruppe) + '“. Diese Einstellungen stehen jetzt unter:<ul class="mb-0 mt-1">';
+        ziele.forEach((anzahl, id) => {
+            const pfad = (daten.kapitel[id] || {}).pfad || id;
+            html += '<li><a href="#kap-' + cfgEsc(id) + '" class="link-info" data-cfg-ziel-kapitel="' + cfgEsc(id) + '">' + cfgEsc(pfad) + '</a> <span class="text-body-secondary">(' + anzahl + ')</span></li>';
+        });
+        html += '</ul></div>';
+    });
+
+    const kapitelTreffer = Array.from(document.querySelectorAll('#cfgLayout .cfg-kapitel'))
+        .filter(k => passt((k.dataset.searchText || '') + ' ' + (k.dataset.cfgPfad || '')));
+    if (kapitelTreffer.length) {
+        html += '<div class="small fw-bold text-body-secondary mt-2 mb-1">Kapitel</div><div class="cfg-chips">'
+            + kapitelTreffer.map(k => '<button type="button" class="btn btn-sm btn-outline-info rounded-pill" data-cfg-ziel-kapitel="' + cfgEsc(k.dataset.cfgKapitel) + '">'
+                + cfgEsc(k.dataset.cfgPfad) + '</button>').join('') + '</div>';
+    }
+
+    // Treffer in Beschriftung oder Schlüssel stehen vor Treffern nur im Hilfetext.
+    const gesehen = new Set();
+    const treffer = [];
+    document.querySelectorAll('#cfgLayout input[name^="values["], #cfgLayout select[name^="values["], #cfgLayout textarea[name^="values["]').forEach(feld => {
+        if (feld.type === 'hidden' || gesehen.has(feld.name)) return;
+        if (!configSearchMatches(filter, configSearchFieldText(feld))) return;
+        gesehen.add(feld.name);
+        const label = configSearchFieldLabel(feld);
+        const rang = passt(label ? label.textContent : '') ? 2 : (passt(feld.name) ? 1 : 0);
+        treffer.push({feld, rang});
+    });
+    treffer.sort((a, b) => b.rang - a.rang);
+    const felder = treffer.map(t => t.feld);
+    html += '<div class="small fw-bold text-body-secondary mt-2 mb-1">Einstellungen (' + treffer.length + ')</div>';
+    if (!treffer.length) html += '<div class="small text-body-secondary">Keine Einstellung gefunden. Andere Begriffe versuchen, zum Beispiel einen Teil der Beschriftung oder den Schlüsselnamen.</div>';
+    html += '<div class="list-group cfg-treffer-liste">' + felder.slice(0, 80).map(feld => {
+        const key = (feld.name.match(/values\[(.*?)\]/) || [])[1] || feld.name;
+        const label = configSearchFieldLabel(feld);
+        const titel = (label ? label.textContent : '').replace(/\s+/g, ' ').trim() || key;
+        const pfad = feld.closest('.cfg-kapitel')?.dataset.cfgPfad || '';
+        return '<a href="#" class="list-group-item list-group-item-action" data-cfg-ziel-feld="' + cfgEsc(key) + '"><div>' + cfgEsc(titel)
+            + '<span class="cfg-key-inline">' + cfgEsc(key) + '</span></div><div class="cfg-pfad">' + cfgEsc(pfad) + '</div></a>';
+    }).join('') + '</div>';
+    if (treffer.length > 80) html += '<div class="small text-body-secondary mt-1">… und ' + (treffer.length - 80) + ' weitere. Suchbegriff genauer fassen.</div>';
+    return html;
+}
+
+function filterConfig() {
+    const input = document.getElementById('configSearch');
+    const layout = document.getElementById('cfgLayout');
+    const ergebnis = document.getElementById('cfgSuchergebnis');
+    if (!input || !layout || !ergebnis) return;
+    const filter = input.value.trim();
+    if (filter.length < 2) {
+        if (!ergebnis.hidden) {
+            ergebnis.hidden = true;
+            ergebnis.innerHTML = '';
+            cfgSeiteZeigen(cfgAktuelleSeite, false);
+        }
+        return;
+    }
+    layout.querySelectorAll('.cfg-seite').forEach(s => s.setAttribute('hidden', 'until-found'));
+    layout.querySelectorAll('[data-cfg-mobil-titel]').forEach(t => { t.textContent = 'Suche'; });
+    ergebnis.innerHTML = cfgSucheHtml(filter);
+    ergebnis.hidden = false;
+}
+
+// Änderungszähler der Speicherleiste: Vergleich mit dem Stand nach dem Laden (auch per Skript gesetzte Felder zählen erst ab da).
+function cfgFeldZustand(el) {
+    if (el.type === 'checkbox' || el.type === 'radio') return el.checked ? '1' : '0';
+    if (el.tagName === 'SELECT') return Array.from(el.options).filter(o => o.selected).map(o => o.value).join('\u0001');
+    return String(el.value ?? '');
+}
+
+function cfgFormFelder() {
+    const form = document.getElementById('configEditorForm');
+    return form ? Array.from(form.querySelectorAll('input[name^="values["], select[name^="values["], textarea[name^="values["]')) : [];
+}
+
+function cfgAenderungenZaehlen() {
+    const anzeige = document.getElementById('cfgAenderungen');
+    if (!anzeige || !cfgAenderungsBasis) return;
+    const geaendert = new Set();
+    cfgFormFelder().forEach(el => {
+        if (el.disabled || !cfgAenderungsBasis.has(el)) return;
+        if (cfgFeldZustand(el) !== cfgAenderungsBasis.get(el)) geaendert.add(el.name);
+    });
+    const n = geaendert.size;
+    anzeige.textContent = n === 0 ? 'Keine ungespeicherten Änderungen' : (n === 1 ? '1 Änderung nicht gespeichert' : n + ' Änderungen nicht gespeichert');
+    document.getElementById('cfgSpeicherleiste')?.classList.toggle('hat-aenderungen', n > 0);
+}
+
+// Einbettung: nur die gewählten Kapitel zeigen, Seitenrahmen ausblenden und der umgebenden Seite die Höhe melden.
+function cfgEinbettungStarten(layout, ids) {
+    const rahmen = document.getElementById('cfgEditor');
+    if (rahmen && rahmen.parentElement !== document.body) document.body.prepend(rahmen);
+    ids.forEach(id => {
+        const kapitel = document.getElementById('kap-' + id);
+        if (!kapitel) return;
+        kapitel.classList.add('cfg-eingebettet');
+        kapitel.setAttribute('data-default-open', '');
+        kapitel.open = true;
+        const seite = kapitel.closest('.cfg-seite');
+        if (seite) {
+            seite.classList.add('cfg-eingebettet');
+            seite.removeAttribute('hidden');
+        }
+    });
+    document.documentElement.setAttribute('data-cfg-bereit', '');
+    if (window.parent === window || !rahmen || !('ResizeObserver' in window)) return;
+    let letzte = 0;
+    const melden = () => {
+        const hoehe = Math.ceil(rahmen.getBoundingClientRect().height) + 8;
+        if (Math.abs(hoehe - letzte) < 2) return;
+        letzte = hoehe;
+        window.parent.postMessage({typ: 'e3dc-cfg-hoehe', hoehe}, window.location.origin);
+    };
+    new ResizeObserver(melden).observe(rahmen);
+    melden();
+}
+
+function initCfgGliederung() {
+    const layout = document.getElementById('cfgLayout');
+    if (layout) {
+        const einbettung = document.documentElement.hasAttribute('data-cfg-einbettung')
+            ? (layout.getAttribute('data-cfg-einbettung') || '').split(',').filter(Boolean) : [];
+        if (einbettung.length) {
+            cfgEinbettungStarten(layout, einbettung);
+        } else {
+            // Unbekannte Kapitel in der Adresse: normale Seite statt leerem Rahmen.
+            document.documentElement.removeAttribute('data-cfg-einbettung');
+            let start = null;
+            try { start = sessionStorage.getItem('e3dc.configSeite'); } catch (_e) {}
+            cfgSeiteZeigen(start, false);
+        }
+        layout.addEventListener('click', ev => {
+            const kapitelZiel = ev.target.closest('[data-cfg-ziel-kapitel]');
+            if (kapitelZiel) {
+                ev.preventDefault();
+                const zielId = kapitelZiel.getAttribute('data-cfg-ziel-kapitel');
+                // Eingebettet: ein Verweis auf ein anderes Kapitel öffnet die ganze Konfiguration.
+                if (einbettung.length && !einbettung.includes(zielId)) {
+                    window.top.location.href = window.location.pathname + '?seite=config#kap-' + encodeURIComponent(zielId);
+                    return;
+                }
+                cfgSucheLeeren();
+                cfgKapitelOeffnen(zielId);
+                return;
+            }
+            const feldZiel = ev.target.closest('[data-cfg-ziel-feld]');
+            if (feldZiel) {
+                ev.preventDefault();
+                const ziel = configFocusTarget(feldZiel.getAttribute('data-cfg-ziel-feld'));
+                cfgSucheLeeren();
+                cfgZuElement(ziel);
+                return;
+            }
+            const seitenZiel = ev.target.closest('[data-cfg-ziel-seite]');
+            if (seitenZiel) {
+                ev.preventDefault();
+                cfgSucheLeeren();
+                cfgSeiteZeigen(seitenZiel.getAttribute('data-cfg-ziel-seite'));
+                cfgNachOben();
+            }
+        });
+        // Browsersuche (Strg+F) in einer ausgeblendeten Seite: diese Seite zeigen.
+        document.addEventListener('beforematch', ev => {
+            const seite = ev.target && ev.target.closest ? ev.target.closest('.cfg-seite') : null;
+            if (seite) cfgSeiteZeigen(seite.dataset.cfgSeite);
+        }, true);
+        // Vorschauen zeichnen erst, wenn ihre Seite sichtbar ist.
+        document.addEventListener('e3dc:cfg-seite', () => {
+            if (typeof scheduleStorageCurveConfigPreview === 'function') scheduleStorageCurveConfigPreview();
+            if (typeof marketDayLastResult !== 'undefined' && marketDayLastResult) redrawMarketPathPreview();
+            else if (document.getElementById('kap-preisladen')?.open && typeof scheduleMarketPathPreview === 'function') scheduleMarketPathPreview();
+        });
+    }
+    // Einfache Ansicht: „Alle Einstellungen“ öffnet den passenden Bereich der erweiterten Ansicht.
+    document.querySelectorAll('[data-cfg-alle]').forEach(link => link.addEventListener('click', ev => {
+        ev.preventDefault();
+        openAdvancedConfigGroup(link.getAttribute('data-cfg-alle'), null);
+    }));
+    const form = document.getElementById('configEditorForm');
+    if (form) {
+        const merken = () => {
+            cfgAenderungsBasis = new Map(cfgFormFelder().map(el => [el, cfgFeldZustand(el)]));
+            cfgAenderungenZaehlen();
+        };
+        if (document.readyState === 'complete') window.setTimeout(merken, 300);
+        else window.addEventListener('load', () => window.setTimeout(merken, 300));
+        form.addEventListener('input', cfgAenderungenZaehlen);
+        form.addEventListener('change', cfgAenderungenZaehlen);
+    }
+}
+document.addEventListener('DOMContentLoaded', initCfgGliederung);
 
 function initHeizstabAuxToggle() {
     const toggle = document.getElementById('conf_heizstab_aux');
@@ -15923,35 +16534,12 @@ function initConfigFloatingTooltips() {
     window.addEventListener('resize', hideTooltip);
 }
 
-// Exklusiv-Logik für die 3 Hauptbereiche
-document.querySelectorAll('.main-section-el').forEach(el => {
-    el.addEventListener('click', (e) => {
-        if (!accordionEnabled) return;
-        if (e.target.closest('summary') && !e.target.classList.contains('save-dynamic-btn')) {
-            document.querySelectorAll('.main-section-el').forEach(other => {
-                if (other !== el) other.removeAttribute('open');
-            });
-        }
-    });
-});
-
-// Exklusiv-Logik für die einzelnen Untergruppen
-document.querySelectorAll('.config-group-el').forEach(el => {
-    el.addEventListener('click', (e) => {
-        if (!accordionEnabled) return;
-        if (e.target.closest('summary') && !e.target.classList.contains('save-dynamic-btn')) {
-            document.querySelectorAll('.config-group-el').forEach(other => {
-                if (other !== el) other.removeAttribute('open');
-            });
-        }
-    });
-});
-
 document.querySelectorAll('[data-config-view-button]').forEach(btn => {
     btn.addEventListener('click', () => setConfigEditorView(btn.getAttribute('data-config-view-button')));
 });
 try {
-    setConfigEditorView(localStorage.getItem('e3dc.configEditorView') || 'simple');
+    if (document.documentElement.hasAttribute('data-cfg-einbettung')) setConfigEditorView('advanced', false);
+    else setConfigEditorView(localStorage.getItem('e3dc.configEditorView') || 'simple');
 } catch (_e) {
     setConfigEditorView('simple');
 }
@@ -15967,7 +16555,7 @@ updateSimpleWpFields(simpleWpTypeSelect?.value || '-1');
 // startSystemUpdate() ist nun in solar.js verfügbar und kann direkt im onclick verwendet werden.
 const STORAGE_CURVE_PREVIEW_KEYS = [
     'speichergroesse', 'maximumladeleistung', 'einspeiselimit', 'abregel_puffer_w',
-    'storage_curve_target_mode', 'storage_curve_sliding_horizon_enable',
+    'storage_curve_target_mode',
     'storage_morning_soc', 'storage_morning_hour', 'storage_target_soc',
     'storage_mid_target_soc', 'storage_mid_hour',
     'storage_noon_target_soc', 'storage_noon_hour', 'storage_predump_min_soc',
@@ -16022,7 +16610,7 @@ const DIRECT_MARKETING_PREVIEW_KEYS = [
     'direct_marketing_eeg_grid_export_risk_ack'
 ];
 const MARKET_PATH_PREVIEW_KEYS = [
-    'market_charge_profile', 'market_price_limit_ct', 'cheap_grid_battery_max_soc',
+    'market_charge_profile', 'market_price_limit_ct', 'market_comfort_max_soc_pct', 'cheap_grid_battery_max_soc',
     'market_min_margin_pct', 'market_safety_correction_ct_per_kwh',
     'market_autarky_first_enable', 'market_autarky_low_soc_pct', 'market_autarky_horizon_buffer_wh',
     'market_roundtrip_efficiency_pct', 'market_degradation_ct_per_kwh',
@@ -16218,6 +16806,11 @@ function marketPathPreviewNumber(key, fallback) {
     return storageCurvePreviewNumber(key, fallback);
 }
 
+// Komfort-Ziel: eigener Schlüssel, leer = Höchst-SoC des Negativpreis-Boosts (wie im Marktplan).
+function marketComfortMaxSocPct() {
+    return marketPathPreviewNumber('market_comfort_max_soc_pct', marketPathPreviewNumber('cheap_grid_battery_max_soc', 80));
+}
+
 function storageCurvePreviewFieldValue(key, fallback = '') {
     const el = storageCurvePreviewInput(key);
     if (!el) return fallback;
@@ -16231,40 +16824,27 @@ function storageCurvePreviewBool(key, fallback) {
     return ['1', 'true', 'yes', 'on', 'ja', 'ein'].includes(String(el.value || '').trim().toLowerCase());
 }
 
-function updateStorageCurveSlidingHorizonToggle() {
+function updateStorageCurveTargetModeSettings() {
     const select = document.querySelector('[data-storage-curve-target-mode-select]');
-    const toggle = document.querySelector('[data-sliding-horizon-toggle]');
-    const hint = document.querySelector('[data-sliding-horizon-hint]');
-    const box = document.querySelector('[data-sliding-horizon-box]');
     if (!select) return;
     const curveMode = String(select.value || 'anchored').replace(/[-\s]+/g, '_').toLowerCase();
-    const slidingAllowed = curveMode === 'forecast_100';
+    const forecastMode = curveMode === 'forecast_100';
     document.querySelectorAll('[data-anchored-curve-setting]').forEach(el => {
-        el.hidden = slidingAllowed;
-        el.classList.toggle('d-none', slidingAllowed);
+        el.hidden = forecastMode;
+        el.classList.toggle('d-none', forecastMode);
     });
     document.querySelectorAll('[data-forecast100-curve-setting], [data-forecast100-anchor-note]').forEach(el => {
-        el.hidden = !slidingAllowed;
-        el.classList.toggle('d-none', !slidingAllowed);
+        el.hidden = !forecastMode;
+        el.classList.toggle('d-none', !forecastMode);
     });
-    if (!toggle) return;
-    // Das Profil begrenzt die Wirkung, nicht den gespeicherten Nutzerwunsch.
-    toggle.classList.toggle('config-setting-inactive', !slidingAllowed);
-    if (hint) {
-        hint.textContent = slidingAllowed
-            ? 'Aktiviert den gleitenden Prognosehorizont für den 100%-Prognosepfad. Die Regelung darf nur entspannen, wenn Prognosevertrauen, Abendziel und Abregeldruck passen.'
-            : 'In der Ankerkurve ohne Wirkung. Die Auswahl bleibt für den Rückwechsel zu Prognose auf 100% gespeichert.';
-    }
-    if (box) box.classList.toggle('opacity-75', !slidingAllowed);
 }
 
-function initStorageCurveSlidingHorizonToggle() {
+function initStorageCurveTargetModeSettings() {
     const select = document.querySelector('[data-storage-curve-target-mode-select]');
-    const toggle = document.querySelector('[data-sliding-horizon-toggle]');
-    if (!select || !toggle) return;
-    select.addEventListener('input', updateStorageCurveSlidingHorizonToggle);
-    select.addEventListener('change', updateStorageCurveSlidingHorizonToggle);
-    updateStorageCurveSlidingHorizonToggle();
+    if (!select) return;
+    select.addEventListener('input', updateStorageCurveTargetModeSettings);
+    select.addEventListener('change', updateStorageCurveTargetModeSettings);
+    updateStorageCurveTargetModeSettings();
 }
 
 // Nur Hinweis: Ein Zwischenziel über dem Tagesziel wird beim Speichern nicht verändert.
@@ -16434,19 +17014,6 @@ function applyMarketChargeProfile(profileRaw) {
 function initMarketChargeProfile() {
     const select = document.getElementById('conf_market_charge_profile');
     if (!select) return;
-    // Spiegelfeld Komfort-Ziel <-> reales Feld cheap_grid_battery_max_soc (Negativpreis-Block, ggf. ausgeblendet).
-    const mirror = document.getElementById('conf_market_comfort_max_soc_mirror');
-    const real = document.querySelector('[name="values[cheap_grid_battery_max_soc]"]');
-    if (mirror && real) {
-        mirror.value = String(real.value || '').trim() === '' ? '80' : real.value;
-        mirror.addEventListener('input', () => {
-            real.value = mirror.value;
-            real.dispatchEvent(new Event('input', { bubbles: true }));
-        });
-        real.addEventListener('input', () => {
-            if (document.activeElement !== mirror) mirror.value = real.value;
-        });
-    }
     applyMarketChargeProfile(select.value);
     clearTimeout(marketDayTimer);
 }
@@ -16468,7 +17035,7 @@ function marketDaySettings() {
         capacity: Math.max(1, n('speichergroesse', 10)) * 1000,
         reserve: clamp(n('ep_reserve_pct', 8), 0, 100), charge,
         discharge: Math.max(0, n('maximaleentladeleistung', charge)),
-        target: profile === 'comfort' ? Math.min(95, clamp(n('cheap_grid_battery_max_soc', 80), 0, 100)) : 95,
+        target: profile === 'comfort' ? Math.min(95, clamp(marketComfortMaxSocPct(), 0, 100)) : 95,
         limit: n('market_price_limit_ct', 0),
         buffer: Math.max(0, n('market_autarky_horizon_buffer_wh', 500)),
         lowSoc: clamp(n('market_autarky_low_soc_pct', 20), 0, 100),
@@ -16979,9 +17546,9 @@ function marketDayRender(result) {
 
 let marketDayLastResult = null;
 function updateMarketPathPreview() {
-    if (!marketDayLastResult && !document.getElementById('group-tarif-preise')?.open) return;
+    if (!marketDayLastResult && !document.getElementById('kap-preisladen')?.open) return;
     const comfortMax = document.querySelector('[data-market-comfort-max-soc]');
-    if (comfortMax) comfortMax.textContent = marketPathPreviewFormat(storageCurvePreviewClamp(marketPathPreviewNumber('cheap_grid_battery_max_soc', 80), 0, 100), 1);
+    if (comfortMax) comfortMax.textContent = marketPathPreviewFormat(storageCurvePreviewClamp(marketComfortMaxSocPct(), 0, 100), 1);
     const put = (selector, text) => {const el = document.querySelector(selector); if (el) el.textContent = text;};
     const c = marketDaySettings();
     const basis = document.querySelector('[data-market-day-basis]')?.value || 'winter';
@@ -17035,7 +17602,7 @@ function redrawMarketPathPreview() {
 }
 
 function initMarketPathPreview() {
-    const group = document.getElementById('group-tarif-preise');
+    const group = document.getElementById('kap-preisladen');
     group?.addEventListener('toggle', () => {
         if (group.open && !marketDayLastResult) scheduleMarketPathPreview();
     });
@@ -18889,7 +19456,7 @@ function initStorageCurveConfigPreview() {
 }
 
 document.addEventListener('DOMContentLoaded', initStorageCurveConfigPreview);
-document.addEventListener('DOMContentLoaded', initStorageCurveSlidingHorizonToggle);
+document.addEventListener('DOMContentLoaded', initStorageCurveTargetModeSettings);
 document.addEventListener('DOMContentLoaded', initStorageAnchorCapHints);
 document.addEventListener('DOMContentLoaded', initDirectMarketingEegRateUi);
 document.addEventListener('DOMContentLoaded', initStorageMarketHoldCoupling);
@@ -18984,46 +19551,31 @@ function configFocusTarget(focusKey) {
     return fields.find(field => field.type !== 'hidden') || fields[0] || document.querySelector(selector);
 }
 
-// Gruppe anhand der URL automatisch öffnen
+// Sprungziel aus der URL öffnen: focus=<Schlüssel>, expand=tarifvorschau|luxtronik und frühere Anker (#group-…) gelten weiter.
 document.addEventListener('DOMContentLoaded', function() {
     const urlParams = new URLSearchParams(window.location.search);
     const focusKey = urlParams.get('focus');
     if (focusKey) {
         setConfigEditorView('advanced');
-        const target = configFocusTarget(focusKey);
-        if (target) {
-            let parentDetails = target.closest('details');
-            while (parentDetails) {
-                parentDetails.open = true;
-                parentDetails = parentDetails.parentElement ? parentDetails.parentElement.closest('details') : null;
-            }
-            const group = target.closest('.config-group-el');
-            if (group) {
-                document.querySelectorAll('.config-group-el').forEach(other => {
-                    if (other !== group && accordionEnabled) other.removeAttribute('open');
-                });
-                group.open = true;
-            }
-            const item = target.closest('.config-item') || target.closest('.row') || target.parentElement;
-            setTimeout(() => {
-                // Ein Feld ohne sichtbare Eingabe (PV-Fläche) hat kein Layout; dann zählt sein Rahmen.
-                (target.type === 'hidden' && item ? item : target).scrollIntoView({ behavior: 'smooth', block: 'center' });
-                if (typeof target.focus === 'function') target.focus({ preventScroll: true });
-                if (item) {
-                    item.classList.add('config-focus-pulse');
-                    setTimeout(() => item.classList.remove('config-focus-pulse'), 2600);
-                }
-            }, 180);
-            return;
-        }
+        // Ein Feld ohne sichtbare Eingabe (PV-Fläche) hat kein Layout; dann zählt sein Rahmen (cfgZuElement).
+        if (cfgZuElement(configFocusTarget(focusKey))) return;
     }
-    if (urlParams.get('expand') === 'tarifvorschau') {
+    const expand = urlParams.get('expand');
+    if (expand === 'tarifvorschau') {
         openAdvancedConfigGroup('group-tarif-preise', 'tarifvorschau', false);
-    } else if (urlParams.get('expand') === 'luxtronik') {
-        const el = document.getElementById('group-luxtronik');
-        if (el) {
-            el.open = true;
-            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+    }
+    if (expand === 'luxtronik') {
+        openAdvancedConfigGroup('group-luxtronik', null, false);
+        return;
+    }
+    const anker = decodeURIComponent((window.location.hash || '').slice(1));
+    if (anker && !document.querySelector('#configSimpleView [id="' + anker.replace(/"/g, '') + '"]')) {
+        const daten = cfgDaten();
+        if ((daten.alteAnker || {})[anker] || anker.indexOf('kap-') === 0 || anker.indexOf('seite-') === 0
+            || document.querySelector('#cfgLayout [id="' + anker.replace(/"/g, '') + '"]')) {
+            setConfigEditorView('advanced', false);
+            cfgAnkerOeffnen(anker);
         }
     }
 });

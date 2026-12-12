@@ -18,7 +18,7 @@ und nie gesteuert.
 - Der externe Leistungsmesser am E3DC bleibt Pflicht, wenn die Erzeugung des
   Zusatzwechselrichters in Prognose und Regelung einfließen soll.
 
-## Konfiguration (`data/e3dc_v4.json`, Editor-Gruppe „Zusatzwechselrichter“)
+## Konfiguration (`data/e3dc_v4.json`, Editor-Bereich „Peripherie › Erzeuger › Zusatzwechselrichter“)
 
 | Schlüssel | Standard | Bedeutung |
 |---|---|---|

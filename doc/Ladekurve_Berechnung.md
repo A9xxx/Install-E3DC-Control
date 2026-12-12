@@ -91,8 +91,7 @@ das aktuelle Ladeangebot wird sofort auf den gemessenen Rest begrenzt.
 An `soc_ceiling_curve` endet diese Ausnahme hart; dort gilt die normale Kurve.
 Der bestehende Abregel-/Einspeiseschutz und AUTO-Freilauf bleiben wirksam.
 Hausanschluss-/Einspeisereserve, Abendfreigabe, Halt vor Kurvenstart, Pre-Dump,
-Preis-/Slotfenster und Schutzzustände haben Vorrang. Innerhalb dieser Grenzen
-geht der Korridorrest dem gleitenden Prognosehorizont und Landungshalten vor.
+Preis-/Slotfenster und Schutzzustände haben Vorrang.
 Der Rest ist der gemessene Saldo `max(0, Akkuladung − Netzbezug)`, mit
 negativem Netzbezug bei Einspeisung und negativer Akkuladung bei Entladung.
 Haus, Wärmepumpe und jede Wallbox zählen dabei genau einmal.

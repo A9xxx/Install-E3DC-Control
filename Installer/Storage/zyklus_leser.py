@@ -95,19 +95,30 @@ def vorhalte_aufnahme(cfg, plan, start, previous_state=None, owner_binding=None,
 
 
 def vorhalte_aufnahme_sicher(cfg, plan, start, previous_state=None, owner_binding=None, live=None,
-                             markt_leser=None, log=None):
+                             markt_leser=None, log=None, fehler_zustand=None, fehler_notiz=None):
     """Die Schattenaufnahme stört den Dienst nie: Ausnahmen werden hier gefangen und als
     Schattenfehler weitergegeben (Feld `fehler`); der Kern weist den Zyklus dann als nicht
-    abgedeckt aus. Kein Abbruch von main(), die Freigabe der Grenzen bleibt erreichbar."""
+    abgedeckt aus. Kein Abbruch von main(), die Freigabe der Grenzen bleibt erreichbar.
+
+    Ein dauerhafter Fehler wird gedrosselt gemeldet, mit derselben Zählung wie ein Regelzyklusfehler
+    (`fehler_notiz` ist `storage_cycle_fault_note` des Dienstes, `fehler_zustand` ihr eigener Zähler):
+    die ersten Fehler sofort, danach höchstens eine Zeile je Intervall mit Zähler. Eine gelungene
+    Aufnahme setzt die Zählung zurück. Ohne Zählung meldet jeder Fehler (Aufrufer außerhalb des Dienstes)."""
     try:
-        return vorhalte_aufnahme(cfg, plan, start, previous_state, owner_binding, live, markt_leser)
+        aufnahme = vorhalte_aufnahme(cfg, plan, start, previous_state, owner_binding, live, markt_leser)
     except Exception as exc:  # Schattenfehler, kein Dienstfehler
-        if log is not None:
-            log.warning("Vorhalte-Schattenaufnahme fehlgeschlagen: %s: %s", type(exc).__name__, exc)
+        notiz = (fehler_notiz(fehler_zustand, exc, start, stage="vorhalte_schattenaufnahme")
+                 if fehler_notiz is not None and fehler_zustand is not None else None)
+        if log is not None and (notiz is None or notiz.get("log_traceback")):
+            log.warning("Vorhalte-Schattenaufnahme fehlgeschlagen (%d in Folge): %s: %s",
+                        notiz["count"] if notiz else 1, type(exc).__name__, exc)
         return dict(contract=dict(mode=None, valid=False, values={}, reasons=['backup_shadow_error']),
             fehler=(type(exc).__name__ + ": " + str(exc))[:200], markt=None, regelbare_last_w=None,
             regelbare_lasten={}, preise=dict(reason="backup_shadow_error", prices=[]), startkonto={},
             external_ac_known=None, hard_owner=None, dc_only=False, grid_charge_enable=False)
+    if fehler_zustand:
+        fehler_zustand.clear()
+    return aufnahme
 
 
 # Bestehende Verbrauchereinstellungen separat: G3-Quellen-/Reservebindung bleibt gleich.
@@ -142,7 +153,8 @@ def lese_zyklus_eingaenge(cycle_cfg, live, start, market_plan_grace_source_memor
     load_validated_canonical_plan_snapshot, read_json_file, augment_consumer_live,
     manual_override_max_age_s, manual_override_expired, safe_float,
     remove_manual, getmtime, log, PLAN_F, WB_INTENT_F, WB_NATIVE_F,
-    MANUAL_OVERRIDE_F, ENERGY_DECISION_F, HEATER_STATUS_F, previous_state=None, owner_binding=None, markt_leser=None):
+    MANUAL_OVERRIDE_F, ENERGY_DECISION_F, HEATER_STATUS_F, previous_state=None, owner_binding=None, markt_leser=None,
+    vorhalt_fehler_zustand=None, fehler_notiz=None):
     # Pro Zyklus genau eine stabile, statisch validierte Planrevision.
     # Bei Replace, Hash- oder Generationsabweichung gibt es keinen Altplan-Fallback.
     plan_read_diagnostic: Dict[str, Any] = {}
@@ -184,7 +196,8 @@ def lese_zyklus_eingaenge(cycle_cfg, live, start, market_plan_grace_source_memor
     live = live_with_managed_vehicle_phases(live, wb_intent, start)
     # Schattenaufnahme außerhalb des schützenden try um decide_next_cycle: eigener Fehlerfang.
     cycle_cfg = dict(cycle_cfg, _kern_vorhalt=vorhalte_aufnahme_sicher(
-        cycle_cfg, plan, start, previous_state, owner_binding, live, markt_leser, log=log))
+        cycle_cfg, plan, start, previous_state, owner_binding, live, markt_leser, log=log,
+        fehler_zustand=vorhalt_fehler_zustand, fehler_notiz=fehler_notiz))
     cycle_cfg = dict(cycle_cfg, _kern_verbraucher=verbraucher_aufnahme(cycle_cfg, previous_state))
     # Vor der Entscheidung gelesen; der Schatten öffnet keine zweite Datei.
     from .kern_uebergabe import waerme_aufnahme

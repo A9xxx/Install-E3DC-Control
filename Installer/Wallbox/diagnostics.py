@@ -52,7 +52,7 @@ def core_status_sentence(status, box, *, now_ts, box_stopped=False):
     sentence = str(status.get("sentence") or "Regelkern wartet auf gültigen Zyklus")
     # Die bestehenden Suffixe bleiben für die Diagnosehistorie abtrennbar.
     suffixes = ("; Hauslast je Phase", "; Hauslast (ungünstigste Lage) je Phase",
-                "; Haus inkl. Verbraucher je Phase", ", für Akku-Netzladen freigehalten", "; Boxquittung")
+                "; Haus inkl. Verbraucher je Phase", "; Akku gemessen", "; Boxquittung")
     end = min((sentence.find(key) for key in suffixes if key in sentence), default=len(sentence))
     head, tail = sentence[:end], sentence[end:]
     tail = tail.replace("; Boxquittung ", "; Sollstrom-Boxquittung ")
@@ -474,7 +474,7 @@ class WallboxDiagnostics:
             # Die verdichtete Historie behält den Beschlusssatz ohne die
             # wechselnden Anzeigeangaben zu Aktion, Quittung und Gatezeit.
             sentence = sentence.split(" · Zustand ", 1)[0]
-            for suffix in ("; Hauslast je Phase", "; Hauslast (ungünstigste Lage) je Phase", "; Haus inkl. Verbraucher je Phase", ", für Akku-Netzladen freigehalten", "; Boxquittung", "; Sollstrom-Boxquittung"):
+            for suffix in ("; Hauslast je Phase", "; Hauslast (ungünstigste Lage) je Phase", "; Haus inkl. Verbraucher je Phase", "; Akku gemessen", "; Boxquittung", "; Sollstrom-Boxquittung"):
                 sentence = sentence.split(suffix, 1)[0]
             data = box.get("simple_core_data_diagnostics")
             data = data if isinstance(data, dict) else {}

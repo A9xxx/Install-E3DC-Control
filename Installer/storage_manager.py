@@ -14,9 +14,9 @@ parallel storage regulator.
 from __future__ import annotations
 
 try:
-    from Installer.Storage.ladepunkt_leser import (belege_am_eingang, frische_absicht, cfg_bool, runtime_input_age_s, live_with_managed_vehicle_phases, _wallbox_status_sample_fresh, wallbox_data_outage_context, read_storage_wallbox_points, storage_inputs_without_failed_wallboxes, _wallbox_detail_power_w, _wallbox_slot_types, _wallbox_detail_measurement, _external_wallbox_power_snapshot, wallbox_actual_power_snapshot as _wallbox_actual_power_snapshot)
+    from Installer.Storage.ladepunkt_leser import (belege_am_eingang, frische_absicht, cfg_bool, runtime_input_age_s, live_with_managed_vehicle_phases, _wallbox_status_sample_fresh, wallbox_data_outage_context, read_storage_wallbox_points, storage_inputs_without_failed_wallboxes, _wallbox_detail_power_w, _wallbox_slot_types, _wallbox_detail_measurement, _external_wallbox_power_snapshot, wallbox_actual_power_snapshot as _wallbox_actual_power_snapshot, wallbox_possible_power)
 except ModuleNotFoundError:
-    from Storage.ladepunkt_leser import (belege_am_eingang, frische_absicht, cfg_bool, runtime_input_age_s, live_with_managed_vehicle_phases, _wallbox_status_sample_fresh, wallbox_data_outage_context, read_storage_wallbox_points, storage_inputs_without_failed_wallboxes, _wallbox_detail_power_w, _wallbox_slot_types, _wallbox_detail_measurement, _external_wallbox_power_snapshot, wallbox_actual_power_snapshot as _wallbox_actual_power_snapshot)
+    from Storage.ladepunkt_leser import (belege_am_eingang, frische_absicht, cfg_bool, runtime_input_age_s, live_with_managed_vehicle_phases, _wallbox_status_sample_fresh, wallbox_data_outage_context, read_storage_wallbox_points, storage_inputs_without_failed_wallboxes, _wallbox_detail_power_w, _wallbox_slot_types, _wallbox_detail_measurement, _external_wallbox_power_snapshot, wallbox_actual_power_snapshot as _wallbox_actual_power_snapshot, wallbox_possible_power)
 
 
 try:
@@ -164,10 +164,10 @@ from data_models import (  # noqa: E402
     live_power_plausibility,
 )
 try:
-    from Installer.Storage import backup_hold, kern, kern_adapter, kern_uebergabe, kern_projektion, schatten
+    from Installer.Storage import backup_hold, kern, kern_adapter, kern_budget, kern_uebergabe, kern_projektion, schatten
     from Installer.Storage.quellenrahmen import schatten_fortschreiben as schatten_quellen_fortschreiben
 except ImportError:
-    from Storage import backup_hold, kern, kern_adapter, kern_uebergabe, kern_projektion, schatten
+    from Storage import backup_hold, kern, kern_adapter, kern_budget, kern_uebergabe, kern_projektion, schatten
     from Storage.quellenrahmen import schatten_fortschreiben as schatten_quellen_fortschreiben
 
 try:
@@ -264,7 +264,6 @@ try:
         current_curve,
         hard_noon_anchor,
         latest_charge_start_clamp_context,
-        sliding_forecast_horizon_context,
     )
 except ModuleNotFoundError:
     from Storage.charge_curve import (  # type: ignore  # noqa: E402
@@ -274,7 +273,6 @@ except ModuleNotFoundError:
         current_curve,
         hard_noon_anchor,
         latest_charge_start_clamp_context,
-        sliding_forecast_horizon_context,
     )
 try:
     from Installer.Storage.predump import (  # noqa: E402
@@ -3355,7 +3353,8 @@ def read_json_file(path: str, max_age_s: Optional[float] = None) -> Dict[str, An
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
         clean_data = data if isinstance(data, dict) else {}
-        _JSON_READ_CACHE[cache_key] = {"mtime": mtime, "data": _json_cache_copy(clean_data)}
+        # Das frisch geladene Objekt kennt nur der Zwischenspeicher; der Aufrufer bekommt wie bisher eine eigene Kopie.
+        _JSON_READ_CACHE[cache_key] = {"mtime": mtime, "data": clean_data}
         return _json_cache_copy(clean_data)
     except Exception:
         return {}
@@ -3373,7 +3372,8 @@ def read_json_any(path: str, max_age_s: Optional[float] = None) -> Any:
             return _json_cache_copy(cached.get("data"))
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-        _JSON_READ_CACHE[cache_key] = {"mtime": mtime, "data": _json_cache_copy(data)}
+        # Das frisch geladene Objekt kennt nur der Zwischenspeicher; der Aufrufer bekommt wie bisher eine eigene Kopie.
+        _JSON_READ_CACHE[cache_key] = {"mtime": mtime, "data": data}
         return _json_cache_copy(data)
     except Exception:
         return None
@@ -5358,7 +5358,9 @@ def storage_invalid_frame_has_emergency_priority(value: Any) -> bool:
 def atomic_write(path: str, payload: Dict[str, Any], *, indent: Optional[int] = None) -> None:
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, ensure_ascii=False, indent=indent)
+        # Ein Schreibaufruf mit json.dumps (C-Encoder) statt json.dump (Python-Encoder in vielen Stücken):
+        # gleiche Optionen, gleiche Bytes; atomar bleibt es über die Temp-Datei und os.replace.
+        handle.write(json.dumps(payload, ensure_ascii=False, indent=indent))
     os.replace(tmp, path)
 
 
@@ -5374,10 +5376,17 @@ def _json_compare_without_noise(value: Any) -> Any:
     return value
 
 
-def _json_write_payload_changed(path: str, data: Dict[str, Any], force_interval_s: float = 60.0) -> bool:
+def _json_write_payload_changed(
+    path: str,
+    data: Dict[str, Any],
+    force_interval_s: float = 60.0,
+    *,
+    compare_data: Optional[Dict[str, Any]] = None,
+) -> bool:
     now = time.time()
     cache_key = os.path.abspath(path)
-    compare_data = _json_compare_without_noise(data if isinstance(data, dict) else {})
+    if compare_data is None:
+        compare_data = _json_compare_without_noise(data if isinstance(data, dict) else {})
     cached = _JSON_WRITE_CACHE.get(cache_key)
     if cached:
         last_ts = safe_float(cached.get("ts"), 0.0)
@@ -5392,12 +5401,13 @@ def _remember_json_write_cache(
     *,
     now_s: Optional[float] = None,
     update_read_cache: bool = True,
+    compare_data: Optional[Dict[str, Any]] = None,
 ) -> None:
     cache_key = os.path.abspath(path)
     write_ts = float(now_s if now_s is not None else time.time())
     clean_data = data if isinstance(data, dict) else {}
     _JSON_WRITE_CACHE[cache_key] = {
-        "compare": _json_compare_without_noise(clean_data),
+        "compare": compare_data if compare_data is not None else _json_compare_without_noise(clean_data),
         "ts": write_ts,
     }
     if not update_read_cache:
@@ -5416,10 +5426,13 @@ def atomic_write_on_change(
     *,
     indent: Optional[int] = None,
 ) -> bool:
-    if not _json_write_payload_changed(path, data, force_interval_s):
+    # Der Vergleichswert ohne Rauschfelder entsteht einmal je Aufruf und dient Prüfung und Merker; atomic_write
+    # liest data nur, der Wert bleibt also derselbe wie bei einer zweiten Berechnung nach dem Schreiben.
+    compare_data = _json_compare_without_noise(data if isinstance(data, dict) else {})
+    if not _json_write_payload_changed(path, data, force_interval_s, compare_data=compare_data):
         return False
     atomic_write(path, data, indent=indent)
-    _remember_json_write_cache(path, data)
+    _remember_json_write_cache(path, data, compare_data=compare_data)
     return True
 
 
@@ -7508,8 +7521,7 @@ MARKET_ACTION_BY_STATE.update({
     "market_grid_pv_wait": "grid_charge",
     "market_grid_done_hold": "grid_charge",  # Fertig-Latch hält im Preisfenster
     "market_negative_absorb_wait": "negative_price_absorb",
-    "price_boost_grid": "grid_charge",
-    "price_boost_grid_wait": "grid_charge",
+    "market_negative_absorb_hold": "negative_price_absorb",  # Ziel erreicht, Speicher hält im Negativpreis
 })
 
 HARD_DISCHARGE_OWNER_PREFIXES = (
@@ -7522,57 +7534,11 @@ HARD_DISCHARGE_OWNER_PREFIXES = (
 HARD_GRID_OWNER_PREFIXES = (
     "manual_override_grid",
     "peak_shaving_recharge",
-    "price_boost_grid",
     "storm_guard_grid",
     "market_grid_charge",
     "market_negative_absorb_grid",
 )
 HARD_IDLE_OWNER_PREFIXES = ("emergency_power",)
-
-
-def heatpump_pv_output_binding_valid(
-    decision: Dict[str, Any], *, sample_now_s: Optional[float] = None,
-) -> bool:
-    """Erkennt nur den aktuellen, an die Speicherzusage gebundenen WP-Ausgang."""
-    if decision.get("state") != "heatpump_pv_source_bound":
-        return False
-    budget = decision.get("budget")
-    contract = budget.get("consumer_budget_contract") if isinstance(budget, dict) else None
-    if not isinstance(contract, dict):
-        return False
-    grant = contract.get("heatpump_pv_contract")
-    source = contract.get("heatpump_pv_source")
-    if not isinstance(grant, dict) or not isinstance(source, dict):
-        return False
-    state = heatpump_pv_policy.validate_heatpump_pv_state(grant.get("state"))
-    sample_ts = _consumer_runtime_finite(source.get("sample_ts"))
-    decision_ts = _consumer_runtime_finite(
-        sample_now_s if sample_now_s is not None else decision.get("ts"))
-    val = decision.get("val")
-    cap = decision.get("house_heatpump_discharge_cap_w")
-    max_discharge_w = _consumer_runtime_finite(decision.get("max_discharge_w"))
-    return bool(
-        decision.get("state") == "heatpump_pv_source_bound"
-        and decision.get("protected") is True
-        and decision.get("heatpump_pv_set_power_only") is True
-        and isinstance(decision.get("heatpump_pv_bridge_fallback"), dict)
-        and not decision.get("safety_veto") and not decision.get("suppress_rscp_output")
-        and not decision.get("hard_mode_guard_errors")
-        and not decision.get("auto_limit")
-        and type(val) is int and val >= 0
-        and type(cap) is int and val == cap
-        and max_discharge_w is not None and val <= max_discharge_w
-        and decision.get("mode") == (MODE_DISCH if val > 0 else MODE_IDLE)
-        and grant.get("valid") is True and grant.get("allocation_owned") is not False
-        and grant.get("protection_reason") in (None, "", "bridge_source_disabled")
-        and (state.get("cycle_owned") is True or (
-            decision.get("heatpump_pv_start_source_binding_required") is True
-            and grant.get("command_authorized") is True and grant.get("start_candidate") is True
-        ))
-        and source.get("fresh") is True
-        and sample_ts is not None and decision_ts is not None
-        and 0.0 <= decision_ts - sample_ts <= 10.0
-    )
 
 
 def hard_mode_justification_errors(
@@ -7587,8 +7553,6 @@ def hard_mode_justification_errors(
     grid_ema_w = grid_w
     import_w = max(grid_w, grid_ema_w)
     errors: List[str] = []
-    heatpump_owner = heatpump_pv_output_binding_valid(
-        decision, sample_now_s=_consumer_runtime_finite(live.get("_ts")))
 
     if mode == MODE_DISCH:
         discharge_owner = protected and state.startswith(HARD_DISCHARGE_OWNER_PREFIXES)
@@ -7599,7 +7563,7 @@ def hard_mode_justification_errors(
             and import_w <= safe_int(decision.get("headroom_discharge_import_guard_w"), 150)
             and safe_int(decision.get("headroom_discharge_export_room_w"), 0) >= max(300, val_w)
         )
-        if not (discharge_owner or headroom_discharge_owner or heatpump_owner):
+        if not (discharge_owner or headroom_discharge_owner):
             errors.append(f"DISCH {val_w} W ohne geschützten Entlade-Besitzer: {state or 'unbekannt'}")
 
         if discharge_owner and state.startswith("direct_marketing_eco_plus_export"):
@@ -7646,14 +7610,14 @@ def hard_mode_justification_errors(
                 errors.append("Peak-Shaving-Netzladen überschreitet den Hausanschlussrahmen")
 
     if mode == MODE_IDLE:
-        idle_owner = heatpump_owner or (protected and state.startswith(HARD_IDLE_OWNER_PREFIXES))
+        idle_owner = protected and state.startswith(HARD_IDLE_OWNER_PREFIXES)
         if not idle_owner:
             errors.append(f"IDLE ohne expliziten Schutz-Besitzer: {state or 'unbekannt'}")
-        if import_w > 150 and not heatpump_owner:
+        if import_w > 150:
             errors.append(f"IDLE kann Netzbezug festhalten: {import_w} W")
 
     if (mode in (MODE_GRID, MODE_IDLE) and import_w > 150
-            and not heatpump_owner and not state.startswith(HARD_GRID_OWNER_PREFIXES)):
+            and not state.startswith(HARD_GRID_OWNER_PREFIXES)):
         errors.append(f"{mode_label(mode)} kann vermeidbaren Netzbezug festhalten: {import_w} W")
 
     return errors
@@ -8307,7 +8271,8 @@ def storage_regulation_now(payload: Dict[str, Any]) -> Dict[str, Any]:
         kind, label = "hold", "Laden aus PV"
     elif state in {"market_grid_wait", "market_grid_pv_wait"}:
         kind, label = "hold", "Netzladen geplant"
-    elif "price_hold" in state or state in {"market_discharge_hold", "market_grid_done_hold"}:
+    elif "price_hold" in state or state in {"market_discharge_hold", "market_grid_done_hold",
+                                            "market_negative_absorb_hold"}:
         kind, label = "hold", "Preis-Halt"
     elif "reserve_hold" in state:
         kind, label = "hold", "Reserve-Halt"
@@ -8458,8 +8423,6 @@ def build_display(payload: Dict[str, Any], *, now_s: Optional[float] = None) -> 
         "live_plausibility_auto": "Live-Daten unplausibel",
         "storm_guard_grid": "Unwetter-Netzladen",
         "storm_guard_grid_wait": "Unwetter-Schutz wartet",
-        "price_boost_grid": "Preis-Netzladen",
-        "price_boost_grid_wait": "Preisfenster wartet",
         "peak_shaving_active": "Lastspitze begrenzen",
         "peak_shaving_reserve_hold": "Lastspitzenpuffer halten",
         "peak_shaving_recharge": "Lastspitzenpuffer nachladen",
@@ -8470,6 +8433,7 @@ def build_display(payload: Dict[str, Any], *, now_s: Optional[float] = None) -> 
         "market_grid_done_hold": "Markt-Netzladen erreicht, halten",
         "market_negative_absorb_grid": "Negativpreis-Aufnahme",
         "market_negative_absorb_wait": "Negativpreis wartet",
+        "market_negative_absorb_hold": "Negativpreis: Ziel erreicht, halten",
         "market_discharge_hold": "Markt-Entladesperre",
         "market_house_supply_release": "Markt-Hausversorgung frei",
         "direct_marketing_eco_plus_pv_store": "DV Eco+ PV speichern",
@@ -8482,20 +8446,17 @@ def build_display(payload: Dict[str, Any], *, now_s: Optional[float] = None) -> 
         "direct_marketing_eco_plus_export": "DV Eco+ Einspeisung",
         "direct_marketing_arbitrage_grid_charge": "DV Arbitrage Netzladen",
         "direct_marketing_arbitrage_export": "DV Arbitrage Einspeisung",
-        "price_boost_target_reached": "Preisziel erreicht",
         "unmanaged_wallbox_price_hold": "Fremdladen halten",
         "unmanaged_wallbox_wbminsoc_hold": "WB-Entladungsschutz",
         "wallbox_wbminsoc_curve_charge": "PV in Speicher",
         "wallbox_predump_floor_hold": "Pre-Dump-Untergrenze",
         "hard_mode_guard_auto": "Hard-Mode-Guard",
-        "heatpump_pv_source_bound": "WP-Quellenbegrenzung",
         "price_plan_house_discharge": "Slot: Hausstütze",
         "parallel_price_house_discharge": "Slot: Hausstütze",
         "parallel_price_hold": "Slot: Entladung gesperrt",
         "parallel_planned_load_hold": "Geplante Last",
         "parallel_planned_load_price_support": "Last: Preisstütze",
         "parallel_price_auto": "Slot: PV-Automatik",
-        "parallel_price_grid": "Preis-Netzladen",
         "parallel_wb_auto": "Wallboxladung",
         "parallel_night_floor_hold": "Nachtreserve halten",
         "parallel_curve_auto_hold": "Nacht-AUTO" if pv_w <= 250 else "AUTO-Freilauf",
@@ -8530,8 +8491,6 @@ def build_display(payload: Dict[str, Any], *, now_s: Optional[float] = None) -> 
         "tl_autodump": "Storage Manager",
         "storm_guard_grid": "Storage Manager",
         "storm_guard_grid_wait": "Storage Manager",
-        "price_boost_grid": "Storage Manager",
-        "price_boost_grid_wait": "Storage Manager",
         "peak_shaving_active": "Storage Manager",
         "peak_shaving_reserve_hold": "Storage Manager",
         "peak_shaving_recharge": "Storage Manager",
@@ -8542,6 +8501,7 @@ def build_display(payload: Dict[str, Any], *, now_s: Optional[float] = None) -> 
         "market_grid_done_hold": "Storage Manager",
         "market_negative_absorb_grid": "Storage Manager",
         "market_negative_absorb_wait": "Storage Manager",
+        "market_negative_absorb_hold": "Storage Manager",
         "market_discharge_hold": "Storage Manager",
         "market_house_supply_release": "Storage Manager",
         "direct_marketing_eco_plus_pv_store": "Storage Manager",
@@ -8554,20 +8514,17 @@ def build_display(payload: Dict[str, Any], *, now_s: Optional[float] = None) -> 
         "direct_marketing_eco_plus_export": "Storage Manager",
         "direct_marketing_arbitrage_grid_charge": "Storage Manager",
         "direct_marketing_arbitrage_export": "Storage Manager",
-        "price_boost_target_reached": "Storage Manager",
         "unmanaged_wallbox_price_hold": "Storage Manager",
         "unmanaged_wallbox_wbminsoc_hold": "Storage Manager",
         "wallbox_wbminsoc_curve_charge": "Storage Manager",
         "wallbox_predump_floor_hold": "Storage Manager",
         "hard_mode_guard_auto": "Storage Manager",
-        "heatpump_pv_source_bound": "Storage Manager",
         "price_plan_house_discharge": "Storage Manager",
         "parallel_price_house_discharge": "Storage Manager",
         "parallel_price_hold": "Storage Manager",
         "parallel_planned_load_hold": "Storage Manager",
         "parallel_planned_load_price_support": "Storage Manager",
         "parallel_price_auto": "Storage Manager",
-        "parallel_price_grid": "Storage Manager",
         "parallel_night_floor_hold": "Storage Manager",
         "parallel_curve_auto_charge": "Storage Manager",
         "parallel_curve_charge": "Storage Manager",
@@ -8623,31 +8580,6 @@ def build_display(payload: Dict[str, Any], *, now_s: Optional[float] = None) -> 
             f"Vor Kurvenstart: Startanker {first_time} bei {first_soc_txt}. "
             f"SoC {soc:.1f}% liegt über diesem Anker; iFc {ifc_w} W{threshold_txt}. "
             f"E3DC-AUTO mit EMS-Ladegrenze {auto_limit_charge_w} W hält Speicherplatz bis zum Kurvenstart frei."
-        )
-    elif state == "parallel_curve_auto_hold" and auto_limit_enabled and bool(shadow_inputs.get("forecast_curve_landing_hold_active")):
-        floor = shadow_inputs.get("adaptive_soc_floor", payload.get("curve_soc"))
-        floor_txt = f"{safe_float(floor):.1f}%" if floor is not None else curve_txt
-        gap_txt = ""
-        gap = shadow_inputs.get("forecast_floor_target_gap_pct")
-        if gap is not None:
-            gap_txt = f" Restbedarf entlang der Sollkurve {safe_float(gap):.1f} Prozentpunkte."
-        reason = (
-            f"Prognose 100%: SoC {soc:.1f}% liegt an/über der Sollkurve {floor_txt}; "
-            "das Tagesziel bleibt rechnerisch erreichbar."
-            f"{gap_txt} E3DC-AUTO mit EMS-Ladegrenze {auto_limit_charge_w} W führt den Speicher weiter entlang der Kurve."
-        )
-    elif state == "parallel_curve_auto_hold" and auto_limit_enabled and bool(shadow_inputs.get("sliding_horizon_active")):
-        latest_min = shadow_inputs.get("sliding_horizon_minutes_until_latest_charge")
-        latest_txt = ""
-        if latest_min is not None:
-            latest_txt = f" Spätester Ladebeginn in {safe_float(latest_min, 0.0):.0f} min."
-        confidence = safe_float(shadow_inputs.get("sliding_horizon_confidence"), 0.0)
-        season = str(shadow_inputs.get("sliding_horizon_season") or "")
-        season_txt = f" ({season}, Konfidenz {confidence:.2f})" if season else f" (Konfidenz {confidence:.2f})"
-        reason = (
-            f"Gleitender Prognosehorizont: {curve_relation_text(payload)}. "
-            f"Rest-PV deckt das Tagesziel rechnerisch vor dem spätesten Ladebeginn{season_txt}."
-            f"{latest_txt} E3DC-AUTO mit EMS-Ladegrenze {auto_limit_charge_w} W hält die Batterieladung ruhig."
         )
     elif state == "parallel_curve_auto_hold" and auto_limit_enabled and pv_w <= 250:
         reason = (
@@ -9026,15 +8958,25 @@ def build_display(payload: Dict[str, Any], *, now_s: Optional[float] = None) -> 
     }
 
 
-def cheap_grid_charge_active(plan: Dict[str, Any], now_ms: Optional[int] = None) -> bool:
-    cheap = plan.get("cheap_grid_charge") or {}
-    if not cheap.get("active"):
+def negative_price_absorb_contract_active(
+    cfg: Dict[str, Any], plan: Dict[str, Any], now_s: Optional[float] = None,
+) -> bool:
+    """Aktueller Marktvertrag ist die Negativpreis-Aufnahme, gültig, für den Speicher freigegeben und befugt.
+
+    Ein laufendes Reserve-Netzladen hat Vorrang und läuft über seinen eigenen Pfad."""
+    now_s = time.time() if now_s is None else float(now_s)
+    if (cfg.get("_backup_hold_control") or {}).get("grid_job"):
         return False
-    win = cheap.get("active_window") or {}
-    now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
-    start_ms = safe_int(win.get("start_timestamp"), 0)
-    end_ms = safe_int(win.get("end_timestamp", cheap.get("window_end")), 0)
-    return start_ms <= now_ms < end_ms
+    market = market_economics_plan(plan)
+    contract = market_economics_current_contract(market, now_s)
+    if not contract or str(contract.get("action") or "") != "negative_price_absorb":
+        return False
+    if market_economics_contract_errors(market, now_s):
+        return False
+    return bool(
+        market_economics_storage_released(contract)
+        and market_economics_storage_action_authorized(cfg, "negative_price_absorb", market, contract)
+    )
 
 
 def storm_grid_charge_active(plan: Dict[str, Any], now_ms: Optional[int] = None) -> bool:
@@ -16353,6 +16295,8 @@ def market_plan_quality(plan: Dict[str, Any], now_s: float, read_reason: Optiona
 MARKET_PLAN_GRACE_STATES = frozenset({
     "market_discharge_hold", "market_grid_wait", "market_grid_pv_wait",
     "market_grid_charge", "market_grid_done_hold",
+    # Negativpreis-Aufnahme: dieselbe Karenz über die Viertelstundengrenze bis zum Folgeplan.
+    "market_negative_absorb_grid", "market_negative_absorb_wait", "market_negative_absorb_hold",
 })
 
 
@@ -16391,8 +16335,10 @@ def market_plan_grace_source(cfg, plan, previous_state, now_s):
         return None
     contract = previous.get("market_economics_contract") or {}
     action = str(contract.get("action") or "")
-    if (action not in {"hold_discharge", "grid_charge"}
-            or not market_economics_storage_action_authorized(cfg, action)
+    # Die Negativpreis-Aufnahme ist nur mit Tarifbindung befugt; sie prüft Marktplan und Vertrag der Quelle.
+    if (action not in {"hold_discharge", "grid_charge", "negative_price_absorb"}
+            or not market_economics_storage_action_authorized(
+                cfg, action, cfg.get("_market_plan_grace_source"), contract)
             or not market_economics_storage_released(contract)):
         return None
     now_ms = int(now_s * 1000)
@@ -16680,8 +16626,17 @@ def market_economics_contract_decision(
         reserve.get("target_soc_pct"),
         safe_float(plan.get("normal_target_soc", plan.get("planning_target_soc", plan.get("target_soc"))), 95.0),
     )
+    negative_target_known = True
     if action == "grid_charge":
         target_soc = safe_float(forecast.get("grid_charge_target_soc_pct"), target_soc)
+    elif action == "negative_price_absorb" and not reserve_active:
+        # Speicherziel bei negativem Preis: min(Höchst-SoC, Ladeziel − erwartete PV − Puffer),
+        # berechnet im Marktplan. Fehlt es, gibt der Preis nichts frei (Halten statt Laden).
+        negative_storage = forecast.get("negative_price_storage") if isinstance(forecast.get("negative_price_storage"), dict) else {}
+        negative_target = safe_float(negative_storage.get("target_soc_pct"), float("nan"))
+        negative_target_known = math.isfinite(negative_target)
+        if negative_target_known:
+            target_soc = negative_target
     planned_grid_charge_w = max(
         0,
         safe_int(
@@ -16733,21 +16688,15 @@ def market_economics_contract_decision(
         return enforce_direct_marketing_grid_owner(blocked)
 
     if action in MARKET_GRID_ACTIONS:
-        if action == "negative_price_absorb" and not cfg_bool(cfg, "cheap_grid_boost_enable", False):
-            return market_economics_release_decision(
-                cfg,
-                live,
-                market,
-                contract,
-                max_charge_w,
-                max_discharge_w,
-                previous_state,
-            )
+        # Den Negativpreis-Boost prüft market_economics_storage_action_authorized oben (Schalter, Tarif, Speicher).
         # Fertig-Latch je Preisfenster statt reiner SoC-Freigabe. Ist der
         # Netzladejob erreicht (oder gelatcht), hält der Speicher bis zum Fensterende in AUTO mit Entladesperre;
         # PV lädt weiter, es gibt keinen zweiten Netzladestart im selben Fenster. Ohne bekanntes Fensterende
-        # (fehlende Daten) gilt die heutige Freigabe. Negativpreis-Aufnahme behält die reine SoC-Freigabe.
+        # (fehlende Daten) gilt die heutige Freigabe. Negativpreis-Aufnahme lädt bis zum Speicherziel und
+        # startet neu erst unter Ziel minus Totband; danach hält sie den Speicher.
         completion: Dict[str, Any] = {}
+        negative_absorb = action == "negative_price_absorb" and not reserve_active
+        previous_state_name = str((previous_state or {}).get("state") or "") if isinstance(previous_state, dict) else ""
         if action == "grid_charge" and not reserve_active:
             completion = market_grid_charge_completion(
                 cfg,
@@ -16766,8 +16715,35 @@ def market_economics_contract_decision(
             # Art der Horizontänderung (loss_jump | price_list_grown | data_change).
             common["market_grid_horizon_change"] = str(completion.get("horizon_change") or "")
             job_done = bool(completion.get("done"))
+        elif negative_absorb:
+            if not negative_target_known:
+                job_done = True
+            elif previous_state_name in ("market_negative_absorb_grid", "market_negative_absorb_wait"):
+                job_done = bool(soc >= target_soc)
+            else:
+                job_done = bool(soc >= target_soc - hysteresis)
         else:
             job_done = bool(soc >= target_soc if reserve_active else soc >= target_soc - hysteresis)
+        if job_done and negative_absorb:
+            if negative_target_known:
+                reason = (
+                    "Negativpreis: Speicherziel %.0f %% erreicht, Speicher wird gehalten, PV lädt weiter"
+                    % target_soc
+                )
+            else:
+                reason = "Negativpreis: Speicherziel unbekannt, Speicher wird gehalten, kein Netzladen"
+            result = {
+                "state": "market_negative_absorb_hold",
+                "mode": MODE_AUTO,
+                "val": max_charge_w,
+                "reason": reason,
+                "storage_req_w": 0,
+                "budget_w": 0,
+                "auto_limit": discharge_block_auto_limit(cfg, max_charge_w, reason),
+                "market_negative_target_known": negative_target_known,
+            }
+            result.update(common)
+            return result
         if job_done:
             done_window_end_ms = safe_int(completion.get("window_end_ts"), 0)
             if action == "grid_charge" and done_window_end_ms > int(now_s * 1000.0):
@@ -18383,7 +18359,7 @@ def price_storage_hold_requested(
     limit_ct = price_limit_ct(cfg)
     price_limit_allows = bool(price_ct is not None and limit_ct > 0 and price_ct <= limit_ct + 0.001)
     now_ms = int(now_s * 1000.0)
-    cheap_active = cheap_grid_charge_active(plan, now_ms)
+    cheap_active = negative_price_absorb_contract_active(cfg, plan, now_s)
     storm_active = storm_grid_charge_active(plan, now_ms)
     market_authoritative = market_economics_plan_authoritative(plan, now_s)
     # The old "current slot is simply the cheapest" heuristic is only a
@@ -19440,7 +19416,7 @@ def observed_wallbox_discharge_context(cfg, live, wb_intent, wb_native, now_s,
         valid, power_w, disconnected = measurement(point["id"])
         latch = wallbox_pv_only_discharge_cap_latch(prev,
             evidence={"valid": valid, "power_w": power_w, "disconnected": disconnected},
-            now_s=now_s, invalid_starts=False, gap_hold_s=600.0,
+            now_s=now_s, invalid_starts=False,
             reset_on_gap=False)
         latch["car_plug_session_id"] = episode or prev.get("car_plug_session_id")
         result["latches"][cid] = latch
@@ -20596,68 +20572,7 @@ def wallbox_phase_transition_reservation_contract(
 
 
 
-def wallbox_possible_power(cfg: Dict[str, Any], wb_intent: Dict[str, Any], wb_native: Dict[str, Any]) -> int:
-    # Das Wallbox-Potenzial darf nicht an der
-    # maximalen Leistungsfähigkeit EINER Box hängen. Es ist die SUMME über alle
-    # aktiven Boxen; eine phasenschaltfähige Box zählt mit ihrem 3p-Potenzial,
-    # auch wenn sie gerade 1p lädt (sonst deckelt das Budget die Hochschaltung
-    # vorab). Schieflast-/Hausanschluss-/Deckelgrenzen setzt der Wallbox-Manager.
-    possible = safe_int(wb_native.get("wb_possible_power_w"), 0)
-    possible_sum = 0
-    details = wb_native.get("wb_details") or []
-    for detail in details if isinstance(details, list) else []:
-        if not isinstance(detail, dict):
-            continue
-        active = bool(
-            detail.get("plug")
-            or detail.get("charging")
-            or safe_int(detail.get("amp"), 0) > 0
-            or (_wallbox_detail_power_w(detail, cfg=cfg) or 0) > 250
-        )
-        if not active:
-            continue
-        amp = safe_int(detail.get("max_amp", detail.get("amp")), 0)
-        phases = next((value for key in ("phase_effective_phases", "phases_target", "phases_in_use", "phases_actual")
-                       if (value := safe_int(detail.get(key), 0)) in (1, 2, 3)), 1)
-        capability = detail.get("wallbox_capability")
-        if not isinstance(capability, dict):
-            capability = {}
-        phase_contract = detail.get("phase_contract")
-        if not isinstance(phase_contract, dict):
-            phase_contract = {}
-        phase_switchable = bool(
-            detail.get("can_switch_phases")
-            or detail.get("phase_can_switch")
-            or capability.get("phase_switch_capable")
-            or phase_contract.get("evse_phase_switch_capable")
-        )
-        if phase_switchable:
-            # Eine explizit gemeldete
-            # einphasige Versorgung (evse_supply_phases 1) bleibt 1p; nur eine
-            # unbekannte Versorgung zählt mit dem 3p-Potenzial der Box.
-            supply_phases = safe_int(phase_contract.get("evse_supply_phases"), 0)
-            phases = max(phases, supply_phases if supply_phases in (1, 2, 3) else 3)
-        # Nur das hochgerechnete Schaltpotenzial braucht den Fahrzeugdeckel.
-        # Ohne Phasenumschaltung enthält der Vertrag bereits Messung und Profil;
-        # ein falsches Profil darf die gemessenen Sitzungsphasen nicht verkleinern.
-        vehicle_max_phases = safe_int(phase_contract.get("vehicle_max_phases"), 0)
-        if phase_switchable and vehicle_max_phases in (1, 2, 3):
-            phases = min(phases, vehicle_max_phases)
-        if amp > 0:
-            possible_sum += max(6, min(32, amp)) * 230 * phases
-    possible = max(possible, possible_sum)
-    if possible <= 0:
-        amp = max(
-            safe_int(wb_native.get("wb_max_amp"), 0),
-            safe_int(wb_native.get("wb_global_max_amp"), 0),
-            safe_int(wb_intent.get("max_amp", wb_intent.get("set_amp", wb_intent.get("cap_amp"))), 0),
-            safe_int(cfg.get("wbmaxladestrom", cfg.get("wb_max_amp")), 16),
-        )
-        phases = safe_int(wb_intent.get("detected_phases", wb_native.get("detected_phases")), 1)
-        if phases not in (1, 2, 3):
-            phases = 1
-        possible = max(0, max(6, min(32, amp)) * 230 * phases)
-    return int(possible)
+# wallbox_possible_power liegt in Storage/ladepunkt_leser.py (gemeinsam mit dem Kernadapter, eine Rechnung).
 
 
 WALLBOX_MEASUREMENT_DIP_SCHEMA = "wallbox_measurement_dip_confirmation_v2"
@@ -21810,7 +21725,6 @@ def apply_heatpump_pv_bridge_decision(
     # Wallbox die Akkustützung. Die Wärmepumpe läuft wie jeder andere Verbraucher
     # im bestehenden Speicherausgang; ihre PV-Freigabe endet über die eigene
     # Defizit- und Mindestlaufzeitlogik. Die offene AUTO-Antwort gilt als Quelle.
-    result.pop("heatpump_pv_start_source_binding_required", None)
     result.pop("heatpump_pv_isolation_cap_w", None)
     result["heatpump_pv_response_buffer_backed"] = True
     result["heatpump_pv_source_binding"] = "storage_output_unchanged"
@@ -23379,12 +23293,18 @@ def build_flexible_consumer_budget_contract(
         and live.get("Heatpump_Start_Ready") is True
         and not heatpump_pv_path
     )
+    # PV-Start: erst qualifizieren (Startverzögerung im Energy Manager), dann
+    # reservieren. Nur SG Ready reserviert lang genug für die Verzögerung
+    # (mindestens 150 s) und reserviert ohne laufenden Vorrangverbraucher sofort;
+    # direkte Startwege reservieren 25 s und warten deshalb immer auf die
+    # Qualifizierung, sonst läuft die Reservierung vor dem Startbefehl ab.
     heatpump_start_ready = bool(
         heatpump_demand_ready
         and heatpump_new_start_allowed
         and (live.get("Heatpump_Start_Demand_Class") != "pv_surplus"
              or live.get("Heatpump_Start_Qualified") is True
-             or not (configured_order.index("heatpump") < configured_order.index("wallbox")
+             or heatpump_start_semantics_value == HEATPUMP_START_SEMANTICS_SG_READY
+             and not (configured_order.index("heatpump") < configured_order.index("wallbox")
                      and measured_acceptance_w["wallbox"] > 0
                      and wallbox_command_eligible and wallbox_power_evidence_fresh
                      or configured_order.index("heatpump") < configured_order.index("heater")
@@ -26495,11 +26415,7 @@ def curve_auto_hold_continuation_frame(
         or bool(shadow_inputs.get("curve_edge_export_keep_active"))
     ):
         return {"active": False}
-    if (
-        bool(shadow_inputs.get("pre_curve_hold_active"))
-        or bool(shadow_inputs.get("forecast_curve_landing_hold_active"))
-        or bool(shadow_inputs.get("sliding_horizon_active"))
-    ):
+    if bool(shadow_inputs.get("pre_curve_hold_active")):
         return {"active": False}
     previous_state_name = str(previous_state.get("state") or previous_state.get("parallel_state") or "")
     if previous_state_name not in ("parallel_curve_charge", "parallel_curve_auto_hold"):
@@ -26625,8 +26541,6 @@ CURVE_FRAME_WRITE_BRAKE_HOLD_INPUTS = (
     "curve_near_idle_hold",
     "curve_edge_export_keep_active",
     "pre_curve_hold_active",
-    "forecast_curve_landing_hold_active",
-    "sliding_horizon_active",
 )
 CURVE_FRAME_WRITE_BRAKE_HOLD_STATES = frozenset({
     "parallel_curve_auto_hold",
@@ -27905,39 +27819,16 @@ def protected_decision(
                 "budget_w": 0,
             }
 
-    cheap = plan.get("cheap_grid_charge") or {}
-    awattar_mode = safe_int(plan.get("awattar_mode"), 1)
-    cheap_grid_active = cheap_grid_charge_active(plan, int(now_s * 1000.0))
-    if awattar_mode == 2 and cheap_grid_active:
-        target_soc = safe_float(cheap.get("target_soc"), safe_float(plan.get("normal_target_soc", plan.get("planning_target_soc")), 95.0))
-        hysteresis = max(0.1, safe_float(cheap.get("hysteresis_pct"), 0.5))
-        charge_w = max(300, min(max_charge_w, safe_int(cheap.get("charge_w"), max_charge_w)))
-        room_w = grid_charge_room_w(cfg, live, now_s=now_s)
-        charge_w = min(charge_w, room_w)
-        if soc < target_soc - hysteresis:
-            if charge_w < 300:
-                auto_reason = "Preisfenster aktiv: Netzladen wartet, Speicherentladung gesperrt"
-                return {
-                    "state": "price_boost_grid_wait",
-                    "mode": MODE_AUTO,
-                    "val": max_charge_w,
-                    "priority": "price",
-                    "reason": grid_charge_wait_reason(cfg, live, auto_reason + "; Hausanschluss-Limit lässt kein Speicher-Netzladen zu", now_s=now_s),
-                    "protected": True,
-                    "storage_req_w": 0,
-                    "budget_w": 0,
-                    "auto_limit": discharge_block_auto_limit(cfg, max_charge_w, auto_reason),
-                }
-            return {
-                "state": "price_boost_grid",
-                "mode": MODE_GRID,
-                "val": charge_w,
-                "priority": "price",
-                "reason": cheap.get("reason") or "Günstiges Preisfenster: Speicher aus Netz laden",
-                "protected": True,
-                "storage_req_w": charge_w,
-                "budget_w": 0,
-            }
+    # Negativpreis-Aufnahme behält den Rang des früheren Preis-Boosts: nach Notstrom, Hand und Unwetter,
+    # vor Direktvermarktung, wbminSoC-Halten und Pre-Dump. Vorgezogen wird nur das Laden (bzw. Warten
+    # am Hausanschluss) aus dem aktuellen Negativvertrag; das Halten nach erreichtem Ziel kommt aus dem
+    # regulären Marktaufruf weiter unten.
+    if negative_price_absorb_contract_active(cfg, plan, now_s):
+        negative_owner = market_economics_decision(cfg, live, plan, now_s,
+            max_charge_w, max_discharge_w, previous_state)
+        if negative_owner is not None and negative_owner.get("state") in (
+                "market_negative_absorb_grid", "market_negative_absorb_wait"):
+            return negative_owner
 
     direct_marketing_owner = direct_marketing_decision(
         cfg,
@@ -29263,7 +29154,6 @@ def apply_backup_hold_limits(cfg, live, payload, context, *, now_s=None, defer_o
         limits.update(discharge_cap_auto_limit(cfg, charge_cap, cap, 'Notstrom-Vorhaltung'))
         payload['auto_limit'] = limits
         payload['max_discharge_w'] = cap
-        payload['heatpump_pv_set_power_only'] = False
     # Wattangebote werden begrenzt, Lastmessungen nicht erneut abgezogen.
     for container in (payload, payload.get('budget') or {}):
         container['backup_floor_wh'] = context['floor_wh']
@@ -29609,13 +29499,7 @@ def decide_next_cycle(
     headroom_reserve_pressure_wh = 0.0
     headroom_reserve_source = ""
     forecast_only_target_active = False
-    forecast_curve_landing_hold_active = False
     forecast_floor_target_gap_pct = 0.0
-    forecast_landing_margin_pct = 0.0
-    sliding_horizon = {"active": False, "reason": ""}
-    sliding_horizon_candidate_active = False
-    sliding_horizon_corridor_veto = False
-    sliding_horizon_active = False
     post_final_pv_store_auto = {
         "active": False,
         "reason": "normal_regulation_not_reached",
@@ -29929,83 +29813,17 @@ def decide_next_cycle(
         forecast_only_target_active = bool(target_meta.get("forecast_only_target_active")) or str(
             target_meta.get("target_mode") or ""
         ).strip().lower() in ("forecast_100", "forecast_only_100", "forecast_only", "prognose_100", "prognose")
-        forecast_landing_margin_pct = max(
-            0.05,
-            safe_float(cfg.get("storage_forecast100_curve_landing_margin_pct"), 0.2),
-        )
         if target_soc is not None:
             forecast_floor_target_gap_pct = max(0.0, float(target_soc) - curve_control_soc)
-        forecast_curve_landing_hold_active = False
         hard_anchor = hard_noon_anchor(plan, now_s=now_s)
-        sliding_horizon = sliding_forecast_horizon_context(
-            cfg,
-            plan,
-            now_s,
-            curve_control_soc,
-            effective_target_soc,
-            release_ts_s,
-            adaptive_latest_charge_start_ts,
-            adaptive_evening_shortfall_wh,
-            forecast_only_target_active,
-            can_reach_target,
-            adaptive_headroom_required_wh,
-            adaptive_headroom_available_wh,
-            adaptive_curtailment_pressure_wh,
-            adaptive_curtailment_unavoidable_wh,
-            headroom_reserve_active,
-            hard_anchor,
-            previous_state,
-            curve_relation=adaptive_curve_relation,
-        )
-        sliding_horizon_candidate_active = bool(
-            sliding_horizon.get("active")
-            or sliding_horizon.get("candidate_active")
-        )
-        sliding_horizon_corridor_veto = bool(
-            sliding_horizon.get("corridor_veto")
-            or (
-                sliding_horizon_candidate_active
-                and adaptive_below_floor
-            )
-        )
-        if sliding_horizon_corridor_veto:
-            sliding_horizon = dict(sliding_horizon)
-            sliding_horizon["candidate_active"] = True
-            sliding_horizon["corridor_veto"] = True
-            sliding_horizon["candidate_reason"] = str(
-                sliding_horizon.get("reason") or ""
-            )
-            sliding_horizon["active"] = False
-            sliding_horizon["reason"] = "curve_corridor_below_floor"
-        sliding_horizon_active = bool(sliding_horizon.get("active"))
-        forecast_curve_landing_hold_active = bool(
-            forecast_only_target_active
-            and can_reach_target
-            and not evening_release
-            and adaptive_curve_active
-            and adaptive_inside_band
-            and sliding_horizon.get("decision_evidence_complete") is True
-            and adaptive_floor_soc is not None
-            and curve_control_soc
-            >= (
-                safe_float(adaptive_floor_soc, 0.0)
-                - forecast_landing_margin_pct
-            )
-            and forecast_floor_target_gap_pct
-            <= forecast_landing_margin_pct
-            and not adaptive_latest_charge_due
-            and adaptive_curtailment_pressure_wh < 200.0
-            and adaptive_curtailment_unavoidable_wh < 200.0
-        )
         shortfall_catchup_curve_pressure = bool(
             (not can_reach_target)
-            or (adaptive_below_floor and not sliding_horizon_active)
+            or adaptive_below_floor
             or adaptive_latest_charge_due
             or evening_release_blocked_by_target
         )
         shortfall_pv_catchup_base_candidate = bool(
             forecast_only_target_active
-            and not forecast_curve_landing_hold_active
             and effective_target_soc > 0.0
             and shortfall_target_gap_pct >= shortfall_catchup_margin_pct
             and pv_w > 250
@@ -30096,12 +29914,10 @@ def decide_next_cycle(
                     + steady_curve_approach_margin_pct
                 )
             )
-            and not forecast_curve_landing_hold_active
-            and not sliding_horizon_active
         )
         curve_follow_allowed = bool(
             (not adaptive_curve_active)
-            or (adaptive_below_floor and not sliding_horizon_active)
+            or adaptive_below_floor
             or adaptive_latest_charge_due
             or shortfall_pv_catchup_active
             or steady_curve_approach_active
@@ -30410,32 +30226,7 @@ def decide_next_cycle(
             "shortfall_catchup_blocked_curve_ready": shortfall_catchup_blocked_curve_ready,
             "shortfall_catchup_blocked_low_surplus": shortfall_catchup_blocked_low_surplus,
             "forecast_only_target_active": bool(forecast_only_target_active),
-            "forecast_curve_landing_hold_active": bool(forecast_curve_landing_hold_active),
             "forecast_floor_target_gap_pct": round(forecast_floor_target_gap_pct, 3),
-            "forecast_landing_margin_pct": round(forecast_landing_margin_pct, 3),
-            "sliding_horizon_active": bool(sliding_horizon_active),
-            "sliding_horizon_candidate_active": bool(
-                sliding_horizon_candidate_active
-            ),
-            "sliding_horizon_corridor_veto": bool(
-                sliding_horizon_corridor_veto
-            ),
-            "sliding_horizon_enabled": bool(sliding_horizon.get("enabled", False)),
-            "sliding_horizon_reason": str(sliding_horizon.get("reason") or ""),
-            "sliding_horizon_confidence": safe_float(sliding_horizon.get("confidence"), 0.0),
-            "sliding_horizon_min_confidence": safe_float(sliding_horizon.get("min_confidence"), 0.0),
-            "sliding_horizon_season": str(sliding_horizon.get("season") or ""),
-            "sliding_horizon_season_factor": safe_float(sliding_horizon.get("season_factor"), 0.0),
-            "sliding_horizon_soc_factor": safe_float(sliding_horizon.get("soc_factor"), 0.0),
-            "sliding_horizon_horizon_factor": safe_float(sliding_horizon.get("horizon_factor"), 0.0),
-            "sliding_horizon_target_gap_pct": safe_float(sliding_horizon.get("target_gap_pct"), 0.0),
-            "sliding_horizon_minutes_until_latest_charge": sliding_horizon.get("minutes_until_latest_charge"),
-            "sliding_horizon_headroom_available_wh": safe_float(sliding_horizon.get("headroom_available_wh"), 0.0),
-            "sliding_horizon_uncovered_pressure_wh": safe_float(sliding_horizon.get("uncovered_pressure_wh"), 0.0),
-            "sliding_horizon_uncovered_curtailment_pressure_wh": safe_float(
-                sliding_horizon.get("uncovered_curtailment_pressure_wh"),
-                0.0,
-            ),
             "adaptive_headroom_required_wh": adaptive_headroom_required_wh,
             "adaptive_headroom_available_wh": adaptive_headroom_available_wh,
             "curtailment_pressure_wh": adaptive_curtailment_pressure_wh,
@@ -30567,8 +30358,6 @@ def decide_next_cycle(
             ))
             and bool(wb_intent.get("wbminsoc_gate_open", True))
             and not central_pv_split.scope(cfg, controlled_intent, wb_mode, soc, now_s)
-            and not forecast_curve_landing_hold_active
-            and not sliding_horizon_active
         )
         payload = ParallelStorageRegulator(cfg).decide(
             wallbox_auto_freerun=not controlled_wb_curve_support,
@@ -30808,12 +30597,6 @@ def decide_next_cycle(
                 or shadow_inputs.get("curve_cap_hard_pressure_active")
                 or shadow_inputs.get("headroom_discharge_abregel_blocked")
             )
-        if bool(shadow_inputs.get("forecast_curve_landing_hold_active")):
-            decision["forecast_curve_landing_hold_active"] = True
-        if bool(shadow_inputs.get("sliding_horizon_active")):
-            decision["sliding_horizon_active"] = True
-            decision["sliding_horizon_reason"] = str(shadow_inputs.get("sliding_horizon_reason") or "")
-            decision["sliding_horizon_confidence"] = safe_float(shadow_inputs.get("sliding_horizon_confidence"), 0.0)
         if (
             controlled_wb_auto_freerun
             and wb_mode == MODE_CURVE
@@ -30824,8 +30607,6 @@ def decide_next_cycle(
                 "parallel_curve_charge",
                 "parallel_curve_charge_cap",
             }
-            and not bool(decision.get("forecast_curve_landing_hold_active"))
-            and not bool(decision.get("sliding_horizon_active"))
             and not bool(decision.get("protected"))
         ):
             decision["controlled_wallbox_auto_freerun"] = True
@@ -30983,13 +30764,6 @@ def decide_next_cycle(
                 shadow_inputs = decision.get("shadow_payload", {}).get("inputs", {}) if isinstance(decision.get("shadow_payload"), dict) else {}
                 if bool(shadow_inputs.get("pre_curve_hold_active")):
                     auto_limit_reason = "Vor Kurvenstart: E3DC-AUTO mit Ladegrenze 0W"
-                elif bool(shadow_inputs.get("forecast_curve_landing_hold_active")):
-                    auto_limit_reason = "Prognose 100%: Sollkurve erreicht, E3DC-AUTO mit Ladegrenze 0W"
-                elif bool(shadow_inputs.get("sliding_horizon_active")):
-                    auto_limit_reason = (
-                        "Gleitender Prognosehorizont: Rest-PV reicht bis zum Tagesziel; "
-                        "E3DC-AUTO mit Ladegrenze 0W bis zum spätesten Ladebeginn"
-                    )
                 elif bool(shadow_inputs.get("headroom_reserve_active")):
                     reserve_wh = safe_int(shadow_inputs.get("headroom_reserve_pressure_wh"), 0)
                     auto_limit_reason = (
@@ -33306,9 +33080,6 @@ def decide_next_cycle(
     pv_parts_valid = bool(not live_stale and not live_sample_invalid
                           and effective_wallbox_power_known and _source_claim_valid)
     budget = {
-        "grid_charge_phase_count": (1 if live_with_wallbox.get("pvi_ac_max_phase_count_valid") is True
-            and not isinstance(live_with_wallbox.get("pvi_ac_max_phase_count"), bool)
-            and live_with_wallbox.get("pvi_ac_max_phase_count") == 1 else 3),
         "data_valid": bool(live_model.pv_valid and live_model.home_valid),
         "data_reason": "valid" if live_model.pv_valid and live_model.home_valid else "pv_or_home_missing",
         "house_base_diagnostic": live_with_wallbox.get("House_Base_Diagnostic"),
@@ -33581,84 +33352,7 @@ def decide_next_cycle(
             ),
         ),
         "forecast_only_target_active": bool(forecast_only_target_active),
-        "forecast_curve_landing_hold_active": bool(forecast_curve_landing_hold_active),
         "forecast_floor_target_gap_pct": round(forecast_floor_target_gap_pct, 3),
-        "forecast_landing_margin_pct": round(forecast_landing_margin_pct, 3),
-        "sliding_horizon_active": bool(
-            shadow_inputs.get("sliding_horizon_active", active_state.get("sliding_horizon_active", False))
-        ),
-        "sliding_horizon_candidate_active": bool(
-            shadow_inputs.get(
-                "sliding_horizon_candidate_active",
-                active_state.get("sliding_horizon_candidate_active", False),
-            )
-        ),
-        "sliding_horizon_corridor_veto": bool(
-            shadow_inputs.get(
-                "sliding_horizon_corridor_veto",
-                active_state.get("sliding_horizon_corridor_veto", False),
-            )
-        ),
-        "sliding_horizon_reason": str(
-            shadow_inputs.get("sliding_horizon_reason", active_state.get("sliding_horizon_reason", "")) or ""
-        ),
-        "sliding_horizon_confidence": round(
-            safe_float(
-                shadow_inputs.get(
-                    "sliding_horizon_confidence",
-                    active_state.get("sliding_horizon_confidence", 0.0),
-                ),
-                0.0,
-            ),
-            4,
-        ),
-        "sliding_horizon_min_confidence": round(
-            safe_float(
-                shadow_inputs.get(
-                    "sliding_horizon_min_confidence",
-                    active_state.get("sliding_horizon_min_confidence", 0.0),
-                ),
-                0.0,
-            ),
-            4,
-        ),
-        "sliding_horizon_season": str(
-            shadow_inputs.get("sliding_horizon_season", active_state.get("sliding_horizon_season", "")) or ""
-        ),
-        "sliding_horizon_minutes_until_latest_charge": shadow_inputs.get(
-            "sliding_horizon_minutes_until_latest_charge",
-            active_state.get("sliding_horizon_minutes_until_latest_charge"),
-        ),
-        "sliding_horizon_headroom_available_wh": round(
-            safe_float(
-                shadow_inputs.get(
-                    "sliding_horizon_headroom_available_wh",
-                    active_state.get("sliding_horizon_headroom_available_wh", 0.0),
-                ),
-                0.0,
-            ),
-            0,
-        ),
-        "sliding_horizon_uncovered_pressure_wh": round(
-            safe_float(
-                shadow_inputs.get(
-                    "sliding_horizon_uncovered_pressure_wh",
-                    active_state.get("sliding_horizon_uncovered_pressure_wh", 0.0),
-                ),
-                0.0,
-            ),
-            0,
-        ),
-        "sliding_horizon_uncovered_curtailment_pressure_wh": round(
-            safe_float(
-                shadow_inputs.get(
-                    "sliding_horizon_uncovered_curtailment_pressure_wh",
-                    active_state.get("sliding_horizon_uncovered_curtailment_pressure_wh", 0.0),
-                ),
-                0.0,
-            ),
-            0,
-        ),
         "adaptive_headroom_required_wh": round(adaptive_headroom_required_wh, 0),
         "adaptive_headroom_available_wh": round(adaptive_headroom_available_wh, 0),
         "curtailment_pressure_wh": round(adaptive_curtailment_pressure_wh, 0),
@@ -34758,27 +34452,7 @@ def decide_next_cycle(
         "latest_charge_start_previous_ts": adaptive_latest_charge_previous_ts,
         "evening_shortfall_wh": round(adaptive_evening_shortfall_wh, 0),
         "forecast_only_target_active": bool(forecast_only_target_active),
-        "forecast_curve_landing_hold_active": bool(forecast_curve_landing_hold_active),
         "forecast_floor_target_gap_pct": round(forecast_floor_target_gap_pct, 3),
-        "forecast_landing_margin_pct": round(forecast_landing_margin_pct, 3),
-        "sliding_horizon_active": bool(budget.get("sliding_horizon_active")),
-        "sliding_horizon_candidate_active": bool(
-            budget.get("sliding_horizon_candidate_active")
-        ),
-        "sliding_horizon_corridor_veto": bool(
-            budget.get("sliding_horizon_corridor_veto")
-        ),
-        "sliding_horizon_reason": str(budget.get("sliding_horizon_reason") or ""),
-        "sliding_horizon_confidence": safe_float(budget.get("sliding_horizon_confidence"), 0.0),
-        "sliding_horizon_min_confidence": safe_float(budget.get("sliding_horizon_min_confidence"), 0.0),
-        "sliding_horizon_season": str(budget.get("sliding_horizon_season") or ""),
-        "sliding_horizon_minutes_until_latest_charge": budget.get("sliding_horizon_minutes_until_latest_charge"),
-        "sliding_horizon_headroom_available_wh": round(safe_float(budget.get("sliding_horizon_headroom_available_wh"), 0.0), 0),
-        "sliding_horizon_uncovered_pressure_wh": round(safe_float(budget.get("sliding_horizon_uncovered_pressure_wh"), 0.0), 0),
-        "sliding_horizon_uncovered_curtailment_pressure_wh": round(
-            safe_float(budget.get("sliding_horizon_uncovered_curtailment_pressure_wh"), 0.0),
-            0,
-        ),
         "adaptive_headroom_required_wh": round(adaptive_headroom_required_wh, 0),
         "adaptive_headroom_available_wh": round(adaptive_headroom_available_wh, 0),
         "curtailment_pressure_wh": round(adaptive_curtailment_pressure_wh, 0),
@@ -35159,11 +34833,8 @@ def decide_next_cycle(
         "parallel_mode": parallel_mode,
         "parallel_val": parallel_val,
         "hard_mode_guard_output": hard_mode_guard_output,
-        "heatpump_pv_bridge_fallback": decision.get("heatpump_pv_bridge_fallback"),
         "auto_limit": decision.get("auto_limit"),
         "curve_frame_write_brake": decision.get("curve_frame_write_brake"),
-        "heatpump_pv_set_power_only": decision.get("heatpump_pv_set_power_only") is True,
-        "heatpump_pv_start_source_binding_required": decision.get("heatpump_pv_start_source_binding_required") is True,
         "heatpump_pv_response_buffer_backed": decision.get("heatpump_pv_response_buffer_backed") is True,
         "heatpump_pv_isolation_cap_w": (
             max(0, safe_int(decision.get("heatpump_pv_isolation_cap_w"), 0))
@@ -36954,26 +36625,6 @@ def finalize_heatpump_pv_output_owner(
         result["mode_name"] = mode_label(MODE_AUTO)
         if suppressed:
             result["suppress_rscp_output"] = True
-        result.pop("heatpump_pv_set_power_only", None)
-
-    def revoke_bridge_output() -> None:
-        # Einen später gewählten Schutzvertrag erhalten. Ist noch der eigene
-        # WP-Ausgang gewählt, den vollständigen Vertrag vor der Brücke nehmen;
-        # nur das Flag zu löschen würde den normalen DISCH-Sendepfad aktivieren.
-        fallback = before_arbitration.get("heatpump_pv_bridge_fallback")
-        if (result.get("state") == "heatpump_pv_source_bound"
-                and isinstance(fallback, dict)):
-            suppressed = bool(result.get("suppress_rscp_output"))
-            for key in HEATPUMP_PV_OUTPUT_KEYS:
-                if key in fallback:
-                    result[key] = copy.deepcopy(fallback[key])
-                else:
-                    result.pop(key, None)
-            result["mode_name"] = mode_label(safe_int(result.get("mode"), MODE_AUTO))
-            if suppressed:
-                result["suppress_rscp_output"] = True
-        result.pop("heatpump_pv_set_power_only", None)
-        result.pop("heatpump_pv_start_source_binding_required", None)
 
     initial_budget = before_arbitration.get("budget") or {}
     initial_contract = initial_budget.get("consumer_budget_contract") or {}
@@ -36984,7 +36635,6 @@ def finalize_heatpump_pv_output_owner(
     output_keys = ("mode", "val", "auto_limit", "suppress_rscp_output")
     changed = any(result.get(key) != before_arbitration.get(key) for key in output_keys)
     if not grant:
-        revoke_bridge_output()
         return result
     if grant.get("allocation_owned") is False:
         # Nur die aktuelle Kontoprojektion nachführen. Die fachlich getrennte
@@ -36992,7 +36642,6 @@ def finalize_heatpump_pv_output_owner(
         budget = result.setdefault("budget", {})
         budget.setdefault("consumer_budget_contract", {})["heatpump_pv_contract"] = grant
         budget["heatpump_pv_contract"] = copy.deepcopy(grant)
-        revoke_bridge_output()
         return result
     # Eine im EMS-Rahmen eingebettete Isolation (Entladegrenze) oder eine durch
     # den offenen Rahmen gedeckte AUTO-Antwort bleibt gebunden, solange der
@@ -37026,30 +36675,8 @@ def finalize_heatpump_pv_output_owner(
             result["heatpump_pv_final_owner_rebound"] = (
                 "isolation_cap" if isolation_cap_w is not None else "auto_response_open"
             )
-    own_ram_output = False
     try:
         path = storage_decision_path_contract(result, plan)
-        own_ram_output = bool(
-            (state.get("cycle_owned") or (
-                before_arbitration.get("heatpump_pv_start_source_binding_required") is True
-                and grant.get("command_authorized") is True
-            )) and grant.get("valid")
-            and before_arbitration.get("state") == "heatpump_pv_source_bound"
-            and result.get("state") == "heatpump_pv_source_bound"
-            and result.get("protected") is True
-            and isinstance(before_arbitration.get("heatpump_pv_bridge_fallback"), dict)
-            and before_arbitration.get("heatpump_pv_set_power_only") is True
-            and result.get("heatpump_pv_set_power_only") is True
-            and all(result.get(key) == before_arbitration.get(key)
-                    for key in ("mode", "val", "auto_limit"))
-        )
-        if own_ram_output:
-            # Die Pfadklassifikation erkennt DISCH als aktiven Speicherpfad.
-            # Der exakt gebundene eigene WP-Ausgang ist kein fremder Owner;
-            # zusätzliche Pfade und sämtliche expliziten Vetos bleiben bestehen.
-            path = copy.deepcopy(path)
-            path["active_paths"] = [name for name in path.get("active_paths", [])
-                                    if name != "storage_active"]
         owner_guard = _phase5_owner_safety_veto_contract(result, path)
     except Exception:
         owner_guard = {"veto": True, "reason_codes": ["FINAL_OWNER_CONTRACT_INVALID"]}
@@ -37094,26 +36721,17 @@ def finalize_heatpump_pv_output_owner(
         # keinen Speicherausgang und bindet keinen früheren Ladewert fest.
         changed = False
     hard_veto = bool(output_hard_veto or grant.get("protection_reason"))
-    source_isolation = bool(
-        heatpump_pv_policy.heatpump_pv_config(cfg).get("control_mode") == "measured"
-        and state.get("cycle_owned") and grant.get("valid")
-        and source.get("battery_isolation_required") is True
-        and grant.get("protection_reason") in (None, "", "bridge_source_disabled")
-        and before_arbitration.get("heatpump_pv_set_power_only") is True
-    )
     protected_binding = bool(
         state.get("cycle_owned") and grant.get("valid")
-        and (grant.get("hold_required") or grant.get("command_outstanding") or source_isolation)
+        and (grant.get("hold_required") or grant.get("command_outstanding"))
     )
-    retained = bool(changed and protected_binding
-                    and not output_hard_veto and (not hard_veto or source_isolation))
+    retained = bool(changed and protected_binding and not hard_veto)
     if retained:
         # Reine Speicheroptimierung darf eine bereits vor dem Kompressorstart
         # zugesagte Wärmequelle während ihrer Schutzfrist nicht zurücknehmen.
         for key in (
             *output_keys, "mode_name", "storage_req_w", "state", "priority",
-            "reason", "display_reason", "protected",
-            "heatpump_pv_set_power_only", "heatpump_pv_bridge_dispatch_w",
+            "reason", "display_reason", "protected", "heatpump_pv_bridge_dispatch_w",
             "heatpump_pv_non_wp_discharge_w", "house_heatpump_discharge_cap_w",
         ):
             if key in before_arbitration:
@@ -37128,10 +36746,6 @@ def finalize_heatpump_pv_output_owner(
         })
         result["storage_dispatch_phase5"] = diagnostic
     elif changed or hard_veto:
-        # Quellen-Aus entzieht die Wärmefreigabe, aber nicht die bereits
-        # gebundene flüchtige Akku-Isolierung während des realen Auslaufs.
-        if not (source_isolation and own_ram_output and not changed and not output_hard_veto):
-            revoke_bridge_output()
         grant["command_authorized"] = False
         grant["blockers"] = list(dict.fromkeys([
             *(grant.get("blockers") or []), "final_storage_source_not_bound",
@@ -37163,57 +36777,6 @@ def finalize_heatpump_pv_output_owner(
         "owner_guard": owner_guard,
     }
     return result
-
-
-def confirm_heatpump_pv_start_source_output(payload: Dict[str, Any]) -> None:
-    """Veröffentlicht neue Messwert-Starts erst nach dem vorhandenen RSCP-Beleg."""
-    if payload.get("heatpump_pv_start_source_binding_required") is not True:
-        return
-    budget = payload.get("budget") or {}
-    contract = budget.get("consumer_budget_contract") or {}
-    grant = contract.get("heatpump_pv_contract")
-    if not isinstance(grant, dict) or grant.get("command_authorized") is not True:
-        return
-    transaction = payload.get("rscp_request_transaction") or {}
-    substeps = transaction.get("substeps") or {}
-    step = substeps.get("set_power") or {}
-    retained_at = _consumer_runtime_finite(step.get("prior_same_target_issued_at"))
-    volatile_bound = bool(
-        transaction.get("path") == "set_power_only"
-        and safe_int(step.get("mode"), -1) == safe_int(payload.get("mode"), -2)
-        and safe_int(step.get("value_w"), -1) == safe_int(payload.get("val"), -2)
-        and step.get("acknowledged") is not False
-        and ((transaction.get("issued") is True and step.get("issued") is True
-              and step.get("response_returned") is True)
-             or (transaction.get("retained") is True and step.get("retained") is True
-                 and retained_at is not None and retained_at > 0.0))
-    )
-    bound = bool(
-        transaction.get("send_called") is True
-        and transaction.get("output_complete") is True
-        and transaction.get("partial") is not True
-        and payload.get("suppress_rscp_output") is not True
-        and (volatile_bound if payload.get("heatpump_pv_set_power_only") is True
-             else transaction.get("confirmed") is True)
-    )
-    # SET_POWER besitzt im vorhandenen Treiber keinen verlässlichen Geräte-ACK.
-    # Ein vollständiger zielgleicher Ausgabe-/Haltebeleg wird nicht zu einer
-    # physischen Wirkungsbestätigung umetikettiert.
-    grant["source_output_bound"] = bound
-    grant["source_output_evidence"] = (
-        "volatile_set_power_issued_or_retained_ack_unknown" if bound and volatile_bound
-        else "existing_output_confirmed" if bound else "output_not_bound"
-    )
-    if not bound:
-        grant["command_authorized"] = False
-        grant["reason"] = "heatpump_source_output_not_bound"
-        grant["blockers"] = list(dict.fromkeys([
-            *(grant.get("blockers") or []), "heatpump_source_output_not_bound",
-        ]))
-    permission = bool(grant.get("command_authorized") or grant.get("hold_required"))
-    contract["heatpump_boost_permission_active"] = permission
-    budget["heatpump_boost_permission_active"] = permission
-    budget["heatpump_pv_contract"] = copy.deepcopy(grant)
 
 
 def checkpoint_heatpump_pv_grant(
@@ -37303,15 +36866,24 @@ def terminal_consumer_budget_runtime_state(
     )
 
 
-def apply_heat_tariff_storage(cfg, live, payload, energy_decision, previous_state, *, now, reserve_pct):
-    """Tarif-/Netzboost-Halt am alleinigen Speicherausgang, bei Fehler ohne Eingriff."""
+def apply_heat_tariff_storage(cfg, live, payload, energy_decision, previous_state, *, now, reserve_pct, kern=None):
+    """Tarif-/Netzboost-Halt am alleinigen Speicherausgang, bei Fehler ohne Eingriff. Im Führungsbetrieb (``kern``:
+    gesendeter Ausgang und Vorab des Kernschritts) nur der Vertrag aus dem Kernbefehl; der Befehl bleibt unverändert."""
     if (cfg.get("heat_tariff_shift_mode", "off") == "off"
             and not cfg_bool(cfg, "price_boost_enable", False)):
         return payload
     try:
-        from Heat.tariff_storage import apply as apply_tariff_storage
+        from Heat.tariff_storage import apply as apply_tariff_storage, kern_vertrag
         decision = energy_decision.get("decision")
         decision = decision if isinstance(decision, dict) else {}
+        if kern is not None:
+            result = dict(payload)
+            beleg = kern_projektion.waerme_beleg(kern["vorab"]["ergebnis"], kern["vorab"]["eingang"], now)
+            vertrag = kern_vertrag(cfg, live, kern["ausgang"], beleg, decision.get("heat_tariff_shift"),
+                                   now=now, reserve_pct=reserve_pct, grid_boost_signal=energy_decision)
+            if vertrag is not None:
+                result["heat_tariff_shift"] = vertrag
+            return result
         return apply_tariff_storage(
             cfg, live, payload, decision.get("heat_tariff_shift"),
             now=now, reserve_pct=reserve_pct, previous_state=previous_state,
@@ -37354,6 +36926,8 @@ def write_state(payload: Dict[str, Any], plan: Dict[str, Any]) -> None:
         **({'backup_hold_control': copy.deepcopy(payload['backup_hold_control'])}
            if isinstance(payload.get('backup_hold_control'), dict) else {}),
         "storage_regulation": copy.deepcopy(payload.get("storage_regulation")),
+        **({"speicherkern_fuehrung": copy.deepcopy(payload["speicherkern_fuehrung"])}
+           if isinstance(payload.get("speicherkern_fuehrung"), dict) else {}),
         "market_plan_quality": copy.deepcopy(payload.get("market_plan_quality")),
         "market_plan_grace": copy.deepcopy(payload.get("market_plan_grace") or {}),
         "market_control_end": copy.deepcopy(payload.get("market_control_end") or {}),
@@ -37419,7 +36993,6 @@ def write_state(payload: Dict[str, Any], plan: Dict[str, Any]) -> None:
         "wallbox_curve_reserve_step_w": payload.get("wallbox_curve_reserve_step_w", 0),
         "wallbox_curve_min_w": payload.get("wallbox_curve_min_w", 0),
         "wallbox_curve_phases": payload.get("wallbox_curve_phases", 0),
-        "controlled_wallbox_wbminsoc_pause": bool(payload.get("controlled_wallbox_wbminsoc_pause")),
         "controlled_wallbox_auto_freerun": bool(payload.get("controlled_wallbox_auto_freerun")),
         "controlled_wallbox_auto_limit_active": bool(payload.get("controlled_wallbox_auto_limit_active")),
         "wallbox_ifc_readback_gate": copy.deepcopy(payload.get("wallbox_ifc_readback_gate"))
@@ -37818,6 +37391,9 @@ def write_state(payload: Dict[str, Any], plan: Dict[str, Any]) -> None:
         state["central_pv_split"] = copy.deepcopy(payload["central_pv_split"])
     if isinstance(payload.get("heat_tariff_shift"), dict):
         state["heat_tariff_shift"] = copy.deepcopy(payload["heat_tariff_shift"])
+    # Das Dashboard liest den Ausfallblock der Wallbox-Daten aus dieser Datei (get_live_json.php).
+    if isinstance(payload.get("wallbox_data_outage"), dict):
+        state["wallbox_data_outage"] = copy.deepcopy(payload["wallbox_data_outage"])
     for key in ("direct_marketing_grid_blocked", "direct_marketing_grid_owner_reason",
                 "direct_marketing_grid_owner_hint"):
         if key in payload:
@@ -37866,7 +37442,7 @@ _WB_BUDGET_CONTROL_KEYS = {
     "wallbox_curve_reserve_target_w", "wallbox_curve_reserve_step_w",
     "wallbox_curve_min_w", "wallbox_curve_phases",
     "wallbox_curve_export_catchup_active", "wallbox_curve_export_catchup_w",
-    "forecast_curve_landing_hold_active", "sliding_horizon_active", "evening_shortfall_wh",
+    "evening_shortfall_wh",
     "shortfall_target_gap_pct", "forecast_floor_target_gap_pct", "latest_charge_start_ts",
     "curve_wb_relief", "curve_ref_soc", "curve_excess_pct", "curve_gap_pct",
     "adaptive_curve_relation", "direct_marketing_active", "direct_marketing_policy_target_state",
@@ -38214,18 +37790,9 @@ def _wb_budget_control_payload(
     control["d1_corridor_residual"] = budget.get("d1_corridor_residual", {})
     control["schema_version"] = "wb_pv_budget_control_v2"
     control["diagnostic_surface"] = os.path.basename(WB_DIAGNOSTIC_F)
-    # Ausschließlich der endgültige ausführbare GRID-Auftrag erhält einen Anteil.
-    decision = decision_payload if isinstance(decision_payload, dict) else {}
-    stamp = safe_float(budget.get("ts"), time.time())
-    active = bool(decision.get("mode") == MODE_GRID
-        and not decision.get("suppress_rscp_output") and safe_float(decision.get("val"), 0) > 0)
-    contract = decision.get("market_economics_contract") or {}
-    end = safe_float(contract.get("end_ts"), (stamp + 45) * 1000) / 1000
-    control["grid_charge_phase_budget"] = dict(active=active, ts=stamp,
-        valid_until_ts=min(stamp + 45, end),
-        target_w=max(0, safe_int(decision.get("val"), 0)) if active else None,
-        phase_count=budget.get("grid_charge_phase_count", 3),
-        reason="grid_job" if active else "no_grid_job")
+    # ``decision_payload`` bleibt Teil der Aufrufschnittstelle. Die Wallbox erhält
+    # keinen Akku-Netzladeanteil: Sie regelt auf die gemessene Akkuleistung, die
+    # in den Phasenwerten des E3DC-Leistungsmessers steckt.
     control["ts"] = safe_int(budget.get("ts"), int(time.time()))
     control["budget_w"] = max(0, safe_int(control.get("budget_w"), 0))
     if isinstance(budget.get("central_pv_split"), dict):
@@ -38328,6 +37895,10 @@ def write_wb_budget(payload: Dict[str, Any]) -> None:
     payload = apply_wallbox_ifc_safe_projection(payload)
     budget = dict(payload.get("budget") or {})
     runtime = payload.get("ems_budget_runtime") if isinstance(payload.get("ems_budget_runtime"), dict) else {}
+    if (payload.get("speicherkern_fuehrung") or {}).get("aktiv") is True:
+        # Führt der Kern, deckelt der Laufzeitvertrag des alten Reglers das Kernbudget nicht; ungültige Kerndaten
+        # schließen das Kernbudget selbst (Schranke 4).
+        runtime = {}
     if bool(runtime.get("enabled")):
         runtime_wallbox_w = max(0, safe_int(runtime.get("wallbox_budget_w"), 0))
         consumer_contract = (
@@ -46319,7 +45890,6 @@ def execute_rscp_cycle(
         auto_limit=payload_auto_limit,
         discharge_cap_w=safe_int(payload.get("max_discharge_w"), 0),
         auto_discharge_cap_w=getattr(ctrl, "_auto_discharge_cap", 0),
-        **({"set_power_only": True} if payload.get("heatpump_pv_set_power_only") is True else {}),
     )
     payload["rscp_command_contract_version"] = safe_int(rscp_contract.get("contract_version"), 0)
     payload["rscp_command_path"] = rscp_contract.get("path")
@@ -46376,6 +45946,28 @@ def execute_rscp_cycle(
             "retained": False,
             "partial": False,
             "reason": "phase5_safe_fallback_no_output",
+        }
+        payload["rscp_power_settings"] = ctrl.power_settings_diagnostics()
+        return payload["rscp_power_settings"]
+    kern_halt = ("speicherkern_rueckweg" if payload.get("speicherkern_rueckweg") is True
+                 else "speicherkern_ohne_vorgabe" if payload.get("speicherkern_ohne_vorgabe") is True else None)
+    if kern_halt is not None:
+        # Speicherkern-Führung: Zyklus eines Kernfehlers (ab dem nächsten Zyklus führt der alte Regler über den
+        # Wiederaufnahmepfad) oder Zyklus ohne sendbare Kernvorgabe (etwa fehlende Gerätegrenzen): kein Befehl, das
+        # Gerät hält seine Grenzen.
+        payload["rscp_command_path"] = "suppressed_" + kern_halt
+        payload["rscp_request_transaction"] = {
+            "schema": "rscp_request_transaction_v1",
+            "send_called": False,
+            "set_request_delta": 0,
+            "wire_write_attempted": False,
+            "attempted": False,
+            "issued": False,
+            "acknowledged": False,
+            "confirmed": False,
+            "retained": False,
+            "partial": False,
+            "reason": kern_halt,
         }
         payload["rscp_power_settings"] = ctrl.power_settings_diagnostics()
         return payload["rscp_power_settings"]
@@ -46441,7 +46033,6 @@ def execute_rscp_cycle(
         or bool(rscp_contract.get("limit_refresh")),
         discharge_cap_w=safe_int(payload.get("max_discharge_w"), 0),
         auto_limit=payload_auto_limit,
-        **({"set_power_only": True} if payload.get("heatpump_pv_set_power_only") is True else {}),
     )
     if not isinstance(send_receipt, dict):
         send_receipt = {}
@@ -46918,7 +46509,7 @@ def schatten_funktionsstatus_werte(cfg, live, plan, energy, jetzt):
         ("Lastspitzen", cfg_bool(cfg, "peak_shaving_enable"), bool((cfg.get("_peak_shaving") or {}).get("candidate"))),
         ("Direktvermarktung", cfg_bool(cfg, "direct_marketing_enable"),
             bool(dm.get("enabled") is True and direct_marketing_current_window(dm, jetzt))),
-        ("Preis-Boost", cfg_bool(cfg, "cheap_grid_battery_enable") or cfg_bool(cfg, "awattar_mode"), cheap_grid_charge_active(plan, int(jetzt*1000))),
+        ("Preis-Boost", cfg_bool(cfg, "cheap_grid_boost_enable"), negative_price_absorb_contract_active(cfg, plan, jetzt)),
         ("Vorhaltung", safe_int(cfg.get("storage_backup_hold_enable"), 0) == 2,
             bool(hold_control.get("active") or hold_control.get("grid_job"))),
     )
@@ -47186,19 +46777,94 @@ def schatten_smartcharge_diagnose(live, ergebnis):
     return storage_smartcharge_external_veto_contract(live, angebot)
 
 
-def schatten_phasen_aufnahme(wb_intent, jetzt):
+def schatten_phasen_aufnahme(wb_intent, jetzt, cfg=None):
     """Phasenumschaltung vor der Entscheidung (C07): derselbe Reservierungsvertrag wie der Produktpfad (Frische,
-    Frist, Pause, Fahrzeug voll), ohne Grant-Gedächtnis; die Buchung macht der Speicherkern in seiner Zuteilung."""
+    Frist, Pause, Fahrzeug voll), ohne Grant-Gedächtnis; die Buchung macht der Speicherkern in seiner Zuteilung.
+    Die gültigen Reservierungen und die Sicherheitsmarge gehen in die eigenen Phasenfreigaben des Kerns."""
     vertrag = wallbox_phase_transition_reservation_contract(wb_intent, now_s=jetzt)
     return dict(aktiv=vertrag.get("active") is True, reserviert_w=safe_int(vertrag.get("reserved_w"), 0),
-        ziel_phasen=safe_int(vertrag.get("target_phases"), 0), frist_s=safe_float(vertrag.get("expires_ts"), 0.0))
+        ziel_phasen=safe_int(vertrag.get("target_phases"), 0), frist_s=safe_float(vertrag.get("expires_ts"), 0.0),
+        reservierungen=[dict(reservation_id=str(item.get("reservation_id") or ""),
+            wb_id=safe_int(item.get("wb_id"), 0), requested_w=safe_int(item.get("requested_w"), 0),
+            grant_state=str(item.get("grant_state") or ""), committed_w=safe_int(item.get("committed_w"), 0),
+            started_ts=safe_float(item.get("started_ts"), 0.0),
+            lease_until_ts=safe_float(item.get("lease_until_ts"), 0.0))
+            for item in vertrag.get("reservations") or () if isinstance(item, dict)],
+        marge_w=max(0, safe_int((cfg or {}).get("phase_transition_safety_margin_w"), 0)))
 
 
-def schatten_phasen_aufnahme_sicher(wb_intent, jetzt):
+def schatten_phasen_aufnahme_sicher(wb_intent, jetzt, cfg=None):
     try:
-        return schatten_phasen_aufnahme(wb_intent, jetzt)
+        return schatten_phasen_aufnahme(wb_intent, jetzt, cfg)
     except Exception:
         return dict(aktiv=False, aufnahmefehler=True)
+
+
+def schatten_waerme_pv_aufnahme(cfg, live, plan, previous_state, jetzt, zeitprobe):
+    """PV-Vertrag und PV-Pause der Wärmepumpe: Eingänge des Kerns vor der Entscheidung (Führungsbetrieb).
+
+    Dieselben Eingangsrechnungen wie im alten Regler (Typweiche, Vorzustand des Vertrags mit Erholung, Uhr mit
+    Zeitbestätigung, Prognosevertrag, Quell-Erholung); entschieden wird im Kern. Der Vorzustand kommt aus dem
+    veröffentlichten Budget des Vortakts bzw. aus dem dauerhaften Konto nach dem Dienststart, beim Wechsel zwischen
+    altem Regler und Kern also ohne Lücke."""
+    previous_state = previous_state if isinstance(previous_state, dict) else {}
+    bedarf = live.get("Heatpump_PV_Contract") if isinstance(live.get("Heatpump_PV_Contract"), dict) else None
+    vorher = ((previous_state.get("budget") or {}).get("consumer_budget_contract") or {}).get("heatpump_pv_contract")
+    vorher = vorher if isinstance(vorher, dict) else {}
+    pause = source_recovery_request(cfg, live, plan, jetzt)
+    if not (str(cfg.get("wp_type", "")).strip() == "0" and (bedarf is not None or vorher)):
+        return dict(aktiv=False, pause=pause)
+    zustand = copy.deepcopy(heatpump_pv_policy.validate_heatpump_pv_state(vorher.get("state")))
+    befehl = (bedarf or {}).get("command") if isinstance((bedarf or {}).get("command"), dict) else {}
+    wirkung_offen = bool(zustand.get("cycle_owned") or zustand.get("active_command")
+        or ((befehl.get("prepared_ts") or befehl.get("issued_ts")) and befehl.get("withdrawal_confirmed") is not True))
+    evidenz = live.get("Heatpump_Evidence_TS")
+    alter = (runtime_input_age_s(float(evidenz), float(jetzt)) if type(evidenz) in (int, float)
+             and math.isfinite(evidenz) and evidenz > 0 else None)
+    berechtigt = bool(cfg_bool(cfg, "auto_mode", True) and live.get("Heatpump_Provider_Conflict") is not True
+                      and not live.get("Heatpump_Pause_Active"))
+    anderer_bedarf = bool(berechtigt and alter is not None
+        and alter <= max(1.0, safe_float(cfg.get("consumer_acceptance_evidence_max_age_s"), 45.0))
+        and live.get("Heatpump_Start_Ready") is True
+        and str(live.get("Heatpump_Start_Demand_Class") or "").strip().casefold() in HEATPUMP_PV_COMPETING_DEMAND_CLASSES)
+    erholung = zustand.get("energy_recovery") or {}
+    uhr = (heatpump_pv_checkpoint.heatpump_pv_time_confirmation(zeitprobe)
+           if not zustand or zustand.get("uncertain_state") or erholung and erholung.get("status") != "resumed"
+           else dict(zeitprobe))
+    uhr.update(wall_s=zeitprobe.get("wall_ts", jetzt), monotonic_s=zeitprobe.get("monotonic_ts"),
+               boot_id=zeitprobe.get("boot_id"))
+    vorzustand = vorher.get("state")
+    if erholung and erholung.get("status") != "resumed" and erholung.get("anchor_wall_s") is not None:
+        erholung["gap_active"] = bool(erholung.get("gap_active") or heatpump_pv_checkpoint.heatpump_pv_gap_intent_uncertain(
+            anchor_wall_s=erholung["anchor_wall_s"], now_s=jetzt, account_state=zustand))
+        vorzustand = zustand
+    konfig = heatpump_pv_policy.heatpump_pv_config(cfg)
+    try:
+        kapazitaet = next((wert for wert in (safe_float(live.get("bat_full_cap_kwh"), 0.0),
+            safe_float(live.get("battery_capacity_kwh"), 0.0), max(0.0, safe_float(cfg.get("speichergroesse"), 0.0)))
+            if wert > 0.0), None)
+        wp_w = max(0, safe_int(live.get("Heatpump_Power"), 0)) if live.get("Heatpump_Power_Known") is True else 0
+        prognose = heatpump_pv_policy.curve_forecast_hold_contract(plan, now_s=jetzt,
+            horizon_end_s=curve_release_ts_s(plan or {}), soc=live.get("SOC", live.get("Battery_SoC")),
+            capacity_kwh=kapazitaet, power_w=max(konfig["max_power_w"], konfig["start_power_w"], wp_w), config=konfig,
+            max_charge_w=configured_charge_limit_w(cfg, live, now_s=jetzt),
+            target_soc=(plan or {}).get("normal_target_soc", curve_effective_target_soc(cfg, {
+                **(plan or {}), "wallbox_target_soc_active": False})))
+    except Exception as exc:
+        prognose = dict(valid=False, covers=False, reason="curve_forecast_error", error_type=type(exc).__name__)
+    return dict(aktiv=True, pause=pause, pfad=bool(wirkung_offen or not anderer_bedarf), wirkung_offen=wirkung_offen,
+        berechtigt=berechtigt,
+        bedarf=bedarf, vorzustand=vorzustand, uhr=uhr, konfig=konfig, prognose=prognose,
+        neustart=bool(previous_state.get("heatpump_pv_checkpoint_restore")),
+        auto_aus=not cfg_bool(cfg, "auto_mode", True))
+
+
+def schatten_waerme_pv_aufnahme_sicher(cfg, live, plan, previous_state, jetzt, zeitprobe):
+    # Eine gescheiterte Aufnahme lässt den Vertrag offen; die Budgetrechnung des Kerns rastet dann den Rückweg ein.
+    try:
+        return schatten_waerme_pv_aufnahme(cfg, live, plan, previous_state, jetzt, zeitprobe)
+    except Exception:
+        return dict(aktiv=True, aufnahmefehler=True)
 
 
 def schatten_platz_aufnahme_sicher(cfg, live, plan, jetzt):
@@ -47248,7 +46914,7 @@ def schatten_datei_schreiben(path, data, maximum):
 
 
 def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=None,
-                    uebergabe=None, bindefehler=None, grund=None, ende=False):
+                    uebergabe=None, bindefehler=None, grund=None, ende=False, vorab=None):
     """Abgeschlossener Diagnoseblock hinter sämtlichen produktiven Schreibern."""
     t0 = time.monotonic()
     neu = zustand
@@ -47288,11 +46954,17 @@ def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=
         elif uebergabe is None:
             neu = schatten.ausgelassen(zustand, "produktpfad_ohne_vergleich:ausgang", **args)
         else:
-            eingang, quellen = kern_adapter.eingang_und_quellen_bauen(uebergabe,
-                zustand.quellen_vorzustand, kern_vorzustand=zustand.kern_zustand)
-            ergebnis = kern.schritt(eingang, zustand.kern_zustand)
-            projektion, projektionszustand = kern_projektion.projizieren(ergebnis.soll,
-                kern_projektion.projektionsstart(uebergabe, eingang, zustand.projektionszustand), start)
+            if vorab is not None:
+                # Kernbetrieb: der vor dem Ausgang gerechnete und gesendete Schritt; der alte Pfad ist die
+                # hypothetische Seite des Vergleichs.
+                eingang, ergebnis = vorab["eingang"], vorab["ergebnis"]
+                projektion, projektionszustand = vorab["projektion"], vorab["projektionszustand"]
+            else:
+                eingang, quellen = kern_adapter.eingang_und_quellen_bauen(uebergabe,
+                    zustand.quellen_vorzustand, kern_vorzustand=zustand.kern_zustand)
+                ergebnis = kern.schritt(eingang, zustand.kern_zustand)
+                projektion, projektionszustand = kern_projektion.projizieren(ergebnis.soll,
+                    kern_projektion.projektionsstart(uebergabe, eingang, zustand.projektionszustand), start)
             captured_status = kern_uebergabe.auftauen(uebergabe.eingaenge.funktionsstatus)
             status = {name: captured_status.get(name) or dict(konfiguriert=None, angefordert=None, wirksam=None)
                 for name in schatten.FUNKTIONEN}
@@ -47302,7 +46974,7 @@ def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=
                 "Unwetter": state.startswith("storm_guard"), "Wärme-Tarif": (raw.get("heat_tariff_shift") or {}).get("active") is True,
                 "Lastspitzen": raw.get("peak_shaving_active") is True or (raw.get("peak_shaving") or {}).get("applied") is True,
                 "Direktvermarktung": state.startswith("direct_marketing") or (raw.get("storage_dispatch_phase5") or {}).get("applied") is True,
-                "Preis-Boost": state == "price_boost_grid", "Vorhaltung": (raw.get("backup_hold_control") or {}).get("applied") is True}
+                "Preis-Boost": state == "market_negative_absorb_grid", "Vorhaltung": (raw.get("backup_hold_control") or {}).get("applied") is True}
             status = {name: dict(row, wirksam=wirksam[name]) for name, row in status.items()}
             for name, field in (("Lastspitzen", "peak_shaving"), ("Direktvermarktung", "storage_dispatch_phase5"),
                     ("Vorhaltung", "backup_hold_control")):
@@ -47318,7 +46990,8 @@ def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=
             if old_hour != stunde:
                 memory.update(real_n=0, hyp_n=0)
             vergleich, memory = schatten.vergleichen(uebergabe, eingang, ergebnis, projektion,
-                memory, status, neustart=zustand.neustart)
+                memory, status, neustart=zustand.neustart, rollen_getauscht=vorab is not None,
+                vorab_budget=(vorab or {}).get("budget"))
             # N06: Smart-Charge-Diagnose aus dem eigenen Ladeangebot; Abweichung zum Produkt nur als Zähler.
             eigen_veto = schatten_smartcharge_diagnose(kern_uebergabe.auftauen(uebergabe.eingaenge.live), ergebnis)
             produkt_veto = raw.get("smartcharge_external_veto")
@@ -47332,7 +47005,8 @@ def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=
                 neu = schatten.fortschreiben(zustand, vergleich, **args,
                     laufzeit_ms=(time.monotonic() - t0) * 1000, e=eingang, r=ergebnis,
                     projektionszustand=projektionszustand,
-                    quellen=schatten_quellen_fortschreiben(quellen, ergebnis, start),
+                    quellen=(vorab["quellen_neu"] if vorab is not None
+                        else schatten_quellen_fortschreiben(quellen, ergebnis, start)),
                     gedaechtnis=memory, funktionsstatus=status)
         schreiben(neu, aggregate=old_hour != stunde)
         fault_state.clear()
@@ -47372,6 +47046,195 @@ def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=
             except Exception:
                 pass
     return neu
+
+
+# Speicherkern-Führung mit Rückweg bis zum Dienstneustart. Der Kern führt die
+# Akkubefehle nur im Pilotstand (KERN_PILOTSTAND; in Releases False, dort wirkt der Eintrag nicht) und nur vor dem
+# Ablaufdatum des Eintrags. Die Führung ist eine Prozessgröße: Sie entsteht nur im ersten Zyklus nach dem Dienststart
+# und endet im Lauf nur (Eintrag aus oder abgelaufen, Kernfehler). Der alte Entscheider rechnet jeden Zyklus mit und
+# ist der Rückweg. Eine Stufe auf Zeit: entfällt mit dem Rückbau der alten Entscheidungskette.
+KERN_PILOTSTAND = False
+KERN_FUEHRUNG_SCHLUESSEL = "speicherkern_fuehrung_bis"
+KERN_FUEHRUNG_HOECHSTENS_TAGE = 92
+KERN_RUECKWEG_MELDUNG = "Neue Speicherregelung: Rückweg zum bisherigen Regler bis zum Dienstneustart"
+# Positivliste des einen Ausgangs im Kernbetrieb: Messung und Gerätegrenzen des Takts. Kein Ausgangsschalter des alten
+# Entscheiders (Unterdrückung, WP-Befehlsform, Schutzflag, Besitzerfelder) erreicht den Kernbefehl.
+KERN_AUSGANGSFELDER = (
+    "_ts", "ts", "live_stale", "live_sample_valid", "grid_power_valid", "storage_regulation_enabled",
+    "max_charge_w", "max_discharge_w", "power_limit_charge_effective_w", "power_limit_discharge_effective_w",
+    "ems_power_settings_read", "ems_power_settings_valid", "ems_power_limits_active", "ems_max_charge_power_w",
+    "ems_max_discharge_power_w", "ems_discharge_start_power_w",
+)
+
+
+def speicherkern_fuehrung(cfg, jetzt, pilotstand=None):
+    """Schalterstand je Zyklus. Wirksam nur im Pilotstand, mit gültigem Datum, vor dem Ablauftag und höchstens
+    92 Tage voraus; jeder andere Stand lässt den alten Regler führen."""
+    pilotstand = KERN_PILOTSTAND if pilotstand is None else pilotstand
+    roh = (cfg or {}).get(KERN_FUEHRUNG_SCHLUESSEL)
+    if roh is None or str(roh).strip() == "":
+        return dict(aktiv=False, grund="aus")
+    if pilotstand is not True:
+        return dict(aktiv=False, grund="kein_pilotstand")
+    try:
+        bis = datetime.date.fromisoformat(str(roh).strip())
+    except ValueError:
+        return dict(aktiv=False, grund="datum_ungueltig")
+    heute = datetime.datetime.fromtimestamp(jetzt).date()
+    if heute >= bis:
+        return dict(aktiv=False, grund="abgelaufen", bis=bis.isoformat())
+    if (bis - heute).days > KERN_FUEHRUNG_HOECHSTENS_TAGE:
+        return dict(aktiv=False, grund="ablauf_zu_weit", bis=bis.isoformat())
+    return dict(aktiv=True, grund="aktiv", bis=bis.isoformat())
+
+
+def schatten_uebergabe_binden(eingaenge, payload, power_settings):
+    """Ergebnis des alten Entscheiders für Kern und Vergleich binden (dieselbe Bindung wie bisher nach dem Ausgang)."""
+    uebergabe = kern_uebergabe.ergebnisse_binden(eingaenge, payload, power_settings)
+    ergebnis = kern_uebergabe.auftauen(uebergabe.ergebnis)
+    ergebnis.update({key: payload.get(key) for key in (
+        "peak_shaving_candidate_action_class", "peak_shaving_active")})
+    ergebnis["budget"] = {key: (payload.get("budget") or {}).get(key) for key in (
+        "budget_pv_w", "budget_battery_w", "battery_support_authorized",
+        "priority_running_reclaimable_w", "start_requested", "consumer_allocations")}
+    return dataclass_replace(uebergabe, ergebnis=kern_uebergabe.einfrieren(ergebnis))
+
+
+def speicherkern_ausgang(payload, auftrag, projektionszustand, *, insel=False):
+    """Nutzlast des einen Ausgangs im Kernbetrieb: Positivliste (Messung, Gerätegrenzen) und der Kernbefehl. Die
+    Gerätekappen ``power_limit_*_effective_w`` wendet ``execute_rscp_cycle`` an. Insel (Notstromstatus 1 oder 4):
+    Bestandsverhalten des Produkts, also höchstens die eine Rückgabe einer angewandten Vorhaltung
+    (``island_release_pending``), sonst schreibfrei; der Kern schreibt dort keine eigene Freigabe. Ohne ``auftrag``
+    sendet der Zyklus nichts (``speicherkern_ohne_vorgabe``)."""
+    ausgang = {key: copy.deepcopy(payload[key]) for key in KERN_AUSGANGSFELDER if key in payload}
+    # Platzhalter für die Befehlsfelder; gesendet wird nur ein Kernauftrag oder die Inselrückgabe.
+    ausgang.update({key: copy.deepcopy(payload.get(key)) for key in ("mode", "val", "auto_limit", "protected")})
+    if insel:
+        ausgang["suppress_rscp_output"] = payload.get("suppress_rscp_output") is not False
+        return ausgang
+    if auftrag is None:
+        ausgang["speicherkern_ohne_vorgabe"] = True
+        return ausgang
+    ausgang.update(mode=auftrag["mode"], val=auftrag["val"], auto_limit=copy.deepcopy(auftrag["auto_limit"]),
+                   protected=False)
+    for key, wert in (("max_charge_w", projektionszustand.max_laden_w),
+                      ("max_discharge_w", projektionszustand.max_entladen_w)):
+        if type(wert) is int:
+            ausgang[key] = wert
+    return ausgang
+
+
+def speicherkern_auftrag_gueltig(auftrag):
+    """Ein gültiger Kernauftrag: bekannter Modus, ganzzahliger Wert, Grenzen ganzzahlig und nicht negativ."""
+    if auftrag is None:
+        return True
+    if not isinstance(auftrag, dict) or not isinstance(auftrag.get("auto_limit"), dict):
+        return False
+    grenzen = auftrag["auto_limit"]
+    return (type(auftrag.get("mode")) is int
+            and auftrag["mode"] in (MODE_AUTO, MODE_IDLE, MODE_DISCH, MODE_CHRG, MODE_GRID)
+            and type(auftrag.get("val")) is int and auftrag["val"] >= 0
+            and all(type(grenzen.get(key)) is int and grenzen[key] >= 0
+                    for key in ("max_charge_w", "max_discharge_w") if grenzen))
+
+
+def speicherkern_vor_ausgang(zustand, eingaenge, bindefehler, payload, power_settings, *, start, insel=False):
+    """Kernschritt vor dem einen Ausgang, ohne Verbindungsobjekt. Rückgabe (Ausgang, Vorab, Fehlercode).
+
+    Ein Fehlercode (Ausnahme, ungültiges Ergebnis, gesperrter Vergleich, gescheiterte Aufnahme) rastet den Rückweg
+    ein; der Ausgang trägt dann ``speicherkern_rueckweg`` und sendet in diesem Zyklus nichts. Liefert der Kern nur
+    keine sendbare Vorgabe (Projektion unbekannt, etwa ohne Gerätegrenzen), sendet der Zyklus nichts, ohne
+    einzurasten. Keine Zeitgrenze: Die Laufzeit ist Kennzahl, kein Rückweggrund."""
+    fehler = None
+    try:
+        if zustand.gesperrt:
+            fehler = "vergleich_gesperrt"
+        elif bindefehler is not None or eingaenge is None:
+            fehler = "aufnahme"
+        else:
+            uebergabe = schatten_uebergabe_binden(eingaenge, payload, power_settings or {})
+            eingang, quellen = kern_adapter.eingang_und_quellen_bauen(uebergabe,
+                zustand.quellen_vorzustand, kern_vorzustand=zustand.kern_zustand)
+            ergebnis = kern.schritt(eingang, zustand.kern_zustand)
+            projektion, projektionszustand = kern_projektion.projizieren(ergebnis.soll,
+                kern_projektion.projektionsstart(uebergabe, eingang, zustand.projektionszustand), start)
+            auftrag = kern_projektion.sendeauftrag(projektion)
+            vorab = dict(uebergabe=uebergabe, eingang=eingang, ergebnis=ergebnis, projektion=projektion,
+                projektionszustand=projektionszustand,
+                quellen_neu=schatten_quellen_fortschreiben(quellen, ergebnis, start))
+            if not speicherkern_auftrag_gueltig(auftrag):
+                fehler = "soll_ungueltig"
+            else:
+                # Verbraucherbudget aus demselben Kernschritt samt veröffentlichter Form; ein Fehler in
+                # Rechnung oder Form rastet Akku und Budget aus. Die Reserve des Schritts bestimmt den Zustandsnamen.
+                try:
+                    vorab["budget"] = schatten.budget_rechnen(uebergabe, eingang, ergebnis,
+                        (zustand.gedaechtnis.get("vergleich") or {}).get("budget"), jetzt=eingang.jetzt_s)
+                    vorab["fuehrungsbudget"] = kern_budget.fuehrungsbudget(payload.get("budget"),
+                        vorab["budget"]["budget"], reserve=ergebnis.folgezustand.reserve_aktiv is True)
+                except Exception:
+                    fehler = "budget"
+                else:
+                    return speicherkern_ausgang(payload, auftrag, projektionszustand, insel=insel), vorab, None
+    except Exception:
+        fehler = "ausnahme"
+    ausgang = speicherkern_ausgang(payload, None, None, insel=False)
+    ausgang.pop("speicherkern_ohne_vorgabe", None)
+    ausgang["speicherkern_rueckweg"] = True
+    return ausgang, None, fehler
+
+
+def speicherkern_zustandsnutzlast(payload, ausgang):
+    """Nach dem Ausgang: das alte Ergebnis mit allem, was an den Ausgang ging (Kernbefehl, Ausgangsdiagnose), für
+    Bestätiger, Zustand, Wallbox-Rücklesetor, Gedächtnis und Dienstende. Das Budget hat der Führungsblock vor dem
+    Ausgang durch das Kernbudget ersetzt; die übrigen Felder bleiben beim alten Pfad."""
+    zustand = copy.deepcopy(payload)
+    zustand.update(copy.deepcopy(ausgang))
+    return zustand
+
+
+def speicherkern_sperre_mittragen(quelle, zustand):
+    """Reservesperre für Rückweg und Dienstende wie beim Dienststart: die des alten Reglers oder, hält der Kern die
+    Sperre (oder ist sie unbekannt), eine aktive Sperre im Format des alten Reglers. Unbeobachtete Zeit zählt nicht
+    als Erholung."""
+    sperre = carry_ep_reserve_recovery(quelle)
+    if sperre is None and speicherkern_haelt_reserve(zustand) is not False:
+        sperre = carry_ep_reserve_recovery({"state": "ep_reserve_discharge_hold"})
+    return sperre
+
+
+def speicherkern_fortschreiben(zustand, vorab):
+    """Nach dem Ausgang gilt der Folgezustand des gesendeten Kernschritts, auch wenn der Vergleich danach ausfällt."""
+    neu = dataclass_replace(zustand)
+    neu.kern_zustand, neu.projektionszustand = vorab["ergebnis"].folgezustand, vorab["projektionszustand"]
+    neu.quellen_vorzustand = dict(vorab["quellen_neu"] or {})
+    if vorab.get("budget") is not None:
+        # Budgetgedächtnis des Kerns (Reihenfolge, Startangebote, Vorvertrag) im selben Führungsgedächtnis.
+        neu.gedaechtnis = dict(zustand.gedaechtnis)
+        neu.gedaechtnis["vergleich"] = dict(zustand.gedaechtnis.get("vergleich") or {"nach_neustart": zustand.neustart},
+                                            budget=copy.deepcopy(vorab["budget"]["gedaechtnis"]))
+    neu.neustart = False
+    return neu
+
+
+def speicherkern_haelt_reserve(zustand):
+    """Reservesperre des Kerns für das Dienstende; unbekannt ist None."""
+    wert = getattr(getattr(zustand, "kern_zustand", None), "reserve_aktiv", None)
+    return wert if type(wert) is bool else None
+
+
+def speicherkern_status(fuehrt, schalter, rueckweg):
+    """Status für Zustand und Anzeige; ohne Eintrag und ohne Rückweg kein Feld."""
+    if rueckweg is not None:
+        return dict(aktiv=False, quelle="alt", grund="rueckweg", code=rueckweg["code"], seit_ts=rueckweg["ts"],
+                    meldung=KERN_RUECKWEG_MELDUNG, bis=schalter.get("bis"))
+    if fuehrt:
+        return dict(aktiv=True, quelle="kern", grund="aktiv", bis=schalter.get("bis"))
+    if schalter.get("grund") == "aus":
+        return None
+    # Ein im Lauf gesetzter Eintrag wirkt erst nach dem nächsten Dienststart.
+    return dict(aktiv=False, quelle="alt", grund="erst_nach_neustart" if schalter.get("aktiv") else schalter.get("grund"),
+                bis=schalter.get("bis"))
 
 
 def main() -> None:
@@ -47467,12 +47330,19 @@ def main() -> None:
     last_ha_admission_sig: Optional[Tuple[Any, ...]] = None
     cycle_fault_state: Dict[str, Any] = {}
     schatten_fault_state: Dict[str, Any] = {}
+    vorhalt_fault_state: Dict[str, Any] = {}
     try:
         schatten_zustand = schatten.zustand_laden(schatten_datei_lesen(SCHATTEN_F, schatten.ZUSTAND_BYTES),
             schatten_datei_lesen(SCHATTEN_AGGREGAT_F, schatten.AGGREGAT_BYTES), jetzt=time.time(), boot_id=control_time.sample().get("boot_id"))
     except Exception:
         schatten_zustand = schatten.Schatten()
     live: Dict[str, Any] = {}
+    # Führung des Kerns: eine Prozessgröße. Sie entsteht nur im ersten Zyklus nach dem Dienststart und endet im Lauf
+    # nur; der Rückweg rastet bis zum Neustart ein, die Wiederaufnahme läuft einmal über den vorhandenen Pfad.
+    kern_fuehrt: Optional[bool] = None
+    kern_rueckweg: Optional[Dict[str, Any]] = None
+    kern_wiederaufnahme: Optional[str] = None
+    kern_modus: Optional[int] = None
     while not _stop:
         start = time.time()
         # The user's off switch must not wait for the old 60-second reload.
@@ -47480,6 +47350,17 @@ def main() -> None:
             cfg, read_storage_regulation_config=read_storage_regulation_config,
             storage_regulation_enabled=storage_regulation_enabled, V4_CFG=V4_CFG,
         )
+        kern_schalter = speicherkern_fuehrung(cfg, start)
+        if kern_fuehrt is None:
+            kern_fuehrt = kern_schalter["aktiv"] is True
+            if kern_fuehrt:
+                log.warning("Neue Speicherregelung führt die Akkubefehle (Pilot bis %s).", kern_schalter.get("bis"))
+        elif kern_fuehrt and kern_schalter["aktiv"] is not True:
+            # Eintrag aus oder abgelaufen: derselbe Rückweg wie nach einem Kernfehler, ohne Fehlerzyklus.
+            kern_fuehrt, kern_rueckweg = False, dict(code=kern_schalter["grund"], ts=int(start))
+            kern_wiederaufnahme = "speicherkern_schalter_aus"
+            ownership.require_successor_confirmation(kern_wiederaufnahme)
+            log.warning("%s (Eintrag: %s)", KERN_RUECKWEG_MELDUNG, kern_schalter["grund"])
         new_settings = rscp_settings_from_cfg(cfg)
         if new_settings != rscp_settings:
             if ctrl:
@@ -47568,15 +47449,25 @@ def main() -> None:
             previous_state = payload
             time.sleep(max(0.2, min(3.0, cycle_s) - (time.time() - start)))
             continue
-        if was_enabled is not True:
+        if was_enabled is not True or kern_wiederaufnahme:
             # Only consumer acceptance state survives; no pre-pause storage
             # setpoint, battery grant, manual request or curve-cap handover.
+            sperre = speicherkern_sperre_mittragen(previous_state, schatten_zustand) if kern_wiederaufnahme else None
             closed = backup_hold_closed_account(previous_state) or backup_hold_closed_account(read_json_file(STATE_F))
             previous_state = {"budget": copy.deepcopy(previous_state.get("budget") or {})}
             if closed:
                 previous_state['backup_hold_closed_account'] = closed
+            if sperre:
+                # Rückweg des Speicherkerns wie Dienststart: eine aktive Reservesperre geht mit.
+                previous_state["ep_reserve_recovery"] = sperre
+            if kern_wiederaufnahme and ctrl is not None:
+                # Ganze Sequenz wie „Regelung aus/an“: neues Verbindungsobjekt, damit kein offener oder abgelehnter
+                # Schreibvorgang des Kerns den Ausgang des alten Reglers dauerhaft sperrt.
+                ctrl.close_for_handover()
+                ctrl = None
             pending_curve_cap_handover_state = None
             curve_cap_orphan_observation = {}
+            kern_wiederaufnahme = None
         ha_admission_sig = (
             bool(ha_admission.get("allowed")),
             str(ha_admission.get("reason") or ""),
@@ -47750,13 +47641,15 @@ def main() -> None:
             MANUAL_OVERRIDE_F=MANUAL_OVERRIDE_F, ENERGY_DECISION_F=ENERGY_DECISION_F,
             HEATER_STATUS_F=HEATER_STATUS_F, previous_state=previous_state,
             owner_binding=direct_marketing_hard_export_owner_binding, markt_leser=vorhalte_markt_aufnahme,
+            vorhalt_fehler_zustand=vorhalt_fault_state, fehler_notiz=storage_cycle_fault_note,
         )
         # Eingänge vor jeder produktiven Entscheidung tief einfrieren.
         schatten_eingaenge = schatten_uebergabe = schatten_bindefehler = None
         try:
+            zeitprobe = control_time.sample(wall_ts=start)
             schatten_eingaenge = kern_uebergabe.eingaenge_binden(live=live, plan=plan,
                 wb_native=wb_native, wb_intent=wb_intent, manual=manual, cycle_cfg=cycle_cfg,
-                start=start, zeitprobe=control_time.sample(wall_ts=start), regelung_an=requested_regulation,
+                start=start, zeitprobe=zeitprobe, regelung_an=requested_regulation,
                 rscp_fehler=not live["RSCP_Sample_Valid"] if type(live.get("RSCP_Sample_Valid")) is bool else None,
                 funktionsstatus=schatten_funktionsstatus_werte(cycle_cfg, live, plan, energy_decision, start),
                 house_fuse=cycle_cfg.get("_house_fuse"), energy_decision=energy_decision,
@@ -47765,10 +47658,13 @@ def main() -> None:
                 platz=schatten_platz_aufnahme_sicher(cycle_cfg, live, plan, start),
                 ausfall=schatten_ausfall_aufnahme_sicher(cycle_cfg, wb_intent, wb_native,
                     (schatten_zustand.gedaechtnis.get("vergleich") or {}).get("ausfall"), start),
-                phasen=schatten_phasen_aufnahme_sicher(wb_intent, start),
+                phasen=schatten_phasen_aufnahme_sicher(wb_intent, start, cycle_cfg),
                 last=schatten_last_aufnahme_sicher(cycle_cfg, live, plan, wb_native, start),
                 spitze=schatten_spitze_aufnahme_sicher(cycle_cfg, live, wb_native,
-                    (schatten_zustand.gedaechtnis.get("vergleich") or {}).get("spitze"), start, wb_intent=wb_intent))
+                    (schatten_zustand.gedaechtnis.get("vergleich") or {}).get("spitze"), start, wb_intent=wb_intent),
+                # PV-Vertrag und PV-Pause der WP stellt im Führungsbetrieb der Kern aus (R-SP-25, Nachbau).
+                waerme_pv=schatten_waerme_pv_aufnahme_sicher(cycle_cfg, live, plan, previous_state, start, zeitprobe)
+                if kern_fuehrt else None)
             # Eigenes Ausfall- und Intervallgedächtnis direkt nach der Aufnahme, nicht erst im Vergleich.
             schatten.gedaechtnis_fortschreiben(schatten_zustand, schatten_eingaenge)
         except Exception as schatten_exc:
@@ -47849,9 +47745,11 @@ def main() -> None:
         payload = finalize_heatpump_pv_output_owner(
             cycle_cfg, plan, heatpump_source_bound_payload, payload, now_s=time.time(),
         )
-        payload = apply_heat_tariff_storage(
-            cycle_cfg, live, payload, energy_decision, previous_state,
-            now=start, reserve_pct=ep_reserve_soc(cycle_cfg, live))
+        if not kern_fuehrt:
+            # Im Führungsbetrieb bildet der Führungsblock den Vertrag aus dem gesendeten Kernbefehl.
+            payload = apply_heat_tariff_storage(
+                cycle_cfg, live, payload, energy_decision, previous_state,
+                now=start, reserve_pct=ep_reserve_soc(cycle_cfg, live))
         backup_output_now = time.time()
         payload = apply_backup_hold_limits(cycle_cfg,
             live_with_managed_vehicle_phases(live, wb_intent, backup_output_now),
@@ -47889,31 +47787,53 @@ def main() -> None:
                 "state_label": phase5_display["state_label"],
                 "display_reason": phase5_display["display_reason"],
             })
-        payload_auto_limit = payload.get("auto_limit") if isinstance(payload.get("auto_limit"), dict) else {}
+        # Speicherkern-Führung: Führt der Kern, geht sein Soll als Positivliste (Messung, Gerätegrenzen, Kernbefehl)
+        # durch denselben einen Ausgang; der alte Entscheider hat oben vollständig gerechnet und bleibt der Rückweg.
+        ausgang, kern_vorab = payload, None
+        if kern_fuehrt:
+            ausgang, kern_vorab, kern_fehler = speicherkern_vor_ausgang(schatten_zustand, schatten_eingaenge,
+                schatten_bindefehler, payload, ctrl.power_settings_diagnostics(), start=start,
+                insel=storage_emergency_status(live) in (1, 4))
+            if kern_fehler is not None:
+                kern_fuehrt, kern_rueckweg = False, dict(code=kern_fehler, ts=int(start))
+                kern_wiederaufnahme = "speicherkern_rueckweg"
+                log.error("%s (Code %s)", KERN_RUECKWEG_MELDUNG, kern_fehler)
+            else:
+                # Eine Stelle: Ab hier sehen alle Schreiber das Kernbudget desselben Kernschritts.
+                payload["budget"] = kern_vorab["fuehrungsbudget"]
+                # Wärme-Tarif-Vertrag aus dem gesendeten Kernbefehl (ein Entscheider; im Fehlerzyklus kein Vertrag).
+                payload = apply_heat_tariff_storage(cycle_cfg, live, payload, energy_decision, previous_state,
+                    now=start, reserve_pct=ep_reserve_soc(cycle_cfg, live), kern=dict(ausgang=ausgang, vorab=kern_vorab))
+                if ausgang.get("speicherkern_ohne_vorgabe") is not True:
+                    kern_modus = ausgang.get("mode")
+        kern_status = speicherkern_status(kern_fuehrt, kern_schalter, kern_rueckweg)
+        if kern_status is not None:
+            ausgang["speicherkern_fuehrung"] = kern_status
+        payload_auto_limit = ausgang.get("auto_limit") if isinstance(ausgang.get("auto_limit"), dict) else {}
         if payload_auto_limit and payload_auto_limit.get("enabled"):
             cycle_s = max(1.0, min(3.0, safe_float(payload_auto_limit.get("heartbeat_s"), auto_limit_heartbeat_s(cycle_cfg))))
         # Aktive Eingriffe müssen gehalten werden: einige E3DC-Firmwares fallen
         # sonst nach wenigen Sekunden in interne PV-Ladung/Entladung zurück.
         # AUTO bleibt der einzige bewusst nicht ge-heartbeatete Freilaufpfad.
         checkpoint_heatpump_pv_grant(payload, now_s=start)
-        execute_rscp_cycle(ctrl, payload, ownership)
+        execute_rscp_cycle(ctrl, ausgang, ownership)
+        if ausgang is not payload:
+            # Bestätiger, Zustand, Budgetdatei, Gedächtnis und Dienstende lesen, was an den Ausgang ging.
+            if ausgang.get("speicherkern_rueckweg") is True:
+                ownership.require_successor_confirmation("speicherkern_rueckweg")
+            if kern_vorab is not None:
+                schatten_zustand = speicherkern_fortschreiben(schatten_zustand, kern_vorab)
+            payload = speicherkern_zustandsnutzlast(payload, ausgang)
         # Ergebnis vor Bestätigern und Zustandsschreibern separat binden.
         try:
-            if schatten_eingaenge is not None:
-                schatten_uebergabe = kern_uebergabe.ergebnisse_binden(schatten_eingaenge, payload,
+            if kern_vorab is not None:
+                schatten_uebergabe = kern_vorab["uebergabe"]
+            elif schatten_eingaenge is not None:
+                schatten_uebergabe = schatten_uebergabe_binden(schatten_eingaenge, payload,
                     payload.get("rscp_power_settings") or {})
-                schatten_ergebnis = kern_uebergabe.auftauen(schatten_uebergabe.ergebnis)
-                schatten_ergebnis.update({key: payload.get(key) for key in (
-                    "peak_shaving_candidate_action_class", "peak_shaving_active")})
-                schatten_ergebnis["budget"] = {key: (payload.get("budget") or {}).get(key) for key in (
-                    "budget_pv_w", "budget_battery_w", "battery_support_authorized",
-                    "priority_running_reclaimable_w", "start_requested", "consumer_allocations")}
-                schatten_uebergabe = dataclass_replace(schatten_uebergabe,
-                    ergebnis=kern_uebergabe.einfrieren(schatten_ergebnis))
         except Exception as schatten_exc:
             schatten_bindefehler = schatten_exc
         confirm_backup_hold_output(payload)
-        confirm_heatpump_pv_start_source_output(payload)
         confirm_storage_dc_first_charge_recovery_anchor(
             payload,
             now_s=time.time(),
@@ -48036,7 +47956,8 @@ def main() -> None:
             start=start, cycle_s=cycle_s, ctrl=ctrl, payload=payload, uebergabe=schatten_uebergabe,
             bindefehler=schatten_bindefehler, grund=("produktpfad_ohne_vergleich:fallback"
                 if payload.get("storage_cycle_fault") else "produktpfad_ohne_vergleich:ausgang"
-                if payload.get("suppress_rscp_output") else None))
+                if payload.get("suppress_rscp_output") or payload.get("speicherkern_rueckweg") else None),
+            vorab=kern_vorab)
         previous_state = payload
         decision_log_sig = (
             payload["mode"],
@@ -48064,6 +47985,7 @@ def main() -> None:
         elapsed = time.time() - start
         time.sleep(max(0.2, cycle_s - elapsed))
     schatten_zyklus(schatten_zustand, schatten_fault_state, start=time.time(), cycle_s=CYCLE_S, ende=True)
+    kern_am_ende = kern_fuehrt is True or kern_wiederaufnahme is not None
     stop_ts = int(time.time())
     persisted_terminal_state = read_json_file(STATE_F)
     checkpoint_heatpump_pv_grant(previous_state, now_s=stop_ts, force=True)
@@ -48097,9 +48019,9 @@ def main() -> None:
         "storage_manager_ownership": ownership.diagnostic(),
         "consumer_budget_runtime_state": stopped_consumer_budget_state,
         "storage_curve_cap_handover": stopped_curve_cap_handover,
-        "ep_reserve_recovery": terminal_ep_reserve_recovery(
-            previous_state, persisted_terminal_state
-        ),
+        "ep_reserve_recovery": (speicherkern_sperre_mittragen(
+            previous_state if "ep_reserve_recovery" in previous_state else persisted_terminal_state, schatten_zustand)
+            if kern_am_ende else terminal_ep_reserve_recovery(previous_state, persisted_terminal_state)),
         "ts": stop_ts,
     }
     atomic_write(STATE_F, stopped_state, indent=2)
@@ -48134,6 +48056,10 @@ def main() -> None:
                 or reserve.get("schema") != "storage_ep_reserve_recovery_v1"
                 or reserve.get("active") is True):
             release_reason = "release_ep_reserve_held_or_unknown"
+        elif kern_am_ende and speicherkern_haelt_reserve(schatten_zustand) is not False:
+            release_reason = "release_speicherkern_reserve_held_or_unknown"
+        elif kern_am_ende and kern_modus in ACTIVE_REFRESH_MODES:
+            release_reason = "release_speicherkern_set_power_active"
         elif previous_state.get("suppress_rscp_output") is not False:
             release_reason = "release_output_suppressed_or_unknown"
         elif previous_state.get("mode") in ACTIVE_REFRESH_MODES:

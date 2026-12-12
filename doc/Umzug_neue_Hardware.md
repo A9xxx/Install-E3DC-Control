@@ -57,7 +57,7 @@ Das Altgerät regelt in diesem Abschnitt weiter.
    PY
    ls /var/www/html/data/history_backups | wc -l
    ```
-6. **Konfiguration herunterladen:** Config-Editor → „System-Werkzeuge“ → „Konfigurationssicherung“ → „Raw Download“ und die Bestätigung annehmen. Die Datei nur auf einem privaten Datenträger ablegen. „Einstellungen ohne Zugangsdaten“ eignet sich nicht für den Umzug.
+6. **Konfiguration herunterladen:** Config-Editor → „System › Sicherung und Werkzeuge“ (früher „System-Werkzeuge“) → „Konfigurationssicherung“ → „Raw Download“ und die Bestätigung annehmen. Die Datei nur auf einem privaten Datenträger ablegen. „Einstellungen ohne Zugangsdaten“ eignet sich nicht für den Umzug.
 
 ## A2. Neues Gerät installieren
 
@@ -216,7 +216,7 @@ Die Reparatur setzt Eigentümer und Rechte der übernommenen Dateien und startet
 
 ## A6. Konfiguration importieren
 
-1. Im Config-Editor des neuen Geräts: „System-Werkzeuge“ → „Konfigurationssicherung“ → „Upload“. Im Dialog „Konfiguration importieren“ die Datei aus A1 wählen und „Importieren“ bestätigen. Eine Web-PIN ist auf dem neuen Gerät dafür nicht nötig.
+1. Im Config-Editor des neuen Geräts: „System › Sicherung und Werkzeuge“ → „Konfigurationssicherung“ → „Upload“. Im Dialog „Konfiguration importieren“ die Datei aus A1 wählen und „Importieren“ bestätigen. Eine Web-PIN ist auf dem neuen Gerät dafür nicht nötig.
 2. Die Meldung prüfen: „Konfiguration importiert (n Werte). Lokale Installationspfade wurden beibehalten. HA-Rolle und Peer dieser Anlage wurden beibehalten. Backup wurde bestätigt.“ mit dem Befund „Rollenanker: passt zum Gerät“. Meldet der Import einen Rollen- oder Ankerkonflikt, **nicht** umgehen und die [High-Availability-Dokumentation](High_Availability_Dokumentation.md) beachten.
 3. Ab jetzt gilt die Web-PIN des Altgeräts.
 4. Den direkt nach dem Import angebotenen Einrichtungsdialog bestätigen. Die Installationszentrale richtet dann die fehlenden Module ein, zum Beispiel den Wallbox Manager. Das Angebot erscheint nur unmittelbar nach dem Import; später lassen sich Module in der Installationszentrale einzeln einrichten.

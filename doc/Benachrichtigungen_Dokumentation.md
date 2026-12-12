@@ -55,7 +55,7 @@ Installationsordner selbst.
 
 Die Einrichtung erfolgt danach im **Config Editor**:
 
-1. Öffne die Kategorie **Benachrichtigungen (Telegram)**.
+1. Öffne den Bereich **System › Benachrichtigungen**.
 2. Trage `telegram_token` und `telegram_chat_id` ein.
 3. Vergib einen Namen für dein System (`telegram_device_name`), z.B. "Mein Haus".
 4. Aktiviere die gewünschten Berichte und stelle die Uhrzeiten ein.

@@ -14,6 +14,11 @@ try:
 except ModuleNotFoundError:  # Native Ausführung mit Installer im sys.path
     import control_time  # type: ignore
 
+# Die Freigabe liegt im reinen Entscheidungsmodul, damit der Speicherkern dieselbe Funktion nutzen kann.
+try:
+    from .decision import arbitrate_grants
+except ImportError:  # pragma: no cover - fallback for direct Installer-path imports
+    from Wallbox.decision import arbitrate_grants
 
 ACTIVE_STAGES = frozenset({
     "await_budget", "ramp_to_zero", "zero_settle", "set_phase",
@@ -1490,59 +1495,6 @@ def aggregate_reservations(chargers, *, now_ts=0.0):
         "targets": sorted({_int(item.get("target_phases"), 0) for item in reservations if _int(item.get("target_phases"), 0) in (1, 3)}),
         "started_ts": min((_float(item.get("started_ts"), 0.0) for item in reservations), default=0.0),
         "expires_ts": max((_float(item.get("lease_until_ts"), 0.0) for item in reservations), default=0.0),
-    }
-
-
-def arbitrate_grants(
-    requests, *, available_w, heatpump_running=False,
-    heatpump_running_commitment_w=0, safety_margin_w=0, now_ts=0.0,
-):
-    """Grant committed transitions first and only fully grant new requests."""
-
-    now = _float(now_ts, 0.0)
-    flexible = max(
-        0,
-        _int(available_w, 0)
-        - (max(0, _int(heatpump_running_commitment_w, 0)) if heatpump_running else 0)
-        - max(0, _int(safety_margin_w, 0)),
-    )
-    items = [dict(item) for item in (requests or []) if isinstance(item, dict)]
-    items.sort(key=lambda item: (str(item.get("grant_state")) != "committed", _float(item.get("started_ts"), 0.0), _int(item.get("wb_id"), 0)))
-    grants = []
-    for item in items:
-        requested = max(0, _int(item.get("requested_w"), 0))
-        committed = str(item.get("grant_state")) == "committed" or max(0, _int(item.get("committed_w"), 0)) > 0
-        if committed:
-            granted = requested
-            grant_state = "committed"
-            blocker = ""
-            flexible = max(0, flexible - granted)
-        elif requested > 0 and flexible >= requested:
-            granted = requested
-            grant_state = "granted"
-            blocker = ""
-            flexible -= granted
-        else:
-            granted = 0
-            grant_state = "waiting"
-            blocker = "running_heatpump_commitment" if heatpump_running else "insufficient_headroom"
-        grants.append({
-            "reservation_id": str(item.get("reservation_id") or item.get("transition_id") or ""),
-            "wb_id": max(0, _int(item.get("wb_id"), 0)),
-            "requested_w": requested,
-            "granted_w": granted,
-            "grant_state": grant_state,
-            "lease_until_ts": _float(item.get("lease_until_ts", item.get("expires_ts")), now),
-            "blocker": blocker,
-            "reason_code": blocker or "phase_transition_granted",
-        })
-    return {
-        "schema_version": "wallbox_phase_transition_grants_v2",
-        "grants": grants,
-        "reserved_w_total": sum(item["granted_w"] for item in grants),
-        "flexible_budget_after_commitments_w": flexible,
-        "heatpump_running": bool(heatpump_running),
-        "heatpump_running_commitment_w": max(0, _int(heatpump_running_commitment_w, 0)),
     }
 
 

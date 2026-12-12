@@ -4,7 +4,7 @@ E3DC-Control kann Dimplex-Wärmepumpen mit WPM Touch und NWPM IP-Modul über Mod
 
 ## Konfiguration
 
-Im Config Editor:
+Im Config-Editor unter **Peripherie › Verbraucher › Wärmepumpe** (früher „Smart Home & Verbrauchsprognose“):
 
 - `WP-/Verbrauchslogging aktivieren`: Ein
 - `Wärmepumpen Typ`: `Dimplex WPM Touch / NWPM`

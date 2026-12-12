@@ -123,7 +123,7 @@ seine Werte als unbekannt (`rscp_section_unavailable`). Eine gültige
 Leistungsprobe bleibt für die übrigen Verbraucher verfügbar. Fehlt eine
 konfigurierte Ladegrenze, verwendet der Speicherplan nur eine BMS-Ladegrenze
 aus einer frischen, gültigen Leistungsprobe. Bei fehlender oder überalterter
-BMS-Grenze plant er keine Akkuladung ein. Unwetter-Netzladen und Preis-Boost
+BMS-Grenze plant er keine Akkuladung ein. Unwetter-Netzladen und Negativpreis-Boost
 erzeugen einen Ladeauftrag nur im belegten Leistungsrahmen. Die physische Verbraucherobergrenze
 berücksichtigt bei fehlender oder als 0 W gemeldeter maximaler Entladeleistung
 allein die verfügbare PV-Leistung. Ein physischer Rahmen von 0 W begrenzt

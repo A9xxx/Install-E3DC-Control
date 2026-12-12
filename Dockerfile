@@ -156,6 +156,8 @@ RUN find -P /app/pi/Install -xdev -type d -exec chmod 0755 -- {} + && \
     test -f /app/pi/Install/html/cost_history_view.php && \
     test -f /app/pi/Install/html/daily_stats_cli.php && \
     test -f /app/pi/Install/html/doku_suche.json && \
+    test -f /app/pi/Install/html/energiefluss_vorschau.php && \
+    test -f /app/pi/Install/html/energiefluss_vorschau.js && \
     test -f /app/pi/Install/html/get_cost_history.php && \
     test -f /app/pi/Install/html/heatpump_season.php && \
     test -f /app/pi/Install/html/pv_entity_projection.php && \

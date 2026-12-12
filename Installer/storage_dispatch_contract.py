@@ -796,7 +796,6 @@ def _input_revisions(plan: Dict[str, Any], timeline: List[Dict[str, Any]]) -> Di
     policy = {
         "direct_marketing": plan.get("direct_marketing"),
         "market_plan": plan.get("market_plan"),
-        "cheap_grid_charge": plan.get("cheap_grid_charge"),
         "storm_grid_charge": plan.get("storm_grid_charge"),
         "predump": {
             key: plan.get(key)
@@ -1406,7 +1405,9 @@ def _plan_material(plan: Dict[str, Any]) -> Dict[str, Any]:
         if isinstance(material.get("planner"), dict)
         else {}
     )
-    planner = copy.deepcopy(source_planner)
+    # Das Material wird nur gehasht (revision_hash) und danach verworfen. Flache Kopien genügen deshalb überall dort,
+    # wo nur Schlüssel der kopierten Ebene ersetzt oder entfernt werden; das Planobjekt selbst bleibt unverändert.
+    planner = dict(source_planner)
     # Der neue DV-Planer ist in dieser Phase reine Diagnose. Seine Revision
     # darf deshalb weder die produktive plan_id noch daraus abgeleitete
     # slot_id-/Runtime-Generationen verändern.
@@ -1436,7 +1437,7 @@ def _plan_material(plan: Dict[str, Any]) -> Dict[str, Any]:
         else None
     )
     if source_trajectory is not None:
-        trajectory = copy.deepcopy(source_trajectory)
+        trajectory = dict(source_trajectory)
         # Selbstidentitäten werden erst nach dem fachlichen Planhash gesetzt.
         # Alle physikalischen Werte, Aktionen, Lasten und Revisionen bleiben
         # dagegen vollständig Teil des Planmaterials.
@@ -1447,14 +1448,15 @@ def _plan_material(plan: Dict[str, Any]) -> Dict[str, Any]:
             if not isinstance(item, dict):
                 normalized_trajectory_slots.append(item)
                 continue
-            normalized = copy.deepcopy(item)
+            normalized = dict(item)
             normalized["slot_id"] = None
             provenance = (
-                normalized.get("provenance")
+                dict(normalized["provenance"])
                 if isinstance(normalized.get("provenance"), dict)
                 else None
             )
             if provenance is not None:
+                normalized["provenance"] = provenance
                 # Die Vorgänger-Slot-ID hängt wie ``slot_id`` selbst vom
                 # fachlichen Planhash ab. Für den Planhash wird nur diese
                 # Selbstidentität neutralisiert; der Trajektorienhash bindet

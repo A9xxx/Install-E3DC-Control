@@ -612,6 +612,16 @@ verfügbaren Überschuss. Jede Speicherentladung zieht sie grundsätzlich vom
 in der openWB selbst erlaubt sein. Die Entladefreigabe von E3DC-Control allein
 erzwingt keine Fahrzeugladung.
 
+Neuere Versionen der openWB Software 2.x bringen eine eigene aktive
+Speichersteuerung mit. Sind dort die RSCP-Zugangsdaten des E3DC hinterlegt,
+kann die openWB den Speicher selbst laden, entladen oder sperren. E3DC-Control
+regelt denselben Speicher über seine Lade- und Entladegrenzen. Wenn
+E3DC-Control den Speicher regelt, bleibt die aktive Speichersteuerung der
+openWB deshalb ausgeschaltet. Sonst geben zwei Systeme dem Speicher
+gleichzeitig Vorgaben, und Ladekurve, Netzladen und Notstromreserve von
+E3DC-Control lassen sich nicht mehr verlässlich einhalten. Die Ladepriorität
+der openWB ist davon unabhängig und bleibt wie oben empfohlen eingestellt.
+
 Ein bewusster Wechsel in E3DC-Control auf `PV-Kurve ruhig` oder `PV + Akku bis
 Untergrenze` setzt die openWB einmal auf PV. Eine direkt an der openWB gewählte
 Einstellung `Sofort` oder `Stop` bleibt danach auch über einen Manager-Neustart
@@ -643,6 +653,13 @@ Pfad bewährt:
   angesprochen. Eine zusätzliche openWB-Software-2-Instanz als Vermittler führt
   leicht zu Ping-Pong, weil die SW2 ihre eigene Regellogik gegen die Vorgaben
   von E3DC-Control setzt.
+* **Firmware-Update der Box:** Ist eine Wallbox als „openWB Pro (connect.php)“ mit
+  gültiger IP eingetragen, zeigt die Seite „Wallbox“ oben den Knopf **Pro-Update**
+  (bei zwei Pro-Boxen je Box „Pro-Update WB1“ bzw. „WB2“). Nach einer Rückfrage
+  sendet E3DC-Control `update=1` an die Box, die dann ihr Firmware-Update startet
+  und währenddessen neu starten kann; der Vorgang wird im Befehlsprotokoll der
+  Wallbox vermerkt. Das geschieht nur auf Klick, nie automatisch, und gehört nicht
+  zur Regelung.
 * **Klare Stromvorgaben:** E3DC-Control trennt hart zwischen `0 A` als Stop und
   dem normgerechten Startbereich ab `6 A`. Beendet das Fahrzeug selbst die
   Ladung, bleibt das Angebot stehen wie an einer Box ohne gestecktes Auto
@@ -756,17 +773,14 @@ betragen: 50 A mit 10 A Reserve ergeben 40 A. Die Hauslast wird zusätzlich
 am Netzpunkt berücksichtigt: Die gemessenen Boxleistungen werden abgezogen,
 die verbleibende Hauslast geht ohne Zuschlag ein. Für den Hausanschluss zählen ausschließlich die drei frischen, gültigen Phasenwerte des E3DC-Leistungsmessers. Darin sind Haus, Akku, Wärmepumpe und Wallboxen bereits enthalten. Die eigenen gemessenen Wallboxanteile werden genau einmal abgezogen; eine Leistungsfaktor-Marge gibt es nicht. Die Reserve begrenzt nur die Wallboxsumme: Der Rahmen ist der kleinere Wert aus Anschluss minus Reserve minus unbekannten Boxanteilen und Anschluss minus positiver gehaltener Hauslast. Die eingetragene Netzphase gilt wie eingetragen; eine abweichende Messung erscheint als Hinweis. Netzwert und Phasensumme werden für diesen Rahmen nicht gegeneinander geprüft.
 
-Bei gleichzeitigem Akku-Netzladen und Fahrzeugladen verwendet E3DC-Control ein gemeinsames Phasenbudget mit Akkuvorrang. Aus den Phasenwerten werden der gemessene Akkuanteil und die frisch gemessenen, selbst geregelten Fahrzeuganteile jeweils einmal gelöst. Der ausführbare Netzladeauftrag erhält zuerst seinen Anteil innerhalb des Anschlussrahmens; die Wallboxen teilen sich den verbleibenden Raum. Die höchste belastete Phase bestimmt die Akkugrenze. Ohne Netzladeauftrag wird keine nominelle Akkuleistung vorgehalten.
+Bei gleichzeitigem Akku-Netzladen und Fahrzeugladen hat der Hausspeicher Vorrang. Der Speicher bemisst seinen Netzladerahmen ohne die Fahrzeuge: Aus den Phasenwerten werden die gemessene Akkuleistung und die frisch gemessenen, selbst geregelten Fahrzeuganteile jeweils einmal gelöst, und die höchste verbleibende Phase bestimmt die Akkugrenze. Die Wallboxen erhalten keinen Anteil des Akkuauftrags vorgehalten. Sie regeln auf die tatsächlich gemessene Phasenlast, in der die gerade fließende Akkuleistung enthalten ist, und nutzen den Rest des Anschlussrahmens. Steigt die Akkuleistung, wächst die gemessene Last, und die Wallboxen senken im nächsten Regeltakt ab; die Absenkung zielt auf volle Ampere unter dem Rahmen. Lädt der Akku weniger als beauftragt, bleibt der freie Rahmen für die Fahrzeuge nutzbar. Fehlt eine Einzelmessung, bleibt der betreffende Verbraucher im Gesamtwert enthalten.
 
-Im Wallboxrahmen ersetzt der Zielanteil den bereits enthaltenen Akku-Istanteil. Ein kleineres Ziel öffnet den schnellen gemessenen Deckel nicht. Die vorhandenen Reserven werden nicht addiert. Fehlt eine Einzelmessung, bleibt der betreffende Verbraucher im Gesamtwert enthalten. Fehlt der Akkuauftrag oder ist sein Laufzeitanteil ungültig beziehungsweise veraltet, gilt wieder der bisherige Rahmen mit dem gemessenen Akku. Mit dem Auftragsende entfällt der Zielanteil. Die schnelle elektrische Absenkung, Schutzstopps, die Quittungsbrücke und die Datenfrist bleiben wirksam.
+Die Wallbox-Karte unterscheidet bei einer Stromabsenkung zwei Ursachen:
 
-Die Wallbox-Karte unterscheidet bei einer Stromabsenkung drei Ursachen:
-
-- **Hausanschluss:** „Grenze am Hausanschluss erreicht. Ladestrom absenken.“ Der gemessene Phasenrahmen verlangt auch ohne den freigehaltenen Akku-Anteil eine Absenkung. Ein elektrischer Stopp am Rahmen bleibt immer ein Schutzstopp am Hausanschluss.
-- **Vorrang Akku:** „Akku lädt aus dem Netz und hat Vorrang. Ladestrom vorübergehend absenken.“ Erst der freigehaltene Anteil des Akku-Netzladeauftrags verursacht die Absenkung; dies ist Rangfolge, kein Schutz.
+- **Hausanschluss:** „Grenze am Hausanschluss erreicht. Ladestrom absenken.“ Der gemessene Phasenrahmen verlangt eine Absenkung. Lädt der Akku dabei gemessen mit mindestens 300 W, lautet die Meldung „Grenze am Hausanschluss erreicht – der Akku lädt mit Vorrang aus dem Netz. Ladestrom absenken.“ Ein elektrischer Stopp am Rahmen bleibt immer ein Schutzstopp am Hausanschluss.
 - **Begrenzung:** „Höchststrom der Ladestation erreicht.“ Die Grenze von Wallbox, Kabel oder Fahrzeugprofil bestimmt den Sollstrom; dies ist kein Schutzstopp.
 
-Im Log stehen die gemessene Restlast (einschließlich tatsächlich fließendem Akkustrom) und der zusätzlich für Akku-Netzladen freigehaltene Strom je Phase getrennt. Beide Angaben stammen aus derselben gehaltenen Messgrundlage; der Vorhalt wird nicht nochmals als Hauslast gebucht. Bei fehlendem Ursachennachweis bleibt die allgemeine Meldung zum elektrischen Rahmen. Stromvorgaben, Start, Stopp, Takt und Quittung bleiben unverändert.
+Im Log stehen die gehaltene Hauslast je Phase (einschließlich des tatsächlich fließenden Akkustroms) und die gemessene Akkuleistung. Bei fehlendem Ursachennachweis bleibt die allgemeine Meldung zum elektrischen Rahmen.
 
 Ohne gültige Phasenwerte warten neue Starts, Sofortladen, Fortsetzen und Phasenwechsel. Eine laufende Ladung nutzt während der vorhandenen Datenfrist den letzten gemessenen Hauswert unverändert und hält sofort Mindeststrom; nach 60 Sekunden endet sie. Nach dem Nullsetzen einer Phasenfolge bleibt die Box ohne gültige Phasenwerte auf 0 A. Elektrische Grenzen und Nutzerstopps wirken weiterhin sofort. Falsche, aber frische und gültige Zählerwerte oder eine falsch eingetragene Netzphase können zu einer dauerhaften Überschreitung führen. Ein fremder Lastsprung in der Datenlücke bleibt bis zum Fristende unbemerkt.
 
@@ -777,8 +791,11 @@ gesendeter Start oder eine gesendete Erhöhung zählt mit dem gesendeten Strom,
 bis die Box ihn quittiert (Messung näher am neuen Wert, spätestens nach
 30 Sekunden); eine Absenkung zählt erst, wenn die Messung gesunken ist. Ein
 Angebot, das ein Auto nicht nimmt, belegt nichts. Erhöht wird nur im so
-gemessenen Rahmen und mit einem halben Ampere Abstand zum Deckel, damit kleine
-Schwankungen des Hauswerts den Sollstrom nicht pendeln lassen. Ein stehender
+gemessenen Rahmen und höchstens bis zum kleinsten Rahmen der letzten zwei
+Minuten, damit eine schwankende Last im Haus oder ein Akku, der seine
+Netzladeleistung nachführt, den Sollstrom nicht pendeln lässt; ein kurzer
+Lastsprung erlaubt die Anhebung also erst nach zwei Minuten Luft. Abgesenkt wird
+sofort, auf volle Ampere unter dem Rahmen. Ein stehender
 Sollstrom bleibt bis zur gemeinsamen Zuteilung; so sinkt bei einer
 Überschreitung die nachrangige Box.
 
@@ -1082,6 +1099,43 @@ genügt nicht. Beim Anstecken zählt auch der bereits davor empfangene aktuelle 
 Neuanstecken desselben Fahrzeugs mit unverändertem Profil beginnt eine neue Episode.
 Ältere openWB-Versionen ohne die benannten Themen liefern keinen solchen Hinweis.
 
+### Zielladen der openWB in der Prognose (experimentell)
+
+Mit dem Schalter „Zielladen der openWB in der Prognose zeigen (experimentell)“
+(`wb_openwb_plan_forecast_enable`, Standard aus) im Config-Editor unter
+„Peripherie › Verbraucher › Wallbox › Wallbox: Geräte und Betriebsart“, Block
+„openWB Software 2.x Rolle“, zeigt die Prognose einen
+an der openWB eingestellten Zielladen-Plan als eigene Markierung, auf dem Desktop
+und mobil:
+
+* Die Markierung reicht von jetzt bis zum nächsten Zieltermin. Der Text lautet
+  etwa „Auto: Zielladen bis 08:59 auf 100 % (nach Strompreis)“, bei einer
+  Mengenvorgabe „… auf 30 kWh“. Liegt der Termin mehr als einen Tag entfernt,
+  steht der Wochentag davor. Sind mehrere Pläne aktiv, nennt der Text die Zahl
+  („1 von 2 Plänen“).
+* Quelle ist allein die Ladevorlage am Ladepunkt der openWB
+  (`openWB/chargepoint/<Ladepunkt>/set/charge_template`), nicht die gespeicherte
+  Fahrzeugvorlage; bei einer vorübergehend geänderten Vorlage weichen beide ab.
+  Meldet die openWB einen aktuellen Plan, gilt er, sonst der aktive Plan mit dem
+  nächsten Termin. Den Termin rechnet E3DC-Control aus Uhrzeit und Wiederholung
+  (täglich, wöchentlich, einmalig) in deutscher Ortszeit.
+* Gezeigt wird nur, wenn die openWB Zielladen als Lademodus meldet, das Auto
+  angesteckt ist und die MQTT-Verbindung besteht. Fehlt eine Angabe, ist der Plan
+  unvollständig oder älter als 30 Sekunden, erscheint keine Markierung.
+* Gezeigt wird nur der Plan, nicht die einzelnen Ladezeiten: Wann die openWB
+  innerhalb des Zeitraums lädt, zeigt sie in ihrer Statusmeldung. Speicherplan,
+  Hauslast, Netzladen und Wallbox-Regelung bleiben unverändert, E3DC-Control
+  sendet dafür keine Befehle. Plannamen und Fahrzeugdaten werden nicht übernommen.
+* Das Diagnosepaket enthält den gelesenen Plan mit Grund im openWB-Status
+  (`openwb_scheduled_plan`, `openwb_scheduled_plan_valid`,
+  `openwb_scheduled_plan_reason`), auch bei ausgeschaltetem Schalter.
+
+Kurze Testanleitung: Schalter einschalten und speichern. An der openWB Zielladen
+wählen, einen Plan aktivieren und das Auto anstecken. Die Prognose zeigt nach
+spätestens einer Minute die Markierung mit Zielzeit und Ziel. Nach dem Abstecken
+oder dem Wechsel in einen anderen Lademodus verschwindet sie mit der nächsten
+Aktualisierung. Für eine Rückmeldung das Diagnosepaket „Wallbox“ anhängen.
+
 ### openWB Software 2.x als Secondary
 
 Für openWB Software 2.x im Secondary-Betrieb gilt der offizielle Secondary-Pfad.
@@ -1198,7 +1252,7 @@ Beim bewussten Wechsel auf „Beobachten“ und beim Fortsetzen einer Pause in d
 | `Netzladefenster beendet: Fahrzeug hat im Fenster nicht geladen …` | Freigabe stand, es wurde nie geladen; Freigabe auf Mindeststrom ohne Toggle zurückgenommen. | Keine; ein schlafendes Fahrzeug wird nicht angestoßen. |
 | `Flankengate: stop_toggle_downgraded` | Stopp angefordert; ohne frischen freigegebenen Boxzustand bleibt die Flanke aus. | Zustand und Verbindung der Box prüfen. |
 | `wb_pv_budget.json veraltet (Ns) – drossle WB auf 6A` | Storage Manager hat 15–45 s nichts geschrieben. | Storage-Manager-Journal prüfen, wenn es sich häuft. |
-| `wb_pv_budget.json Timeout (Ns) – stoppe WB` | Storage Manager > 45 s ohne Budgetdatei. | Storage Manager läuft nicht oder hängt; Dienst prüfen. |
+| `wb_pv_budget.json Timeout (Ns) – Ladung endet mit der Datenfrist` | Storage Manager > 45 s ohne Budgetdatei; eine laufende Ladung hält den Mindeststrom und endet rund 75 Sekunden nach dem letzten Budget (15 Sekunden bis zur Ungültigkeit plus 60-Sekunden-Datenfrist). | Storage Manager läuft nicht oder hängt; Dienst prüfen. |
 | `wb_pv_budget.json Lesefehler überbrückt (…)` | Lesezugriff traf den atomaren Austausch; der letzte gültige Stand zählt weiter. | Keine; nur die Häufigkeit ist ein Hinweis auf stark ausgelastete SD-Karte/CPU. |
 | `wb_pv_budget.json nicht lesbar und kein gültiger Vorstand` | Datei seit Prozessstart nie gültig gelesen. | Ramdisk und Storage Manager prüfen. |
 | `Plan verbraucht` / `Ladeplanung auf 0 gesetzt` | Manueller Ladeplan ohne Wiederholung ist abgearbeitet. | Bei täglichem Bedarf „Täglich wiederholen“ einschalten. |
@@ -1369,7 +1423,7 @@ Ein Zuteilungsfehler macht den Anteil unbekannt. Fehlt die elektrische
 Gruppenzuteilung, gilt für jede Box der elektrische Nulldeckel, und laufende
 Boxen stoppen sofort. Für andere fehlende Live-, Box- oder Anteilsdaten sowie
 gesperrte Budgets gilt die vorhandene 60-Sekunden-Datenfrist
-mit Mindeststrom; danach stoppt die Ladung. Ein veraltetes Budget hält den Mindeststrom; nach 45 Sekunden ohne neues Budget endet eine PV- oder Akkuladung. Die Datenfrist wird erst nach zehn
+mit Mindeststrom; danach stoppt die Ladung. Das gilt auch, wenn der Speicherregler kein neues Budget liefert: Nach 15 Sekunden gilt das Budget als ungültig, die Ladung hält den Mindeststrom und endet nach der 60-Sekunden-Datenfrist; eine eigene, kürzere Budgetfrist gibt es nicht. Die Datenfrist wird erst nach zehn
 Sekunden durchgehend gültiger Daten zurückgesetzt. Läuft diese Erholung beim
 Ablauf der 60 Sekunden noch, endet die Ladung erst mit der nächsten
 ungültigen Probe, höchstens rund zehn Sekunden später; bis dahin bleibt der
@@ -1407,7 +1461,7 @@ auch dort wirksam. Die Primary-Direktregelung verwendet denselben Kern.
 
 Fehlt nur der gültige PV-Teil, halten PV-Boxen höchstens den Mindeststrom,
 ohne Start oder Anhebung; Akkuboxen nutzen das gültige Gesamtbudget weiter.
-Veraltetes Gesamtbudget führt zum Mindeststrom, nach 45 Sekunden zum Stopp.
+Veraltetes Gesamtbudget führt zum Mindeststrom und rund 75 Sekunden nach dem letzten Budget zum Stopp (15 Sekunden bis zur Ungültigkeit plus 60-Sekunden-Datenfrist).
 Bei ungültigen Livewerten gelten zunächst zehn Sekunden Halt, danach
 Mindeststrom und nach 60 Sekunden ein Stopp über den bestehenden Befehlsweg.
 
@@ -1517,7 +1571,7 @@ gelegentlich erneut. Zusatzsicherungen und Reserven für andere
 Hausverbraucher bleiben eigene Nutzereinstellungen.
 
 Die Netzphasen werden über die eindeutige ROOT-Rolle des E3DC-Leistungsmessers
-zugeordnet. Im Config-Editor unter „E3DC System-Verbindung“ wählt
+zugeordnet. Im Config-Editor unter „E3DC-Heimspeicher › Verbindung und Leistungsmesser“ (früher „E3DC System-Verbindung“) wählt
 „Wurzelzähler / PM-Index“ (`wurzelzaehler`) mit 0 die Gerätezuordnung;
 ein gültiger Index von 1 bis 65535 übersteuert sie.
 Bei falschen Phasenwerten ist die Zuordnung unter „Wurzelzähler / PM-Index“

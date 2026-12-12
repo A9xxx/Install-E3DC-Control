@@ -703,8 +703,7 @@ class LuxtronikChannelController:
                 tariff.get("mode") != "active" or tariff.get("storage_safety_veto") is True
                 or any(reason.endswith("_missing_or_blocked")
                 for reason in tariff.get("blockers", [])
-                if reason != "restart_free_missing_or_blocked"
-                and not (reason == "storage_free_missing_or_blocked" and not e3dc_gap)
+                if not (reason == "storage_free_missing_or_blocked" and not e3dc_gap)
                 and not (e3dc_gap and reason in (
                     "data_fresh_missing_or_blocked", "storage_free_missing_or_blocked")))))
             # Die PV-Rücknahme behält ihre bestehende Wiederanlauffrist.
@@ -747,16 +746,16 @@ class LuxtronikChannelController:
                 stop_allowed = False
             if desired[name] and not state["possible_effect"]:
                 # Die Wiedereinschaltsperre zählt ab dem gemessenen
-                # Verdichterstillstand, für alle Startwege gleich.
+                # Verdichterstillstand, für alle Startwege gleich. Zeigt die
+                # frische, gültige Beobachtung einen laufenden Verdichter, gibt
+                # es nichts wieder einzuschalten: Ein Auftragswechsel wartet nicht.
                 anchor = restart_anchor_ts(
                     ctx.get("wp_last_pv_boost_stop_ts"),
                     observation_valid=ctx.get("wp_compressor_observation_valid"),
                     compressor_stop_ts=ctx.get("wp_compressor_last_stop_ts"))
                 takt_until = anchor + restart_hold
-                ww_takeover = bool(name == "ww" and desired[name]["owner"] == "pv"
-                    and pv_demand.get("ww_takeover") is True and runtime_current
-                    and ctx.get("wp_compressor_running_now") is True)
-                takt_wait = bool(not ww_takeover and ctx.get("WP_TAKT_PROTECT") and anchor > 0 and now < takt_until)
+                compressor_running = bool(runtime_current and ctx.get("wp_compressor_running_now") is True)
+                takt_wait = bool(not compressor_running and ctx.get("WP_TAKT_PROTECT") and anchor > 0 and now < takt_until)
                 waits = [(takt_until, "restart_block")] if takt_wait else []
                 if state["stop_until"] > now:
                     waits.append((state["stop_until"], "stop_until"))

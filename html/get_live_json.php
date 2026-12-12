@@ -84,6 +84,34 @@ function openwbHintProjection($record) {
     return $result;
 }
 
+// Zielladen der openWB in der Prognose (experimentell, Standard aus): nur Anzeige, kein Eingang
+// in Budget, Hauslast oder Speicherplan. Gezeigt wird nur ein gültiger, frischer Plan aus einer
+// bestehenden MQTT-Sitzung; sonst null mit Grund.
+function openwbScheduledPlanProjection($record, $config) {
+    $plan = $record['openwb_scheduled_plan'] ?? null;
+    $age = openwbHintAge($record['ts'] ?? null);
+    $deadline = is_array($plan) ? ($plan['deadline_ts'] ?? null) : null;
+    if (!cfgBool($config['wb_openwb_plan_forecast_enable'] ?? false, false)) {
+        $reason = 'disabled';
+    } elseif (($record['openwb_settings_session_valid'] ?? null) !== true) {
+        $reason = 'mqtt_disconnected';
+    } elseif ($age === null || $age >= 30) {
+        $reason = 'status_stale';
+    } elseif (($record['openwb_scheduled_plan_valid'] ?? null) !== true || !is_array($plan)) {
+        $given = $record['openwb_scheduled_plan_reason'] ?? null;
+        $reason = is_string($given) && preg_match('/^[a-z_]{1,40}$/', $given) && $given !== 'ok' ? $given : 'plan_missing';
+    } elseif (!is_int($deadline) || $deadline <= time()) {
+        $reason = 'deadline_passed';
+    } else {
+        $reason = 'ok';
+    }
+    return [
+        'openwb_scheduled_plan' => $reason === 'ok' ? $plan : null,
+        'openwb_scheduled_plan_hint_valid' => $reason === 'ok',
+        'openwb_scheduled_plan_reason' => $reason,
+    ];
+}
+
 function liveCloseSessionLock() {
     if (session_status() === PHP_SESSION_ACTIVE) {
         @session_write_close();
@@ -3661,7 +3689,7 @@ $data = [
     'cheap_grid_boost_window' => null,
     'cheap_grid_boost_next_window' => null,
     'cheap_grid_boost_allow' => [],
-    'cheap_grid_charge' => null,
+    'cheap_grid_boost_target_soc' => null,
     'direct_marketing' => null,
     'direct_marketing_monitor' => null,
     'direct_marketing_daily_report' => null,
@@ -3974,6 +4002,63 @@ function liveStorageStateCurveBinding($plan, $state, $displayDay) {
 // Planabruf get_forecast_data.php liefert sie einmal je Planstand aus derselben
 // Quelle (storage_plan.json). Hier bleiben nur die Kennwerte, die Live-Kacheln
 // und die Marktanzeige im Takt lesen: Status, Bindung, Zeitstempel, Kurzform.
+function liveNegativePriceBoostState($marketPlan, $config, $nowMs) {
+    // Nur Anzeige: Der Marktvertrag des Speicherplans ist die einzige Quelle; Fenster sind
+    // die zusammenhängenden Viertelstunden mit dem Vertrag „Negativpreis-Aufnahme“.
+    $enabled = in_array(strtolower(trim((string)($config['cheap_grid_boost_enable'] ?? '0'))), ['1', 'true', 'yes', 'on', 'ein'], true);
+    $state = [
+        'cheap_grid_boost_enabled' => $enabled,
+        'cheap_grid_boost_active' => false,
+        'cheap_grid_boost_window' => null,
+        'cheap_grid_boost_next_window' => null,
+        'cheap_grid_boost_allow' => [],
+        'cheap_grid_boost_target_soc' => null,
+        'cheap_grid_boost_plan_ts' => null,
+    ];
+    if (!$enabled || !is_array($marketPlan)) return $state;
+    $state['cheap_grid_boost_plan_ts'] = $marketPlan['created_ts'] ?? null;
+    $windowOf = function ($contract) {
+        return [
+            'start_timestamp' => e3dcTimestampMs($contract['start_ts'] ?? null),
+            'end_timestamp' => e3dcTimestampMs($contract['end_ts'] ?? null),
+            'min_billing_price' => $contract['min_billing_ct'] ?? ($contract['billing_ct'] ?? null),
+        ];
+    };
+    $active = is_array($marketPlan['active_contract'] ?? null) ? $marketPlan['active_contract'] : null;
+    $activeStart = $active ? e3dcTimestampMs($active['start_ts'] ?? null) : null;
+    $activeEnd = $active ? e3dcTimestampMs($active['end_ts'] ?? null) : null;
+    // Der Vertrag reicht bis zum Ende des Negativfensters; ein veralteter Plan (Planfrist plus 20 s Karenz wie im
+    // Speicherdienst) zeigt ihn nicht mehr als aktiv.
+    $planValidUntil = e3dcTimestampMs($marketPlan['valid_until_ts'] ?? null);
+    if ($active && ($active['action'] ?? '') === 'negative_price_absorb'
+            && $planValidUntil !== null && $nowMs <= $planValidUntil + 20000
+            && $activeStart !== null && $activeEnd !== null && $activeStart <= $nowMs && $nowMs < $activeEnd) {
+        $released = is_array($active['released_consumers'] ?? null) ? array_map('strval', $active['released_consumers']) : [];
+        $state['cheap_grid_boost_active'] = true;
+        $state['cheap_grid_boost_allow'] = [
+            'battery' => in_array('storage', $released, true),
+            'wallbox' => in_array('wallbox', $released, true),
+            'heatpump' => in_array('heatpump', $released, true),
+            'heater' => in_array('heater', $released, true),
+        ];
+        $target = $active['forecast']['negative_price_storage']['target_soc_pct'] ?? null;
+        $state['cheap_grid_boost_target_soc'] = is_numeric($target) ? (float)$target : null;
+    }
+    foreach (($marketPlan['contracts'] ?? []) as $contract) {
+        if (!is_array($contract) || ($contract['action'] ?? '') !== 'negative_price_absorb') continue;
+        $window = $windowOf($contract);
+        if ($window['start_timestamp'] === null || $window['end_timestamp'] === null) continue;
+        if ($window['start_timestamp'] <= $nowMs && $nowMs < $window['end_timestamp']) {
+            if ($state['cheap_grid_boost_active']) $state['cheap_grid_boost_window'] = $window;
+            continue;
+        }
+        if ($window['start_timestamp'] > $nowMs && $state['cheap_grid_boost_next_window'] === null) {
+            $state['cheap_grid_boost_next_window'] = $window;
+        }
+    }
+    return $state;
+}
+
 function liveMarketPlanForDisplay($marketPlan) {
     if (!is_array($marketPlan)) return null;
     // Vertragsliste und Prognosefenster (Halteplan, bediente Slots, Fenster-
@@ -6339,6 +6424,9 @@ if (is_array($liveData) && isset($liveData['PV_Power'])) {
                 foreach (openwbHintProjection($openwbData) as $hintKey => $hintValue) {
                     $data['wb_' . $hintKey] = $hintValue;
                 }
+                foreach (openwbScheduledPlanProjection($openwbData, $confData['config'] ?? []) as $planKey => $planValue) {
+                    $data['wb_' . $planKey] = $planValue;
+                }
                 $data['wb_fault_text'] = $openwbData['fault_text'] ?? '';
                 $data['wb_reported_phases']          = (int)($openwbData['phases_in_use'] ?? 0);
                 $data['wb_reported_phases_actual']   = (int)($openwbData['phases_actual'] ?? 0);
@@ -6468,6 +6556,13 @@ if (is_array($liveData) && isset($liveData['PV_Power'])) {
                 // Wie der Storage Manager (storage_home_wp_split): Nur wenn die WP im
                 // E3DC-Hauswert steckt, wird sie später vom Hausverbrauch abgezogen.
                 $data['wp_home_includes_wp'] = $wpPmValid && e3dcHeatpumpHomeIncludesWp(
+                    $confData['config']['storage_home_wp_split'] ?? 'include',
+                    $data['home_raw'] ?? 0,
+                    $data['wp']
+                );
+                // Lage der WP (steckt sie im E3DC-Hauswert?) unabhängig von der Gültigkeit der Messung,
+                // nur für die Beschriftung „Haus inkl. WP“; Rechenwege lesen weiter wp_home_includes_wp.
+                $data['wp_split_includes_wp'] = e3dcHeatpumpHomeIncludesWp(
                     $confData['config']['storage_home_wp_split'] ?? 'include',
                     $data['home_raw'] ?? 0,
                     $data['wp']
@@ -6767,10 +6862,19 @@ if ($wpSourceIsFresh) {
                     'file_ts' => @filemtime($wpSourceFile) ?: null];
             }
 
-            $data['wp_ww_temp'] = (float)($wpJson['Warmwasser-Ist'] ?? ($wpJson['Warmwasser_Ist'] ?? 0));
-            $data['wp_rl_temp'] = (float)($wpJson['Ruecklauf_Ist'] ?? ($wpJson['Rücklauf'] ?? 0));
-            $data['wp_vl_temp'] = (float)($wpJson['Vorlauf_Ist'] ?? ($wpJson['Vorlauf'] ?? 0));
-            $data['wp_vl_soll'] = (float)($wpJson['Vorlauf_Soll'] ?? ($wpJson['Rückl.-Soll'] ?? 0));
+            // Fehlende oder nicht numerische iDM-Werte bleiben unbekannt (null), nie 0 °C.
+            $idmTemp = static function (array $src, array $keys): ?float {
+                foreach ($keys as $key) {
+                    if (isset($src[$key]) && is_numeric($src[$key]) && is_finite((float)$src[$key])) {
+                        return (float)$src[$key];
+                    }
+                }
+                return null;
+            };
+            $data['wp_ww_temp'] = $idmTemp($wpJson, ['Warmwasser-Ist', 'Warmwasser_Ist']);
+            $data['wp_rl_temp'] = $idmTemp($wpJson, ['Ruecklauf_Ist', 'Rücklauf']);
+            $data['wp_vl_temp'] = $idmTemp($wpJson, ['Vorlauf_Ist', 'Vorlauf']);
+            $data['wp_vl_soll'] = $idmTemp($wpJson, ['Vorlauf_Soll', 'Rückl.-Soll']);
             $kaelteIst = $wpJson['Kaeltespeicher_Ist'] ?? $wpJson['Kaeltespeicher_Temp'] ?? $wpJson['Kältespeicher_Ist'] ?? null;
             if ($kaelteIst !== null && is_numeric($kaelteIst)) {
                 $data['wp_kaelte_temp'] = (float)$kaelteIst;
@@ -6779,11 +6883,11 @@ if ($wpSourceIsFresh) {
             if ($kaelteSoll !== null && is_numeric($kaelteSoll)) {
                 $data['wp_kaelte_soll'] = (float)$kaelteSoll;
             }
-            // Suche nach Außentemperatur robust:
-            $outTemp = 0;
+            // Suche nach Außentemperatur robust; ohne Wert bleibt sie unbekannt (null):
+            $outTemp = null;
             foreach ($wpJson as $k => $v) {
                 if (stripos($k, 'zuluft') !== false || stripos($k, 'Aussentemp') !== false || stripos($k, 'Außentemp') !== false || stripos($k, 'Auentemp') !== false) {
-                    $outTemp = (float)$v;
+                    $outTemp = $idmTemp([$k => $v], [$k]);
                     break;
                 }
             }
@@ -7713,6 +7817,9 @@ if (($wb2NativeType === 'openwb' || $wb2NativeType === 'openwb_pro')
         $data['wb2_openwb_control_mode'] = openwbDisplayControlMode($confData['config']['wb2_mode'] ?? null);
         foreach (openwbHintProjection($openwbData2) as $hintKey => $hintValue) {
             $data['wb2_' . $hintKey] = $hintValue;
+        }
+        foreach (openwbScheduledPlanProjection($openwbData2, $confData['config'] ?? []) as $planKey => $planValue) {
+            $data['wb2_' . $planKey] = $planValue;
         }
         $data['wb2_fault_text'] = $openwbData2['fault_text'] ?? '';
         $data['wb2_mode'] = $data['wb2_chargemode'];
@@ -9938,9 +10045,6 @@ if (
                 $data[$dstKey] = (bool)$storState[$srcKey];
             }
         }
-        if (!empty($storState['cheap_grid_charge']) && is_array($storState['cheap_grid_charge'])) {
-            $data['cheap_grid_charge'] = $storState['cheap_grid_charge'];
-        }
         if (!empty($storState['direct_marketing_monitor']) && is_array($storState['direct_marketing_monitor'])) {
             $data['direct_marketing_monitor'] = $storState['direct_marketing_monitor'];
         }
@@ -10737,12 +10841,6 @@ if ($storagePlanFresh) {
         $data['storage_sim_curve'] = $simCurve;
         $data['storage_curve_anchors'] = $curveAnchors;
         // Metadaten: Ziel-SoC, erreichbarer Max-SoC, Q-Ratio
-        $cheapGridCharge = (isset($storPlan['cheap_grid_charge']) && is_array($storPlan['cheap_grid_charge']))
-            ? $storPlan['cheap_grid_charge']
-            : null;
-        if ($cheapGridCharge !== null) {
-            $data['cheap_grid_charge'] = $cheapGridCharge;
-        }
         $directMarketing = $directMarketingForCurve;
         if ($directMarketing !== null) {
             $data['direct_marketing'] = $directMarketing;
@@ -10996,7 +11094,6 @@ if ($storagePlanFresh) {
             'display_day_start'=> $storageDisplayDay['display_day_start_ts_ms'] ?? ($today0 * 1000),
             'display_day_end'  => $storageDisplayDay['display_day_end_ts_ms'] ?? ($today1 * 1000),
             'has_target_curve' => !empty($targetCurve),
-            'cheap_grid_charge'=> $cheapGridCharge,
             'market_plan'      => $marketPlan,
             'market_plan_summary'=> $marketPlanSummary,
             'direct_marketing'=> $directMarketing,
@@ -11065,31 +11162,12 @@ if ($storagePlanFresh) {
     }
 }
 
-// --- Preis-Boost: EPEX-Fenster und Verbraucher-Freigaben für Frontend ---
-$priceBoostPlanFile = '/var/www/html/ramdisk/price_boost_plan.json';
-if (file_exists($priceBoostPlanFile) && (time() - filemtime($priceBoostPlanFile) < 86400)) {
-    $pbPlan = @json_decode(file_get_contents($priceBoostPlanFile), true);
-    if ($pbPlan && is_array($pbPlan)) {
-        $nowMs = time() * 1000;
-        $activeWin = (isset($pbPlan['active_window']) && is_array($pbPlan['active_window'])) ? $pbPlan['active_window'] : null;
-        $activeStart = e3dcTimestampMs($activeWin['start_timestamp'] ?? null);
-        $activeEnd = e3dcTimestampMs($activeWin['end_timestamp'] ?? null);
-        $boostActiveNow = !empty($pbPlan['active']) && $activeStart !== null && $activeEnd !== null && $activeStart <= $nowMs && $nowMs < $activeEnd;
-        $data['cheap_grid_boost_enabled'] = !empty($pbPlan['enabled']);
-        $data['cheap_grid_boost_active'] = $boostActiveNow;
-        $data['cheap_grid_boost_allow'] = (isset($pbPlan['allow']) && is_array($pbPlan['allow'])) ? $pbPlan['allow'] : [];
-        $data['cheap_grid_boost_window'] = $boostActiveNow ? $activeWin : null;
-        foreach (($pbPlan['windows'] ?? []) as $win) {
-            $end = e3dcTimestampMs($win['end_timestamp'] ?? null);
-            if ($end > $nowMs) {
-                $data['cheap_grid_boost_next_window'] = $win;
-                break;
-            }
-        }
-        $data['cheap_grid_boost_price_limit_ct'] = $pbPlan['price_limit_ct'] ?? null;
-        $data['cheap_grid_boost_plan_ts'] = $pbPlan['ts'] ?? null;
-    }
-}
+// --- Negativpreis-Boost: Fenster und Verbraucher-Freigaben aus dem Marktvertrag des Speicherplans ---
+$data = array_merge($data, liveNegativePriceBoostState(
+    isset($marketPlanFull) && is_array($marketPlanFull) ? $marketPlanFull : null,
+    $wallboxConfig,
+    time() * 1000
+));
 
 // --- Watchdog Warning (Failsafe) ---
 $watchdogWarningFile = '/var/www/html/ramdisk/watchdog_warning.json';
@@ -11263,6 +11341,14 @@ $data['house_battery_soc'] = [
     'age_s' => $displayTs === null ? null : max(0, time() - $displayTs),
     'domain' => 'house_battery',
 ];
+// Gültigkeit der Strangleistungen (dc0_w/dc1_w bleiben unverändert): nur wenn dieselbe Messprobe wie
+// die Anzeige den Strangwert meldet und die PV-Leistung gültig ist; das Anlagenbild zeigt sonst „--“ statt 0.
+foreach (['dc0_w', 'dc1_w'] as $dcKey) {
+    $dcRaw = $displaySample[$dcKey] ?? null;
+    $data[$dcKey . '_valid'] = !empty($data['pv_valid']) && is_numeric($dcRaw) && is_finite((float)$dcRaw)
+        && (int)$dcRaw === (int)($data[$dcKey] ?? PHP_INT_MIN);
+}
+unset($dcKey, $dcRaw);
 
 // Serverzeit beim Senden: Der Browser rechnet die Messfrist auf der Uhr der Anlage, nicht der des Geräts.
 $data['server_now_ts'] = round(microtime(true), 3);

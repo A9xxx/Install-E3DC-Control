@@ -147,9 +147,8 @@ $showClimate = telegramConfigTruthy($config['climate_enable'] ?? '0') || $climat
 
 $consumptionParts = [$row['home_consumption'], $row['wb_consumption'], $row['wb2_consumption'] ?? null, $row['wp_consumption'], $climateConsumption];
 $total_cons = in_array(null, $consumptionParts, true) || !empty($row['house_includes_unknown_wallbox']) ? null : array_sum($consumptionParts);
-$houseLabel = !empty($row['house_includes_unknown_wallbox'])
-    ? 'Haus inkl. Wallbox (unbekannt' . (isset($row['house_unknown_wallbox_minutes']) ? ', ' . (int)$row['house_unknown_wallbox_minutes'] . ' Min. ohne Messwert' : '') . ')'
-    : 'Hausverbrauch';
+$houseLabel = e3dcHouseConsumptionLabel(!empty($row['house_includes_unknown_wallbox']),
+    isset($row['house_unknown_wallbox_minutes']) ? (int)$row['house_unknown_wallbox_minutes'] : null);
 function telegramDailyNumber($value, $digits = 2) {
     return $value === null ? 'unbekannt' : number_format($value, $digits, ',', '.');
 }

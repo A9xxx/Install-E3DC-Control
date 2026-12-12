@@ -2,21 +2,30 @@
 import json
 import math
 try:
-    from Installer import consumer_priority as cp, control_time
+    from Installer import consumer_priority as cp, control_time, heatpump_pv_contract as wpv
     from Installer.heatpump_pv_contract import heatpump_start_reservation_duration_s
     from Installer.storage_dispatch_contract import revision_hash
-    from Installer.Storage.kern import waerme_hauslast
+    from Installer.Storage.kern import LEISTUNG_MAX_W, waerme_hauslast, _kurve_gueltig
+    from Installer.Wallbox.decision import arbitrate_grants
 except ModuleNotFoundError:
     import consumer_priority as cp
     import control_time
+    import heatpump_pv_contract as wpv
     from heatpump_pv_contract import heatpump_start_reservation_duration_s
     from storage_dispatch_contract import revision_hash
-    from Storage.kern import waerme_hauslast
+    from Storage.kern import LEISTUNG_MAX_W, waerme_hauslast, _kurve_gueltig
+    from Wallbox.decision import arbitrate_grants
 
 
 def _art(v):
     return "wallbox" if v.art.startswith("wallbox_") else {
         "waermepumpe": "heatpump", "heizstab": "heater"}.get(v.art)
+
+
+def _ist_w(v, jetzt):
+    """Frische Istleistung eines laufenden Wärmeverbrauchers (Messfrist), sonst None; keine Ersatzzahl."""
+    w = v.leistung.zahl(jetzt, 0, LEISTUNG_MAX_W)
+    return int(w) if w is not None and w > 0 else None
 
 
 def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
@@ -28,24 +37,39 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
     Anteil geht an die übrigen (Rückforderung). Der Wärme-Nachlauf nach einem Prioritätswechsel kommt aus der
     gemeinsamen monotonen Wachuhr (wp_runon_active), nicht aus der Wandzeit. Ein gehaltener Verbraucher (offenes
     Startangebot, Phasenumschaltung) zählt wie ein laufender: Seine Reservierung wird vor der Reihenfolge gebucht,
-    höchstens in Höhe der eigenen Anfrage."""
+    höchstens in Höhe der eigenen Anfrage.
+
+    Laufende Wärme behält ihre frische Istleistung wie im Produkt; Geräteminima sind Startschwellen. Ohne eigenen
+    Akkuvertrag steckt sie im Hausmesspunkt: Der Rahmen wächst um genau diesen Betrag, sie bucht ihn vor allen
+    anderen, und für die übrigen bleibt der Rahmen gleich (genau einmal, kein zweiter Abzug). Ohne frische Messung
+    bleibt sie ohne Anteil im Haus."""
     previous = previous_contract or {}
     requests = dict.fromkeys(cp.CONSUMERS, 0)
     minimums = dict(cp.CONSUMER_MIN_W)
     enabled = dict.fromkeys(cp.CONSUMERS, False)
     active = dict(enabled)
     caps = dict(requests)
+    hauslast = dict(requests)
+    laufend = dict(requests)
     for anteil in budget.verbraucher:
         v = anteil.verbraucher
         name = _art(v)
         if name is None or name in wartend:
             continue
-        # Laufende Hauslast steht bereits im Hausmesspunkt des Budgets: kein zweiter Anteil.
-        if v.anfrage_w is None or v.gesperrt or v.laeuft and waerme_hauslast(v):
+        if v.anfrage_w is None or v.gesperrt:
+            continue
+        im_haus = v.laeuft and waerme_hauslast(v)
+        ist = _ist_w(v, now_s) if name != "wallbox" and v.laeuft else None
+        if im_haus and ist is None:
             continue
         request = max(0, int(v.anfrage_w))
         if v.klasse in ("pv_only", "floor_closed") and v.pv_only_w is not None:
             request = min(request, max(0, int(v.pv_only_w)))
+        if im_haus:
+            hauslast[name] += ist
+            request = max(request, ist)
+        elif ist is not None:
+            laufend[name] += ist
         requests[name] += request
         minimums[name] = max(minimums[name], int(v.mindest_w))
         enabled[name] = True
@@ -58,16 +82,29 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
     if reservations_w:
         # Eine Reservierung bucht einen Teil der eigenen Anfrage, nie mehr (kein zweiter Lastabzug).
         reservations_w = {name: min(max(0, int(w)), requests.get(name, 0)) for name, w in reservations_w.items()}
-    pv = max(0, int(budget.pv_w.wert_w or 0))
-    total = max(0, int(budget.rahmen_w or 0))
+    gueltig = budget.pv_w.gueltig and budget.rahmen_w is not None
+    zuschlag = sum(hauslast.values()) if gueltig else 0
+    pv = max(0, int(budget.pv_w.wert_w or 0)) + zuschlag
+    total = max(0, int(budget.rahmen_w or 0)) + zuschlag
     pv = min(pv, total)
+    vorn = tuple(name for name in ("heatpump", "heater") if zuschlag and hauslast[name] > 0)
+    reservations_w = dict(reservations_w or {})
+    for name in cp.CONSUMERS:
+        # Laufende Wärme mit Vertrag: Startschwelle höchstens bis zur tragbaren Istleistung (PV plus eigenes Akkurecht).
+        gebucht = (hauslast[name] if name in vorn else
+            min(laufend[name], pv - zuschlag + min(total - pv, caps[name])))
+        if gebucht > 0:
+            minimums[name] = min(minimums[name], gebucht)
+        if name in vorn:
+            reservations_w[name] = max(reservations_w.get(name, 0), gebucht)
+            active[name] = True
     contract = cp.allocate_consumer_budget_contract(total, requests, order,
-        enabled=enabled, evidence_valid=budget.pv_w.gueltig and budget.rahmen_w is not None,
+        enabled=enabled, evidence_valid=gueltig,
         minimums_w=minimums, maximums_w={name: max(requests[name], minimums[name]) for name in cp.CONSUMERS},
-        active=active, reservations_w=reservations_w,
+        active=active, reservations_w=reservations_w or None,
         previous_active=previous.get("active"), priority_changed_at_s=priority_changed_at_s,
         now_s=now_s, wp_runon_s=wp_runon_s, wp_runon_active_override=wp_runon_active, pv_pool_w=pv,
-        battery_pool_w=total-pv, battery_caps_w=caps)
+        battery_pool_w=total-pv, battery_caps_w=caps, priority_front=vorn)
     contract.update(command_eligible=dict(enabled),
         command_allocations=dict(contract["allocations"]),
         accounting_allocations=dict(contract["allocations"]))
@@ -100,10 +137,12 @@ def reservierungen(phasen):
     return dict(wallbox=int(w)) if (phasen or {}).get("aktiv") is True and type(w) in (int, float) and w > 0 else None
 
 
-# Schlanker Lease-Zustand. Ein Startangebot an einen stehenden Verbraucher bucht seinen
-# Anteil, bis die Messung den Start zeigt (Annahme), die Startgeneration wechselt oder die Frist abläuft; danach wartet
-# er eine Wartezeit, und sein Anteil geht an die übrigen. Fristen laufen auf der gemeinsamen monotonen Wachuhr.
+# Schlanker Lease-Zustand für Wärmepumpe und Heizstab. Ein Startangebot an einen stehenden Verbraucher bucht seinen
+# Anteil, bis die Messung den Start zeigt (Annahme) oder die Frist abläuft; danach wartet er eine Wartezeit, und sein
+# Anteil geht an die übrigen. Fristen laufen auf der gemeinsamen monotonen Wachuhr. Die Wallbox hat keine Angebotsuhr:
+# Ihr Start ist die 60-s-Qualifizierung des Wallbox-Managers, solange Anfrage und Rahmen tragen.
 LEASE_ANGEBOT, LEASE_WARTEN = "angebot", "warten"
+LEASE_VERBRAUCHER = ("heatpump", "heater")
 
 
 def _zahl_oder(wert, std):
@@ -115,10 +154,10 @@ def _zahl_oder(wert, std):
 
 
 def lease_regeln(cfg):
-    """Fristen aus derselben Konfiguration wie der Produkt-Zuteiler: WP nach Startsemantik, Box und Heizstab kurz."""
+    """Fristen aus derselben Konfiguration wie der Produkt-Zuteiler: WP nach Startsemantik, Heizstab kurz."""
     kurz = min(60.0, max(5.0, _zahl_oder(cfg.get("consumer_start_lease_duration_s"), 25.0)))
     warte = min(120.0, max(1.0, _zahl_oder(cfg.get("consumer_start_lease_retry_s"), 15.0)))
-    return dict(heatpump=heatpump_start_reservation_duration_s(cfg), wallbox=kurz, heater=kurz), warte
+    return dict(heatpump=heatpump_start_reservation_duration_s(cfg), heater=kurz), warte
 
 
 def _uhr(dauer_s, probe):
@@ -129,12 +168,12 @@ def _gruppe(budget, name):
     return [a.verbraucher for a in budget.verbraucher if _art(a.verbraucher) == name]
 
 
-def leases_pruefen(budget, vorher, probe, generation, warte_s):
-    """Offene Angebote gegen Messung, Generation und Frist. Rückgabe (gebucht {Name: W}, wartend {Name}, Zustand)."""
+def leases_pruefen(budget, vorher, probe, warte_s):
+    """Offene Angebote gegen Messung und Frist. Rückgabe (gebucht {Name: W}, wartend {Name}, Zustand)."""
     gebucht, wartend, neu = {}, set(), {}
     for name, lease in (vorher if isinstance(vorher, dict) else {}).items():
-        if name not in cp.CONSUMERS or not isinstance(lease, dict):
-            continue
+        if name not in LEASE_VERBRAUCHER or not isinstance(lease, dict):
+            continue                       # Auch ein gespeichertes Wallbox-Angebot aus einem älteren Stand entfällt.
         uhr = control_time.evaluate_guard(lease.get("uhr"), probe, minimum_s=0.0)
         gruppe = _gruppe(budget, name)
         if lease.get("art") == LEASE_WARTEN:
@@ -147,8 +186,6 @@ def leases_pruefen(budget, vorher, probe, generation, warte_s):
             continue                       # Annahme: die Messung zeigt den Start, die Last trägt der Messpunkt.
         if not any((v.anfrage_w or 0) > 0 and not v.gesperrt for v in gruppe):
             continue                       # Bedarf zurückgezogen oder Nutzer-Aus: kein Angebot mehr.
-        if name == "wallbox" and lease.get("generation") != generation:
-            continue                       # Neue Startgeneration: ein altes Angebot erlaubt keinen Start.
         if uhr["active"]:
             gebucht[name] = int(lease.get("w") or 0)
             neu[name] = dict(lease, uhr=uhr)
@@ -158,16 +195,16 @@ def leases_pruefen(budget, vorher, probe, generation, warte_s):
     return gebucht, wartend, neu
 
 
-def leases_anbieten(budget, zuteilung, leases, probe, generation, dauern):
-    """Neues Angebot an stehende Verbraucher mit zugeteiltem Anteil; laufende tragen sich über die Messung."""
+def leases_anbieten(budget, zuteilung, leases, probe, dauern, ohne=()):
+    """Neues Angebot an stehende Verbraucher mit zugeteiltem Anteil; laufende tragen sich über die Messung. Die WP im
+    PV-Pfad der Luxtronik (``ohne``) startet über den PV-Vertrag, nicht über ein Startangebot."""
     neu = dict(leases)
     zuteilungen = zuteilung["commands"]["allocations"] if zuteilung["valid"] else {}
-    for name in cp.CONSUMERS:
+    for name in LEASE_VERBRAUCHER:
         w = int(zuteilungen.get(name) or 0)
-        if name in neu or w <= 0 or any(v.laeuft for v in _gruppe(budget, name)):
+        if name in neu or name in ohne or w <= 0 or any(v.laeuft for v in _gruppe(budget, name)):
             continue
-        neu[name] = dict(art=LEASE_ANGEBOT, w=w, generation=generation if name == "wallbox" else None,
-            uhr=_uhr(dauern[name], probe))
+        neu[name] = dict(art=LEASE_ANGEBOT, w=w, uhr=_uhr(dauern[name], probe))
     return neu
 
 
@@ -191,11 +228,143 @@ def startfinanzierung(budget, zuteilung, leases, wartend):
         command_authorized_w=befohlen, state=zustand, reason_code=grund)
 
 
+def pv_waermevertrag(budget, zuteilung, eingang, waerme, *, reihenfolge, phasen=None, reserve=False):
+    """PV-Startfreigabe und PV-Halten der Luxtronik (Typ 0) mit der bewährten Vertragslogik und Kerneingängen.
+
+    Quellbild aus den Kernmessungen (Netz, Akku, PV, SoC, Verbraucher, je mit Messfrist) und dem Ladeanspruch des
+    Kerns; die gemessenen Quellen werden wie im alten Regler einmal zugeordnet (Haus zuerst, dann die konfigurierte
+    Reihenfolge). Startkapazität aus der Messung, für eine stehende WP ohne offene Wirkung höchstens der PV-Topf des
+    Kerns abzüglich der Verbraucher vor ihr. Die WP bleibt Hausverbraucher (R-WP-01): Akku- und Netzanteil sind 0,
+    die Akkuüberbrückung zählt nur mit. Gebunden wird an die Kernzuteilung."""
+    jetzt, konfig = eingang.jetzt_s, waerme.get("konfig") or {}
+    gemessen = konfig.get("control_mode") == "measured"
+    vertrag = zuteilung["contract"]
+    zuteilungen = zuteilung["commands"]["allocations"] if zuteilung["valid"] else dict.fromkeys(cp.CONSUMERS, 0)
+    netz, akku = (getattr(eingang, n).zahl(jetzt, -LEISTUNG_MAX_W, LEISTUNG_MAX_W) for n in ("netz", "akku"))
+    pv, soc, haus = eingang.pv.zahl(jetzt, 0, LEISTUNG_MAX_W), eingang.soc.zahl(jetzt, 0, 100), budget.house_base_w
+
+    def messung(passt):
+        werte = [v.leistung.zahl(jetzt, 0, LEISTUNG_MAX_W) for v in eingang.verbraucher if passt(v.art)]
+        return None if None in werte else sum(werte)
+    wp_w, box_w = messung(lambda art: art == "waermepumpe"), messung(lambda art: art.startswith("wallbox_"))
+    stab_w = messung(lambda art: art == "heizstab")
+    bilanz = netz is not None and akku is not None
+    lasten = dict(house=max(0.0, haus - (wp_w or 0) - (stab_w or 0)) if haus is not None else 0.0,
+                  heatpump=wp_w or 0, wallbox=box_w or 0, heater=stab_w or 0)
+    toepfe, zuordnung, offen = dict(pv=max(0.0, pv or 0.0), battery=max(0.0, -(akku or 0.0)),
+                                    grid=max(0.0, netz or 0.0)), {}, 0.0
+    for name in ("house",) + tuple(reihenfolge):
+        rest, zuordnung[name] = float(lasten[name]), {}
+        for topf in ("pv", "battery", "grid"):
+            zuordnung[name][topf] = min(rest, toepfe[topf])
+            toepfe[topf] -= zuordnung[name][topf]
+            rest -= zuordnung[name][topf]
+        offen += rest
+    frisch = bool(bilanz and None not in (pv, soc, haus, wp_w, box_w, stab_w) and offen <= 250.0)
+    anspruch = budget.akkuanspruch_w
+    angebot = max(0.0, -netz - max(0.0, anspruch - akku)) if bilanz and anspruch is not None else None
+    defizit = max(0.0, netz + max(0.0, anspruch - akku)) if angebot is not None else None
+    boxen = [v for v in eingang.verbraucher if v.art.startswith("wallbox_")]
+    phasen_aktiv = (phasen or {}).get("aktiv") is True
+    wp_vorrang = bool(reihenfolge.index("heatpump") < reihenfolge.index("wallbox") and box_w is not None
+                      and any(not v.gesperrt for v in boxen) and not phasen_aktiv)
+    laeuft = any(v.laeuft for v in eingang.verbraucher if v.art == "waermepumpe")
+    reihe = list(vertrag.get("consumer_priority_effective_order") or reihenfolge)
+    davor = (set(vertrag.get("priority_front") or ()) | set(reihe[:reihe.index("heatpump")] if "heatpump" in reihe
+                                                            else reihe)) - {"heatpump"}
+    quellen = vertrag.get("source_allocations") or {}
+    pv_rest = max(0, int(vertrag.get("pv_pool_w") or 0) - sum(int((quellen.get(n) or {}).get("pv_w") or 0)
+                                                              for n in davor)) if zuteilung["valid"] else 0
+    kapazitaet = (max(0.0, angebot - defizit + (wp_w or 0) + ((box_w or 0) if wp_vorrang else 0))
+                  if gemessen and angebot is not None else pv_rest)
+    if not laeuft and waerme.get("wirkung_offen") is not True:
+        kapazitaet = min(kapazitaet, pv_rest)
+    bedarf = waerme.get("bedarf") if isinstance(waerme.get("bedarf"), dict) else None
+    alter = jetzt - bedarf["sample_ts"] if bedarf and type(bedarf.get("sample_ts")) in (int, float) else None
+    schutz = ("user_off" if waerme.get("auto_aus") is True else bedarf["protection_reason"]
+              if alter is not None and 0.0 <= alter <= 45.0 and bedarf.get("protection_reason") in wpv.HARD_PROTECTIONS
+              else "heatpump_source_evidence_invalid" if not frisch and not (bilanz and gemessen)
+              else "emergency_reserve" if reserve else "heatpump_source_evidence_invalid" if not frisch else "")
+    reaktion_w = 0.0 if gemessen else float(konfig.get("max_power_w") or konfig.get("start_power_w") or 0.0)
+    quelle = dict(schema="heatpump_pv_source_v1", source_owner="speicherkern",
+        control_mode=konfig.get("control_mode", "reserved"), fresh=frisch, balance_fresh=bilanz,
+        sample_ts=float(eingang.messzeit_s or 0.0), balance_grid_w=netz if bilanz else None,
+        balance_battery_w=akku if bilanz else None, measured_pv_offer_w=angebot, measured_pv_deficit_w=defizit,
+        wallbox_measured_w=int(box_w) if bilanz and box_w is not None else None,
+        deficit_wallbox_reclaim_w=int(box_w) if wp_vorrang and bilanz else None,
+        prospective_capacity_w=kapazitaet, shared_capacity_w=kapazitaet,
+        battery_available_w=0, battery_available_wh=0.0, battery_reaction_available_w=0, grid_available_w=0,
+        battery_response_required_w=reaktion_w,
+        battery_response_required_wh=reaktion_w * float(konfig.get("reaction_s") or 0.0) / 3600.0,
+        battery_actual_w=zuordnung["heatpump"]["battery"] if frisch else 0.0,
+        grid_actual_w=zuordnung["heatpump"]["grid"] if frisch else 0.0,
+        protection_reason=schutz, source_assignments_w=zuordnung, source_unassigned_w=offen,
+        curve_forecast=waerme.get("prognose") or dict(valid=False, covers=False, reason="curve_forecast_missing"),
+        restart=waerme.get("neustart") is True)
+    pfad = waerme.get("pfad") is True
+    bewertet = dict(bedarf, requested=False, qualified=False) if bedarf is not None and not pfad else bedarf
+    anfrage = wpv.evaluate_heatpump_pv_request(bewertet, bedarf.get("observation") if bedarf is not None else {},
+        waerme.get("vorzustand"), quelle, clock_sample=waerme.get("uhr"), config=konfig)
+    if waerme.get("berechtigt") is not True or phasen_aktiv:
+        anfrage["start_candidate"] = False
+        anfrage.setdefault("blockers", []).append("heatpump_start_not_eligible")
+        if not (anfrage.get("state") or {}).get("active_command") and anfrage.get("control_mode") != "measured":
+            anfrage["request_w"] = int(wp_w or 0) if laeuft else 0
+    wp_zuteilung = int(zuteilungen.get("heatpump") or 0)
+    grant = wpv.bind_heatpump_pv_grant(anfrage, allocated_w=wp_zuteilung,
+        shared_funded_w=min(wp_zuteilung, int(kapazitaet)), battery_funded_w=0, grid_funded_w=0,
+        wallbox_actual_w=box_w if box_w is not None else math.inf,
+        wallbox_target_w=int(zuteilungen.get("wallbox") or 0), phase_transition_active=phasen_aktiv,
+        clock_sample=waerme.get("uhr"), handoff_required=not wp_vorrang)
+    grant["allocation_owned"] = pfad
+    if not pfad:
+        grant.update(command_authorized=False, hold_required=False, withdrawal_required=False, protection_reason="",
+                     reason="accounting_only_other_heat_demand")
+    return dict(vertrag=grant, quelle=quelle, pfad=pfad,
+                freigabe=grant.get("command_authorized") is True or grant.get("hold_required") is True)
+
+
+def korridorlage(eingang):
+    """Korridorlage im Format des alten Reglers aus der Kurve, nach der der Kern den Akku führt (Kerneingang
+    ``kurve``): ``no_curve``, wenn der Plan keine Kurve trägt, sonst der SoC gegen Boden und Deckel dieser Kurve.
+    Ein ungültiger SoC oder eine ungültige oder abgelaufene Kurve ergibt eine leere Lage; die gibt nichts frei."""
+    soc = eingang.soc.zahl(eingang.jetzt_s, 0, 100)
+    if soc is None:
+        return ""
+    if eingang.kurve is None:
+        return "no_curve"
+    if not _kurve_gueltig(eingang.kurve, eingang.jetzt_s):
+        return ""
+    k = eingang.kurve
+    return "above_ceiling" if soc > k.deckel_pct else "inside_band" if soc >= k.boden_pct else "below_floor"
+
+
+def phasenfreigaben(budget, contract, phasen, jetzt):
+    """Phasenfreigaben im Format des alten Reglers; der Kern stellt sie selbst aus.
+
+    Dieselbe reine Freigabe wie dort (``Wallbox.decision.arbitrate_grants``) mit dem Kernrahmen als Budget: Der Rahmen enthält die
+    laufende Box, die Reservierung zählt also nur in der Zuteilung (kein zweiter Abzug); eine laufende WP behält ihre
+    Istleistung, die Sicherheitsmarge kommt aus der Aufnahme. Ohne gültige Zuteilung ist der Rahmen 0: Eine neue
+    Anfrage wartet, eine gebundene Sequenz behält ihre Freigabe. Die Freigabe erlaubt nur den Wechsel; den
+    Hausanschluss je Phase schützt weiter der Wallbox-Pfad."""
+    wp = [a.verbraucher for a in budget.verbraucher if _art(a.verbraucher) == "heatpump" and a.verbraucher.laeuft]
+    marge = phasen.get("marge_w")
+    freigaben = arbitrate_grants(list(phasen.get("reservierungen") or ()),
+        available_w=max(0, int(contract.get("total_budget_w") or 0)), heatpump_running=bool(wp),
+        heatpump_running_commitment_w=sum(_ist_w(v, jetzt) or 0 for v in wp),
+        safety_margin_w=max(0, int(marge)) if type(marge) in (int, float) and math.isfinite(marge) else 0,
+        now_ts=jetzt)
+    return dict(wallbox_phase_transition_grants=freigaben,
+        wallbox_phase_transition_requested_w_total=max(0, int(phasen.get("reserviert_w") or 0)),
+        wallbox_phase_transition_until_ts=float(phasen.get("frist_s") or 0.0))
+
+
 def projektion(budget, zuteilung, eingang, jetzt, *, haltezone=None, intent=None, leases=None, wartend=(),
-               phasen=None):
+               phasen=None, waerme=None):
     """Erzeugt einen eigenständigen Draht-Snapshot ohne Datei- oder MQTT-Schreibweg; kein Produktfeld wird
     übernommen (die frühere Durchreichung entfällt). Betriebsrecht, Startangebote, WP-Startfinanzierung und
-    Phasenreservierung stammen aus der eigenen Zuteilung."""
+    Phasenreservierung stammen aus der eigenen Zuteilung; PV-Vertrag und PV-Pause der WP (``waerme``, nur im
+    Führungsbetrieb) aus dem eigenen Vertrag."""
     haltezone = budget.haltezone if haltezone is None else haltezone
     contract = zuteilung["contract"]
     valid = zuteilung["valid"]
@@ -204,15 +373,34 @@ def projektion(budget, zuteilung, eingang, jetzt, *, haltezone=None, intent=None
     wb = allocations["wallbox"]
     sources = (contract.get("source_allocations") or {}).get("wallbox") or dict(pv_w=0, battery_w=0)
     leases = leases or {}
+    finanzierung = startfinanzierung(budget, zuteilung, leases, wartend)
+    waerme = waerme or {}
+    pv_vertrag = {key: waerme[key] for key in ("vertrag", "quelle") if key in waerme}
+    # Startfreigabe der WP im Leserformat, genau eine Schreibstelle: im PV-Pfad der Luxtronik der PV-Vertrag des Kerns
+    # (Freigabe oder Halten), sonst die eigene Startfinanzierung (gültige Zuteilung trägt die Startleistung, kein
+    # laufender Verdichter, keine Wartezeit); dieselbe Bedeutung wie die Startfreigabe des Produkt-Zuteilers.
+    wp_start = (waerme["freigabe"] is True if waerme.get("pfad") is True else bool(valid
+                and finanzierung["state"] in ("idle", "start_offered")
+                and 0 < finanzierung["required_start_w"] <= finanzierung["command_authorized_w"]))
+    contract = dict(contract, heatpump_boost_permission_active=wp_start,
+                    authorized_heatpump_budget_w=int(allocations["heatpump"]),
+                    **({"heatpump_pv_contract": pv_vertrag["vertrag"], "heatpump_pv_source": pv_vertrag["quelle"]}
+                       if pv_vertrag else {}))
     result = dict(consumer_operating_rights=betriebsrechte(budget, jetzt),
         consumer_start_leases={name: dict(art=lease.get("art"), w=lease.get("w"),
             remaining_s=round(float((lease.get("uhr") or {}).get("remaining_s") or 0.0), 1))
             for name, lease in sorted(leases.items())},
-        heatpump_start_funding=startfinanzierung(budget, zuteilung, leases, wartend),
+        heatpump_start_funding=finanzierung, heatpump_boost_permission_active=wp_start,
         wallbox_phase_transition_active=bool((phasen or {}).get("aktiv") is True),
         # Gebuchte Phasenreservierung: höchstens die eigene Anfrage der Box (kein zweiter Lastabzug).
         wallbox_phase_transition_reserved_w=int((contract.get("reservations_w") or {}).get("wallbox") or 0)
             if (phasen or {}).get("aktiv") is True else 0)
+    if pv_vertrag:
+        result["heatpump_pv_contract"] = pv_vertrag["vertrag"]
+    if "pause" in waerme:
+        result["heatpump_pause_request"] = waerme["pause"]
+    if (phasen or {}).get("aktiv") is True:
+        result.update(phasenfreigaben(budget, contract if valid else {}, phasen, jetzt))
     result.update(schema_version="wb_pv_budget_control_v2", ts=int(jetzt),
         data_valid=valid, live_sample_invalid=not valid, budget_w=wb,
         raw_iAVal_w=wb, iAVal_w=wb,
@@ -225,6 +413,7 @@ def projektion(budget, zuteilung, eingang, jetzt, *, haltezone=None, intent=None
         consumer_budget_contract=contract, consumer_budget_contract_valid=valid,
         consumer_total_budget_w=contract["total_budget_w"], consumer_requests_w=contract["requests_w"],
         storage_charge_request_w=budget.akkuanspruch_w,
+        adaptive_curve_relation=korridorlage(eingang),
         wallbox_wbminsoc_hold_zone=haltezone,
         energy_score=dict(free_for_limbs_w=wb, free_for_consumers_raw_w=budget.rahmen_w,
             bat_charge_request_w=budget.akkuanspruch_w, pv_surplus_w=budget.pv_w.wert_w,
@@ -269,6 +458,33 @@ def projektion(budget, zuteilung, eingang, jetzt, *, haltezone=None, intent=None
     result = json.loads(json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False))
     result["budget_revision"] = revision_hash(result)
     return result
+
+
+# Speicherkern, Teil Budget: Im Führungsbetrieb ist das Kernbudget die Quelle
+# des veröffentlichten Verbraucherbudgets. Aus dem Budget des alten Reglers (Hülle) bleiben nur reine Anzeigefelder;
+# jedes Feld, aus dem ein Leser Leistung, Start, Stopp oder Akkustützung ableitet, kommt vom Kern oder fehlt (dann
+# gilt der Standard des Lesers). Identität, Revision und Zeitstempel bildet weiter der Produktschreiber.
+FUEHRUNG_ANZEIGE = frozenset((
+    "manager_title", "state_label", "display_reason", "reason", "control_owner", "control_owner_label",
+    "data_reason", "abregel_active", "abregel_source"))
+
+
+def fuehrungsbudget(huelle, kern, *, reserve=False):
+    """Budget im Produktformat für den Führungsbetrieb: Anzeige aus der Hülle, alles andere aus der Kernprojektion.
+    Hält der Kern im selben Schritt die Notstromreserve (``reserve``), trägt die Datei denselben Zustandsnamen wie der
+    alte Regler; die Leser (etwa der Reservebeleg des Wärme-Tarifs) erkennen die Reserve an diesem Namen."""
+    budget = {key: json.loads(json.dumps(wert)) for key, wert in (huelle or {}).items() if key in FUEHRUNG_ANZEIGE}
+    budget.update({key: json.loads(json.dumps(wert)) for key, wert in kern.items()
+                   if key not in ("producer_identity", "budget_revision")})
+    if budget.get("state") == "speicherkern_schatten":
+        budget["state"] = "ep_reserve_discharge_hold" if reserve is True else "speicherkern"
+    budget["storage_state"] = budget["state"]
+    # Akkustützung nur aus dem eigenen Akkuanteil (Notstrom-Veto und fehlendes Recht: kein Akkuanteil, keine Stützung).
+    if "battery_support_authorized" not in budget:
+        anteil = budget.get("budget_battery_w")
+        budget.update(battery_support_authorized=type(anteil) is int and anteil > 0,
+                      battery_support_reason="consumer_source_booking")
+    return budget
 
 
 def vorab_projektion(budget, eingang, jetzt):

@@ -526,7 +526,7 @@ def wallbox_operator_hint_contract(
 
     if budget_timeout:
         return {
-            "operator_hint": "Wallbox-Budget fehlt seit %.0f s: Regelung stoppt, bis der Storage Manager wieder frische Daten liefert." % _safe_float(budget_age_s, 0.0),
+            "operator_hint": "Wallbox-Budget fehlt seit %.0f s: Mindeststrom; die Ladung endet rund 75 s nach dem letzten Budget und kann wieder starten, sobald der Storage Manager frische Daten liefert." % _safe_float(budget_age_s, 0.0),
             "operator_hint_level": "danger",
             "operator_hint_code": "budget_timeout",
         }
@@ -789,7 +789,7 @@ def wallbox_detail_status_contract(
         return {
             "state": "Kein Budget",
             "state_level": "danger",
-            "state_reason": "Kein frisches Wallbox-Budget vom Storage Manager.",
+            "state_reason": "Kein frisches Wallbox-Budget vom Storage Manager; die Ladung endet rund 75 s nach dem letzten Budget (gemeinsame 60-s-Datenfrist).",
             "min_power_w": min_power_w,
         }
 
@@ -8382,3 +8382,73 @@ def detect_wallbox_command_chatter(
                         })
 
     return {"ok": not violations, "violations": violations, "counts": counts}
+
+
+def _grant_float(value, default=0.0):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _grant_int(value, default=0):
+    try:
+        return int(round(float(value)))
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def arbitrate_grants(
+    requests, *, available_w, heatpump_running=False,
+    heatpump_running_commitment_w=0, safety_margin_w=0, now_ts=0.0,
+):
+    """Grant committed transitions first and only fully grant new requests.
+
+    Liegt hier, weil der Speicherkern nur reine Module laden darf; ``phase_transition`` reicht sie unverändert
+    weiter, damit alter Regler und Kern dieselbe Freigabe nutzen."""
+
+    now = _grant_float(now_ts, 0.0)
+    flexible = max(
+        0,
+        _grant_int(available_w, 0)
+        - (max(0, _grant_int(heatpump_running_commitment_w, 0)) if heatpump_running else 0)
+        - max(0, _grant_int(safety_margin_w, 0)),
+    )
+    items = [dict(item) for item in (requests or []) if isinstance(item, dict)]
+    items.sort(key=lambda item: (str(item.get("grant_state")) != "committed", _grant_float(item.get("started_ts"), 0.0), _grant_int(item.get("wb_id"), 0)))
+    grants = []
+    for item in items:
+        requested = max(0, _grant_int(item.get("requested_w"), 0))
+        committed = str(item.get("grant_state")) == "committed" or max(0, _grant_int(item.get("committed_w"), 0)) > 0
+        if committed:
+            granted = requested
+            grant_state = "committed"
+            blocker = ""
+            flexible = max(0, flexible - granted)
+        elif requested > 0 and flexible >= requested:
+            granted = requested
+            grant_state = "granted"
+            blocker = ""
+            flexible -= granted
+        else:
+            granted = 0
+            grant_state = "waiting"
+            blocker = "running_heatpump_commitment" if heatpump_running else "insufficient_headroom"
+        grants.append({
+            "reservation_id": str(item.get("reservation_id") or item.get("transition_id") or ""),
+            "wb_id": max(0, _grant_int(item.get("wb_id"), 0)),
+            "requested_w": requested,
+            "granted_w": granted,
+            "grant_state": grant_state,
+            "lease_until_ts": _grant_float(item.get("lease_until_ts", item.get("expires_ts")), now),
+            "blocker": blocker,
+            "reason_code": blocker or "phase_transition_granted",
+        })
+    return {
+        "schema_version": "wallbox_phase_transition_grants_v2",
+        "grants": grants,
+        "reserved_w_total": sum(item["granted_w"] for item in grants),
+        "flexible_budget_after_commitments_w": flexible,
+        "heatpump_running": bool(heatpump_running),
+        "heatpump_running_commitment_w": max(0, _grant_int(heatpump_running_commitment_w, 0)),
+    }

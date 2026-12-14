@@ -125,7 +125,7 @@ $paths = getInstallPaths();
     <div class="container">
         <div class="d-flex justify-content-between align-items-center mb-4">
             <a href="index.php" class="nav-link-back"><i class="fas fa-arrow-left me-2"></i>Dashboard</a>
-            <span class="badge bg-success text-light">v5.6.2 Stable</span>
+            <span class="badge bg-success text-light">v5.6.3 Stable</span>
         </div>
         <h1 class="display-4 fw-bold">Hilfe & Support</h1>
         <p class="lead opacity-75">Häufige Fragen und Lösungen rund um E3DC-Control.</p>
@@ -145,7 +145,7 @@ $paths = getInstallPaths();
         <div class="col-12 faq-item" data-tags="docker image stable rollback update">
             <div class="card bg-card border-0 shadow-sm"><div class="card-body">
                 <h5 class="card-title"><span class="tag">Docker</span> Wie prüfe ich Image und Update?</h5>
-                <p>Die mitgelieferte Compose-Datei verwendet standardmäßig <code>image: "ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}"</code>. Ohne Pin folgt sie dem Stable-Tag <code>latest</code>. Ein fester Tag bleibt bei <code>pull</code> absichtlich fest; für einen bewussten Pin wird zum Beispiel <code>E3DC_IMAGE_TAG=v5.6.2</code> in <code>.env</code> gesetzt.</p>
+                <p>Die mitgelieferte Compose-Datei verwendet standardmäßig <code>image: "ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}"</code>. Ohne Pin folgt sie dem Stable-Tag <code>latest</code>. Ein fester Tag bleibt bei <code>pull</code> absichtlich fest; für einen bewussten Pin wird zum Beispiel <code>E3DC_IMAGE_TAG=v5.6.3</code> in <code>.env</code> gesetzt.</p>
                 <p><strong>Update-Knopf und Auto-Update:</strong> Der Container tauscht sein Image nicht selbst. Läuft das Compose-Profil <code>auto-update</code> (Watchtower-Fork <code>ghcr.io/nicholas-fedor/watchtower</code>), gibt der Knopf <strong>System Update</strong> Watchtower über dessen lokale HTTP-API das Signal: Watchtower lädt das Image, erstellt den Container neu, und die Oberfläche lädt nach dem Start neu. Mit <strong>Auto-Update</strong> im Config-Editor passiert dasselbe täglich zur eingestellten Uhrzeit; Watchtower selbst pollt nicht. Gibt es kein neues Image, passiert nichts.</p>
                 <p>Einmalige Freischaltung auf dem Docker-Host im Compose-Ordner (Token für beide Dienste in <code>.env</code>, Container mit Token neu erstellen, Watchtower starten):</p>
                 <pre>cd "${E3DC_DOCKER_PATH:-$HOME/e3dc-docker}"
@@ -246,6 +246,27 @@ sudo docker compose logs --tail=80 e3dc-control</pre>
             </div>
         </div>
 
+        <h4 class="mb-4 text-accent">Neue Speicherregelung (experimentell)</h4>
+        <div class="col-12 faq-item" data-tags="neue speicherregelung speicherkern experimentell führung rückweg vergleichsbetrieb speicherdienst neustart direktvermarktung installationszentrale">
+            <div class="card bg-card border-0 shadow-sm">
+                <div class="card-body">
+                    <h5 class="card-title">
+                        <span class="tag">Speicher</span>
+                        Wie probiere ich die neue Speicherregelung aus?
+                    </h5>
+                    <p>Der Schalter <em>Neue Speicherregelung führt den Speicher (experimentell)</em> im Config-Editor unter <em>E3DC-Heimspeicher › Experimentelle Speicherregelung</em> ist standardmäßig aus. Eingeschaltet steuert die neue Regelung Akku und Verbraucherbudget; die bestehende Regelung rechnet als Rückweg mit.</p>
+                    <ol>
+                        <li>Den Schalter einschalten und speichern.</li>
+                        <li>Den angebotenen Neustart des Speicherdienstes bestätigen (Docker: Container neu starten). Erst danach führt die neue Regelung.</li>
+                        <li>In der Installationszentrale die Karte <em>Neue Speicherregelung</em> beobachten.</li>
+                        <li>Für Rückmeldungen das Diagnosepaket „Forum kompakt“ senden; es enthält Führungsstunden und Rückweggründe als feste Codes.</li>
+                    </ol>
+                    <p><strong>Rückweg:</strong> Den Schalter ausschalten; die bestehende Regelung führt sofort bis zum nächsten Neustart des Speicherdienstes. Dasselbe geschieht von selbst, wenn die Direktvermarktung eingeschaltet wird, eine angeforderte Funktion nicht abgedeckt ist oder die Rechnung der neuen Regelung scheitert; die Karte nennt den Grund.</p>
+                    <p><strong>Grenzen:</strong> Bei eingeschalteter Direktvermarktung führt die neue Regelung nicht. <?= e3dcDocLink('V4_Konfiguration_und_Regelung.md', 'Neue Speicherregelung') ?></p>
+                </div>
+            </div>
+        </div>
+
         <h4 class="mb-4 text-accent">MQTT-Wärmepumpe</h4>
         <div class="alert alert-info faq-item" data-tags="mqtt wärmepumpe waermepumpe heizstab cop heizleistung leistung typ 7 sg-ready shelly smart home"><strong>MQTT-Wärmepumpe (nur Anzeige):</strong>
         Typ 7 zeigt Leistung, Heizleistung, COP, Status und Temperaturen aus MQTT.
@@ -260,6 +281,17 @@ sudo docker compose logs --tail=80 e3dc-control</pre>
         Ohne getrennte Nachricht unter <code>in/heatpump/electric_w</code> bleiben elektrische Einzelleistung und COP unbekannt.
         Ein getrenntes frisches <code>electric_w</code> ermöglicht den COP bei ebenfalls frischer Heizleistung.
         <?= e3dcDocLink('Smart_Home_Mqtt_Websockets.md', 'MQTT-Topics und Einheiten') ?></div>
+        <h4 class="mb-4 text-accent">Stable 5.6.3: Installer, Lastspitzenkappung und Heizstab bei Wolken</h4>
+        <div class="col-12 faq-item" data-tags="5.6.3 stable installer konsole local.user verbindungsprüfung einfache ansicht lastspitzenkappung viertelstunde wallbox heizstab wolkenpuffer akku elwa shelly wärmeplanung tariffenster pro3em inselbetrieb neue speicherregelung experimentell anlagenbild außentemperatur update">
+            <div class="card bg-card border-0 shadow-sm"><div class="card-body">
+                <h5 class="card-title">Was bringt Stable-Release 5.6.3?</h5>
+                <p><strong>Installation:</strong> Eine neue Installation fragt in der Konsole nur noch die Verbindung zum E3DC und die Speicherregelung ab und prüft die Verbindung sofort. Alles Weitere wird im Browser über das Zahnrad › „Einfache Ansicht“ eingerichtet. Bestehende Installationen und das Update bleiben unverändert.</p>
+                <p><strong>Wallbox:</strong> Die Lastspitzenkappung begrenzt die Wallboxen jetzt in der Regelung selbst, auch beim Laden aus dem Netz, und senkt eine laufende Ladung. Eine E3DC-Wallbox ohne Fahrzeug wird bei einer Abschaltung nur auf 6 A gestellt.</p>
+                <p><strong>Heizstab und Wärmepumpe:</strong> Ein Heizstab folgt dem Sonnenanteil; den Rest trägt der Akku nur aus einem kleinen Wolkenpuffer. Der Schalter „Wärme in die Gesamtplanung einbeziehen“ entfällt. Ein Pro3EM-Wärmepumpenrelais folgt denselben Ladestandsgrenzen wie die anderen Wärmepumpen.</p>
+                <p><strong>Neue Speicherregelung (experimentell):</strong> Sie lässt sich im Config-Editor einschalten; die bestehende Regelung rechnet als Rückweg mit. Bei eingeschalteter Direktvermarktung führt sie nicht.</p>
+                <p><strong>Update:</strong> Wie gewohnt über <strong>System Update</strong> beziehungsweise das Docker-Update; während des Updates kein Fahrzeug anstecken.</p>
+            </div></div>
+        </div>
         <h4 class="mb-4 text-accent">Stable 5.6.2: Negativpreis-Laden, Hausanschluss und Tariffenster-Heizen</h4>
         <div class="col-12 faq-item" data-tags="5.6.2 stable negativpreis boost marktpfad börsentarif speicherziel wallbox hausanschluss anheben absenkung budget wärmepumpe tariffenster warmwasser idm pv-start sole flachkollektor luxtronik config-editor bereiche zielladen openwb prognose anlagenbild energiefluss update">
             <div class="card bg-card border-0 shadow-sm"><div class="card-body">
@@ -2311,6 +2343,7 @@ journalctl -u e3dc-live -n 80 --no-pager</pre>
                         <li>Unterhalb der Speicherschwelle rechnet E3DC-Control alle 30 Sekunden aus dem Netzbezug der laufenden Viertelstunde, wie viel der Akku liefern muss. Reicht die Viertelstunde, bleibt der Puffer stehen.</li>
                         <li>Maßgeblich ist der Mittelwert der Viertelstunde: Der momentane Netzbezug darf zeitweise über der eingestellten Grenze liegen. Der Speicherstatus nennt dann den Stand der Viertelstunde.</li>
                         <li>Oberhalb der Speicherschwelle entlädt der E3/DC frei. Für lange Spitzen mit mehr Akkureserve die Speicherschwelle höher setzen.</li>
+                        <li>Wallboxen erhalten höchstens den Rest der Viertelstunde, der nach dem übrigen Netzbezug des Hauses bleibt, auch beim Laden aus dem Netz. Reicht er nicht für den Mindeststrom, hält die Wallbox den Mindeststrom und beendet die Ladung nach drei Minuten, frühestens nach der Mindestladezeit; sie startet wieder, sobald der Rest den Mindeststrom trägt.</li>
                         <li>Leistungs- und SoC-Hysterese verhindern Flattern; der Sicherheitsabstand deckt Messabweichungen und einen Lastsprung am Ende der Viertelstunde.</li>
                         <li>Bei einer zu großen Messlücke begrenzt die Regelung nicht; unterhalb der Speicherschwelle bleibt der Puffer stehen. Sie beginnt erst mit einer neuen vollständigen Viertelstunde.</li>
                         <li>Netz-Nachladung des Puffers ist ein eigener, standardmäßig ausgeschalteter Opt-in, verwendet vorübergehend den angeforderten Netzlademodus und bleibt an Viertelstunden- und Hausanschlussgrenze gebunden.</li>

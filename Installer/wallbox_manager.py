@@ -63,7 +63,6 @@ from Wallbox.config import (
     read_live_data,
     live_data_age_s,
     write_status as _write_status_raw,
-    compute_charge_score,
     read_current_epex_price,
     CONFIG_FILE,
     V4_CONFIG_FILE,
@@ -167,6 +166,32 @@ def _simple_core_display_amp(c_data, manager_amp):
     return manager_amp if core is None else round(core, 1)
 
 
+def _simple_core_status_line(chargers):
+    """Statuszeile nur für die Anzeige: folgt der geführten Kernsitzung, nicht dem Ladebit.
+
+    Solange der Kern eine Sitzung führt, bleibt sein Angebot stehen, auch wenn
+    das Fahrzeug zwischendurch keinen Strom zieht (R-WB-01). Die Zeile nennt
+    dieses Angebot und wechselt nur mit ihm. Ohne geführte Sitzung: None.
+    """
+    def amp_text(amp):
+        return "%d A" % round(amp) if abs(amp - round(amp)) < 0.05 else ("%.1f A" % amp).replace(".", ",")
+
+    offers = []
+    for box in chargers or []:
+        reason = (box.get("_simple_core_status") or {}).get("reason")
+        state = box.get("_simple_core_state") or {}
+        amp = simple_core.number(state.get("output_amp"))
+        if (box.get("_simple_core_enabled") and not box.get("_simple_core_user_off")
+                and reason not in ("observe", "user_off") and state.get("session_active")
+                and amp is not None and amp > 0):
+            offers.append((int(box.get("id", 0) or 0), amp))
+    if not offers:
+        return None
+    if len(chargers) == 1:
+        return "Ladefreigabe " + amp_text(offers[0][1])
+    return "Ladefreigabe " + " · ".join("WB%d %s" % (cid, amp_text(amp)) for cid, amp in offers)
+
+
 def _simple_core_detail_fields(c_data):
     status = (c_data or {}).get("_simple_core_status") or {}
     if (c_data or {}).get("_wallbox_stop_ineffective"):
@@ -214,7 +239,7 @@ def _simple_core_detail_fields(c_data):
                 "budget_pv_source": (c_data or {}).get("_simple_core_budget_pv_source"),
                 **{key: inputs.get(key) for key in (
                     "live_valid", "status_valid", "budget_valid", "budget_stale",
-                    "budget_timeout", "source", "share_w", "soc_valid", "mode")}},
+                    "budget_timeout", "source", "share_w", "peak_w", "soc_valid", "mode")}},
             "simple_core_active": active,
             "simple_core_sentence": sentence,
             "simple_core_reason": str(simple_core.limit_display_reason(status) or "cycle_pending") if active else None,
@@ -238,10 +263,12 @@ def _simple_core_frame_note(snapshot):
         value = simple_core.number(value)
         return "?" if value is None else "%.1f" % value
     scale = simple_core.number(snapshot.get("reservation_scale"))
-    return "; Rahmen je Phase %s A, Boxdeckel %s A, Skalierung %s" % (
+    peak = simple_core.number(snapshot.get("peak_w"))
+    return "; Rahmen je Phase %s A, Boxdeckel %s A, Skalierung %s%s" % (
         "/".join(amp(value) for value in snapshot.get("house_frame_a") or ()) or "?",
         amp(snapshot.get("house_fuse_cap_amp")),
-        "?" if scale is None else "%.3f" % scale)
+        "?" if scale is None else "%.3f" % scale,
+        "" if peak is None else ", Lastspitzen-Rahmen %.0f W" % peak)
 
 
 def _simple_core_cycle(c_data, snapshot, *, now_ts, last_change_ts, chargers=None):
@@ -4161,14 +4188,6 @@ def _battery_departure_target_reached(config, charger_id, status):
     target_soc = max(5.0, min(100.0, target_soc))
     threshold = 99.5 if target_soc >= 99.5 else max(0.0, target_soc - 0.5)
     return car_soc >= threshold, car_soc, target_soc
-
-
-def _wallbox_target_soc_not_reached(config, charger_id, status):
-    """Return true when a confirmed vehicle SoC proves that a charge-end latch is stale."""
-    reached, car_soc, target_soc = _battery_departure_target_reached(config, charger_id, status)
-    if car_soc < 0.0:
-        return False, car_soc, target_soc
-    return bool(not reached), car_soc, target_soc
 
 
 def _wallbox_target_kwh_reached(config, charger_id, status):
@@ -9080,9 +9099,6 @@ def _wb_timing(config, charger_id, charger_class_name=""):
         "command_phase_gap_s": _wb_cfg_float(config, charger_id, "command_phase_gap_s", defaults["command_phase_gap_s"], 0.0, 1800.0),
     }
 
-def _compact_vehicle_identifier(value):
-    return VehicleManager.compact_vehicle_identifier(value)
-
 def _load_saved_car_profiles():
     return VehicleManager.load_saved_car_profiles()
 
@@ -9314,9 +9330,6 @@ def _config_flag(value):
     except (TypeError, ValueError):
         return False
     return math.isfinite(number) and number != 0
-
-def _falsey_config(value):
-    return str(value).strip().lower() in ("0", "false", "no", "off", "nein")
 
 
 def _wallbox_type_explicitly_disabled(config, key):
@@ -13358,14 +13371,6 @@ def _build_wallbox_detail_list(
                 "pv_only_running_minimum_hold",
             ),
             (
-                "_peak_shaving_output_cap",
-                "peak_shaving_output_cap",
-            ),
-            (
-                "_peak_shaving_output_gate",
-                "peak_shaving_output_gate",
-            ),
-            (
                 "_openwb_pro_one_phase_cap",
                 "openwb_pro_one_phase_cap",
             ),
@@ -14128,8 +14133,12 @@ def _native_abort_context(box):
         power_w=(wallbox_decision.status_measured_power(status)
                  if sample.get('abort_fresh') else None))
     quiet_power = wallbox_decision.status_measured_power(status)
-    if (status_fresh and not _wb_status_connected(status)
-            and quiet_power is not None and 0 <= quiet_power <= 250):
+    # Frisch gelesen ohne Fahrzeug und ohne Leistung: Eine Umschaltflanke
+    # wirkt dort nicht; ein Stopp aus der Regelung setzt nur den Deckel auf
+    # den Mindeststrom (Pause, Not-Aus und Ladepunktsperre unverändert).
+    context['native_box_empty'] = bool(status_fresh and not _wb_status_connected(status)
+            and quiet_power is not None and 0 <= quiet_power <= 250)
+    if context['native_box_empty']:
         if state.get('error') in ('native_stop_ineffective', 'native_start_ineffective'):
             state.pop('error', None)
             state.pop('error_logged', None)
@@ -14191,6 +14200,31 @@ def _native_stop_permission(box, reason, context=None):
             'simple_core_stop', 'support_ended'):
         return False
     return context.get('abort_stop_allowed') is True
+
+
+def _native_empty_box_stop(box, c_id, reason, abort):
+    """Leere native Box: Ein Stopp aus der Regelung setzt nur den Deckel.
+
+    An der leeren Box wirkt keine Umschaltflanke; der Stopp gilt danach als
+    ausgeführt. Pause, Not-Aus und Ladepunktsperre behalten ihren Flankenweg.
+    Der Deckel nutzt den vorhandenen Absenkvertrag auf den Mindeststrom: nie
+    Start, nie Anhebung; steht er schon unten, geht nichts hinaus.
+    """
+    if abort.get('native_box_empty') is not True or reason in (
+            'manual_pause', 'user_off', 'emergency_stop', 'not_aus', 'webui_not_aus'):
+        return False
+    minimum = simple_core.number((box.get("_simple_core_input") or {}).get("min_amp"))
+    command = {"method": "set_amp_sonnenmodus", "amp": minimum, "force_state": None,
+               "reason": "simple_core_current"}
+    binding = _wallbox_running_minimum_reduction(box, command, c_id=c_id)
+    if binding:
+        _bind_effective_current_output_contract(box, minimum, reason="native_empty_box_minimum")
+        try:
+            with command_gate.minimum_hold_reduction_scope(box.get("charger"), binding):
+                _execute_wallbox_current_with_receipt(box, command, c_id=c_id)
+        except ValueError:
+            pass
+    return True
 
 
 def _complete_wallbox_stop(box, reason, *, now_ts=None):
@@ -14594,10 +14628,6 @@ def _openwb_pro_status_connected_idle(box, charger=None):
 
 def _openwb_pro_cp_payload_from_config(config=None, status=None):
     return openwb_pro_session.start_cp_interrupt_payload(config, status)
-
-
-def _openwb_pro_phase_cp_payload_from_config(config=None, status=None):
-    return openwb_pro_session.phase_cp_interrupt_payload(config, status)
 
 
 def _openwb_pro_control_time_sample(
@@ -21636,113 +21666,6 @@ def _apply_authorized_wallbox_watt_output_gate(c_data, command, *, c_id=None):
     return cmd, True
 
 
-def _peak_shaving_cap_value(c_data, requested_amp):
-    """Wende den zyklusgebundenen Viertelstunden-Deckel strikt an."""
-
-    box = c_data if isinstance(c_data, dict) else {}
-    contract = box.get("_peak_shaving_output_cap")
-    requested = max(0.0, _cfg_float(requested_amp, 0.0))
-    if (
-        not isinstance(contract, dict)
-        or contract.get("active") is not True
-        or contract.get("cycle_token") != box.get("_wallbox_cycle_token")
-    ):
-        return requested
-    cap_amp = max(0.0, _cfg_float(contract.get("cap_amp"), 0.0))
-    if cap_amp < 6.0:
-        return 0.0
-    return min(requested, cap_amp)
-
-
-def _apply_peak_shaving_output_gate(c_data, command, *, c_id=None):
-    """Verhindere, dass Komfortpfade den 15-Minuten-Rahmen wieder öffnen.
-
-    Base-6-A, Start-Holds, Keepalives und sanfte Abregelrampen liegen bewusst
-    vor diesem letzten I/O-Deckel. Eine kanonische Abschaltung bleibt dagegen
-    immer zulässig.
-    """
-
-    box = c_data if isinstance(c_data, dict) else {}
-    cmd = dict(command or {})
-    method = str(cmd.get("method") or cmd.get("kind") or "").strip()
-    field = None
-    if method in (
-        "set_amp_and_state",
-        "set_current",
-        "set_direct_current",
-        "set_amp_sonnenmodus",
-        "set_amp_autonomous_solar",
-    ):
-        field = "amp"
-    elif method in ("release_to_e3dc", "release_to_default"):
-        field = "max_amp"
-    if field is None:
-        return cmd, True
-
-    canonical_stop = bool(
-        str(cmd.get("kind") or "").strip() == "stop"
-        and cmd.get("_canonical_stop_command") is True
-        and cmd.get("_control_guard_checked") is True
-    )
-    if canonical_stop:
-        return cmd, True
-
-    requested = max(0.0, _cfg_float(cmd.get(field), 0.0))
-    deficit_downward_authority = (
-        _wallbox_group_deficit_downward_authority_matches(
-            box,
-            cmd,
-            c_id=c_id,
-        )
-    )
-    if deficit_downward_authority:
-        box["_peak_shaving_output_gate"] = {
-            "contract": "peak_shaving_wallbox_output_gate_v1",
-            "authoritative": True,
-            "active": True,
-            "method": method,
-            "requested_amp": requested,
-            "applied_amp": requested,
-            "cycle_token": box.get("_wallbox_cycle_token"),
-            "reason": "typed_group_deficit_downward",
-            "typed_group_deficit_downward": True,
-        }
-        return cmd, True
-    applied = _peak_shaving_cap_value(box, requested)
-    contract = box.get("_peak_shaving_output_cap")
-    active = bool(
-        isinstance(contract, dict)
-        and contract.get("active") is True
-        and contract.get("cycle_token") == box.get("_wallbox_cycle_token")
-    )
-    gate = {
-        "contract": "peak_shaving_wallbox_output_gate_v1",
-        "authoritative": True,
-        "active": active,
-        "method": method,
-        "requested_amp": requested,
-        "applied_amp": applied,
-        "cap_amp": _cfg_float((contract or {}).get("cap_amp"), 0.0),
-        "cap_w": (contract or {}).get("cap_w"),
-        "reason": str((contract or {}).get("reason") or "inactive"),
-    }
-    box["_peak_shaving_output_gate"] = gate
-    if active and requested > 0.0 and applied < 6.0:
-        gate["blocked"] = True
-        logger.warning(
-            "WB%s Viertelstunden-Ausgang blockiert %s: %.1fA angefordert, "
-            "Restspielraum unter Mindestleistung.",
-            c_id if c_id is not None else box.get("id", "?"),
-            method,
-            requested,
-        )
-        return cmd, False
-    if active and applied < requested:
-        cmd[field] = applied
-        gate["limited"] = True
-    return cmd, True
-
-
 def _openwb_pro_output_phase_count(c_data, command):
     """Bestimme die für einen Strombefehl belegte Phasenzahl.
 
@@ -22856,13 +22779,6 @@ def _execute_wallbox_driver_command(c_data, command, c_id=None, reason=""):
     )
     if not watt_budget_allowed:
         return False
-    cmd, peak_shaving_allowed = _apply_peak_shaving_output_gate(
-        box,
-        cmd,
-        c_id=c_id,
-    )
-    if not peak_shaving_allowed:
-        return False
     cmd, phase_cap_allowed = _apply_openwb_pro_one_phase_output_gate(
         box,
         cmd,
@@ -23219,13 +23135,6 @@ def _execute_wallbox_driver_command(c_data, command, c_id=None, reason=""):
         c_id=c_id,
     )
     if not watt_budget_allowed:
-        return False
-    cmd, peak_shaving_allowed = _apply_peak_shaving_output_gate(
-        box,
-        cmd,
-        c_id=c_id,
-    )
-    if not peak_shaving_allowed:
         return False
     cmd, phase_cap_allowed = _apply_openwb_pro_one_phase_output_gate(
         box,
@@ -24450,26 +24359,6 @@ def _delete_wallbox_user_mode_request_unlocked(request_file=None):
         return True
     except Exception:
         return False
-
-
-def _load_wallbox_user_mode_requests():
-    lock_fd = _acquire_wallbox_user_mode_request_lock()
-    if lock_fd is None:
-        return {}
-    try:
-        return _load_wallbox_user_mode_requests_unlocked()
-    finally:
-        _release_wallbox_user_mode_request_lock(lock_fd)
-
-
-def _save_wallbox_user_mode_requests(data):
-    lock_fd = _acquire_wallbox_user_mode_request_lock()
-    if lock_fd is None:
-        return False
-    try:
-        return _save_wallbox_user_mode_requests_unlocked(data)
-    finally:
-        _release_wallbox_user_mode_request_lock(lock_fd)
 
 
 def _prune_wallbox_user_mode_requests(data, *, now_ts, max_age_s):
@@ -27388,7 +27277,7 @@ def _send_wallbox_stop_command(
     native = e3dc_session.is_e3dc_native_charger(charger)
     if native:
         abort = _native_abort_context(c_data)
-        if abort.get('abort_stop_confirmed'):
+        if abort.get('abort_stop_confirmed') or _native_empty_box_stop(c_data, c_id, reason_code, abort):
             return _complete_wallbox_stop(c_data, reason_code)
         if not _native_stop_permission(c_data, reason_code, abort):
             return False
@@ -32754,34 +32643,14 @@ def _openwb_pro_start_window_raise_allowed(c_data):
     return True if memo is None else bool(memo.get("raise_allowed"))
 
 
-def _openwb_pro_start_window_reduce_allowed(c_data):
-    memo = _openwb_pro_start_window_memo(c_data)
-    return True if memo is None else bool(memo.get("reduce_allowed"))
-
-
 def _openwb_pro_start_window_start_due(c_data):
     memo = _openwb_pro_start_window_memo(c_data)
     return bool(memo and (memo.get("start_due") or memo.get("reemit_due")))
 
 
-def _openwb_pro_start_window_cp_due(c_data):
-    memo = _openwb_pro_start_window_memo(c_data)
-    return bool(memo and memo.get("cp_due"))
-
-
-def _openwb_pro_start_window_hold_required(c_data):
-    memo = _openwb_pro_start_window_memo(c_data)
-    return bool(memo and memo.get("hold_required"))
-
-
 def _openwb_pro_start_window_holds_setpoint(c_data):
     memo = _openwb_pro_start_window_memo(c_data)
     return bool(memo and memo.get("holds_setpoint"))
-
-
-def _openwb_pro_start_window_hard_edge(c_data):
-    memo = _openwb_pro_start_window_memo(c_data)
-    return bool(memo and memo.get("hard_edge"))
 
 
 def _openwb_pro_cold_start_window_eligible(data, offered_amp):
@@ -33154,22 +33023,36 @@ def _wallbox_running_minimum_reduction(box, cmd, *, c_id=None):
     minimum = simple_core.number(snapshot.get("min_amp"))
     requested = simple_core.number(cmd.get("amp"))
     phases = snapshot.get("phases")
+    # Frisch leere native Box: Der Deckel sinkt ohne Umschaltbit auf den Mindeststrom.
+    empty = bool(e3dc_session.is_e3dc_native_charger(box.get("charger"))
+            and _native_abort_context(box).get("native_box_empty") is True)
+    running = bool(not empty and snapshot.get("status_valid") is True and snapshot.get("charging") is True
+            and power is not None and power > 250 and phases in (1, 2, 3))
     if not (box.get("_simple_core_enabled") and cmd.get("reason") == "simple_core_current"
             and cmd.get("method") in _EFFECTIVE_CURRENT_METHODS and cmd.get("force_state") is None
-            and snapshot.get("status_valid") is True and snapshot.get("charging") is True
-            and power is not None and power > 250 and phases in (1, 2, 3)
+            and (running or empty)
             and minimum is not None and minimum >= 6 and requested == minimum):
         return None
     # Der Angebotsreadback bleibt maßgeblich, wo der Treiber ihn liefert.
     observed = _fresh_wallbox_reported_current_amp(box.get("_status_current") or {})
-    if observed is None:
+    wb_id = int(c_id if c_id is not None else box.get("id", 0))
+    session = _wallbox_group_deficit_current_session_id(box)
+    if empty:
+        # Ohne Fahrzeug meldet die Box ihren Deckel spät oder gar nicht: maßgeblich
+        # ist der eigene letzte Befehl, dann die Rücklesung, sonst der Höchststrom.
+        last = box.get("_last_executed_command")
+        last_amp = simple_core.number(last.get("amp") if isinstance(last, dict) else None)
+        observed = next((value for value in (last_amp, observed,
+                         simple_core.number(snapshot.get("max_amp"))) if value is not None), None)
+        session = session or "wb%s:ohne_fahrzeug" % wb_id
+    elif observed is None:
         observed = power / (230 * phases)
-    if requested >= observed:
+    if observed is None or requested >= observed:
         return None
     return dict(schema=openwb_pro_session.MINIMUM_HOLD_REDUCTION_SCHEMA,
-        active=True, wb_id=int(c_id if c_id is not None else box.get("id", 0)),
+        active=True, wb_id=wb_id,
         cycle_token=box.get("_wallbox_cycle_token"),
-        plug_session_id=_wallbox_group_deficit_current_session_id(box),
+        plug_session_id=session,
         target_amp=requested, observed_amp=observed, min_amp=minimum)
 
 
@@ -34341,9 +34224,6 @@ def _mark_openwb_pro_phase_wait(
         config=config,
         charger_max_amp=charger_max_amp,
     )
-
-def _clear_openwb_pro_phase_wait(c_data):
-    openwb_pro_session.clear_phase_wait(c_data)
 
 def _openwb_pro_phase_wait_active(c_data, status=None, now_ts=None, *, stable_hw_power_w=0.0):
     return openwb_pro_session.phase_wait_active(
@@ -37144,7 +37024,6 @@ def _note_openwb_pro_phase_up_request(c_data, phase_recommendation, *, now_ts=No
     aktiven, eigenen Pro-Reservierung im Warten auf die Speicherfreigabe;
     je Managerzyklus (``_wallbox_cycle_token``) wird höchstens einmal
     gezählt, und jede Anforderung desselben Ziels setzt den Zähler zurück.
-    Über den Abbruch entscheidet allein ``grant_wait_contract`` im Aggregator.
     """
 
     data = c_data if isinstance(c_data, dict) else {}
@@ -37198,152 +37077,6 @@ def _note_openwb_pro_phase_up_request(c_data, phase_recommendation, *, now_ts=No
     }
     data["_openwb_pro_phase_up_request"] = record
     return record
-
-
-def _finalize_openwb_pro_phase_up_grant_wait(c_data, *, now_ts=None):
-    """Beendet eine 1p→3p-Reservierung ohne Ausgang nach begrenztem Warten.
-
-    Solange die Hochschaltung nur auf die Speicherfreigabe wartet, rechnen
-    Zuteilung und Speicherregler bereits mit drei Phasen, während die Box
-    einphasig weiterlädt. Nach
-    ``DEFAULT_GRANT_WAIT_S`` ohne ausreichenden Grant, nach
-    ``DEFAULT_GRANT_WAIT_S`` mit ungenutzter Freigabe oder sobald die
-    Empfehlung das Ziel zwei Zyklen lang nicht mehr anfordert, wird der
-    Auftrag deshalb ohne Geräte-I/O beendet. Ein Weck- oder CP-Beleg zählt
-    nur für diese Generation (``_openwb_pro_phase_generation_wakeup_active``).
-    Den nächsten Versuch sperrt dieselbe Rückzugsverzögerung wie nach einem
-    gescheiterten Hochschaltversuch (``wb_phase_retry_block_s``, mindestens
-    die Phasenwartezeit); während dieser Sperre beginnen Hochschaltuhr und
-    10-min-Fenster neu, und das Export-Wh-Konto beginnt bei 0: Beide werden
-    nach der Sperre neu verdient, kein Sofortversuch am Sperrende. Bei einem
-    Persistenzfehler bleibt der vorige Zustand erhalten und der Abbruch wird
-    im Folgezyklus wiederholt.
-    """
-
-    data = c_data if isinstance(c_data, dict) else {}
-    if not openwb_pro_session.is_openwb_pro_charger(data.get("charger")):
-        return False
-    reservation = data.get("_wallbox_phase_transition_reservation")
-    if not isinstance(reservation, dict) or not reservation:
-        # Ohne Auftrag keine veraltete Wartediagnose.
-        data.pop("_openwb_pro_phase_grant_wait_contract", None)
-        return False
-    now_value = float(now_ts if now_ts is not None else time.time())
-    reservation_id = str(
-        reservation.get("reservation_id")
-        or reservation.get("transition_id")
-        or ""
-    )
-    request = data.get("_openwb_pro_phase_up_request")
-    unrequested_cycles = (
-        max(0, int(_cfg_float(request.get("unrequested_cycles"), 0.0)))
-        if isinstance(request, dict)
-        and reservation_id
-        and str(request.get("reservation_id") or "") == reservation_id
-        else 0
-    )
-    contract = wallbox_phase_transition.grant_wait_contract(
-        reservation,
-        now_ts=now_value,
-        sequence=data.get("_openwb_pro_phase_sequence"),
-        output_intent=data.get("_openwb_pro_phase_output_intent"),
-        output_ack=data.get("_openwb_pro_phase_output_ack"),
-        recovery_hold=data.get("_openwb_pro_phase_recovery_hold"),
-        restart_authorized=data.get("_openwb_pro_phase_restart_authorized"),
-        wakeup_active=_openwb_pro_phase_generation_wakeup_active(
-            data,
-            reservation,
-            now_ts=now_value,
-        ),
-        unrequested_cycles=unrequested_cycles,
-    )
-    data["_openwb_pro_phase_grant_wait_contract"] = dict(contract)
-    if contract.get("abort") is not True:
-        return False
-
-    cfg = (
-        data.get("_openwb_pro_config")
-        if isinstance(data.get("_openwb_pro_config"), dict)
-        else {}
-    )
-    retry_backoff_s = max(
-        openwb_pro_session.phase_wait_s(cfg),
-        _cfg_float(cfg.get("wb_phase_retry_block_s"), 900.0),
-    )
-    retry_block_until = now_value + retry_backoff_s
-    touched_keys = (
-        "_wallbox_phase_transition_reservation",
-        "_phase_transition_grant",
-        "_phase_3p_block_until",
-        "_openwb_pro_phase_retry_block_until",
-        "_openwb_pro_phase_grant_wait_abort",
-        "_phase_up_export_account",
-        "_phase_window_state",
-        "_openwb_pro_phase_up_request",
-        "_openwb_pro_phase_up_dispatch_block",
-    )
-    previous = {
-        key: (key in data, deepcopy(data.get(key)))
-        for key in touched_keys
-    }
-    data.pop("_wallbox_phase_transition_reservation", None)
-    data.pop("_phase_transition_grant", None)
-    # Export-Wh-Konto und 10-min-Fenster werden nach der Sperre neu
-    # verdient; ein volles Konto löste sonst am Sperrende sofort den nächsten
-    # Versuch aus. Die Generation ist terminal: kein Blockadegrund mehr, der
-    # Abbruchbeleg steht unter _openwb_pro_phase_grant_wait_abort.
-    data.pop("_phase_up_export_account", None)
-    data.pop("_phase_window_state", None)
-    data.pop("_openwb_pro_phase_up_request", None)
-    data.pop("_openwb_pro_phase_up_dispatch_block", None)
-    data["_phase_3p_block_until"] = max(
-        _cfg_float(data.get("_phase_3p_block_until"), 0.0),
-        retry_block_until,
-    )
-    data["_openwb_pro_phase_retry_block_until"] = max(
-        _cfg_float(data.get("_openwb_pro_phase_retry_block_until"), 0.0),
-        retry_block_until,
-    )
-    data["_openwb_pro_phase_grant_wait_abort"] = {
-        **contract,
-        "action": "aborted_before_phase_output",
-        "retry_backoff_s": retry_backoff_s,
-        "retry_block_until_ts": retry_block_until,
-        "hardware_write": False,
-    }
-    if _save_wallbox_phase_state([data]):
-        abort_reason = str(contract.get("reason") or "")
-        if abort_reason == "grant_unused_no_output":
-            cause = "Speicherfreigabe %.0f s ungenutzt" % _cfg_float(
-                contract.get("grant_unused_s"), 0.0
-            )
-        elif abort_reason == "target_not_requested_no_output":
-            cause = "Hochschaltung nach %.0f s nicht mehr angefordert" % _cfg_float(
-                contract.get("elapsed_s"), 0.0
-            )
-        else:
-            cause = "keine Speicherfreigabe nach %.0f s" % _cfg_float(
-                contract.get("elapsed_s"), 0.0
-            )
-        logger.info(
-            "WB%s Hochschaltung 1p→3p ohne Ausgang abgebrochen: %s "
-            "(%d/%d W); nächster Versuch frühestens in %.0f min"
-            % (
-                data.get("id", "?"),
-                cause,
-                int(_cfg_float(contract.get("granted_w"), 0.0)),
-                int(_cfg_float(contract.get("requested_w"), 0.0)),
-                retry_backoff_s / 60.0,
-            )
-        )
-        return True
-
-    for key, (present, value) in previous.items():
-        if present:
-            data[key] = value
-        else:
-            data.pop(key, None)
-    return False
 
 
 def _wallbox_phase_transition_reservation(chargers, statuses=None, now_ts=None):
@@ -37406,12 +37139,6 @@ def _wallbox_phase_transition_reservation(chargers, statuses=None, now_ts=None):
                         box.get("_openwb_pro_phase_terminal_expired_reason")
                         or "expired_uncommitted_idle_confirmed"
                     )
-                )
-            elif not box.get("_simple_core_enabled") and _finalize_openwb_pro_phase_up_grant_wait(
-                box, now_ts=now_value
-            ):
-                updated = wallbox_phase_transition.inactive_reservation(
-                    "phase_up_grant_wait_expired"
                 )
         if str(updated.get("stage") or "") == "completed" and not updated.get("active"):
             _finalize_completed_openwb_pro_phase_transition(
@@ -43568,8 +43295,6 @@ def run():
                         _cycle_box.pop("_openwb_pro_start_window_contract", None)
                         _cycle_box.pop("_openwb_pro_start_window_output_gate", None)
                         _cycle_box.pop("_openwb_pro_one_phase_output_gate", None)
-                        _cycle_box.pop("_peak_shaving_output_cap", None)
-                        _cycle_box.pop("_peak_shaving_output_gate", None)
                         _cycle_box.pop("_vehicle_current_capability", None)
                         _cycle_box.pop("_vehicle_current_output_gate", None)
                         _cycle_box.pop("_wbminsoc_runtime_raise_output", None)
@@ -46834,33 +46559,6 @@ def run():
                     house_fuse_base_amp = 0.0
                     house_fuse_wb_count = 0
                     house_fuse_current_wb_amp = 0.0
-                    if effective_public_wb_mode != MODE_OFF and not all(box.get("_simple_core_enabled") for box in chargers):
-                        (
-                            house_fuse_cap_amp,
-                            house_fuse_limited,
-                            house_fuse_base_amp,
-                            house_fuse_wb_count,
-                            house_fuse_current_wb_amp,
-                        ) = _wallbox_house_fuse_cap_amp(
-                            live,
-                            chargers,
-                            valid_chargers_status,
-                            wb_charge_mode,
-                            effective_wb_mode,
-                            grid_power_raw,
-                            grid_max_amps,
-                            wb_max_amp,
-                            price_optimized_charger_ids,
-                            price_boost_wallbox_active,
-                            effective_allow_grid,
-                            grid_wallbox_reserve_amps=grid_wallbox_reserve_amps,
-                            config=config,
-                        )
-                        # Ab hier bedeutet das Flag: Deckel wurde in diesem
-                        # Zyklus wirklich auf den Sollstrom angewendet.
-                        house_fuse_limited = bool(
-                            len(chargers) == 1 and house_fuse_limited
-                        )
 
                     if peak_shaving_wallbox_budget_active:
                         allowed_w = min(allowed_w, max(0.0, _sf(peak_shaving_wallbox_cap_w, 0.0)))
@@ -47665,7 +47363,9 @@ def run():
                         _core_energy = wallbox_distribution.distribute(_core_energy_boxes,
                             _authorized_wallbox_budget_w,
                             _storage_wallbox_budget_contract.get("budget_pv_w") if _storage_wallbox_budget_contract.get("budget_pv_valid") else None,
-                            _core_house_limits, int(wb_dist_mode))
+                            _core_house_limits, int(wb_dist_mode),
+                            # Lastspitzenkappung als oberer Rahmen des Kerns (Bezug ohne Wallboxen genau einmal abgezogen).
+                            peak_w=max(0.0, _sf(peak_shaving_wallbox_cap_w, 0.0)) if peak_shaving_wallbox_budget_active else None)
                         for _box in chargers:
                             _box["_simple_core_energy"] = _core_energy[_box["id"]]
                             # Nur Diagnose: vorhandene Quellenkennung zur Anzeige durchreichen.
@@ -48298,8 +47998,6 @@ def run():
                             "_pending_session_source_watt_cap_material",
                             None,
                         )
-                        _cd.pop("_peak_shaving_output_cap", None)
-                        _cd.pop("_peak_shaving_output_gate", None)
                         _authorized_cap_w = max(0.0, float(((_cd.get("_simple_core_energy") or {}).get("share_w") if _cd.get("_simple_core_enabled") else allowed_w) or 0.0))
                         # Eine laufende Wallbox in der
                         # Kurvenklasse pv_only mit Slot unter Mindeststrom hielt
@@ -48627,93 +48325,12 @@ def run():
                                 and not _budget_live_sample_invalid
                             ),
                         )
-                        if peak_shaving_output_cap_amp is not None:
-                            _cd["_peak_shaving_output_cap"] = {
-                                "contract": "peak_shaving_wallbox_output_cap_v1",
-                                "active": True,
-                                "cap_amp": float(peak_shaving_output_cap_amp),
-                                "cap_w": (
-                                    float(peak_shaving_wallbox_cap_w)
-                                    if peak_shaving_wallbox_cap_w is not None
-                                    else None
-                                ),
-                                "minimum_blocked": bool(
-                                    peak_shaving_wallbox_minimum_blocked
-                                ),
-                                "minimum_power_w": float(
-                                    peak_shaving_wallbox_minimum_power_w
-                                ),
-                                "cycle_token": _cd.get(
-                                    "_wallbox_cycle_token"
-                                ),
-                                "reason": "remaining_interval_import_budget",
-                            }
                         if _cd.get("_simple_core_enabled"):
                             _core_slot = (_cd.get("_simple_core_energy") or {}).get("allocation") or {}
                             _safe_amp = _core_slot.get("target_amp", 0.0)
                             _safe_state = _core_slot.get("state", 1)
                             _allocation_cap_reason = "common_phase_distribution"
                             _allocation_cap_data_fresh = bool(not live_sample_invalid and not _budget_timeout)
-                        elif _multi_scope:
-                            _safe_amp = float(
-                                (
-                                    _group_authority_caps.get("amp_caps_by_id")
-                                    or {}
-                                ).get(_cid, 0)
-                            )
-                            _safe_state = int(
-                                (
-                                    _group_authority_caps.get("state_by_id")
-                                    or {}
-                                ).get(_cid, 1)
-                            )
-                            _allocation_cap_reason = str(
-                                (_phase_balancing_contract or {}).get("reason")
-                                or (
-                                    "phase_and_power_allocation"
-                                    if _phase_balancing_contract
-                                    else "power_allocation"
-                                )
-                            )
-                            _allocation_cap_data_fresh = bool(
-                                (_phase_balancing_contract or {}).get(
-                                    "data_fresh",
-                                    False,
-                                )
-                            )
-                        else:
-                            _single_max_value = _cfg_float(
-                                _max_amp_by_id.get(
-                                    _cid,
-                                    wb_global_max_amp,
-                                ),
-                                wb_global_max_amp,
-                            )
-                            _safe_amp = (
-                                _round_amp_down_to_step(_single_max_value, _current_step_amp_for_charger(_cd.get("charger")))
-                                if math.isfinite(_single_max_value)
-                                and _single_max_value >= int(
-                                    wb_min_amp_cfg or 6
-                                )
-                                else 0
-                            )
-                            if _single_house_fuse_cap_active:
-                                _safe_amp = min(
-                                    int(_safe_amp),
-                                    max(0, int(house_fuse_cap_amp)),
-                                )
-                            _safe_state = 2 if _safe_amp >= int(
-                                wb_min_amp_cfg or 6
-                            ) else 1
-                            _allocation_cap_reason = (
-                                "single_wallbox_house_fuse_cap"
-                                if _single_house_fuse_cap_active
-                                else "single_wallbox_hardware_max_passthrough"
-                            )
-                            _allocation_cap_data_fresh = bool(
-                                not live_sample_invalid
-                                and not _budget_timeout
-                            )
                         if _safe_state != 2 or _safe_amp < int(wb_min_amp_cfg or 6):
                             _safe_amp = 0
                         if _multi_scope and _running_minimum_hold_release_pending:
@@ -52791,6 +52408,7 @@ def run():
                                 "box_acknowledgements": _core_house_state.get("acknowledgements", {}),
                                 "current_acknowledged": (_core_house_state.get("acknowledgements", {}).get(c_id) or {}).get("acknowledged"),
                                 "share_w": _core_share,
+                                "peak_w": simple_core.number(_core_energy_row.get("peak_w")),
                                 "offered_amp": _fresh_wallbox_reported_current_amp(_core_status),
                                 "power_w": _bound_wallbox_measurement(c_data, _core_status, now_ts)["values"]["power_w"],
                                 "charging": hw_charging,
@@ -61655,8 +61273,16 @@ def run():
                             if (native_e3dc_start_without_power and cap_amp is not None and cap_amp > 0) or start_permission_amp > 0:
                                 ui_state["set_amp"] = max(int(cap_amp or 0), start_permission_amp)
                                 ui_state["status_msg"] = "Startfreigabe %dA (warte auf Fahrzeug)" % ui_state["set_amp"]
+                            elif _negative_price_wallbox_active:
+                                ui_state["status_msg"] = "Negativpreis-Boost: Wallbox freigegeben"
                             else:
-                                ui_state["status_msg"] = "Negativpreis-Boost: Wallbox freigegeben" if price_boost_wallbox_active else "Warte auf Sonne..."
+                                # Ohne Negativpreis öffnet nur die Marktfreigabe das Preisfenster.
+                                ui_state["status_msg"] = "Marktfenster: Wallbox freigegeben" if price_boost_wallbox_active else "Warte auf Sonne..."
+                    # Nur Anzeige: Führt der Kern eine Sitzung, folgt die Zeile seinem
+                    # Angebot statt dem Ladebit der Box (kein Wechsel bei Ladepausen).
+                    _core_ui_line = _simple_core_status_line(chargers)
+                    if _core_ui_line:
+                        ui_state["status_msg"] = _core_ui_line
 
                     # Detailed WB status
                     wb_detail_list = []

@@ -1985,7 +1985,6 @@ def _wp_forecast_capable(cfg, profile):
         "luxtronik",
         "native_heatpump_enable",
         "market_heatpump_enable",
-        "heat_policy_runtime_enable",
     ):
         if _truthy(cfg.get(key), False):
             return True

@@ -6983,7 +6983,7 @@ function storageBackupControlText(c) {
         + ' · Grenze angefordert ' + n(c.requested_discharge_w, 1, ' W')
         + ' · Readback ' + n(c.confirmed_discharge_w, 1, ' W')
         + ' · gemessene Akkuleistung ' + n(c.measured_battery_w, 1, ' W')
-        + ' · ' + (reasons[c.reason] || '') + ' · ' + (reasons[c.grid_reason] || 'Reservebedarf geprüft')
+        + (reasons[c.reason] ? ' · ' + reasons[c.reason] : '') + ' · ' + (reasons[c.grid_reason] || 'Reservebedarf geprüft')
         + ' · keine Garantie physischer Nichtunterschreitung';
 }
 

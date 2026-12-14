@@ -1030,7 +1030,7 @@ if ($isChargingOnly) {
                             <?php endif; ?>
 
                             <?php if ($manualFullActive): ?>
-                                <span class="badge bg-warning text-dark"><i class="fas fa-bolt me-1"></i><?= $hsMode === 'global_off' || !cfgBool($conf['auto_mode'] ?? '1', true) ? 'Handanforderung wird nicht ausgeführt' : 'Manuell Vollgas' ?><?= $manualUntil ? ' bis ' . htmlspecialchars($manualUntil) : '' ?></span>
+                                <span class="badge bg-warning text-dark"><i class="fas fa-bolt me-1"></i><?= $hsMode === 'global_off' || !cfgBool($conf['auto_mode'] ?? '1', true) ? 'Handanforderung wird nicht ausgeführt' : ($hsMode === 'manual_full_island_pause' ? 'Vollgas pausiert (Inselbetrieb)' : 'Manuell Vollgas') ?><?= $manualUntil ? ' bis ' . htmlspecialchars($manualUntil) : '' ?></span>
                             <?php endif; ?>
 
                             <?php if (!empty($conf['shelly_heiz_ip']) && $conf['shelly_heiz_ip'] !== '0.0.0.0' && $shellyOn): ?>
@@ -1096,7 +1096,7 @@ if ($isChargingOnly) {
                                 Globale Automatik aus – Vollgas gesperrt
                             </span>
                         <?php else: ?>
-                            <button type="submit" name="hs_manual_full" value="1" class="btn btn-outline-warning btn-sm w-100 fw-bold">
+                            <button type="submit" name="hs_manual_full" value="1" class="btn btn-outline-warning btn-sm w-100 fw-bold" title="Heizstab 2 Stunden mit voller Leistung. Bei Stromausfall (Inselbetrieb) pausiert Vollgas und läuft danach bis zum Ablauf weiter.">
                                 <i class="fas fa-bolt me-1"></i> Vollgas 2h
                             </button>
                         <?php endif; ?>

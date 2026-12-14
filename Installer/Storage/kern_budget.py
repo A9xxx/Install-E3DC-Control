@@ -5,16 +5,96 @@ try:
     from Installer import consumer_priority as cp, control_time, heatpump_pv_contract as wpv
     from Installer.heatpump_pv_contract import heatpump_start_reservation_duration_s
     from Installer.storage_dispatch_contract import revision_hash
-    from Installer.Storage.kern import LEISTUNG_MAX_W, waerme_hauslast, _kurve_gueltig
-    from Installer.Wallbox.decision import arbitrate_grants
+    from Installer.Storage.kern import HEIZSTAB_FRIST_S, LEISTUNG_MAX_W, waerme_hauslast, _kurve_gueltig
+    from Installer.Wallbox.decision import arbitrate_grants, curve_floor_support_wh_limit
 except ModuleNotFoundError:
     import consumer_priority as cp
     import control_time
     import heatpump_pv_contract as wpv
     from heatpump_pv_contract import heatpump_start_reservation_duration_s
     from storage_dispatch_contract import revision_hash
-    from Storage.kern import LEISTUNG_MAX_W, waerme_hauslast, _kurve_gueltig
-    from Wallbox.decision import arbitrate_grants
+    from Storage.kern import HEIZSTAB_FRIST_S, LEISTUNG_MAX_W, waerme_hauslast, _kurve_gueltig
+    from Wallbox.decision import arbitrate_grants, curve_floor_support_wh_limit
+
+# Heizstab ohne Sonne: Der Befehl folgt dem Sonnenanteil, eine Wolke trägt der Akku aus einem Wh-Konto, das die Sonne
+# zurückzahlt, bevor der Heizstab wieder startet. Totband wie das Änderungstotband des Heizstab-Dienstes,
+# Schrittgrenze wie beim Wolkenkontingent der Wallbox. Gilt für den alten Regler und den Speicherkern gleich.
+HEIZSTAB_TOTBAND_W = 100
+HEIZSTAB_SCHRITT_MAX_S = 30.0
+
+
+def _endlich(wert):
+    return type(wert) in (int, float) and math.isfinite(wert)
+
+
+def heizstab_puffer_wh(cfg):
+    """Wolkenpuffer eines laufenden Heizstabs: dieselbe Größe wie das Wolkenkontingent der Wallbox an der
+    Korridor-Untergrenze (0,5 % der Speicherkapazität, mindestens 50 Wh); kein eigener Schalter."""
+    return float(curve_floor_support_wh_limit(None, (cfg or {}).get("speichergroesse")))
+
+
+def heizstab_min_soc(cfg):
+    """Ladestand, unter dem der Heizstab keinen Wolkenpuffer aus dem Akku bekommt (``hs_min_soc``, Standard 20 %)."""
+    try:
+        wert = float((cfg or {}).get("hs_min_soc", 20))
+    except (TypeError, ValueError):
+        return 20.0
+    return max(0.0, wert) if math.isfinite(wert) else 20.0
+
+
+def heizstab_relais(cfg):
+    """Ein Shelly-Relais schaltet nur ein oder aus; ein Modbus-Heizstab (etwa ELWA) folgt einem Sollwert. Der
+    Speicherkern bekommt die Ausgangsart ohne die Geräteadresse (``heizstab_relais``)."""
+    cfg = cfg or {}
+    return cfg.get("heizstab_relais") is True or str(cfg.get("shelly_heiz_ip", "")).strip() not in ("", "0.0.0.0")
+
+
+def heizstab_vollgas(live, jetzt_s):
+    ts = live.get("Heater_Evidence_TS")
+    return (_endlich(ts) and 0 <= jetzt_s - ts <= HEIZSTAB_FRIST_S
+            and live.get("hs_manual_override") == "full")
+
+
+def heizstab_puffer(ist_w, sonne_w, *, puffer_wh, vorher=None, jetzt_s=0.0, soc=None, min_soc=None,
+                    reserve=False, relais=False, vollgas=False):
+    """Befehlskappe des Heizstabs (None heißt frei) und Zustand für den nächsten Takt; gebucht bleibt seine
+    Istleistung (genau einmal).
+
+    Das Konto ist die Energie, die der Akku dem Heizstab über den Sonnenanteil hinaus geliefert hat. Es übersteht das
+    Ausschalten: Liefert die Sonne mehr, als der Heizstab braucht (stehend: den ganzen Sonnenanteil), zahlt sie es
+    zurück, bis 0. Nach oben reicht es bis zur doppelten Puffergröße, damit der Nachlauf bis zur nächsten Messung des
+    Dienstes mitzählt. Während Vollgas bleibt das bestehende Konto stehen. Ein laufender
+    Heizstab bleibt frei, solange der Ladestand gültig und mindestens ``min_soc`` ist und das Konto die Puffergröße
+    nicht erreicht hat. Sonst folgt er dem Sonnenanteil: Ein stufenloser Heizstab bekommt den Sonnenanteil, ein Relais
+    0, sobald der Sonnenanteil unter seiner Istleistung liegt; dann schaltet der vorhandene Stopp
+    des Heizstab-Dienstes aus. Ein stehender Heizstab startet erst wieder, wenn die Sonne das Konto zurückgezahlt hat
+    (Kappe 0 bis dahin). An der Notstromreserve ist die Kappe 0, auch für einen stehenden Heizstab.
+    Unbekannte Sonne zählt als 0, ein unbekannter Ladestand gibt keinen Puffer frei."""
+    alt = vorher if isinstance(vorher, dict) else {}
+    jetzt = float(jetzt_s) if _endlich(jetzt_s) else 0.0
+    groesse = max(0.0, float(puffer_wh)) if _endlich(puffer_wh) else 0.0
+    ist = max(0, int(ist_w)) if _endlich(ist_w) else 0
+    sonne = max(0, int(sonne_w)) if _endlich(sonne_w) else 0
+    zustand = dict(puffer_wh=groesse, ts=jetzt, ist_w=ist, sonne_w=sonne)
+    konto = float(alt["konto_wh"]) if _endlich(alt.get("konto_wh")) else 0.0
+    schritt = min(HEIZSTAB_SCHRITT_MAX_S, max(0.0, jetzt - float(alt["ts"]))) if _endlich(alt.get("ts")) else 0.0
+    if not vollgas:
+        konto = min(2.0 * groesse, max(0.0, konto + (ist - sonne) * schritt / 3600.0))
+    if reserve is True:
+        # An der Notstromreserve bekommt der Heizstab nichts, auch keinen neuen Start aus der Sonne.
+        return dict(kappe_w=0, zustand=dict(zustand, konto_wh=round(konto, 3), kappe_w=0, grund="reserve"))
+    if ist <= 0:
+        kappe = None if konto <= 0 else 0
+        return dict(kappe_w=kappe, zustand=dict(zustand, konto_wh=round(konto, 3), kappe_w=kappe,
+                                                grund="steht" if kappe is None else "rueckzahlung"))
+    soc_ok = _endlich(soc) and _endlich(min_soc) and soc >= min_soc
+    if soc_ok and konto < groesse:
+        kappe, grund = None, ("puffer" if ist - sonne > HEIZSTAB_TOTBAND_W else "sonne")
+    elif sonne >= ist - (0 if relais else HEIZSTAB_TOTBAND_W):
+        kappe, grund = (None if relais else sonne), "sonne"
+    else:
+        kappe, grund = (0 if relais else sonne), ("puffer_leer" if soc_ok else "ohne_puffer_ladestand")
+    return dict(kappe_w=kappe, zustand=dict(zustand, konto_wh=round(konto, 3), kappe_w=kappe, grund=grund))
 
 
 def _art(v):
@@ -30,7 +110,7 @@ def _ist_w(v, jetzt):
 
 def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
              wp_runon_s=600.0, reservations_w=None, priority_changed_at_s=-999999.0,
-             wp_runon_active=None, wartend=(), gehalten=()):
+             wp_runon_active=None, wartend=(), gehalten=(), heizstab=None):
     """Ein bestehender Zuteiler, zwei Quellen innerhalb seiner Verbrauchsbuchung.
 
     Ein Verbraucher in der Wartezeit nach einem nicht angenommenen Startangebot fragt in diesem Zyklus nichts an; sein
@@ -42,7 +122,13 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
     Laufende Wärme behält ihre frische Istleistung wie im Produkt; Geräteminima sind Startschwellen. Ohne eigenen
     Akkuvertrag steckt sie im Hausmesspunkt: Der Rahmen wächst um genau diesen Betrag, sie bucht ihn vor allen
     anderen, und für die übrigen bleibt der Rahmen gleich (genau einmal, kein zweiter Abzug). Ohne frische Messung
-    bleibt sie ohne Anteil im Haus."""
+    bleibt sie ohne Anteil im Haus.
+
+    Heizstab (``heizstab``: Ladestand, ``min_soc``, ``sonnenrest_w`` der aktuellen Probe, Puffergröße, Vorzustand,
+    Reserve, Relais): Seine Buchung bleibt die Istleistung; nur der Befehl folgt dem Sonnenanteil plus Wolkenpuffer,
+    und nach einer Wolke startet er erst, wenn die Sonne das Konto zurückgezahlt hat (``heizstab_puffer``). Sonnenanteil ist ``sonnenrest_w`` plus die Istleistung des Heizstabs, also PV
+    nach dem Haus ohne Heizstab (mit laufender Wärmepumpe) und nach fester Anlagenlast, wie beim alten Regler. Mit
+    Pre-Dump-Freigabe für den Heizstab (``vorab``) gibt es keine Kappe."""
     previous = previous_contract or {}
     requests = dict.fromkeys(cp.CONSUMERS, 0)
     minimums = dict(cp.CONSUMER_MIN_W)
@@ -110,8 +196,25 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
         accounting_allocations=dict(contract["allocations"]))
     accounting = cp.validate_consumer_budget_contract(contract)
     commands = cp.validate_consumer_command_allocations(contract)
+    if heizstab is not None and heizstab.get("vorab") is not True:
+        ist = hauslast["heater"] + laufend["heater"]
+        rest = heizstab.get("sonnenrest_w")
+        puffer = heizstab_puffer(ist, rest + ist if gueltig and _endlich(rest) else None,
+            puffer_wh=heizstab.get("puffer_wh"), vorher=heizstab.get("vorher"), jetzt_s=now_s,
+            soc=heizstab.get("soc"), min_soc=heizstab.get("min_soc"), reserve=heizstab.get("reserve") is True,
+            relais=heizstab.get("relais") is True, vollgas=heizstab.get("vollgas") is True)
+        if (puffer["kappe_w"] is not None and accounting["valid"] and commands["valid"]
+                and contract["command_allocations"]["heater"] > puffer["kappe_w"]):
+            # Nur der Befehl sinkt; die Buchung (Hauslast, freier Rest) bleibt unverändert.
+            contract = cp.cap_consumer_budget_contract(contract, {"heater": puffer["kappe_w"]})
+            accounting = cp.validate_consumer_budget_contract(contract)
+            commands = cp.validate_consumer_command_allocations(contract)
+        contract["heater_cloud_buffer"] = puffer["zustand"]
+    # Zuschlag laufender Wärme im Hausmesspunkt je Gruppe, genau wie oben auf den Rahmen gebucht; die Freigabe nimmt
+    # ihn wieder ab (phasenfreigaben), damit der freie Rest die Bedeutung des alten Reglers behält.
     return dict(contract=contract, accounting=accounting, commands=commands,
-        valid=accounting["valid"] and commands["valid"])
+        valid=accounting["valid"] and commands["valid"],
+        hauslast_w={name: hauslast[name] if zuschlag else 0 for name in cp.CONSUMERS})
 
 
 def betriebsrechte(budget, jetzt):
@@ -339,18 +442,21 @@ def korridorlage(eingang):
     return "above_ceiling" if soc > k.deckel_pct else "inside_band" if soc >= k.boden_pct else "below_floor"
 
 
-def phasenfreigaben(budget, contract, phasen, jetzt):
+def phasenfreigaben(budget, contract, phasen, jetzt, *, heizstab_w=0):
     """Phasenfreigaben im Format des alten Reglers; der Kern stellt sie selbst aus.
 
     Dieselbe reine Freigabe wie dort (``Wallbox.decision.arbitrate_grants``) mit dem Kernrahmen als Budget: Der Rahmen enthält die
     laufende Box, die Reservierung zählt also nur in der Zuteilung (kein zweiter Abzug); eine laufende WP behält ihre
-    Istleistung, die Sicherheitsmarge kommt aus der Aufnahme. Ohne gültige Zuteilung ist der Rahmen 0: Eine neue
-    Anfrage wartet, eine gebundene Sequenz behält ihre Freigabe. Die Freigabe erlaubt nur den Wechsel; den
-    Hausanschluss je Phase schützt weiter der Wallbox-Pfad."""
+    Istleistung, die Sicherheitsmarge kommt aus der Aufnahme. Der Zuschlag eines laufenden Heizstabs im Hausmesspunkt
+    (``heizstab_w``, aus der Zuteilung) steckt im Gesamtrahmen und geht vorab ab, wie beim alten Regler, dessen Rahmen
+    nach dem Haus samt Heizstab kommt: Der Heizstab zählt genau einmal, der freie Rest ist der Rest nach allen
+    gemessenen Lasten. Ohne gültige Zuteilung ist der Rahmen 0: Eine neue Anfrage wartet, eine gebundene Sequenz behält
+    ihre Freigabe. Die Freigabe erlaubt nur den Wechsel; den Hausanschluss je Phase schützt weiter der Wallbox-Pfad."""
     wp = [a.verbraucher for a in budget.verbraucher if _art(a.verbraucher) == "heatpump" and a.verbraucher.laeuft]
     marge = phasen.get("marge_w")
     freigaben = arbitrate_grants(list(phasen.get("reservierungen") or ()),
-        available_w=max(0, int(contract.get("total_budget_w") or 0)), heatpump_running=bool(wp),
+        available_w=max(0, int(contract.get("total_budget_w") or 0) - max(0, int(heizstab_w or 0))),
+        heatpump_running=bool(wp),
         heatpump_running_commitment_w=sum(_ist_w(v, jetzt) or 0 for v in wp),
         safety_margin_w=max(0, int(marge)) if type(marge) in (int, float) and math.isfinite(marge) else 0,
         now_ts=jetzt)
@@ -399,8 +505,18 @@ def projektion(budget, zuteilung, eingang, jetzt, *, haltezone=None, intent=None
         result["heatpump_pv_contract"] = pv_vertrag["vertrag"]
     if "pause" in waerme:
         result["heatpump_pause_request"] = waerme["pause"]
+    # Eine Freigaberechnung je Takt: Phasenfreigaben nur bei aktiver Umschaltung; Verpflichtung der laufenden WP und
+    # der flexible Rest nach Verpflichtungen immer, in der Bedeutung des alten Reglers (frei für Wallbox, WP und
+    # Heizstab, nicht die Zuteilung an die Wallbox; ein laufender Heizstab ist abgezogen). Leser: Luxtronik
+    # (Betriebskonto), MQTT-Hub und Oberfläche.
+    freigabe = phasenfreigaben(budget, contract if valid else {},
+                               phasen if (phasen or {}).get("aktiv") is True else {}, jetzt,
+                               heizstab_w=(zuteilung.get("hauslast_w") or {}).get("heater", 0) if valid else 0)
     if (phasen or {}).get("aktiv") is True:
-        result.update(phasenfreigaben(budget, contract if valid else {}, phasen, jetzt))
+        result.update(freigabe)
+    grants = freigabe["wallbox_phase_transition_grants"]
+    frei_w = grants["flexible_budget_after_commitments_w"]
+    result["heatpump_running_commitment_w"] = grants["heatpump_running_commitment_w"]
     result.update(schema_version="wb_pv_budget_control_v2", ts=int(jetzt),
         data_valid=valid, live_sample_invalid=not valid, budget_w=wb,
         raw_iAVal_w=wb, iAVal_w=wb,
@@ -415,7 +531,7 @@ def projektion(budget, zuteilung, eingang, jetzt, *, haltezone=None, intent=None
         storage_charge_request_w=budget.akkuanspruch_w,
         adaptive_curve_relation=korridorlage(eingang),
         wallbox_wbminsoc_hold_zone=haltezone,
-        energy_score=dict(free_for_limbs_w=wb, free_for_consumers_raw_w=budget.rahmen_w,
+        energy_score=dict(free_for_limbs_w=frei_w, free_for_consumers_raw_w=budget.rahmen_w,
             bat_charge_request_w=budget.akkuanspruch_w, pv_surplus_w=budget.pv_w.wert_w,
             consumer_allocations=allocations, consumer_accounting_allocations=accounting), state="speicherkern_schatten")
     boxen = [a for a in budget.verbraucher if _art(a.verbraucher) == "wallbox"]
@@ -467,15 +583,26 @@ def projektion(budget, zuteilung, eingang, jetzt, *, haltezone=None, intent=None
 FUEHRUNG_ANZEIGE = frozenset((
     "manager_title", "state_label", "display_reason", "reason", "control_owner", "control_owner_label",
     "data_reason", "abregel_active", "abregel_source"))
+# Gemessene Viertelstunde der Lastspitzenkappung: kein Beschluss des alten Reglers, sondern dieselbe Messung; der
+# Wallbox-Manager liest daraus den oberen Rahmen der Ladepunkte.
+FUEHRUNG_MESSUNG = frozenset(("peak_shaving", "grid_import_headroom_w"))
 
 
-def fuehrungsbudget(huelle, kern, *, reserve=False):
-    """Budget im Produktformat für den Führungsbetrieb: Anzeige aus der Hülle, alles andere aus der Kernprojektion.
+def fuehrungsbudget(huelle, kern, *, reserve=False, ausfall=None):
+    """Budget im Produktformat für den Führungsbetrieb: Anzeige und gemessene Lastspitzen-Viertelstunde aus der Hülle,
+    alles andere aus der Kernprojektion.
     Hält der Kern im selben Schritt die Notstromreserve (``reserve``), trägt die Datei denselben Zustandsnamen wie der
-    alte Regler; die Leser (etwa der Reservebeleg des Wärme-Tarifs) erkennen die Reserve an diesem Namen."""
-    budget = {key: json.loads(json.dumps(wert)) for key, wert in (huelle or {}).items() if key in FUEHRUNG_ANZEIGE}
+    alte Regler; die Leser (etwa der Reservebeleg des Wärme-Tarifs) erkennen die Reserve an diesem Namen.
+    ``ausfall`` ist der Wallbox-Datenausfall aus der eigenen Aufnahme des Kerns (nur Diagnose und Anzeige); ohne
+    gültige Aufnahme fehlt der Block, nie der des mitrechnenden alten Reglers."""
+    budget = {key: json.loads(json.dumps(wert)) for key, wert in (huelle or {}).items()
+              if key in FUEHRUNG_ANZEIGE or key in FUEHRUNG_MESSUNG}
     budget.update({key: json.loads(json.dumps(wert)) for key, wert in kern.items()
                    if key not in ("producer_identity", "budget_revision")})
+    if (isinstance(ausfall, dict) and ausfall.get("aufnahmefehler") is not True
+            and type(ausfall.get("active")) is bool and isinstance(ausfall.get("points"), list)):
+        budget["wallbox_data_outage"] = json.loads(json.dumps(
+            {key: ausfall[key] for key in ("active", "points", "vehicle_present") if key in ausfall}))
     if budget.get("state") == "speicherkern_schatten":
         budget["state"] = "ep_reserve_discharge_hold" if reserve is True else "speicherkern"
     budget["storage_state"] = budget["state"]

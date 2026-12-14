@@ -151,8 +151,8 @@ PYTHON_IMPORT_PACKAGES = {
 CONFIG_FIELD_LABELS = {
     "server_ip": "E3DC IP-Adresse",
     "server_port": "RSCP-Port",
-    "e3dc_user": "E3DC Benutzer",
-    "e3dc_password": "E3DC Portal-Passwort",
+    "e3dc_user": "E3DC-Benutzer",
+    "e3dc_password": "E3DC-Passwort",
     "forecast1": "PV-Fläche 1",
     "telegram_token": "Bot Token",
     "telegram_chat_id": "Chat ID",

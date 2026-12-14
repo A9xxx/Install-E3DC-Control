@@ -109,7 +109,7 @@ def occupied_amp(box, scale=1.0, target_phases=None):
     return max(measured, sent)/scale
 
 
-def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0):
+def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0, peak_w=None):
     """Aktuelle Kombination und höchstens ein neues Ziel je Kombination.
 
     Veraltete Boxen stecken bereits im Phasenrahmen. Frische Boxen ohne
@@ -175,7 +175,7 @@ def distribute(boxes, budget_w, budget_pv_w, phase_limits, distribution=0):
             # erhält ihn nicht vorübergehend und der Wiederanlauf behält Deckung.
             if (box.get('phase_in_progress') or (following and target != box.get('phases'))) and minimum is not None:
                 maxima[cid] = min(maxima[cid], minimum)
-        shares = core.energy_shares(energy, budget_w, budget_pv_w, distribution)
+        shares = core.energy_shares(energy, budget_w, budget_pv_w, distribution, peak_w)
         # Mindesthalt bleibt eine Entscheidung des Kerns. Der Zuteiler hält
         # dafür den Mindeststrom nur bei bereits laufenden Sitzungen frei.
         electrical_w = {}

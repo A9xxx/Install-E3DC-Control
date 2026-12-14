@@ -98,8 +98,7 @@ def grid_boost_active(config, signal, now):
                 and decision.get('market_plan_heatpump_active') is True
                 and decision.get('heatpump_boost_owner') == 'market_plan_heatpump'
                 and policy.get('owner') == 'heatpump_grid_boost'
-                and policy.get('target_state') == 'BOOST'
-                and policy.get('runtime_enabled') is True)
+                and policy.get('target_state') == 'BOOST')
 
 
 def forecast_contract(live, now, horizon_end, *, max_absorption_w=None):
@@ -208,7 +207,6 @@ def decide(config, evidence, state, *, now):
         'mode_off': mode not in ('shadow', 'active'),
         'device_unsupported': str(cfg.get('wp_type')) != '0',
         'auto_off': not enabled(cfg.get('auto_mode')),
-        'heat_policy_off': not enabled(cfg.get('heat_policy_runtime_enable')),
         'window_or_price_invalid': not window['valid'],
         'forecast_invalid': forecast.get('valid') is not True,
         'daily_state_unknown': consumed is None,

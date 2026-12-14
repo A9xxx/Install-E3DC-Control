@@ -146,6 +146,8 @@
       text: netz === null ? 'Netz' : (netz > SCHWELLE_W ? 'Bezug' : (netz < -SCHWELLE_W ? 'Einspeisung' : 'Netz')),
       farbe: netz === null ? FARBE.unbekannt : (netz < -15 ? FARBE.grid_export : (netz > 15 ? FARBE.grid_import : FARBE.grid)),
       phasenA: phOk ? ph.map(w => Math.abs(w) / 230) : null,
+      // Richtung je Phase für die Beschriftung: Einspeisung mit „−“, Bezug ohne; der Balken bleibt der Betrag (Sicherungslast)
+      phasenText: phOk ? ph.map((w, i) => 'L' + (i + 1) + ' ' + (w < -SCHWELLE_W ? '−' : '') + fmtZ(Math.abs(w) / 230, 1) + ' A') : null,
       phasenGrund: phOk ? '' : 'Keine Phasenwerte vom E3DC-Leistungsmesser',
       sicherung,
       preis: zahl(L.price_ct), preisStufe: L.price_level || null,
@@ -183,6 +185,17 @@
       laeuft: L.wp_compressor_running === true || (L.wp_compressor_running == null && (wpW ?? 0) >= 300),
       ww: zahl(L.wp_ww_temp), boost: L.wp_boost_active === true,
     };
+    // ---- Außentemperatur: dieselbe Quelle wie die Kopfzeile, Mittel und Jahreszeit wie die Wärmepumpenseite.
+    // Nur mit gültigem Messwert; ohne Wert bleibt die Zeile weg (kein Ersatzwert). Die Frische regelt die Quelle selbst
+    // (wp_live_fresh ist außer bei Stiebel und MQTT immer false und sperrt deshalb nicht).
+    const aussenT = zahl(L.wp_zuluft_temp ?? L['Außentemperatur']);
+    const aussenOk = aussenT !== null && aussenT >= -60 && aussenT <= 70;
+    const mittelT = L.wp_season_temperature_source === 'mittel' ? zahl(L.wp_season_temp) : null;
+    const jahreszeit = (L.wp_season_label === 'Winter' || L.wp_season_label === 'Sommer') ? L.wp_season_label : '';
+    M.aussen = aussenOk ? {
+      text: 'Außen ' + fmtZ(aussenT, 1) + ' °C' + (mittelT !== null ? ' · Ø ' + fmtZ(mittelT, 1) + ' °C' : '') + (jahreszeit ? ' · ' + jahreszeit : ''),
+      tip: 'Außentemperatur' + (mittelT !== null ? ', Ø gemittelt' : '') + (jahreszeit && L.wp_season_hint ? ' · ' + jahreszeit + ': ' + String(L.wp_season_hint) : ''),
+    } : null;
 
     // ---- Heizstab ----
     const hsSichtbar = K.heizstab_aktiv === true;
@@ -334,6 +347,8 @@
   const DESKTOP = {
     name: 'desktop', w: 1200, h: 700, m: false, kabel: 4, mantel: 7.5, punkt: 3.6,
     streifen: [{ x: 0, y: 0, w: 1200, yG: 500, yEnd: 700 }],
+    // Außentemperatur links oben im Himmel: frei von Karten, Dach und der Mittagssonne über dem Haus
+    aussen: [16, 26],
     trafo: { x: 18, y: 432, w: 80, h: 68 }, mast: { x: 70, top: 312, base: 470, s: 1 },
     // Von links nach rechts: Netz und Zähler, Hauskraftwerk mit Akku, Verteiler in der Hausmitte, Verbraucher;
     // mit Innengerät steht der Speicher links und die Wärmepumpe rechts an der Außenwand (speicherInnen, wpInnen),
@@ -398,6 +413,7 @@
   const MOBIL = {
     name: 'mobil', w: 420, h: 952, m: true, kabel: 3, mantel: 5.6, punkt: 2.8,
     streifen: [{ x: 0, y: 0, w: 420, yG: 470, yEnd: 660 }, { x: 0, y: 672, w: 420, yG: 892, yEnd: 952 }],
+    aussen: [8, 22],
     trafo: { x: 4, y: 432, w: 48, h: 38 }, mast: { x: 30, top: 330, base: 440, s: 0.6 },
     haus: { x0: 86, x1: 362, yTop: 206, yG: 470, dach: [[72, 206], [376, 206], [320, 92], [128, 92]],
       oben: [100, 220, 348, 312], decke: [86, 312, 362, 322], unten: [100, 322, 348, 464], fenster: null,
@@ -907,7 +923,7 @@
       const x = i * (bw + 6);
       s += '<rect class="phase-bg" x="' + x.toFixed(1) + '" y="0" width="' + bw.toFixed(1) + '" height="4" rx="2"/>'
         + '<rect x="' + x.toFixed(1) + '" y="0" width="' + (bw * f).toFixed(1) + '" height="4" rx="2" fill="' + (f > 0.9 ? '#dc3545' : (f > 0.7 ? '#f59e0b' : '#22c55e')) + '"/>'
-        + '<text class="c-sub" x="' + x.toFixed(1) + '" y="13">L' + (i + 1) + ' ' + fmtZ(a, 1) + ' A</text>';
+        + '<text class="c-sub" x="' + x.toFixed(1) + '" y="13">' + M.netz.phasenText[i] + '</text>';
     });
     return s + '</g>';
   }
@@ -928,6 +944,8 @@
     const zweiterStreifen = Lt.m && (M.wb.some(b => b.sichtbar) || M.ext.sichtbar);
     S.forEach((s, i) => { if (i === 0 || zweiterStreifen) o += himmelStreifen(s, i); });
     if (Lt.m && zweiterStreifen) o += '<text class="lbl-s" x="' + (Lt.w / 2) + '" y="' + (S[1].y - 2) + '" text-anchor="middle">Stellplatz</text>';
+    // Außentemperatur als eine Zeile im Himmel (über Sonne, Mond und Wolken)
+    if (M.aussen) o += txt('id="efvAussen" class="aussen" x="' + Lt.aussen[0] + '" y="' + Lt.aussen[1] + '"', M.aussen.text, M.aussen.tip);
 
     // Netz
     o += mast(Lt.mast) + trafo(Lt.trafo, M);
@@ -1185,7 +1203,7 @@
     t.push(kachel(M.pv.hauptTitel, fmtW(M.pv.haupt.v), M.pv.haupt.why, FARBE.pv, M.pv.dach.length > 1 && !M.pv.zugeordnet ? 'Aufteilung je Fläche nicht zugeordnet' : ''));
     if (M.ext.sichtbar) t.push(kachel(M.ext.titel, fmtW(M.ext.w.v), M.ext.w.why, FARBE.external_pv, 'eigener Wechselrichter'));
     t.push(kachel(M.netz.text === 'Netz' ? 'Netz' : 'Netz · ' + M.netz.text, M.netz.w.v === null ? '--' : fmtW(Math.abs(M.netz.w.v)), M.netz.w.why, M.netz.farbe,
-      M.netz.phasenA ? M.netz.phasenA.map((a, i) => 'L' + (i + 1) + ' ' + fmtZ(a, 1) + ' A').join(' · ') : 'Phasen --'));
+      M.netz.phasenText ? M.netz.phasenText.join(' · ') : 'Phasen --'));
     t.push(kachel(M.akku.text, M.akku.w.v === null ? '--' : fmtW(Math.abs(M.akku.w.v)), M.akku.w.why, M.akku.farbe, 'Ladestand ' + (M.akku.soc.v === null ? '--' : Math.round(M.akku.soc.v) + ' %')));
     t.push(kachel(M.haus.titel, fmtW(M.haus.w.v), M.haus.w.why || M.haus.grund, FARBE.home, M.haus.inkl.length ? 'Einzelmessung fehlt' : ''));
     if (v.sichtbar) t.push(kachel('Verbrauch gesamt', (v.untergrenze ? '≥ ' : '') + fmtW(v.w.v), v.w.why || v.grund, FARBE.consumption, v.untergrenze ? 'unvollständig' : ''));

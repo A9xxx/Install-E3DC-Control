@@ -194,7 +194,11 @@ Das Diagnosepaket wird lokal erzeugt und enthält nur technische Hilfsdaten:
 - Installer-Status, Moduldiagnose und Jobstatus,
 - ausgewählte Logs; das Paket „Forum kompakt“ enthält auch den bereinigten
   Auszug des PV-Prognose-Logs aus höchstens etwa 90 kB Quelldaten,
-- ausgewählte Ramdisk-Dateien wie Live-Daten, Speicherplan und Modulstatus.
+- ausgewählte Ramdisk-Dateien wie Live-Daten, Speicherplan und Modulstatus;
+  „Forum kompakt“ enthält bei eingerichtetem Heizstab auch dessen Status
+  (`heizstab_data.json`) mit den letzten 20 Schaltvorgängen (Zeit, Ausgang,
+  Soll- und Istleistung vor und nach dem Schalten, Abstand der Nachmessung,
+  Zuteilung, Modus und Wolkenpuffer).
 
 Kontonamen von Geräte- und Dienstkonten sowie Fahrzeugpositionen werden
 maskiert. Der Installationsbenutzer (auch im Lauftext; die Systemkonten `root` und `www-data` sowie Namen direkt an `.`, `-` oder `_`, etwa `pi.service`, bleiben dort lesbar) und jeder Name unter
@@ -261,7 +265,18 @@ starten beim nächsten Containerstart über die Container-Startlogik.
 Die Diagnosekarte zeigt den Stand des Vergleichs, die letzte Klasse mit Moduspaar,
 heutige Anteile mit den häufigsten Ursachen unvergleichbarer Zyklen,
 Schrankenkonflikte (auch verdeckte) und Schreibwege, die Funktionsabdeckung sowie
-die Laufzeit p95. E3DC-Control vergleicht Vorschläge; die neue Regelung steuert
-keine Geräte. Das Diagnosepaket „Forum kompakt“ enthält den Vergleichsstand
+die Laufzeit p95. Im Vergleichsbetrieb steuert die neue Regelung keine Geräte.
+Führt sie den Speicher (experimenteller Schalter „Neue Speicherregelung führt den
+Speicher“), heißt die Karte „Neue Speicherregelung führt“ und nennt Code und Satz
+ihres letzten Schritts. Nach einem Rückweg zum bisherigen Regler nennt sie die
+Rückweg-Meldung mit Zeitpunkt, Grund im Klartext und festem Code, etwa
+„Schalter ausgeschaltet“, „Direktvermarktung eingeschaltet“ oder „Funktion nicht
+abgedeckt: …“. Ist der Schalter eingeschaltet, ohne dass die neue Regelung führt,
+nennt die Zeile „Schalter“ den Grund: „wirkt erst nach einem Neustart des
+Speicherdienstes“ oder „Direktvermarktung eingeschaltet“. Die Zeile
+„Führungsstunden (14 Tage)“ summiert die abgeschlossenen Stunden unter Führung
+der neuen Regelung. Ändert sich der Schalter, bietet der Einrichtungsplan nach
+dem Speichern den Neustart des Speicherdienstes an; unter Docker weist der
+Config-Editor auf den Containerneustart hin. Das Diagnosepaket „Forum kompakt“ enthält den Vergleichsstand
 (`speicherkern_schatten.json`) und, sobald sie vorliegt, die bereinigte
 Stundentabelle (`speicherkern_schatten_aggregate.json`) mit bis zu 336 Stunden.

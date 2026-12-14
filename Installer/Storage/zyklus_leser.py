@@ -125,12 +125,16 @@ def vorhalte_aufnahme_sicher(cfg, plan, start, previous_state=None, owner_bindin
 VERBRAUCHER_CONFIG_FELDER = (
     "consumer_priority_order", "consumer_priority_wp_runon_s",
     "wb_soc_hysterese_pct", "wb_hysterese_pct", "wb_target_restart_above_wbminsoc_pct",
-    "wp_type", "luxtronik", "heizstab", "wbminsoc", "auto_mode", "hs_auto_mode",
+    "wp_type", "luxtronik", "heizstab", "wbminsoc", "auto_mode", "hs_auto_mode", "hs_min_soc",
 )
 
 
 def verbraucher_aufnahme(cfg, previous_state=None):
-    return dict(cfg={key: cfg[key] for key in VERBRAUCHER_CONFIG_FELDER if key in cfg})
+    aufnahme = {key: cfg[key] for key in VERBRAUCHER_CONFIG_FELDER if key in cfg}
+    # Ausgangsart des Heizstabs ohne die Geräteadresse: Ein Shelly-Relais kann nur ein- oder ausschalten.
+    if str(cfg.get("shelly_heiz_ip", "")).strip() not in ("", "0.0.0.0"):
+        aufnahme["heizstab_relais"] = True
+    return dict(cfg=aufnahme)
 
 
 def lese_zyklus_konfiguration(cfg, *, read_storage_regulation_config,

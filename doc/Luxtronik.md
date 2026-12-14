@@ -297,16 +297,14 @@ benötigt.
 Für einen begleiteten Test:
 
 1. Wärmepumpen-Automatik einschalten und die angezeigten Messwerte prüfen.
-2. Unter „Netzstrom und Preissteuerung“ die gemeinsame Wärmeplanung
-   aktivieren.
-3. Im Tarifbereich den gemeinsamen Negativpreis-Boost und bei der Wärmepumpe
+2. Im Tarifbereich den gemeinsamen Negativpreis-Boost und bei der Wärmepumpe
    „WP für Negativpreis-Boost freigeben“ einschalten.
-4. „Experimentellen Netzboost aktivieren“ einschalten.
-5. Während eines Negativpreisfensters Sollwert, SHI-Rückmeldung,
+3. „Experimentellen Netzboost aktivieren“ einschalten.
+4. Während eines Negativpreisfensters Sollwert, SHI-Rückmeldung,
    Verdichterstatus und tatsächliche Leistung beobachten. Fehlender
    Wärmebedarf oder eine verweigerte Speicherzusage müssen einen Start
    verhindern.
-6. Zum Beenden den Schalter wieder ausschalten; ein laufender Auftrag wird nach
+5. Zum Beenden den Schalter wieder ausschalten; ein laufender Auftrag wird nach
    seiner geschützten Mindestzeit zurückgenommen. Sofort endet jede
    automatische Anforderung mit „Automatik darf steuern“ aus.
 
@@ -829,11 +827,10 @@ Bei aktiviertem Software-Timer gilt innerhalb des Zeitfensters der Normal-Sollwe
 
 ## Tariffenster-Heizen (experimentell)
 
-Tariffenster-Heizen ergänzt die gemeinsame Wärmeplanung für Luxtronik. Standard
+Tariffenster-Heizen ist eine Funktion für Luxtronik. Standard
 ist **Aus**. **Schatten** zeigt die Entscheidung ohne Tarif-Schreibauftrag und ohne
 Akku-Halt. **Aktiv** darf einen belegten Wärmebedarf in günstige Octopus-Heat-
-Fenster verschieben. Automatik und gemeinsame Wärmeplanung müssen eingeschaltet
-sein. Die normale Komfortregelung bleibt zuständig; teure Zeiten werden nicht
+Fenster verschieben. Die Automatik muss eingeschaltet sein. Die normale Komfortregelung bleibt zuständig; teure Zeiten werden nicht
 gesperrt. Der Negativpreis-Netzboost bleibt eine getrennte Funktion.
 
 Die erlaubten günstigen Zeitfenster werden im Config-Editor festgelegt:

@@ -112,7 +112,7 @@ V4_BLOCK_TARIFF = {
     'cheap_grid_heatpump_enable', 'cheap_grid_heater_enable',
     'cheap_grid_battery_max_soc', 'cheap_grid_battery_max_w',
     'cheap_grid_pv_buffer_pct',
-    'heat_policy_runtime_enable', 'ems_budget_runtime_enable',
+    'ems_budget_runtime_enable',
     'heat_heater_grid_boost_enable', 'heat_heater_grid_boost_ack',
     'heat_heater_grid_boost_requires_deficit',
     'heat_heater_grid_boost_price_limit_ct', 'heat_heater_grid_boost_max_w',
@@ -265,6 +265,8 @@ V4_BLOCK_STORAGE = {
     'storage_curve_mode_wallbox_discharge_protect',
     'storage_backup_hold_enable', 'storage_backup_energy_kwh', 'storage_backup_reference_time', 'storage_backup_until_time', 'storage_backup_grid_charge_enable', 'storage_backup_grid_price_limit_ct',
     'storage_central_pv_split_enable', 'storage_central_pv_split_gate_hold_s',
+    # Neue Speicherregelung führt den Speicher (experimentell, Standard aus); wirkt ab dem nächsten Dienststart.
+    'speicherkern_fuehrung_enable',
     # Akkustützung nach Korridorlage: Mindest-
     # Hausgrundlast der Vor-Klemme und Messreserve der PV-only-Entladeklemme.
     # Beide liest storage_manager.py; ohne Inventar-Eintrag entfernte

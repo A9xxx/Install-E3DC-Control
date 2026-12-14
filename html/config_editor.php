@@ -486,7 +486,7 @@ $defaults = [
     "cheap_grid_boost_enable" => "0",
     "cheap_grid_battery_enable" => "1", "cheap_grid_wallbox_enable" => "0", "cheap_grid_heatpump_enable" => "0", "cheap_grid_heater_enable" => "0",
     "cheap_grid_battery_max_soc" => "80", "cheap_grid_battery_max_w" => "0", "cheap_grid_pv_buffer_pct" => "2.0",
-    "heat_policy_runtime_enable" => "0", "ems_budget_runtime_enable" => "0",
+    "ems_budget_runtime_enable" => "0",
     "heat_heater_grid_boost_enable" => "0", "heat_heater_grid_boost_ack" => "0",
     "heat_heater_grid_boost_price_limit_ct" => "0.0", "heat_heater_grid_boost_max_w" => "3000",
     "heat_heater_min_temp_c" => "45.0", "heat_heater_max_temp_c" => "60.0", "heat_wp_daily_kwh" => "",
@@ -642,6 +642,7 @@ $defaults = [
     "storage_backup_grid_price_limit_ct" => "",
     "storage_central_pv_split_enable" => "0",
     "storage_central_pv_split_gate_hold_s" => "60",
+    "speicherkern_fuehrung_enable" => "0",
     "storage_home_wp_split" => "include", // Feste Einbindung der Wärmepumpe im Hausverbrauch
     "wb_restart_delay_s" => "60", "wb_min_charge_time_s" => "300", "wb_cloud_stop_delay_s" => "180",
     "wb_pv_only_release_hold_s" => "120", "wb_pv_only_hold_stale_guard_s" => "45",
@@ -702,7 +703,7 @@ $tooltips = [
     "shelly_heiz_ip" => "IP-Adresse des Shelly für einen Heizlüfter oder Heizstrahler. 0.0.0.0 = deaktiviert.",
     "shelly_heiz_w" => "Nennleistung des über Shelly geschalteten Verbrauchers in Watt. Standard und Rückfall bei leer: 1500 W. 0 wird als Nennleistung 0 übernommen; es ist keine Ausschaltfreigabe.",
     "hs_min_surplus_w" => "Mindestüberschuss für den Heizstab in Watt. Standard und Rückfall bei leer: 500 W. 0 setzt diese Schwelle auf null; Automatik, SoC und zentrale Freigaben bleiben erforderlich.",
-    "hs_min_soc" => "Mindestladezustand des Hausakkus für den Heizstab in Prozent. Standard und Rückfall bei leer: 20 %. 0 entfernt nur diese zusätzliche SoC-Schwelle; andere Sperren bleiben wirksam.",
+    "hs_min_soc" => "Mindestladezustand des Hausakkus für den Heizstab in Prozent. Standard und Rückfall bei leer: 20 %. 0 entfernt diese zusätzliche SoC-Schwelle für den Heizstab; andere Sperren bleiben wirksam. Darunter läuft ein Heizstab nur mit Sonne, ohne Wolkenpuffer aus dem Akku. Eine Wärmepumpe am Pro3EM-Relais startet wie die anderen Wärmepumpen nie unter 5 % und stoppt nach ihrer Mindestlaufzeit, sobald der Akku mehr als 5 Punkte unter diesen Wert fällt (Stoppschwelle mindestens 5 %).",
     "hs_auto_mode" => "Gibt die lokale Heizstab-Automatik frei, Standard: 1 (ein). Leer oder 0 sperrt sie. Zusätzlich müssen die globale Automatik und die jeweiligen Schutzbedingungen den Betrieb erlauben.",
     "shelly_sg_ip" => "Netzwerkadresse des Shelly für den SG-Ready-Boostkontakt. Standard: leer, ohne eingerichteten Kontakt. 0 ist keine nutzbare Geräteadresse. Der Kontakt setzt die zentrale Wärmeanforderung um.",
     "shelly_pause_ip" => "Netzwerkadresse des Shelly für den EVU-Sperrkontakt der Wärmepumpe. Standard: leer, ohne eingerichteten Kontakt. 0 ist keine nutzbare Geräteadresse; die zentrale Entscheidung steuert den Kontakt.",
@@ -746,9 +747,9 @@ $tooltips = [
     // E3DC Verbindung
     "server_ip"              => "IP-Adresse des E3DC S10 Hauskraftwerks im lokalen Netzwerk.",
     "server_port"            => "RSCP-Port des E3DC (Standard: 5033). Nur bei Non-Standard-Setups ändern.",
-    "aes_password"           => "RSCP AES-Passwort – direkt am E3DC-Display unter Einstellungen vergeben.",
-    "e3dc_user"              => "Benutzername für das E3DC-Myreserve-Portal (benötigt für RSCP-Authentifizierung).",
-    "e3dc_password"          => "Passwort für das E3DC-Myreserve-Portal.",
+    "aes_password"           => "RSCP AES-Passwort – direkt am E3DC-Display vergeben: Hauptmenü › Personalisieren › Benutzerprofil, zweite Seite, Feld „RSCP-Passwort“ (nicht das Passwort der Bildschirmsperre auf der ersten Seite).",
+    "e3dc_user"              => "Benutzer für die RSCP-Anmeldung: „local.user“ (Passwort am E3DC-Display unter Hauptmenü › Personalisieren › Benutzerprofil, zweite Seite, unter dem RSCP-Passwort) oder bei Geräten ohne dieses Feld die E-Mail des E3DC-Portals.",
+    "e3dc_password"          => "Passwort zum E3DC-Benutzer: bei „local.user“ das am Display gesetzte Passwort, sonst das Passwort des E3DC-Portals. Ohne Passwort meldet sich E3DC-Control nicht am E3DC an.",
     "wurzelzaehler"          => "Netzzähler des E3DC für die Phasenwerte des Hausanschlusses. 0 verwendet die Zuordnung aus dem E3DC; ein eingetragener Zählerindex übersteuert sie. Änderungen wirken nach einem Neustart des Live-Dienstes. Ohne gültige Phasenwerte warten Wallboxstarts; laufende Ladungen nutzen die vorhandene Datenfrist.",
     "live_grid_pm_delta_soft_threshold_w" => "Schwellwert der Abweichung zwischen E3DC-Netzwert und Zählersumme in Watt. Bleibt die Abweichung 5 Minuten durchgehend darüber, erscheint sie als Hinweis, ohne Ladefreigaben zu sperren.",
     "ext_inverter_type" => "Zusatzwechselrichter: none = keine Direktlesung (Standard), sungrow_modbus = Sungrow-String-Wechselrichter (SG-Serie) per Modbus TCP nur lesend abfragen. Nur setzen, wenn ein zweiter Wechselrichter über LAN erreichbar ist; die Regelung nutzt weiterhin den E3DC-Messwert des externen Leistungsmessers, die Direktlesung liefert Phasen-/String-Daten und Diagnose in live_data_py.json (Block ext_inverter).",
@@ -925,9 +926,8 @@ $tooltips = [
     "cheap_grid_wallbox_enable" => "Gibt die Wallbox für den Negativpreis-Boost frei: Bei negativem Gesamtpreis laden alle Ladepunkte in einer geregelten Betriebsart aus dem Netz. Beobachten, Pause und Sperre bleiben unberührt, die Grenze des Hausanschlusses je Phase gilt weiter. Standard aus, damit kein Auto ungeplant Netzstrom zieht.",
     "cheap_grid_heatpump_enable" => "Separate Wärmepumpen-Freigabe ausschließlich für echte Negativpreise. Standard aus; die allgemeine Preisverschiebung bleibt davon getrennt.",
     "cheap_grid_heater_enable" => "Gibt den Heizstab bei negativem Gesamtpreis frei. Standard aus.",
-    "heat_policy_runtime_enable" => "Aus: Wärmepumpe und Heizstab verwenden weiterhin die bisherige Regelung. Ein: Die gemeinsame Planung darf Wärmefreigaben begrenzen; bei fehlenden oder veralteten Daten bleibt die sichere bisherige Regelung zuständig. Dieser Schalter allein aktiviert keinen Wärmepumpen-Preis-Boost.",
     "ems_budget_runtime_enable" => "Aus: Speicher, Wallbox und Wärme verwenden weiterhin ihre bisherigen Regeln. Ein: Nur eine gültige und bestätigte Gesamtplanung darf zusätzliche Leistung verteilen; fehlen aktuelle Daten, wird nichts zusätzlich freigegeben.",
-    "heat_heater_grid_boost_enable" => "Erlaubt der zentralen Wärme-Policy, Heizstab-Netzboost überhaupt zu prüfen. Ohne Runtime-Schalter bleibt das nur Diagnose.",
+    "heat_heater_grid_boost_enable" => "Lässt die Heizstab-Wärmeplanung einen Heizstab-Netzboost prüfen. Das Ergebnis erscheint nur in der Diagnose und schaltet den Heizstab nicht.",
     "heat_heater_grid_boost_ack" => "Bewusste Bestätigung: Heizstab hat COP=1. Netzboost ist nur bei Negativpreis, echtem Prognose-Defizit oder ausdrücklichem Betreiberwunsch sinnvoll.",
     "heat_heater_grid_boost_price_limit_ct" => "Maximaler Strompreis in ct/kWh für Heizstab-Netzboost. Standard 0 erlaubt nur Null-/Negativpreise.",
     "heat_heater_grid_boost_max_w" => "Maximale Heizstab-Leistung, die die Policy aus dem Netz freigeben darf.",
@@ -1154,7 +1154,7 @@ $tooltips = [
     "manual_boost_max_duration" => "Max. Dauer des manuellen Boosts in Minuten bevor er automatisch stoppt.",
 
     // Preis-Boost
-    "price_boost_enable"     => "Experimenteller Netzboost für Luxtronik, standardmäßig aus. Erlaubt den vorhandenen Negativpreis-Boost bei gemeinsamer Wärmeplanung, separater Negativpreisfreigabe und einer aktuellen Speicherzusage. Allgemeine günstige Preisfenster sind noch nicht aktiv. Schutzgrenzen und Automatik-Aus haben Vorrang.",
+    "price_boost_enable"     => "Experimenteller Netzboost für Luxtronik, standardmäßig aus. Erlaubt den vorhandenen Negativpreis-Boost bei separater Negativpreisfreigabe und einer aktuellen Speicherzusage. Allgemeine günstige Preisfenster sind noch nicht aktiv. Schutzgrenzen und Automatik-Aus haben Vorrang.",
     "heat_price_boost_scope" => "Wärmeziel für Tarif- und Negativpreis-Boost: Warmwasser, Heizung oder beides. Im Sommer nur freigegebenes Warmwasser, im Winter gemäß Wärmeziel. Im Tariffenster heizt die Wärmepumpe bei beidem ab Fensterbeginn; kurz vor Fensterende folgt Warmwasser. Ungültige Werte sperren den Boost.",
     "heat_price_boost_windows" => "Optionale lokale Zeitfenster im Format HH:MM-HH:MM, eines pro Zeile. Leer erlaubt den experimentellen Netzboost ganztägig, sofern alle weiteren Freigaben vorliegen. Ungültige Einträge sperren ihn.",
     "price_limit"            => "Unter diesem Preis darf ein Wärme-Candidate entstehen. Ohne vollständige Evidenz und Aktivierungsvertrag startet dadurch keine Wärmepumpe.",
@@ -1162,7 +1162,7 @@ $tooltips = [
     "price_pause_limit"      => "Über diesem Preis wird der Wärme-Candidate verworfen (Hochpreis-Schutz).",
     "price_min_duration"     => "Mindest-Angebotszeit eines Tarif-Heizauftrags in Minuten: Bei kürzerer Restzeit bis zum Warmwasser-Wechsel bzw. bis Fensterende kein neuer Heizauftrag; laufende Aufträge werden dadurch nicht beendet. Warmwasser plant mit seiner Dauer plus 10 Minuten Reserve, mindestens der Verdichter-Mindestlaufzeit. Wirkt nicht beim Negativpreis-Boost.",
     "price_max_daily"        => "Tagesmaximum der Tarif-Heizaufträge in Minuten; Warmwasser zählt nicht. Nach einer Unterbrechung darf der Rest genutzt werden; die Verdichter-Mindestlaufzeit kann das Maximum je Unterbrechung um höchstens ihre Dauer überschreiten. Standard 180 Minuten.",
-    "heat_tariff_shift_mode" => "Tariffenster-Heizen (experimentell), Standard Aus. Aus: keine Wirkung. Schatten: berechnet die Entscheidung nur für das Diagnoseprotokoll, ohne Wärmepumpenbefehl und ohne Akku-Halt. Aktiv: Boost nur, wenn alle Freigaben vorliegen: Octopus Heat, Luxtronik mit Automatik, gemeinsame Wärmeplanung, gültiges Tariffenster, Restwärmebedarf nach PV-Prognose, frische Daten und keine Schutzsperre. Der Tarifboost hängt nicht von der Lastspitzenkappung ab. Bei aktiver Kappung kappt der Akku Viertelstundenspitzen auch während des Boosts; diese Entladung hat Vorrang vor dem Tarif-Halt.",
+    "heat_tariff_shift_mode" => "Tariffenster-Heizen (experimentell), Standard Aus. Aus: keine Wirkung. Schatten: berechnet die Entscheidung nur für das Diagnoseprotokoll, ohne Wärmepumpenbefehl und ohne Akku-Halt. Aktiv: Boost nur, wenn alle Freigaben vorliegen: Octopus Heat, Luxtronik mit Automatik, gültiges Tariffenster, Restwärmebedarf nach PV-Prognose, frische Daten und keine Schutzsperre. Der Tarifboost hängt nicht von der Lastspitzenkappung ab. Bei aktiver Kappung kappt der Akku Viertelstundenspitzen auch während des Boosts; diese Entladung hat Vorrang vor dem Tarif-Halt.",
     "heat_tariff_shift_windows" => "Günstige Tariffenster im Format HH:MM-HH:MM, je Zeile ein Fenster (Octopus Heat: 02:00-06:00 und 12:00-16:00). Ein Boost startet nur innerhalb dieser Fenster. Leer oder ungültig: kein Tarifbetrieb. Der Negativpreis-Boost nutzt diese Fenster nicht.",
     "heat_tariff_shift_ww_lead_min" => "Angenommene Dauer einer Warmwasserbereitung in Minuten (Standard 90), solange noch keine eigene Historie vorliegt. Ab drei vollständig beobachteten WW-Läufen gilt das obere Quartil der letzten acht. Warmwasser wird ans Fensterende gelegt und soll 10 Minuten vor Fensterende fertig sein; die Planung reserviert dafür mindestens die Verdichter-Mindestlaufzeit. Reicht die Restzeit nicht mehr, startet keine neue WW-Bereitung.",
     "heat_grid_boost_max_outdoor_c" => "Obergrenze der mittleren Außentemperatur für den Netz- und Tarifboost der Heizung (Standard 10 °C, leer: keine Grenze). Start nur unter der Grenze; ein laufendes Heizungsangebot endet erst 1 K darüber, damit es nicht flattert. Ohne gültigen Mittelwert kein Heizungsboost. Warmwasser ist ausgenommen.",
@@ -1235,6 +1235,7 @@ $tooltips = [
     "storage_backup_grid_charge_enable" => "Eigener Schalter, Standard aus. Bei Beobachten nur Rechnung, bei Halten begrenzter Netzladeauftrag zum Bezugspreis. Gilt auch für feste und gleichpreisige Tarife. Preis- oder Tarifausfall verhindert Netzladen; der SoC muss frisch sein.",
     "storage_backup_grid_price_limit_ct" => "Explizite Obergrenze des vollständigen Bezugspreises in ct/kWh. Nur Preise streng unter der Grenze sind Kandidaten; bei Gleichstand zuerst die frühere Zeit. Feste Tarife sind zulässig. Keine behauptete Arbitrageersparnis; nur verbleibendes Defizit nach einmaligen Ladebeiträgen, ohne Mindestmenge.",
     "storage_central_pv_split_enable" => "Experimentell, Standard aus: Bereits bei gestecktem Fahrzeug berechnet der Speicher für eine geregelte Wallbox den PV-Rest nach seinem Kurvenbedarf als absoluten Wallboxrahmen. Reicht der Kandidat nicht für die Mindestleistung, bleibt die Box ohne zusätzliche Akkugrenze stehen. Ein ausreichender Kandidat kann den Akku für die Bestätigung des Startangebots begrenzen; im Zentralmodus endet ein erfolgloses Startangebot nicht von selbst. Der Experten-Schalter ist standardmäßig aus. Grundladung, Preis-/Slot-/Boostfenster, Pre-Dump und die Haltezone bleiben unverändert. Bei zu kleinem Rahmen bleibt die laufende Mindestladung zeitlich durch das Konto Kurvenrückstand begrenzt. An dessen Grenze folgt ein gedeckter Abstieg auf eine Phase oder Stop. Der Wiederanlauf verlangt einen stabil ausreichenden Rahmen mit Hysterese; Schutzregeln bleiben vorrangig. Zum Rückfall ausschalten.",
+    "speicherkern_fuehrung_enable" => "Experimentell, Standard aus: Die neue Speicherregelung steuert Akku und Verbraucherbudget; die bestehende Regelung rechnet weiter mit. Das Einschalten wirkt erst nach einem Neustart des Speicherdienstes (der Einrichtungsplan bietet ihn nach dem Speichern an, unter Docker den Containerneustart). Ausschalten wirkt sofort: Die bestehende Regelung führt dann bis zum nächsten Neustart. Bei eingeschalteter Direktvermarktung führt die neue Regelung nicht. Verlangt eine Funktion, die die neue Regelung nicht abdeckt, führt ebenfalls bis zum nächsten Neustart die bestehende Regelung. Den Stand zeigt die Installationszentrale unter „Neue Speicherregelung“.",
     "storage_home_wp_split" => "Feste Einbindung der Wärmepumpe wählen: Im Hausverbrauch bedeutet, dass das E3DC die Wärmepumpe bereits mitmisst. Getrennt gemessen bedeutet, dass ihre Leistung außerhalb des E3DC-Hausverbrauchs liegt. Der bisherige automatische Wert gilt beim Lesen als im Hausverbrauch; die Auswahl beim nächsten Speichern bestätigen.",
     "grid_max_amps" => "Hausabsicherung/SLS in Ampere je Phase. Leer verwendet den Systemwert aus dem E3DC. Ein niedrigerer Nutzerwert gilt unmittelbar; ein höherer Wert erst nach Bestätigung. Ohne beide Werte ist Netzladen nicht möglich, PV-Laden bleibt mit Ersatzrahmen möglich. Zusatzsicherung je Phase und Reserve für übrige Hausverbraucher bleiben eigene Felder.",
     "grid_max_amps_confirmed" => "Bestätigung für genau den Nutzerwert der Hausabsicherung; Standard: leer. Leer oder 0 bestätigt keinen höheren Wert. Nach einer Änderung erneut bestätigen, damit ein höherer Nutzerwert statt des Systemwerts gilt.",
@@ -1643,6 +1644,13 @@ function e3dc_config_auto_install_rules() {
             'config_keys' => ['server_ip', 'server_port', 'e3dc_user', 'e3dc_password', 'aes_password', 'wurzelzaehler'],
             'when' => ['all' => [['type' => 'address', 'key' => 'server_ip'], ['type' => 'nonempty', 'key' => 'e3dc_user'], ['type' => 'nonempty', 'key' => 'aes_password']]],
         ],
+        // Die neue Speicherregelung übernimmt erst beim Dienststart: Eine Schalteränderung bietet den Neustart an.
+        'storage_manager' => [
+            'label' => 'Storage Manager',
+            'service' => 'e3dc-storage-manager',
+            'config_keys' => ['speicherkern_fuehrung_enable'],
+            'when' => ['all' => [['type' => 'address', 'key' => 'server_ip']]],
+        ],
         'wallbox' => [
             'label' => 'Wallbox Manager',
             'service' => 'e3dc-wallbox-manager',
@@ -1827,7 +1835,7 @@ function e3dc_config_setting_requirements() {
         $rules[$key] = ['label' => 'Wallbox-Regelung', 'requirements' => [$wallbox], 'note' => 'Wirkt nur für eingerichtete, aktiv gesteuerte Ladepunkte innerhalb ihrer Geräte- und Fahrzeuggrenzen.'];
     }
     $rules['wb_native_mode']['note'] = 'Die Verteilpriorität wirkt erst bei zwei tatsächlich vorhandenen, aktiv gesteuerten Ladepunkten.';
-    foreach (['heat_policy_runtime_enable', 'grid_start_limit', 'pv_boost_delay', 'wp_min_runtime_min', 'wp_restart_block_min'] as $key) {
+    foreach (['grid_start_limit', 'pv_boost_delay', 'wp_min_runtime_min', 'wp_restart_block_min'] as $key) {
         $rules[$key] = ['label' => 'Wärmepumpen-Regelung', 'requirements' => [$heat, $heatAuto],
             'note' => 'Der gewählte Wärmepumpentyp und seine Steuerfähigkeit bestimmen die Wirkung. Schutzfunktionen haben Vorrang.'];
     }
@@ -1835,7 +1843,6 @@ function e3dc_config_setting_requirements() {
         $heatAuto,
         ['when' => ['type' => 'equals', 'key' => 'wp_type', 'value' => '0'], 'reason' => 'Tariffenster-Heizen ist nur für Luxtronik verfügbar.'],
         ['when' => ['type' => 'equals', 'key' => 'stromtarif_typ', 'value' => 'octopus_heat'], 'reason' => 'Dieser experimentelle Pfad benötigt Octopus Heat.'],
-        ['when' => ['type' => 'enabled', 'key' => 'heat_policy_runtime_enable'], 'reason' => 'Wärme in die Gesamtplanung einbeziehen aktivieren.'],
     ], 'summary' => true, 'note' => 'Aus: ohne Wirkung. Schatten: nur Diagnose. Aktiv: Start nur bei vollständiger Freigabe.'];
     $rules['market_heatpump_enable'] = ['label' => 'Alter Wärmepumpen-Marktschalter (market_heatpump_enable)', 'requirements' => [
         ['when' => ['any' => []], 'reason' => 'Dieser historische Schalter wird nicht mehr zur Wärmepumpensteuerung verwendet. PV-/Forecast-Regelung, Pre-Dump und Negativpreis-Boost werden im Wärmepumpenbereich eingestellt.'],
@@ -1843,7 +1850,6 @@ function e3dc_config_setting_requirements() {
     $rules['price_boost_enable'] = ['label' => 'Experimenteller Wärmepumpen-Netzboost (price_boost_enable)', 'requirements' => [
         $heat, $heatAuto, $spotTariff,
         ['when' => ['type' => 'equals', 'key' => 'wp_type', 'value' => '0'], 'reason' => 'Der experimentelle Netzboost ist für Luxtronik verfügbar.'],
-        ['when' => ['type' => 'enabled', 'key' => 'heat_policy_runtime_enable'], 'reason' => 'Wärme in die Gesamtplanung einbeziehen aktivieren.'],
         ['when' => ['type' => 'enabled', 'key' => 'cheap_grid_boost_enable'], 'reason' => 'Den gemeinsamen Negativpreis-Boost im Tarifbereich aktivieren.'],
         ['when' => ['type' => 'enabled', 'key' => 'cheap_grid_heatpump_enable'], 'reason' => 'Die Wärmepumpe für den Negativpreis-Boost freigeben.'],
         $eco,
@@ -1922,6 +1928,11 @@ function e3dc_config_auto_install_config_changed($data, $oldData, $keys) {
         $oldVal = e3dc_config_auto_install_comparable_value(array_key_exists($key, $oldData) ? $oldData[$key] : '');
         $newVal = e3dc_config_auto_install_comparable_value(array_key_exists($key, $data) ? $data[$key] : '');
         if ($key === 'wp_type' && in_array($oldVal, ['-1', '7'], true) && in_array($newVal, ['-1', '7'], true)) continue;
+        // Schalter mit Standard „aus“: Ein fehlender Eintrag und „0“ sind derselbe Zustand; nur Aus ↔ Ein zählt.
+        if ($key === 'speicherkern_fuehrung_enable') {
+            if (e3dc_cfg_enabled($oldData, $key) !== e3dc_cfg_enabled($data, $key)) return true;
+            continue;
+        }
         if ($oldVal !== $newVal) return true;
     }
     return false;
@@ -4860,7 +4871,7 @@ if ($configEditorRequestMethod === 'POST') {
 
 $groups = [
     "V4 Smart Home (Regelung & KI)" => [
-        "heat_tariff_shift_mode", "heat_tariff_shift_windows", "heat_tariff_shift_ww_lead_min", "heat_grid_boost_max_outdoor_c", "cheap_grid_heatpump_enable", "heat_policy_runtime_enable", "price_boost_enable", "heat_price_boost_scope", "heat_price_boost_windows", "price_limit", "price_hard_limit", "price_pause_limit", "price_min_duration", "price_max_daily",
+        "heat_tariff_shift_mode", "heat_tariff_shift_windows", "heat_tariff_shift_ww_lead_min", "heat_grid_boost_max_outdoor_c", "cheap_grid_heatpump_enable", "price_boost_enable", "heat_price_boost_scope", "heat_price_boost_windows", "price_limit", "price_hard_limit", "price_pause_limit", "price_min_duration", "price_max_daily",
         "luxtronik", "wp_type", "wp_source_type", "wp_page_preview_enable", "wp_buffer_sensor", "wp_heating_circuit_pump", "idm_ip", "idm_port", "idm_e_total", "luxtronik_ip",
         "heizstab", "heizstab_type", "heizstab_ip", "heizstab_port", "heizstab_max_w", "shelly_heiz_ip", "shelly_heiz_w", "hs_min_surplus_w", "hs_min_soc", "hs_auto_mode",
         "climate_enable", "climate_name", "climate_meter_ip", "climate_meter_type", "climate_meter_phase", "climate_meter2_name", "climate_meter2_ip", "climate_meter2_type", "climate_meter2_phase", "climate_min_power_w", "climate_poll_s", "climate_history_enable", "climate_history_interval_s", "climate_forecast_enable",
@@ -5063,6 +5074,8 @@ $frontendHiddenKeys = [
     'peak_shaving_release_debounce_s',
     // Gleitender Prognosehorizont entfallen (wirkte seit 5.4.3 nicht mehr); nach zwei Releases entfernbar.
     'storage_curve_sliding_horizon_enable',
+    // Gemeinsame Wärmeplanung entfallen im ersten Release nach 5.6.2 (gab nie etwas frei); zwei Releases danach entfernbar.
+    'heat_policy_runtime_enable',
     'tl_enable', 'storage_pv_floor_ratio', 'storage_pv_floor_threshold_w', 'storage_pv_floor_max_w',
     'heat_heater_grid_boost_requires_deficit',
     'wb_phase_down_delay_s', 'wb1_phase_down_delay_s', 'wb2_phase_down_delay_s',
@@ -5089,7 +5102,7 @@ $frontendHiddenKeys = [
     "storage_live_stale_guard_s", "storage_auto_limit_heartbeat_enable", "storage_auto_limit_heartbeat_s",
     "storage_curve_frame_write_brake_enable",
     "storage_backup_hold_enable", "storage_backup_energy_kwh", "storage_backup_reference_time", "storage_backup_until_time", "storage_backup_grid_charge_enable", "storage_backup_grid_price_limit_ct",
-    "storage_central_pv_split_enable", "storage_central_pv_split_gate_hold_s",
+    "storage_central_pv_split_enable", "storage_central_pv_split_gate_hold_s", "speicherkern_fuehrung_enable",
     "storage_decision_history_enable", "storage_decision_history_max_bytes", "storage_decision_history_retention_days", "storage_decision_history_interval_s",
     "wallbox_decision_history_enable", "wallbox_decision_history_max_bytes", "wallbox_decision_history_retention_days", "wallbox_decision_history_interval_s",
     "energy_decision_history_enable", "energy_decision_history_max_bytes", "energy_decision_history_retention_days", "energy_decision_history_interval_s",
@@ -5506,7 +5519,7 @@ function e3dc_config_gliederung(): array {
                     $k('predump', 'Pre-Dump (Akku vorab leeren)', 'Akku vor PV-Spitzen gezielt entladen und welche Verbraucher dafür laufen dürfen.', [$speicher, $feintuning], ['verweise' => [['Reihenfolge der Verbraucher', 'zusammenspiel']]]),
                     $k('abregelschutz', 'Abregelschutz', 'Puffer gegen Abregelung an der Einspeisegrenze.', [$feintuning]),
                     $k('unwetter', 'Unwetterwächter', 'Akku vor Unwetterwarnungen vorladen.', [$speicher], ['woerter' => 'dwd gewitter sturm']),
-                    $k('experimentell', 'Experimentelle Speicherregelung', 'Notstrom-Vorhaltung und zentrale PV-Aufteilung (experimentell).', [$speicher]),
+                    $k('experimentell', 'Experimentelle Speicherregelung', 'Neue Speicherregelung, Notstrom-Vorhaltung und zentrale PV-Aufteilung (experimentell).', [$speicher], ['woerter' => 'speicherkern neue speicherregelung']),
                     $k('batterie-manuell', 'Manuelle Batteriesteuerung', 'Akku von Hand laden oder entladen, mit Ablaufzeit.', [$speicher], ['woerter' => 'override laden entladen']),
                 ]],
             ]],
@@ -6983,8 +6996,8 @@ async function readConfirmedConfigJson(response) {
                             <input type="number" name="values[server_port]" class="form-control config-input" data-simple-config-field value="<?= $simpleVal('server_port') ?>" placeholder="5033">
                         </div>
                         <div class="col-md-6">
-                            <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['e3dc_user'] ?? '') ?>">E3DC Benutzer</label>
-                            <input type="text" name="values[e3dc_user]" class="form-control config-input" data-simple-config-field value="<?= $simpleVal('e3dc_user') ?>">
+                            <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['e3dc_user'] ?? '') ?>">E3DC-Benutzer (local.user oder Portal-E-Mail)</label>
+                            <input type="text" name="values[e3dc_user]" class="form-control config-input" data-simple-config-field value="<?= $simpleVal('e3dc_user') ?>" placeholder="local.user">
                         </div>
                         <div class="col-md-6">
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['aes_password'] ?? '') ?>">RSCP Passwort</label>
@@ -8249,7 +8262,7 @@ async function readConfirmedConfigJson(response) {
                     <h6 class="fw-bold">Wärmepumpe: Netzstrom und Preissteuerung</h6>
                     <div id="heatTariffShiftSettings" class="border rounded p-3 my-3" <?= $showWpTariffShift ? '' : 'hidden' ?>>
                         <h6>Tariffenster-Heizen (experimentell)</h6>
-                        <p class="small">Nur Luxtronik mit Automatik und gemeinsamer Wärmeplanung. Nutzt die günstigen Octopus-Heat-Fenster bei belegtem Restbedarf. Bei Wärmeziel „beides“ heizt die Wärmepumpe ab Fensterbeginn, kurz vor Fensterende folgt Warmwasser. Keine Sperrung zu hohen Preisen.</p>
+                        <p class="small">Nur Luxtronik mit Automatik. Nutzt die günstigen Octopus-Heat-Fenster bei belegtem Restbedarf. Bei Wärmeziel „beides“ heizt die Wärmepumpe ab Fensterbeginn, kurz vor Fensterende folgt Warmwasser. Keine Sperrung zu hohen Preisen.</p>
                         <div class="row g-3">
                             <div class="col-md-4">
                                 <label class="config-label" for="conf_heat_tariff_shift_mode" data-tooltip="<?= htmlspecialchars($tooltipMap['heat_tariff_shift_mode'] ?? '') ?>">Modus</label>
@@ -8310,27 +8323,13 @@ async function readConfirmedConfigJson(response) {
                         </div>
                     </div>
                     <div class="row g-3">
-                        <div class="col-12">
-                            <div class="d-flex flex-wrap align-items-start justify-content-between gap-2 p-3 rounded-3 border border-info-subtle" style="background: rgba(14,165,233,0.08);">
-                                <div>
-                                    <div class="fw-bold text-info"><i class="fas fa-route me-2"></i>Wärme in die Gesamtplanung einbeziehen</div>
-                                    <div class="small text-muted mt-1">Aus: Wärmepumpe und Heizstab laufen nach der bisherigen sicheren Regelung. Ein: Die gemeinsame Planung darf Wärme-Starts und einen ausdrücklich freigegebenen Heizstab-Netzboost begrenzen. Dieser Schalter allein aktiviert keine Wärmepumpen-Preisverschiebung.</div>
-                                </div>
-                                <div class="form-check form-switch m-0">
-                                    <input type="hidden" name="values[heat_policy_runtime_enable]" value="0">
-                                    <input class="form-check-input" type="checkbox" name="values[heat_policy_runtime_enable]" value="1" id="conf_heat_policy_runtime_enable" <?= $isTrue('heat_policy_runtime_enable') ? 'checked' : '' ?>>
-                                    <label class="form-check-label ms-2 config-label" for="conf_heat_policy_runtime_enable" data-tooltip="<?= htmlspecialchars($tooltipMap['heat_policy_runtime_enable'] ?? '') ?>">Aktiv nutzen</label>
-                                </div>
-                            </div>
-                        </div>
-
                         <div class="col-12" id="wpNegativeBoostSettings" <?= $showWpNegativeBoost ? '' : 'hidden' ?>>
                             <div class="p-3 rounded-3 border border-info-subtle" id="heat_price_boost_controls" style="background: rgba(14,165,233,0.05);">
                                 <div class="d-flex flex-wrap align-items-start justify-content-between gap-3">
                                     <div class="flex-grow-1">
                                         <div class="fw-bold text-info"><i class="fas fa-clock-rotate-left me-2"></i>Negativpreis-Netzboost <span class="badge text-bg-warning ms-1">Experimentell</span></div>
                                         <div class="small text-muted mt-1">
-                                            Standardmäßig aus. Der Testbetrieb erlaubt den Negativpreis-Boost einer Luxtronik bei Wärmebedarf und aktueller Speicherzusage. Dafür müssen auch die gemeinsame Wärmeplanung und die beiden Negativpreisfreigaben eingeschaltet sein. Dieser Schalter aktiviert nicht das separate Tariffenster-Heizen; dafür gilt der eigene Block.
+                                            Standardmäßig aus. Der Testbetrieb erlaubt den Negativpreis-Boost einer Luxtronik bei Wärmebedarf und aktueller Speicherzusage. Dafür müssen auch die beiden Negativpreisfreigaben eingeschaltet sein. Dieser Schalter aktiviert nicht das separate Tariffenster-Heizen; dafür gilt der eigene Block.
                                         </div>
                                     </div>
                                     <div class="form-check form-switch m-0">
@@ -12070,8 +12069,8 @@ async function readConfirmedConfigJson(response) {
                     $e3dcEsc = function($k) use ($e3dcRaw) {
                         return htmlspecialchars($e3dcRaw($k), ENT_QUOTES, 'UTF-8');
                     };
-                    $e3dcConfigured = trim($e3dcRaw('server_ip')) !== '' && trim($e3dcRaw('e3dc_user')) !== '' && !empty($configSecretStates['aes_password']);
-                    $e3dcPortalConfigured = !empty($configSecretStates['e3dc_password']);
+                    $e3dcPasswordConfigured = !empty($configSecretStates['e3dc_password']);
+                    $e3dcConfigured = trim($e3dcRaw('server_ip')) !== '' && trim($e3dcRaw('e3dc_user')) !== '' && $e3dcPasswordConfigured && !empty($configSecretStates['aes_password']);
                     $e3dcPmIndex = trim($e3dcRaw('wurzelzaehler')) !== '' ? trim($e3dcRaw('wurzelzaehler')) : '0';
                 ?>
                 <div class="webui-panel mt-1" data-e3dc-connection-panel>
@@ -12084,8 +12083,8 @@ async function readConfirmedConfigJson(response) {
                             <span class="badge rounded-pill <?= $e3dcConfigured ? 'text-bg-success' : 'text-bg-secondary' ?>">
                                 <?= $e3dcConfigured ? 'RSCP konfiguriert' : 'RSCP unvollständig' ?>
                             </span>
-                            <span class="badge rounded-pill <?= $e3dcPortalConfigured ? 'text-bg-info' : 'text-bg-secondary' ?>">
-                                Portal <?= $e3dcPortalConfigured ? 'gesetzt' : 'optional' ?>
+                            <span class="badge rounded-pill <?= $e3dcPasswordConfigured ? 'text-bg-info' : 'text-bg-secondary' ?>">
+                                Passwort <?= $e3dcPasswordConfigured ? 'gesetzt' : 'fehlt' ?>
                             </span>
                         </div>
                     </div>
@@ -12106,8 +12105,8 @@ async function readConfirmedConfigJson(response) {
                                         <?= $configValidationMarker('server_port') ?>
                                     </div>
                                     <div class="col-12 col-md-6">
-                                        <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['e3dc_user'] ?? '') ?>">E3DC Benutzer</label>
-                                        <input type="text" name="values[e3dc_user]" class="form-control config-input" value="<?= $e3dcEsc('e3dc_user') ?>" placeholder="user@example.invalid">
+                                        <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['e3dc_user'] ?? '') ?>">E3DC-Benutzer (local.user oder Portal-E-Mail)</label>
+                                        <input type="text" name="values[e3dc_user]" class="form-control config-input" value="<?= $e3dcEsc('e3dc_user') ?>" placeholder="local.user">
                                         <?= $configValidationMarker('e3dc_user') ?>
                                     </div>
                                     <div class="col-12 col-md-6">
@@ -12116,8 +12115,8 @@ async function readConfirmedConfigJson(response) {
                                         <?= $configValidationMarker('aes_password') ?>
                                     </div>
                                     <div class="col-12">
-                                        <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['e3dc_password'] ?? '') ?>">E3DC Portal-Passwort</label>
-                                        <input type="password" name="values[e3dc_password]" class="form-control config-input" value="<?= $e3dcEsc('e3dc_password') ?>" placeholder="Optional" <?= e3dc_config_editor_secret_attributes('e3dc_password') ?>><?= e3dc_config_editor_secret_notice('e3dc_password', $configSecretStates) ?>
+                                        <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['e3dc_password'] ?? '') ?>">E3DC-Passwort (local.user oder Portal)</label>
+                                        <input type="password" name="values[e3dc_password]" class="form-control config-input" value="<?= $e3dcEsc('e3dc_password') ?>" placeholder="Leer lassen = unverändert" <?= e3dc_config_editor_secret_attributes('e3dc_password') ?>><?= e3dc_config_editor_secret_notice('e3dc_password', $configSecretStates) ?>
                                         <?= $configValidationMarker('e3dc_password') ?>
                                     </div>
                                 </div>
@@ -12726,6 +12725,13 @@ async function readConfirmedConfigJson(response) {
                     <div class="row g-3">
                         <details class="col-12 mt-2" open data-default-open>
                             <summary class="small fw-bold text-muted">Experimentelle Speicherregelung</summary>
+                            <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['speicherkern_fuehrung_enable'] ?? '') ?>">Neue Speicherregelung führt den Speicher (experimentell)</label>
+                            <select class="form-select config-input" name="values[speicherkern_fuehrung_enable]">
+                                <option value="0" <?= !$sbool('speicherkern_fuehrung_enable') ? 'selected' : '' ?>>Aus (Standard)</option>
+                                <option value="1" <?= $sbool('speicherkern_fuehrung_enable') ? 'selected' : '' ?>>Ein</option>
+                            </select>
+                            <?= $configValidationMarker('speicherkern_fuehrung_enable') ?>
+                            <p class="small text-muted mb-3">Wirkt erst nach einem Neustart des Speicherdienstes; Ausschalten wirkt sofort. Bei eingeschalteter Direktvermarktung oder einer nicht abgedeckten Funktion führt die bestehende Regelung. Stand in der Installationszentrale unter „Neue Speicherregelung“.</p>
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['storage_central_pv_split_enable'] ?? '') ?>">Zentrale PV-Aufteilung Akku/Wallbox (experimentell)</label>
                             <select class="form-select config-input" name="values[storage_central_pv_split_enable]">
                                 <option value="0" <?= !$sbool('storage_central_pv_split_enable') ? 'selected' : '' ?>>Aus (Standard)</option>
@@ -15247,6 +15253,8 @@ function configAutoInstallModuleChanged(form, meta) {
         const baseline = configAutoInstallComparableValue(CONFIG_AUTO_INSTALL_BASELINE[key] ?? '');
         const current = configAutoInstallComparableValue(configAutoInstallFieldValue(form, key));
         if (key === 'wp_type' && ['-1', '7'].includes(baseline) && ['-1', '7'].includes(current)) return false;
+        // Schalter mit Standard „aus“: Ein fehlender Eintrag und „0“ sind derselbe Zustand; nur Aus ↔ Ein zählt.
+        if (key === 'speicherkern_fuehrung_enable') return configAutoInstallEnabledValue(baseline) !== configAutoInstallEnabledValue(current);
         return baseline !== current;
     });
 }

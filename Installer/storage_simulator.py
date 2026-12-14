@@ -9699,7 +9699,6 @@ class StorageSimulator:
                 "price_min_duration": self.v4_config.get("price_min_duration"),
                 "stromtarif_typ": self.v4_config.get("stromtarif_typ"),
                 "auto_mode": self.v4_config.get("auto_mode", 1),
-                "heat_policy_runtime_enable": self.v4_config.get("heat_policy_runtime_enable", 0),
                 "wp_min_runtime_min": self.v4_config.get("wp_min_runtime_min", 30),
                 "wp_restart_block_min": self.v4_config.get("wp_restart_block_min", 20),
                 "wp_type": _heat_wp_type,

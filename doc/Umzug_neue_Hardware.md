@@ -62,13 +62,10 @@ Das Altgerät regelt in diesem Abschnitt weiter.
 ## A2. Neues Gerät installieren
 
 1. Das neue Gerät wie im [Quickstart](Quickstart.md) installieren, mit einem anderen Hostnamen als das Altgerät. Benutzername und Installationspfad sind frei wählbar.
-2. Der Konsolenassistent der Installation fragt zahlreiche Anlagenwerte ab. Für den Umzug alle Fragen mit Enter übernehmen und **keine** E3DC-Adresse und keine Zugangsdaten eintragen. Abweichend davon antworten:
+2. Der Konsolenassistent der Installation fragt nach der Verbindung zum E3DC. Für den Umzug **keine** E3DC-Adresse und keine Zugangsdaten eintragen: Bei „IP-Adresse des E3DC“ nur Enter drücken, dann geht es ohne Verbindung weiter. Die übrigen Fragen mit Enter übernehmen, abweichend davon antworten:
    - „Alle Schritte ausführen? (j/n)“: `j`
-   - „Strompreise jetzt konfigurieren? (j/n)“: `n`
-   - „Energy Manager aktivieren (empfohlen)? (j/n)“: `n`
-   - „Native Wallbox Steuerung aktivieren? (j/n)“: `n`
 
-   Die auf dem Altgerät genutzten Module bietet nach dem Import der Einrichtungsplan an (A6); ein dort nicht angebotenes Modul in der Installationszentrale oder im Expertenmenü einrichten. Der PV-Wächter wird bei der Installation automatisch eingerichtet.
+   Strompreise, Wärmepumpe und Wallbox fragt der Konsolenassistent nicht ab. Die auf dem Altgerät genutzten Module bietet nach dem Import der Einrichtungsplan an (A6); ein dort nicht angebotenes Modul in der Installationszentrale oder im Expertenmenü einrichten. Der PV-Wächter wird bei der Installation automatisch eingerichtet.
 3. Ohne Zugangsdaten regelt das neue Gerät nicht; der Speicherregler meldet „Unvollständige E3DC-RSCP-Konfiguration. Warte auf Ziel und Zugangsdaten.“
 
 ## A3. Altgerät stilllegen

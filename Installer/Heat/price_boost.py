@@ -250,10 +250,9 @@ def negative_price_runtime_allowed(
     contract,
     current_price_ct,
     *,
-    heat_policy_runtime_enabled,
     requested,
 ):
-    """Öffnet den Sonderpfad nur bei echtem Negativpreis und zentraler Policy."""
+    """Öffnet den Sonderpfad nur bei echtem Negativpreis und eigener Freigabe."""
     try:
         price_ct = float(str(current_price_ct).replace(",", "."))
     except (TypeError, ValueError):
@@ -261,7 +260,6 @@ def negative_price_runtime_allowed(
     return bool(
         isinstance(contract, dict)
         and contract.get("negative_price_enabled")
-        and heat_policy_runtime_enabled
         and requested
         and math.isfinite(price_ct)
         and price_ct < 0.0

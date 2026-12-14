@@ -16,7 +16,6 @@ import time
 import datetime
 import logging
 import re
-import base64
 import math
 import hashlib
 import threading
@@ -1782,21 +1781,6 @@ class OpenWBCharger(WallboxDriver):
                 reason = "openwb_acl_missing"
         return MESSAGES.get(reason, "")
 
-    def _config_first_nonempty(self, *keys, strip=True):
-        """Ermittelt den ersten gesetzten Konfigwert ohne leere Fallbacks."""
-        for key in keys:
-            if key not in self.config:
-                continue
-            value = self.config.get(key)
-            if value is None:
-                continue
-            text = str(value)
-            if strip:
-                text = text.strip()
-            if text != "":
-                return text
-        return ""
-
     def _set_runtime_chargepoint_id(self, cp_id, source="simpleapi_auto"):
         """Übernimmt eine per openWB-Autoerkennung gelesene Ladepunktnummer."""
         try:
@@ -1964,14 +1948,6 @@ class OpenWBCharger(WallboxDriver):
             or "physical_output_identity_not_unique"
         )
         return False
-
-    def _http_headers(self, extra=None):
-        """Gemeinsame HTTP-Header für openWB simpleAPI/V1, optional mit Basic Auth."""
-        headers = dict(extra or {})
-        if self.http_user:
-            token = base64.b64encode(f"{self.http_user}:{self.http_pass}".encode("utf-8")).decode("ascii")
-            headers["Authorization"] = f"Basic {token}"
-        return headers
 
     def _current_range_vehicle_key(self):
         if not bool(self.state.get("stable_vehicle_identity_current", False)):
@@ -6516,38 +6492,6 @@ class E3DCMultiConnectCharger(E3DCCharger):
             self._direct_supported = False
         return self.wb_index
 
-    def is_direct_supported(self):
-        """Read-only-Prüfung für die automatische Erkennung."""
-        if not self._direct_checked:
-            self._direct_checked = True
-            self._resolve_wb_index(force=True)
-        return self._direct_supported
-
-    def _set_extern_mode(self, mode, amp=None, force=False, toggle=False):
-        mode = 1 if int(mode) == 1 else 2
-        amp = int(max(
-            6,
-            min(
-                float(getattr(self, "max_amp", 16.0)),
-                amp or self.last_amp or 6,
-            ),
-        ))
-        now = time.time()
-        if (
-            not force
-            and self._last_extern_mode == mode
-            and self._last_extern_amp == amp
-            and not toggle
-            and now - self._last_extern_mode_ts < self._keepalive_interval_s
-        ):
-            return True
-        ok = self._set_extern_cxx(mode, amp, toggle=toggle)
-        if ok:
-            self._last_extern_mode = mode
-            self._last_extern_amp = amp
-            self._last_extern_mode_ts = now
-        return ok
-
     def _set_sun_mode(self, active, amp=None, force=False):
         active = bool(active)
         ok = self._transition_write_one('sun_mode', active)
@@ -6625,11 +6569,6 @@ class E3DCMultiConnectCharger(E3DCCharger):
             "direct_phase_write_allowed": False,
         }
 
-    def _efy_autonomous_solar_handoff_ready(self):
-        return bool(
-            self._efy_autonomous_solar_handoff_contract().get("allowed")
-        )
-
     def _heartbeat_preflight_locked(self):
         if not self.sonnenmodus:
             return True
@@ -6653,55 +6592,9 @@ class E3DCMultiConnectCharger(E3DCCharger):
         )
         return False
 
-    def _ensure_control_defaults(self, force=False):
-        # evcc-Referenz für Multi Connect: externe Regelung arbeitet nur
-        # sauber, wenn Sonnenmodus und automatische Phasenumschaltung aus sind.
-        ok = self._set_sun_mode(False, force=force)
-        if self._transition_write_performed:
-            return ok
-        ok = self._set_auto_phase_switch(False, force=force) and ok
-        return ok
-
-    def _set_abort(self, abort, force=False):
-        abort = bool(abort)
-        ok = self._transition_write_one('abort', abort)
-        if ok:
-            self._last_abort = abort
-        return ok
-
     def _set_max_current(self, amp, force=False):
         logger.error(f"[WB{self.wb_id}] Direkter Maximalstrom ist typ-/EEPROM-gesperrt.")
         return False
-
-    def _clear_phantom_state(self):
-        """Multi Connect beruhigen, ohne Start/Stop-Toggle.
-
-        Nach einem abgewiesenen Start kann WB_EXTERN_DATA_ALG z.B. 0x88
-        melden: Fahrzeug verbunden + Sonnenmodus, aber keine echte Ladung.
-        Ein weiterer Toggle wuerde diesen Schattenzustand wieder anfachen.
-        0x48 ist dagegen laut Multi-Connect-Diagnose ein normaler Zustand:
-        verbunden, aber laedt nicht. Den lassen wir unangetastet.
-        """
-        flags = int(self._last_alg_flags or 0)
-        if not (flags & 0x80):
-            return True
-        ok = self._set_sun_mode(False)
-        self.sonnenmodus = False
-        self._last_extern_mode = None
-        self._last_extern_amp = None
-        return ok
-
-    def _send_charge_toggle(self):
-        mode = 1 if self.sonnenmodus else 2
-        amp = int(max(
-            6,
-            min(
-                float(getattr(self, "max_amp", 16.0)),
-                self.last_amp or self._last_param_current or 6,
-            ),
-        ))
-        logger.debug(f"[WB{self.wb_id}] Multi Connect SET_EXTERN Toggle=1")
-        return self._set_extern_cxx(mode, amp, toggle=True)
 
     def _set_extern_cxx(self, mode, amp, toggle=False):
         """C++-konforme Multi-Connect-Freigabe über WBchar6/SET_EXTERN.
@@ -6743,12 +6636,6 @@ class E3DCMultiConnectCharger(E3DCCharger):
             write_action="e3dc_multi_set_extern_cxx_wire",
             write_payload={"mode": mode, "amp": amp, "toggle": bool(toggle)},
         ) is not None
-
-    def _needs_start_toggle(self, force_state=None):
-        return self._wbchar6_start_toggle_allowed(force_state, is_heartbeat=False)
-
-    def _needs_stop_toggle(self):
-        return self._native_stop_bit_allowed()
 
     def _send_command_internal(self, target_amp, force_state=None, is_heartbeat=False):
         """Führt exakt ein ausgewähltes Backend aus; versucht nie ein anderes."""
@@ -7627,39 +7514,6 @@ class OpenWBProCharger(WallboxDriver):
         if isinstance(data, dict):
             data = list(data.values())
         return data if isinstance(data, list) else []
-
-    def _merge_vehicle_profile(self, profile, car):
-        if not isinstance(car, dict):
-            return profile
-        profile = dict(profile)
-        profile["id"] = str(car.get("id") or profile.get("id") or "").strip() or None
-        profile["name"] = str(car.get("name") or profile.get("name") or "").strip()
-        profile["vehicle_id"] = str(
-            car.get("vehicle_id")
-            or car.get("vehicle_mac")
-            or car.get("mac")
-            or car.get("rfid")
-            or car.get("rfid_tag")
-            or profile.get("vehicle_id")
-            or ""
-        ).strip()
-        capacity = self._float(car.get("capacity", car.get("capacity_kwh")), profile.get("capacity_kwh", 0.0))
-        if capacity > 0:
-            profile["capacity_kwh"] = capacity
-        efficiency = self._float(
-            car.get("efficiency", car.get("charge_efficiency", car.get("charging_efficiency"))),
-            profile.get("efficiency", 0.90),
-        )
-        if efficiency > 1.0:
-            efficiency = efficiency / 100.0
-        profile["efficiency"] = max(0.50, min(1.00, efficiency or 0.90))
-        consumption = self._float(
-            car.get("consumption", car.get("consumption_kwh_100km", car.get("avg_consumption"))),
-            profile.get("consumption_kwh_100km", 0.0),
-        )
-        if consumption > 0:
-            profile["consumption_kwh_100km"] = consumption
-        return profile
 
     def _vehicle_profile(self, vehicle_id=None, fallback_name=None, allow_selected_fallback=True):
         # Anzeigename und alter Kapazitätswert erzeugen keine Identität.

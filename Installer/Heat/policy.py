@@ -544,6 +544,6 @@ def decide_heat_policy(ctx: HeatPolicyInput) -> HeatPolicyDecision:
 
 
 def decide_tariff_shift(config, evidence, state, *, now):
-    """Zusätzlicher Tarifintent der gemeinsamen Wärmeplanung."""
+    """Tarifintent des Wärme-Tarifs; wirkt nur über dessen eigenen Schalter."""
     from .tariff_shift import decide
     return decide(config, evidence, state, now=now)

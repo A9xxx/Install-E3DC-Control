@@ -75,7 +75,7 @@ def waerme_aufnahme(record):
         "heat_tariff_shift": {**{key: request.get(key) for key in (
             "mode", "ts", "active", "would_start", "intent_revision", "valid_until_ts")},
             "window": {key: window.get(key) for key in ("revision", "start_ts", "end_ts")}},
-        "heat_policy": {key: policy.get(key) for key in ("owner", "target_state", "runtime_enabled")}})
+        "heat_policy": {key: policy.get(key) for key in ("owner", "target_state")}})
 
 
 # Positivlisten der reinen Leser. Signierte Beobachtungen bleiben als Vertrag vollständig.
@@ -86,7 +86,7 @@ LIVE_FELDER = (
     'Home_Power_Independent', 'Home_Power_Raw', 'Home_Power_Source', 'Notstrom_Status', 'PV', 'Power_Decision_Usable',
     'Power_Plausibility', 'RSCP_Glitch_Reasons', 'RSCP_Sample_Valid', 'WB', 'WP_Power', 'Wallbox_Live_Power',
     'Heatpump_Power', 'Heatpump_Power_Known', 'Heizstab_Power', 'Heater_Power_Known',
-    'Heatpump_Start_Request_W', 'Heater_Start_Request_W', 'Heater_Evidence_TS', 'Heatpump_Provider_Command_Eligible',
+    'Heatpump_Start_Request_W', 'Heater_Start_Request_W', 'Heater_Evidence_TS', 'hs_manual_override', 'Heatpump_Provider_Command_Eligible',
     'Wallbox_Power_Source', '_ts', 'bat_capacity_kwh', 'bat_charge_limit_w', 'bat_dcb_count', 'bat_discharge_limit_w',
     'bat_total_full_cap_kwh', 'bat_total_specified_kwh', 'bat_total_usable_kwh', 'battery_capacity_wh', 'derate_at_power_w', 'emergency_reserve_pct', 'ac_power_limit_w', 'wr_ac_limit_w', 'inverter_ac_limit_w',
     'ems_derating_active', 'ems_discharge_start_power_w', 'ems_emergency_power_status', 'ems_emergency_power_status_valid', 'ems_max_charge_power_w', 'ems_max_discharge_power_w',

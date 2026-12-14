@@ -276,7 +276,7 @@ Sperre besteht. Rückweg: Ursache beheben und die Sperre als Root zurücksetzen
 neu starten. Ein Neustart des E3DC setzt die Akkugrenzen auf die
 Grundeinstellung.
 
-> **Stand:** v5.6.2
+> **Stand:** v5.6.3
 >
 > **Dateien:** `Installer/storage_simulator.py`,
 > `Installer/storage_manager.py`, `Installer/storage_parallel_regulator.py`
@@ -657,6 +657,35 @@ Der Storage Manager veröffentlicht ein Budget für andere Dienste:
 | Wallbox | nutzt Budget, Modus, Mindeststrom, Phasenlogik und Hysterese |
 | Wärmepumpe | nutzt Budget und Mindestlaufzeiten über den Energy Manager |
 | Heizstab | nutzt Budget nur bei expliziter Freigabe |
+
+Ein Heizstab läuft mit Sonne plus Wolkenpuffer. Im Budget zählt weiter seine
+gemessene Istleistung (genau einmal); nur sein Befehl folgt dem Sonnenanteil,
+also PV nach dem Haus ohne Heizstab (der bisherige Regler zählt dazu auch die
+PV, die gerade in eine gemessene Wallbox fließt). Liefert die Sonne weniger als
+der Heizstab braucht, trägt der Akku die Lücke aus einem Wolkenpuffer von
+0,5 % der Speicherkapazität, mindestens 50 Wh (bei 20 kWh 100 Wh, wie das
+Wolkenkontingent der Wallbox). Der Puffer ist ein Konto: Akkuenergie über den
+Sonnenanteil hinaus belastet es, Sonne über dem Bedarf des Heizstabs zahlt es
+zurück, auch während der Heizstab steht. Ist der Puffer aufgebraucht, bekommt
+ein Shelly-Relais den Befehl 0 und schaltet über den gewohnten Stopp aus, sobald
+die Sonne unter seiner Istleistung liegt; ein stufenloser Heizstab (etwa ELWA)
+folgt dem Sonnenanteil. Ein stehender Heizstab startet erst wieder, wenn die
+Sonne das Konto ganz zurückgezahlt hat; danach steht der volle Puffer wieder
+bereit. Manuelles Vollgas belastet das Konto nicht; ein schon belastetes Konto
+bleibt währenddessen stehen. Unter dem Mindest-SoC des Heizstabs (`hs_min_soc`)
+gibt es keinen Puffer, an der Notstromreserve ist der Befehl der Automatik 0. Eine
+Pre-Dump-Freigabe für den Heizstab entlädt den Akku bewusst und bleibt ohne
+diese Grenze. Kontostand und Grund stehen im Budget unter
+`heater_cloud_buffer` und im Heizstab-Status unter `hs_cloud_buffer`.
+
+Nach einem eigenen Schaltbefehl, der den letzten eigenen Befehl ändert (Relais
+ein oder aus, Sollwert um mindestens 100 W), wartet der Heizstab-Dienst 1,5 s,
+misst im selben Zyklus einmal nach und schreibt seinen Status erst mit dieser
+Messung. So sieht der Speicher die eigene Last des Heizstabs gleich im nächsten
+Takt als laufend und nicht als fremde Hauslast. Scheitert die Nachmessung,
+bleibt die Messung ungültig; ein Sollwert zählt nie als Istleistung. Ein
+wiederholter Befehl (etwa das Lebenszeichen der ELWA, auch bei heißem Wasser)
+misst nicht nach.
 
 Das Wallbox-Potenzial, das der Storage Manager als Anforderung des
 Wallboxanteils im Verbraucherbudget ansetzt (`possible_power_w`), ist die Summe über alle aktiven Ladepunkte

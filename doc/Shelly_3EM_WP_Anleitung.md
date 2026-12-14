@@ -195,9 +195,17 @@ Wenn genügend PV-Überschuss vorhanden und SOC >= Minimum:
 Ab 5.1.8b nutzt das Pro3EM-Relais die allgemeinen Wärmepumpen-Taktschutzwerte
 `wp_min_runtime_min` und `wp_restart_block_min`. Kurze Wolkenkanten halten das
 Relais deshalb bis zur Mindestlaufzeit und blockieren direkte Neustarts nach
-einem Stopp. Ein gültig gemessener SoC unter `hs_min_soc` stoppt sofort.
+einem Stopp. Wie bei den anderen Wärmepumpen startet das Relais erst ab einem
+gültigen SoC von mindestens `hs_min_soc` und nie unter der Stoppschwelle (bei
+`hs_min_soc` 0 also erst ab 5 %); eine laufende WP stoppt erst, wenn
+der SoC mehr als 5 Punkte darunter liegt; die Stoppschwelle liegt dabei nie
+unter 5 % (bei 20 % also Stopp unter 15 %, bei 8 % unter 5 %). Auch dann stoppt
+sie erst nach Ablauf ihrer Mindestlaufzeit. Meldet der E3DC Inselbetrieb
+(Notstromstatus 1 oder 4), schaltet das Relais sofort aus und startet nicht,
+solange der Inselbetrieb anhält. Ein fehlender Notstromstatus ist kein Grund
+zum Abschalten; ohne gültigen SoC startet das Relais trotzdem nicht.
 Nutzer-Aus nimmt die Freigabe zurück; eine eigene laufende WP behält dabei
-ihre Mindestlaufzeit.
+ihre Mindestlaufzeit, außer im Inselbetrieb.
 
 Auch bei eingeschalteter Automatik gibt unbekannter SoC keine neuen Starts
 frei. Dazu zählen fehlende, beschädigte oder veraltete Livedaten, fehlende,
@@ -220,14 +228,21 @@ verzögern.
 Ein unabhängiger automatisch geregelter Heizstab wird bei unbekanntem SoC
 ohne Verdichter-Mindestlaufhalt zurückgenommen. Das betrifft eigene ELWA-,
 generische Modbus- und Shelly-Ausgänge; Markt-, Pre-Dump- und Preisbudgets
-geben dabei keine neue Leistung frei. Der manuelle Vollgasauftrag hat einen
-eigenen Regelpfad.
+geben dabei keine neue Leistung frei. Der manuelle Vollgasauftrag („Vollgas 2h“)
+hat einen eigenen Regelpfad: Er gibt dem Heizstab zwei Stunden die volle
+Leistung, ohne Ladestandsgrenze. Im Inselbetrieb pausiert Vollgas sofort
+(0 W), der Auftrag bleibt bestehen und läuft nach der Rückkehr des Netzes bis
+zu seinem Ablauf weiter. Während Vollgas steuert E3DC-Control das WP-Relais
+unverändert weiter: Budgetende, EVU-Sperrkontakt, Inselbetrieb und
+Mindestlaufzeit wirken wie ohne Vollgas.
 
-Wenn das zugewiesene WP-Budget wegfällt oder der SOC zu niedrig ist:
+Wenn das zugewiesene WP-Budget wegfällt, der SOC unter die Stoppschwelle fällt
+oder der E3DC Inselbetrieb meldet:
 
 ```
   [3EM] -> WP Relais 0 AUSgeschaltet (kein zugewiesenes WP-Budget (0W))
-  [3EM] -> WP Relais 0 AUSgeschaltet (SOC zu niedrig (15% < 20.0%))
+  [3EM] -> WP Relais 0 AUSgeschaltet (SOC unter Stoppschwelle (14% < 15%), Mindestlaufzeit beendet)
+  [3EM] -> WP Relais 0 AUSgeschaltet (Inselbetrieb)
 ```
 
 ### Schaltlogik im Detail
@@ -236,11 +251,12 @@ Das Relais folgt dem Budget, das die zentrale Verbraucherverteilung der
 Wärmepumpe zuweist, nicht dem rohen PV-Überschuss.
 
 ```
-Einschalten:  zugewiesenes WP-Budget >= Startminimum UND SOC >= Mindest-SOC
+Einschalten:  zugewiesenes WP-Budget >= Startminimum
+              UND SOC >= max(Mindest-SOC, 5 %, Mindest-SOC − 5)
               UND keine Wiedereinschaltsperre UND kein aktiver Wallbox-Übergang
-Ausschalten:  zugewiesenes WP-Budget fällt auf 0 W ODER SOC < Mindest-SOC
-              (bei Budget 0 erst nach Ablauf der Mindestlaufzeit,
-              der SOC-Schutz stoppt sofort)
+Ausschalten:  zugewiesenes WP-Budget fällt auf 0 W ODER SOC < max(5 %, Mindest-SOC − 5)
+              (beides erst nach Ablauf der Mindestlaufzeit;
+              Inselbetrieb und EVU-Sperrkontakt aus stoppen sofort)
 
 Startminimum: WP Mindestleistung, mindestens jedoch 1500 W
 ```
@@ -259,8 +275,9 @@ Ausschalten bei: 0 W zugewiesenem WP-Budget (nach der Mindestlaufzeit)
 **Wallbox-Phasenwechsel:** Meldet die zentrale Verbraucherverteilung einen aktiven
 Wallbox-Phasen- oder Stromübergang, stoppt das System eine laufende Wärmepumpe
 deswegen nicht (Anzeige „WP läuft weiter: Wallbox-Übergang darf sie nicht
-stoppen“) und startet eine stehende in dieser Zeit nicht. Der SOC-Schutz bleibt
-davon unberührt.
+stoppen“) und startet eine stehende in dieser Zeit nicht. Inselbetrieb und
+EVU-Sperrkontakt stoppen sie auch während eines solchen Übergangs sofort, ein
+SoC unter der Stoppschwelle nach Ablauf der Mindestlaufzeit.
 
 ---
 

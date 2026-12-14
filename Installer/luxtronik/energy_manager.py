@@ -3252,7 +3252,6 @@ PRICE_BOOST_CONSUMER_CONFIG = {
 PREDUMP_PLAN_PATH = "/var/www/html/ramdisk/predump_consumer_plan.json"
 ENERGY_DECISION_LATEST_PATH = "/var/www/html/ramdisk/energy_decision_latest.json"
 EMS_DECISION_LATEST_PATH = default_surface_path("/var/www/html/ramdisk")
-HEAT_POLICY_LATEST_PATH = "/var/www/html/ramdisk/heat_policy_latest.json"
 ENERGY_DECISION_HISTORY_PREFIX = "energy_decision_history_"
 
 _energy_decision_history_state = {}
@@ -5204,7 +5203,6 @@ def reconcile_heatpump_driver_cache_from_readback(wp_obj, wp_type, readback):
 
 def build_legacy_heat_automation_owner_contract(
     *,
-    runtime_enabled,
     auto_mode,
     actuator_write_allowed,
     storage_budget_contract,
@@ -5236,8 +5234,7 @@ def build_legacy_heat_automation_owner_contract(
     except (TypeError, ValueError):
         pass
     valid = bool(
-        runtime_enabled is False
-        and auto_mode is True
+        auto_mode is True
         and actuator_write_allowed is True
         and budget.get("accepted") is True
         and budget_schema == "storage_primary_budget_contract_v1"
@@ -5254,7 +5251,6 @@ def build_legacy_heat_automation_owner_contract(
         "valid": valid,
         "owner": "legacy_heat_automation",
         "effect_scope": "automatic_heat_start_pause_stop",
-        "runtime_enabled": runtime_enabled if isinstance(runtime_enabled, bool) else None,
         "auto_mode": auto_mode if isinstance(auto_mode, bool) else None,
         "actuator_write_allowed": (
             actuator_write_allowed
@@ -5325,7 +5321,6 @@ def legacy_heat_automation_owner_contract_valid(contract, *, now_ts=None):
         and contract.get("owner") == "legacy_heat_automation"
         and contract.get("effect_scope")
         == "automatic_heat_start_pause_stop"
-        and contract.get("runtime_enabled") is False
         and contract.get("auto_mode") is True
         and contract.get("actuator_write_allowed") is True
         and contract.get("storage_budget_accepted") is True
@@ -5356,152 +5351,41 @@ def legacy_heat_automation_owner_contract_valid(contract, *, now_ts=None):
     )
 
 
-def automatic_heat_demand_actuation_allowed(
-    demand_class,
-    *,
-    policy_actuation_allowed,
-    ww_timer_owner_contract,
-    now_ts=None,
-):
-    """Trennt den Nutzer-WW-Timer von der noch gesperrten Heat-Policy.
+def heat_runtime_actuation_contract(*, legacy_owner_contract=None, now_ts=None):
+    """Bindet einen automatischen Wärmeausgang an den Besitzervertrag der Wärmeautomatik.
 
-    Der konfigurierte Warmwasser-Zeitplan ist eine konventionelle Nachfrage
-    und keine Freigabe der neuen PV-/Preis-Policy. Er darf deshalb bei einem
-    frischen, revisionsgebundenen Storage-Budget weiterarbeiten, auch wenn
-    ``heat_intent_v1`` noch ausschließlich im Shadow läuft. Alle anderen
-    Nachfrageklassen bleiben an den ausführbaren Policy-Vertrag gebunden.
-    """
-
-    if demand_class in {"ww_timer_comfort", "ww_timer_eco"}:
-        return legacy_heat_automation_owner_contract_valid(
-            ww_timer_owner_contract,
-            now_ts=now_ts,
-        )
-    return policy_actuation_allowed is True
-
-
-def heat_runtime_actuation_contract(
-    runtime_enabled,
-    *,
-    validated_intent=None,
-    runtime_validation=None,
-    policy_owner=None,
-    legacy_owner_contract=None,
-    now_ts=None,
-):
-    """Bindet einen zentralen Wärmeausgang an Intent, Runtime und Owner.
-
-    ``heat_intent_v1`` ist derzeit ausdrücklich ``shadow_only``. Der Vertrag
-    macht deshalb keine implizite Feldfreigabe aus einem Policy-Ziel: Erst ein
-    späterer, explizit aktivierter Intent samt passender Runtimevalidierung
-    kann ``authorized=True`` erreichen. Der getrennte Legacy-Modus wird bei
-    ``runtime_enabled=False`` weder bewertet noch verändert.
+    Freigabe gibt allein der versiegelte Besitzervertrag mit frischem,
+    revisionsgebundenem Speicherbudget. Die Wärmeplanung (``heat_intent_v1``)
+    rechnet nur zur Anzeige mit und erteilt keine Freigabe.
     """
 
     now_value = time.time() if now_ts is None else _safe_float(now_ts, time.time())
-    runtime_flag_valid = isinstance(runtime_enabled, bool)
-    enabled = runtime_enabled is True
-    applicable = bool(enabled or not runtime_flag_valid)
-    source = validated_intent if isinstance(validated_intent, dict) else {}
-    runtime = runtime_validation if isinstance(runtime_validation, dict) else {}
-    owner = str(policy_owner or "").strip()
-    intent_id = source.get("intent_id")
-    owner_binding_id = (
-        heat_intent.revision_hash({
-            "intent_id": intent_id,
-            "policy_owner": owner,
-        })
-        if isinstance(intent_id, str) and intent_id and owner
-        else None
+    legacy_valid = legacy_heat_automation_owner_contract_valid(
+        legacy_owner_contract,
+        now_ts=now_value,
     )
-    base = {
-        "schema_version": "heat_runtime_actuation_contract_v1",
-        "applicable": applicable,
-        "authorized": False,
-        "runtime_enabled": enabled,
-        "runtime_flag_valid": runtime_flag_valid,
-        "intent_id": intent_id if isinstance(intent_id, str) else None,
-        "policy_owner": owner or None,
-        "owner_binding_id": owner_binding_id,
-    }
-    if runtime_enabled is False:
-        legacy_valid = legacy_heat_automation_owner_contract_valid(
-            legacy_owner_contract,
-            now_ts=now_value,
-        )
-        return {
-            **base,
-            "applicable": True,
-            "authorized": legacy_valid,
-            "legacy_owner_contract": (
-                copy.deepcopy(legacy_owner_contract)
-                if isinstance(legacy_owner_contract, dict)
-                else None
-            ),
-            "reason_codes": [
-                "LEGACY_HEAT_AUTOMATION_OWNER_BOUND"
-                if legacy_valid
-                else "LEGACY_HEAT_AUTOMATION_OWNER_INVALID"
-            ],
-        }
-    if not runtime_flag_valid:
-        return {
-            **base,
-            "reason_codes": ["HEAT_RUNTIME_ENABLE_FLAG_INVALID"],
-        }
-
-    reasons = []
-    intent_validation = heat_intent.validate_heat_intent(source)
-    if intent_validation.get("valid") is not True:
-        reasons.append("HEAT_INTENT_INVALID")
-    if source.get("shadow_only") is not False:
-        reasons.append("HEAT_INTENT_SHADOW_ONLY")
-    if source.get("commands_allowed") is not True:
-        reasons.append("HEAT_INTENT_COMMANDS_NOT_ALLOWED")
-    if source.get("executable") is not True:
-        reasons.append("HEAT_INTENT_NOT_EXECUTABLE")
-    if not isinstance(intent_id, str) or not re.fullmatch(
-        r"sha256:[0-9a-f]{64}",
-        intent_id,
-    ):
-        reasons.append("HEAT_INTENT_ID_INVALID")
-    if runtime.get("schema_version") != "heat_intent_runtime_validation_v1":
-        reasons.append("HEAT_RUNTIME_VALIDATION_SCHEMA_INVALID")
-    if runtime.get("validation_valid") is not True:
-        reasons.append("HEAT_RUNTIME_VALIDATION_INVALID")
-    if runtime.get("binding_valid") is not True:
-        reasons.append("HEAT_RUNTIME_BINDING_INVALID")
-    if runtime.get("activation_authorized") is not True:
-        reasons.append("HEAT_RUNTIME_ACTIVATION_NOT_AUTHORIZED")
-    if runtime.get("shadow_only") is not False:
-        reasons.append("HEAT_RUNTIME_SHADOW_ONLY")
-    if runtime.get("commands_allowed") is not True:
-        reasons.append("HEAT_RUNTIME_COMMANDS_NOT_ALLOWED")
-    if runtime.get("executable") is not True:
-        reasons.append("HEAT_RUNTIME_NOT_EXECUTABLE")
-    if runtime.get("intent_id") != intent_id:
-        reasons.append("HEAT_RUNTIME_INTENT_ID_MISMATCH")
-    if not owner or runtime.get("policy_owner") != owner:
-        reasons.append("HEAT_RUNTIME_OWNER_MISMATCH")
-    if (
-        owner_binding_id is None
-        or runtime.get("owner_binding_id") != owner_binding_id
-    ):
-        reasons.append("HEAT_RUNTIME_OWNER_BINDING_MISMATCH")
-    reasons = list(dict.fromkeys(reasons))
     return {
-        **base,
-        "authorized": not reasons,
-        "reason_codes": reasons or ["HEAT_RUNTIME_ACTUATION_AUTHORIZED"],
+        "schema_version": "heat_runtime_actuation_contract_v1",
+        "applicable": True,
+        "authorized": legacy_valid,
+        "legacy_owner_contract": (
+            copy.deepcopy(legacy_owner_contract)
+            if isinstance(legacy_owner_contract, dict)
+            else None
+        ),
+        "reason_codes": [
+            "LEGACY_HEAT_AUTOMATION_OWNER_BOUND"
+            if legacy_valid
+            else "LEGACY_HEAT_AUTOMATION_OWNER_INVALID"
+        ],
     }
 
 
-def automatic_heat_policy_actuation_allowed(runtime_enabled, contract):
+def automatic_heat_policy_actuation_allowed(contract):
     """Jede automatische Wirkung braucht ihren typisierten Ownervertrag."""
 
     return bool(
         isinstance(contract, dict)
-        and isinstance(runtime_enabled, bool)
         and contract.get("applicable") is True
         and contract.get("authorized") is True
     )
@@ -5514,10 +5398,6 @@ def attempt_heatpump_pv_boost_start(
     now_ts=None,
     retry_not_before_ts=0.0,
     retry_backoff_s=60.0,
-    runtime_enabled=False,
-    validated_intent=None,
-    runtime_validation=None,
-    policy_owner=None,
     owner_contract=None,
 ):
     """Führt ausschließlich einen PV-Boost-Start mit typisiertem Ergebnis aus.
@@ -5528,10 +5408,6 @@ def attempt_heatpump_pv_boost_start(
     """
     now_value = time.time() if now_ts is None else _safe_float(now_ts, time.time())
     runtime_contract = heat_runtime_actuation_contract(
-        runtime_enabled,
-        validated_intent=validated_intent,
-        runtime_validation=runtime_validation,
-        policy_owner=policy_owner,
         legacy_owner_contract=owner_contract,
         now_ts=now_value,
     )
@@ -8639,7 +8515,6 @@ def build_energy_decision_record(ctx):
                 "available_budget_w": heat_policy_record.get("available_budget_w"),
                 "block_reason": heat_policy_record.get("block_reason"),
                 "owner": heat_policy_record.get("owner"),
-                "runtime_enabled": heat_policy_record.get("runtime_enabled"),
             },
         },
         "inputs": {
@@ -9086,84 +8961,6 @@ def source_recovery_pv_release_state(ctx, previous, *, clock_sample):
             "forecast_covers": forecast_covers, "surplus_covers": surplus_covers,
             "contract_valid": valid, "planned_window": planned, "protected": protected}
 
-
-def source_recovery_heat_override_state(
-    *,
-    source_recovery_pause_allowed,
-    source_recovery_pause_active,
-    free_for_limbs_w,
-    grid_start_limit,
-    storage_manager_owns_energy,
-    soc,
-    min_soc,
-    heat_policy_decision=None,
-    ww_cycle_started_ts=0.0,
-    manual_ww_sofort_active=False,
-    measured_pv_release=False,
-    now_ts=None,
-):
-    """Entscheidet, ob nutzbares Wärmebudget eine Quellen-Erholungspause beendet.
-
-    Ein laufender Nutzerbefehl 'Warmwasser sofort' hat Vorrang. Die
-    Quell-Erholung ist Optimierung, keine harte Schranke: Sie startet nicht und gibt eine
-    laufende Pause frei, solange der Nutzerbefehl läuft; danach greift sie wieder normal.
-    """
-
-    now_value = time.time() if now_ts is None else _safe_float(now_ts, time.time())
-    relevant = bool(source_recovery_pause_allowed or source_recovery_pause_active)
-    # Eine Quellenpause beenden erteilt keinen neuen positiven Boostauftrag.
-    # Das Speicherbudget darf die Eigenregelung wie bisher freigeben; ein
-    # anschließender automatischer Boost prüft sein SoC-Starttor gesondert.
-    budget_ready = (abs(_safe_int(grid_start_limit, -3500)) > 0
-        and _safe_int(free_for_limbs_w, 0) >= abs(_safe_int(grid_start_limit, -3500))) if storage_manager_owns_energy else heatpump_budget_allows_start(
-        False, free_for_limbs_w, grid_start_limit, soc, min_soc)
-    started = _safe_float(ww_cycle_started_ts, 0.0)
-    ww_remaining_s = 0.0
-    if started > 0.0:
-        ww_remaining_s = max(
-            0.0,
-            heat_policy.WW_CYCLE_MIN_RUNTIME_S - max(0.0, now_value - started),
-        )
-
-    target_state = getattr(heat_policy_decision, "target_state", None)
-    owner = getattr(heat_policy_decision, "owner", None)
-    policy_pv_budget = target_state == heat_policy.TARGET_PV_SURPLUS and budget_ready
-    policy_forced_heat = target_state in (heat_policy.TARGET_BOOST, heat_policy.TARGET_PRE_DUMP)
-    policy_ww_hold = target_state == heat_policy.TARGET_PROTECTED and owner == "ww_cycle"
-    policy_allows_heat = bool(policy_pv_budget or policy_forced_heat or policy_ww_hold)
-
-    override = False
-    release_reason = ""
-    if relevant:
-        if manual_ww_sofort_active:
-            # Warmwasser sofort: Nutzerbefehl schlägt die Optimierung - die Quell-Erholung wartet auf das Vertragsende.
-            override = True
-            release_reason = MANUAL_WW_SOFORT_SOURCE_RECOVERY_PRIORITY_TEXT
-        elif ww_remaining_s > 0.0 or policy_ww_hold:
-            override = True
-            release_reason = "WW-Mindestlaufzeit hat Vorrang vor Quell-Erholung"
-        elif policy_forced_heat:
-            override = True
-            release_reason = "Heat Policy fordert Preis-/Pre-Dump-Wärmefreigabe"
-        elif policy_pv_budget:
-            override = True
-            release_reason = "PV-Wärmebudget ist durch die Heat Policy freigegeben"
-        elif measured_pv_release and owner not in ("source_protection", "hardware_protection"):
-            override = True
-            release_reason = "PV-Überschuss wird als Wärme genutzt"
-        elif heat_policy_decision is None and budget_ready:
-            override = True
-            release_reason = "PV-Wärmebudget ist vor Policy-Bewertung verfügbar"
-
-    return {
-        "active_or_allowed": relevant,
-        "budget_ready": bool(budget_ready),
-        "policy_allows_heat": policy_allows_heat,
-        "override": bool(override),
-        "blocks_boost": bool(relevant and not override),
-        "release_reason": release_reason,
-        "ww_cycle_min_runtime_remaining_s": ww_remaining_s,
-    }
 
 def source_recovery_release_cooldown_s(heatpump_pause_request, pv_boost_delay_s, ww_remaining_s=0.0):
     """Liefert nach der Quellen-Erholung eine begrenzte Wiedereinschaltsperre."""
@@ -12074,16 +11871,6 @@ def main():
         )
         legacy_heat_automation_owner = (
             build_legacy_heat_automation_owner_contract(
-                runtime_enabled=False,
-                auto_mode=False,
-                actuator_write_allowed=False,
-                storage_budget_contract={},
-                now_ts=time.time(),
-            )
-        )
-        ww_timer_automation_owner = (
-            build_legacy_heat_automation_owner_contract(
-                runtime_enabled=False,
                 auto_mode=False,
                 actuator_write_allowed=False,
                 storage_budget_contract={},
@@ -12091,10 +11878,6 @@ def main():
             )
         )
         heat_runtime_actuation = heat_runtime_actuation_contract(
-            False,
-            validated_intent=heat_intent_export,
-            runtime_validation=heat_intent_runtime_validation,
-            policy_owner=None,
             legacy_owner_contract=legacy_heat_automation_owner,
             now_ts=time.time(),
         )
@@ -12105,7 +11888,6 @@ def main():
         heatpump_pv_hold_reason = "not_evaluated"
         luxtronik_pv_direct = False
         heat_policy_price_gate_reason = ""
-        heat_policy_runtime_enabled = False
         manual_ww_active = False
         ww_timer_window_active = False
         # Fehlende WP-Daten eröffnen weder Warmwasser- noch Kühlfreigaben.
@@ -12296,21 +12078,12 @@ def main():
             PRICE_MAX_DAILY = get_cfg_value(current_config, 'price_max_daily', 180)
             PRICE_HARD_LIMIT = get_cfg_value(current_config, 'price_hard_limit', -99.0)
             PRICE_PAUSE_LIMIT = get_cfg_value(current_config, 'price_pause_limit', 35.0)
-            HEAT_POLICY_RUNTIME_ENABLE = get_cfg_int(current_config, 'heat_policy_runtime_enable', 0)
-            heat_policy_runtime_enabled = HEAT_POLICY_RUNTIME_ENABLE == 1
             heat_runtime_actuation = heat_runtime_actuation_contract(
-                heat_policy_runtime_enabled,
-                validated_intent=heat_intent_export,
-                runtime_validation=heat_intent_runtime_validation,
-                policy_owner=None,
                 legacy_owner_contract=legacy_heat_automation_owner,
                 now_ts=time.time(),
             )
             automatic_heat_actuation_allowed = (
-                automatic_heat_policy_actuation_allowed(
-                    heat_policy_runtime_enabled,
-                    heat_runtime_actuation,
-                )
+                automatic_heat_policy_actuation_allowed(heat_runtime_actuation)
             )
             WQ_MIN_TEMP = get_cfg_value(current_config, 'wq_min_temp', 1.0)
             RL_SOURCE = str(get_cfg_value(current_config, 'rl_source', 'internal'))
@@ -13468,16 +13241,6 @@ def main():
 
             legacy_heat_automation_owner = (
                 build_legacy_heat_automation_owner_contract(
-                    runtime_enabled=heat_policy_runtime_enabled,
-                    auto_mode=AUTO_MODE == 1,
-                    actuator_write_allowed=bool(wp_write_allowed),
-                    storage_budget_contract=storage_budget_source_contract,
-                    now_ts=time.time(),
-                )
-            )
-            ww_timer_automation_owner = (
-                build_legacy_heat_automation_owner_contract(
-                    runtime_enabled=False,
                     auto_mode=AUTO_MODE == 1,
                     actuator_write_allowed=bool(wp_write_allowed),
                     storage_budget_contract=storage_budget_source_contract,
@@ -13485,18 +13248,11 @@ def main():
                 )
             )
             heat_runtime_actuation = heat_runtime_actuation_contract(
-                heat_policy_runtime_enabled,
-                validated_intent=heat_intent_export,
-                runtime_validation=heat_intent_runtime_validation,
-                policy_owner=None,
                 legacy_owner_contract=legacy_heat_automation_owner,
                 now_ts=time.time(),
             )
             automatic_heat_actuation_allowed = (
-                automatic_heat_policy_actuation_allowed(
-                    heat_policy_runtime_enabled,
-                    heat_runtime_actuation,
-                )
+                automatic_heat_policy_actuation_allowed(heat_runtime_actuation)
             )
 
             try:
@@ -14912,39 +14668,24 @@ def main():
                     # Warmwasser sofort: Vorrang des Nutzerbefehls vor der Quell-Erholung. Gelesen wird der Zustand des
                     # Vorzyklus, weil dieser Pausenblock vor dem Flag-Block des Nutzerbefehls liegt.
                     manual_ww_sofort_priority_active = bool(manual_ww_requested_before_io or manual_ww_sofort_state.get("active"))
-                    if heat_policy_runtime_enabled:
-                        source_recovery_pre_policy_state = source_recovery_heat_override_state(
-                            source_recovery_pause_allowed=source_recovery_pause_allowed,
-                            source_recovery_pause_active=source_recovery_pause_active,
-                            free_for_limbs_w=heat_policy_budget_w,
-                            grid_start_limit=GRID_START_LIMIT,
-                            storage_manager_owns_energy=storage_manager_owns_energy,
-                            soc=soc,
-                            min_soc=MIN_SOC,
-                            ww_cycle_started_ts=wp_last_ww_cycle_start_ts,
-                            manual_ww_sofort_active=manual_ww_sofort_priority_active,
-                            measured_pv_release=source_recovery_release["eligible"],
-                            now_ts=time.time(),
-                        )
-                    else:
-                        source_recovery_pre_policy_state = {
-                            "override": bool(
-                                (manual_ww_sofort_priority_active or source_recovery_release["eligible"])
-                                and (source_recovery_pause_allowed or source_recovery_pause_active)
-                            ),
-                            "budget_ready": False,
-                            "release_reason": (
-                                MANUAL_WW_SOFORT_SOURCE_RECOVERY_PRIORITY_TEXT
-                                if manual_ww_sofort_priority_active
-                                else source_recovery_release["reason"]
-                            ),
-                            "blocks_boost": bool(
-                                (source_recovery_pause_allowed or source_recovery_pause_active)
-                                and not manual_ww_sofort_priority_active
-                                and not source_recovery_release["eligible"]
-                            ),
-                            "ww_cycle_min_runtime_remaining_s": 0.0,
-                        }
+                    source_recovery_pre_policy_state = {
+                        "override": bool(
+                            (manual_ww_sofort_priority_active or source_recovery_release["eligible"])
+                            and (source_recovery_pause_allowed or source_recovery_pause_active)
+                        ),
+                        "budget_ready": False,
+                        "release_reason": (
+                            MANUAL_WW_SOFORT_SOURCE_RECOVERY_PRIORITY_TEXT
+                            if manual_ww_sofort_priority_active
+                            else source_recovery_release["reason"]
+                        ),
+                        "blocks_boost": bool(
+                            (source_recovery_pause_allowed or source_recovery_pause_active)
+                            and not manual_ww_sofort_priority_active
+                            and not source_recovery_release["eligible"]
+                        ),
+                        "ww_cycle_min_runtime_remaining_s": 0.0,
+                    }
                     source_recovery_heat_budget_override = bool(source_recovery_pre_policy_state.get("override"))
                     source_recovery_budget_ready = bool(source_recovery_pre_policy_state.get("budget_ready"))
                     source_recovery_release_reason = str(source_recovery_pre_policy_state.get("release_reason") or "")
@@ -15261,11 +15002,10 @@ def main():
                         )
                     )
                     # Die Wärmepumpe akzeptiert den Negativpreis-Sonderpfad
-                    # ausschließlich aus dem Storage-Manager-Vertrag und nur
-                    # unter der zentralen Heat Policy.
+                    # ausschließlich aus dem Storage-Manager-Vertrag; starten
+                    # darf er nur mit dem Negativpreis-Pilotvertrag (unten).
                     market_heatpump_active = bool(
                         market_heatpump_requested
-                        and heat_policy_runtime_enabled
                         and heat_price_boost_candidate_requested
                         and wp_type == 0
                     )
@@ -15273,8 +15013,7 @@ def main():
                     if market_heatpump_active or predump_heatpump_active:
                         price_action = "BOOST"
                     if (
-                        (not heat_policy_runtime_enabled)
-                        and source_recovery_pause_allowed
+                        source_recovery_pause_allowed
                         and price_action == "BOOST"
                         and not predump_heatpump_active
                     ):
@@ -15305,9 +15044,9 @@ def main():
                         10.0,
                     )
                     # Allgemeine Hochpreisfenster bleiben bis zu einem eigenen
-                    # Nutzer- und Laufzeitvertrag reine Shadow-Evidenz. Der
-                    # zentrale Heat-Runtime-Schalter allein autorisiert weder
-                    # eine Preis-Pause noch den Abbruch eines WW-Zyklus.
+                    # Nutzer- und Laufzeitvertrag reine Shadow-Evidenz; sie
+                    # autorisieren weder eine Preis-Pause noch den Abbruch
+                    # eines WW-Zyklus.
                     heat_price_block_control_authorized = False
                     if (
                         heat_price_block_control_authorized
@@ -15385,25 +15124,18 @@ def main():
                         )
                     )
                     heat_runtime_actuation = heat_runtime_actuation_contract(
-                        heat_policy_runtime_enabled,
-                        validated_intent=heat_intent_export,
-                        runtime_validation=heat_intent_runtime_validation,
-                        policy_owner=heat_policy_decision.owner,
                         legacy_owner_contract=legacy_heat_automation_owner,
                         now_ts=time.time(),
                     )
                     heat_price_pilot_actuation = experimental_heat_price_runtime_contract(
                         current_config, market_heatpump_release, heat_policy_decision,
-                        owner_contract=ww_timer_automation_owner, wp_type=wp_type,
+                        owner_contract=legacy_heat_automation_owner, wp_type=wp_type,
                         now_ts=time.time(),
                     )
                     if heat_price_pilot_actuation.get("authorized") is True:
                         heat_runtime_actuation = heat_price_pilot_actuation
                     automatic_heat_actuation_allowed = (
-                        automatic_heat_policy_actuation_allowed(
-                            heat_policy_runtime_enabled,
-                            heat_runtime_actuation,
-                        )
+                        automatic_heat_policy_actuation_allowed(heat_runtime_actuation)
                     )
                     heat_policy_target = heat_policy_decision.target_state
                     heat_policy_protected_hold = bool(
@@ -15418,107 +15150,21 @@ def main():
                         )
                         or heat_policy_protected_hold
                     )
-                    source_recovery_policy_state = source_recovery_pre_policy_state
-                    if heat_policy_runtime_enabled:
-                        source_recovery_policy_state = source_recovery_heat_override_state(
-                            source_recovery_pause_allowed=source_recovery_pause_allowed,
-                            source_recovery_pause_active=source_recovery_pause_active,
-                            free_for_limbs_w=heat_policy_budget_w,
-                            grid_start_limit=GRID_START_LIMIT,
-                            storage_manager_owns_energy=storage_manager_owns_energy,
-                            soc=soc,
-                            min_soc=MIN_SOC,
-                            heat_policy_decision=heat_policy_decision,
-                            ww_cycle_started_ts=wp_last_ww_cycle_start_ts,
-                            manual_ww_sofort_active=manual_ww_sofort_priority_active,
-                            measured_pv_release=source_recovery_release["eligible"],
-                            now_ts=time.time(),
-                        )
-                        source_recovery_heat_budget_override = bool(source_recovery_policy_state.get("override"))
-                        source_recovery_budget_ready = bool(source_recovery_policy_state.get("budget_ready"))
-                        if source_recovery_policy_state.get("release_reason"):
-                            source_recovery_release_reason = str(source_recovery_policy_state.get("release_reason"))
-                        heatpump_pause_blocks_boost = bool(source_recovery_policy_state.get("blocks_boost"))
-                        source_recovery_pause_blocks_boost = heatpump_pause_blocks_boost
-                        if (
-                            source_recovery_heat_budget_override
-                            and not wallbox_phase_transition_active
-                            and pv_pause_active
-                            and pv_pause_owner == "source_recovery_heatpump"
-                        ):
-                            pause_release_succeeded = False
-                            if wp_write_allowed and automatic_heat_actuation_allowed:
-                                pause_release_succeeded = release_heatpump_pause(
-                                    wp,
-                                    wp_type,
-                                    pv_pause_owner,
-                                    CONF_WWW,
-                                )
-                                if pause_release_succeeded:
-                                    last_wp_command_time = time.time()
-                                    logger.info(
-                                        "Beende Quell-Erholung: %s.",
-                                        source_recovery_release_reason or "Heat Policy gibt Wärme frei",
-                                    )
-                                elif (time.time() - last_source_recovery_release_error_log_time) >= 60.0:
-                                    logger.warning("Quell-Erholung konnte nicht freigegeben werden; Wärmefreigabe wartet.")
-                                    last_source_recovery_release_error_log_time = time.time()
-                            if pause_release_succeeded:
-                                cooldown_s = source_recovery_release_cooldown_s(
-                                    heatpump_pause_request,
-                                    PV_BOOST_DELAY,
-                                    source_recovery_policy_state.get("ww_cycle_min_runtime_remaining_s", 0.0),
-                                )
-                                pv_pause_blocked_until = max(pv_pause_blocked_until, time.time() + cooldown_s)
-                                pv_pause_active = False
-                                source_recovery_pause_active = False
-                                pv_pause_start_time = None
-                                pv_pause_pending_end = None
-                                pv_pause_owner = "none"
-                                source_recovery_pause_context = {}
-                                boost_active = bool(price_boost_active or pre_pause_active)
-                            else:
-                                heatpump_pause_blocks_boost = True
-                                source_recovery_pause_blocks_boost = True
-                    if heat_policy_runtime_enabled:
-                        if heat_policy_decision.owner == "price_block":
-                            price_action = "PAUSE_HIGH_PRICE"
-                        elif price_action == "PAUSE_HIGH_PRICE":
-                            price_action = "NONE"
-                            heat_policy_price_gate_reason = heat_policy_decision.block_reason
-                        elif price_action == "BOOST" and heat_policy_target not in (heat_policy.TARGET_BOOST, heat_policy.TARGET_PRE_DUMP):
-                            if heat_policy_protected_hold and (price_boost_active or predump_heatpump_active):
-                                heat_policy_price_gate_reason = heat_policy_decision.block_reason
-                            else:
-                                price_action = "NONE"
-                                heat_policy_price_gate_reason = heat_policy_decision.block_reason
-                        price_heatpump_start_requested = bool(
-                            (
-                                price_action == "BOOST"
-                                and heat_policy_target in (heat_policy.TARGET_BOOST, heat_policy.TARGET_PRE_DUMP)
-                            )
-                            or (
-                                price_action == "BOOST"
-                                and heat_policy_protected_hold
-                                and price_boost_active
-                            )
-                        )
-                    else:
-                        heat_policy_price_gate_reason = "Shadow only - heat_policy_runtime_enable=0"
-                        price_heatpump_start_requested = bool(price_action == "BOOST")
-
+                    # Der Negativpreis-Boost startet nur mit seinem eigenen Pilotvertrag
+                    # (Schalter, Luxtronik, Speicherfreigabe, Fenster, Besitzervertrag).
                     if (
-                        heat_policy_runtime_enabled
-                        and not automatic_heat_actuation_allowed
+                        market_heatpump_active
+                        and price_action == "BOOST"
+                        and not predump_heatpump_active
+                        and heat_price_pilot_actuation.get("authorized") is not True
                     ):
                         price_action = "NONE"
-                        price_heatpump_start_requested = False
-                        pv_boost_pending_start = None
                         heat_policy_price_gate_reason = str(
-                            (heat_runtime_actuation.get("reason_codes") or [
-                                "HEAT_RUNTIME_ACTUATION_NOT_AUTHORIZED"
+                            (heat_price_pilot_actuation.get("reason_codes") or [
+                                "PRICE_PILOT_NOT_AUTHORIZED"
                             ])[0]
                         )
+                    price_heatpump_start_requested = bool(price_action == "BOOST")
 
                     # Warmwasser sofort: Solange der Nutzerbefehl aktiv ist, bewertet allein sein Vertrag die WW-Rücklesung
                     # (Karenz 60 s, ein Neubefehl, dann Abbruch) – keine zweite Rücknahmekante, kein Modus-0/1-Flattern.
@@ -15928,18 +15574,7 @@ def main():
                         valid=manual_ww_budget_fresh,
                         clock_sample=control_time.sample(),
                     )
-                    heat_demand_owner_allowed = (
-                        automatic_heat_demand_actuation_allowed(
-                            heatpump_budget_demand_class,
-                            policy_actuation_allowed=(
-                                automatic_heat_actuation_allowed
-                            ),
-                            ww_timer_owner_contract=(
-                                ww_timer_automation_owner
-                            ),
-                            now_ts=time.time(),
-                        )
-                    )
+                    heat_demand_owner_allowed = automatic_heat_actuation_allowed
                     automatic_soc_start_allowed = bool(
                         (heatpump_budget_demand_class in ("pre_dump", "ww_immediate_manual")
                          and not heatpump_soc_state["below_stop_threshold"])
@@ -16318,7 +15953,6 @@ def main():
                         "demand_class": heatpump_budget_demand_class,
                         "demand_ended": bool(heatpump_signal_demand_ended),
                         "normal_release_allowed": heatpump_positive_signal_window.get("normal_release_allowed"),
-                        "policy_runtime_enabled": bool(heat_policy_runtime_enabled),
                         "policy_target": getattr(heat_policy_decision, "target_state", None),
                         "policy_owner": getattr(heat_policy_decision, "owner", None),
                         "policy_reason": getattr(heat_policy_decision, "block_reason", None),
@@ -17278,30 +16912,17 @@ def main():
                                         and central_heatpump_start_budget_gate.get("allowed") is True
                                         and not heatpump_positive_output_blocked_this_cycle
                                         and time.time() >= heatpump_positive_signal_retry_not_before_ts
-                                        and (
-                                            (heat_policy_runtime_enabled
-                                             and heat_policy_decision is not None
-                                             and heat_policy_decision.target_state == heat_policy.TARGET_PV_SURPLUS)
-                                            or (not heat_policy_runtime_enabled
-                                                and heatpump_budget_allows_start(
-                                                    storage_manager_owns_energy, heat_policy_budget_w,
-                                                    GRID_START_LIMIT, soc, MIN_SOC,
-                                                ))
+                                        and heatpump_budget_allows_start(
+                                            storage_manager_owns_energy, heat_policy_budget_w,
+                                            GRID_START_LIMIT, soc, MIN_SOC,
                                         )
                                     )
                                     else logger.debug
                                 )(f"WP-Taktschutz: Start PV-Boost noch {restart_block_left_s/60:.1f} Min gesperrt (Wiedereinschaltsperre {WP_RESTART_BLOCK_MIN:.0f} Min).")
                                 last_wp_takt_log_time = time.time()
                         else:
-                            policy_allows_pv_start = bool(
-                                heat_policy_runtime_enabled
-                                and automatic_heat_start_allowed
-                                and heat_policy_decision is not None
-                                and heat_policy_decision.target_state == heat_policy.TARGET_PV_SURPLUS
-                            )
-                            legacy_allows_pv_start = bool(
-                                (not heat_policy_runtime_enabled)
-                                and automatic_heat_start_allowed
+                            pv_start_allowed = bool(
+                                automatic_heat_start_allowed
                                 and heatpump_budget_allows_start(
                                     storage_manager_owns_energy,
                                     heat_policy_budget_w,
@@ -17310,7 +16931,7 @@ def main():
                                     MIN_SOC,
                                 )
                             )
-                        if restart_block_left_s <= 0 and (policy_allows_pv_start or legacy_allows_pv_start) and wp:
+                        if restart_block_left_s <= 0 and pv_start_allowed and wp:
                             if pv_boost_pending_start is None:
                                 pv_boost_pending_start = now
                             elif (now - pv_boost_pending_start).total_seconds() > PV_BOOST_DELAY:
@@ -17330,16 +16951,6 @@ def main():
                                         now_ts=time.time(),
                                         retry_not_before_ts=pv_boost_retry_not_before_ts,
                                         retry_backoff_s=60.0,
-                                        runtime_enabled=heat_policy_runtime_enabled,
-                                        validated_intent=heat_intent_export,
-                                        runtime_validation=(
-                                            heat_intent_runtime_validation
-                                        ),
-                                        policy_owner=(
-                                            heat_policy_decision.owner
-                                            if heat_policy_decision is not None
-                                            else None
-                                        ),
                                         owner_contract=legacy_heat_automation_owner,
                                     )
                                     pv_boost_retry_not_before_ts = _safe_float(
@@ -18535,7 +18146,6 @@ def main():
                 "service": "energy_manager",
                 "domain": "heatpump",
                 "hal_output": True,
-                "runtime_enabled": bool(heat_policy_runtime_enabled),
                 "boost_delivered_kwh": round(max(0.0, _safe_float(heat_policy_boost_delivered_kwh, 0.0)), 4),
                 "price_block_started_ts": int(heat_price_block_started_ts or 0),
                 "price_block_control_authorized": False,
@@ -18647,7 +18257,7 @@ def main():
                 "market_plan_heatpump_policy_gate": (
                     "allowed"
                     if market_heatpump_active
-                    else "heat_policy_runtime_required"
+                    else ("price_boost_disabled" if not heat_price_boost_candidate_requested else "luxtronik_only")
                     if market_heatpump_requested
                     else str(market_heatpump_release.get("reason") or "not_requested")
                 ),
@@ -18806,9 +18416,6 @@ def main():
                 "legacy_heat_automation_owner": dict(
                     legacy_heat_automation_owner
                 ),
-                "ww_timer_automation_owner": dict(
-                    ww_timer_automation_owner
-                ),
                 "heat_price_block_started_ts": heat_price_block_started_ts,
                 "heat_policy_boost_delivered_kwh": heat_policy_boost_delivered_kwh,
                 "predump_heatpump_targets_reached": predump_heatpump_targets_reached,
@@ -18890,7 +18497,6 @@ def main():
                 json_export,
                 energy_checkpoint_runtime,
             )
-            write_json_atomic_tolerant(HEAT_POLICY_LATEST_PATH, heat_policy_export, mode=0o664, warn_label="Heat-Policy-Latest")
 
             if time.time() - last_history_write >= 60:
                 append_luxtronik_history(json_export, now)

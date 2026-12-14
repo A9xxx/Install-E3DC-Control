@@ -2483,6 +2483,51 @@ function installCenterDirectMarketingConfigSubset() {
 }
 
 function installCenterStorageComparisonCard() {
+    // Schalter- und Rückweggründe der neuen Speicherregelung im Klartext; die Fehlstelle steht hinter „nicht_abgedeckt:“.
+    $leadReason = static function ($code) {
+        $missing = ['DIREKTVERMARKTUNG' => 'Direktvermarktung', 'LASTSPITZEN' => 'Lastspitzenkappung',
+            'VORAB_NETZFALLBACK' => 'Pre-Dump-Netzrückfall', 'VORAB_PFLICHTFELD' => 'Pre-Dump (Angabe fehlt)',
+            'UNWETTER_PLAN' => 'Unwetter (Plan)', 'UNWETTER_AUFTRAG' => 'Unwetter',
+            'VORHALT_AUFNAHME' => 'Notstrom-Vorhaltung (Aufnahme)', 'VORHALT_KAPAZITAET' => 'Notstrom-Vorhaltung (Kapazität)',
+            'HAND_ENTLADEN' => 'Manuelles Entladen', 'HAND_OHNE_ZIEL' => 'Handauftrag ohne Ziel', 'HAND_UNBEKANNT' => 'Unbekannter Handauftrag',
+            'MARKT_HALTEN' => 'Markthalten', 'MARKT_LADEN' => 'Marktladen', 'PREIS_BOOST' => 'Negativpreis-Boost',
+            'SONSTIGE' => 'Sonstige Sonderfunktion', 'DV_EXPORT' => 'Direktvermarktung: Einspeisung',
+            'DV_PV_SPEICHER' => 'Direktvermarktung: PV-Speichern', 'DV_KURVENFORMUNG' => 'Direktvermarktung: Kurvenformung',
+            'DV_PHASE5' => 'Direktvermarktung: Steuerung im Feldbetrieb', 'DV_AUFNAHME' => 'Direktvermarktung: Aufnahme',
+            'DV_LADEBLOCK_FENSTER' => 'Direktvermarktung: Ladesperre', 'MARKT_AUFNAHME' => 'Markt: Aufnahme',
+            'PLATZSCHAFFEN' => 'Platzschaffen', 'KURVE_HORIZONT' => 'Prognosehorizont', 'GEPLANTE_LAST' => 'Geplante Last'];
+        if (str_starts_with($code, 'nicht_abgedeckt:')) {
+            return 'Funktion nicht abgedeckt: ' . ($missing[substr($code, 16)] ?? substr($code, 16));
+        }
+        return ['erst_nach_neustart' => 'Eingeschaltet; wirkt erst nach einem Neustart des Speicherdienstes',
+            'direktvermarktung' => 'Direktvermarktung eingeschaltet; die neue Regelung führt dann nicht',
+            'aus' => 'Schalter ausgeschaltet', 'vergleich_gesperrt' => 'Vergleich stillgelegt',
+            'aufnahme' => 'Eingangsdaten nicht verfügbar', 'soll_ungueltig' => 'Ungültige Vorgabe der neuen Regelung',
+            'budget' => 'Fehler im Verbraucherbudget', 'ausnahme' => 'Rechenfehler der neuen Regelung'][$code] ?? $code;
+    };
+    // Welcher Regler den Speicher führt, aus speicherkern_fuehrung der Zustandsdatei (nur frisch): Führt die neue
+    // Regelung, stehen Code und Satz ihres letzten Schritts da; nach einem Rückweg die Meldung mit Code und Zeitpunkt.
+    $managerState = json_decode(@file_get_contents('/var/www/html/ramdisk/storage_manager_state.json'), true);
+    $leadField = is_array($managerState) && is_array($managerState['speicherkern_fuehrung'] ?? null)
+        && is_numeric($managerState['ts'] ?? null) && abs(time() - (float)$managerState['ts']) < 120
+        ? $managerState['speicherkern_fuehrung'] : [];
+    $lead = ['title' => 'Neue Speicherregelung im Vergleichsbetrieb',
+        'intro' => 'E3DC-Control vergleicht Vorschläge. Die neue Regelung steuert keine Geräte.', 'rows' => []];
+    if (($leadField['aktiv'] ?? null) === true) {
+        $leadCode = (string)($leadField['code'] ?? '');
+        $leadText = (string)($leadField['satz'] ?? '');
+        $lead = ['title' => 'Neue Speicherregelung führt',
+            'intro' => 'Die neue Regelung steuert den Speicher; der bisherige Regler rechnet als Rückweg mit.',
+            'rows' => ['Führung' => $leadCode !== '' ? $leadCode . ' · ' . ($leadText !== '' ? $leadText : 'ohne Satz') : 'unbekannt']];
+    } elseif (($leadField['grund'] ?? '') === 'rueckweg') {
+        $leadSince = is_numeric($leadField['seit_ts'] ?? null) ? date('d.m.Y H:i', (int)$leadField['seit_ts']) : 'unbekannt';
+        $leadCode = (string)($leadField['code'] ?? 'unbekannt');
+        $lead = ['title' => 'Neue Speicherregelung: Rückweg',
+            'intro' => (string)($leadField['meldung'] ?? 'Rückweg zum bisherigen Regler'),
+            'rows' => ['Rückweg' => 'seit ' . $leadSince . ' · ' . $leadReason($leadCode) . ' (Code ' . $leadCode . ')']];
+    } elseif (in_array($leadField['grund'] ?? '', ['erst_nach_neustart', 'direktvermarktung'], true)) {
+        $lead['rows'] = ['Schalter' => $leadReason((string)$leadField['grund'])];
+    }
     $state = json_decode(@file_get_contents('/var/www/html/ramdisk/speicherkern_schatten.json'), true);
     $aggregate = json_decode(@file_get_contents('/var/www/html/ramdisk/speicherkern_schatten_aggregate.json'), true);
     $state = is_array($state) && ($state['schema'] ?? '') === 'speicherkern_schatten_v1' ? $state : [];
@@ -2541,7 +2586,16 @@ function installCenterStorageComparisonCard() {
         }
     }
     $p95 = $today['laufzeit_ms'][1] ?? null;
-    $values = [
+    // Führungsstunden der abgeschlossenen Stunden: je Stunde der Anteil der Zyklen unter Führung der neuen Regelung.
+    $leadIndex = array_search('FUEHRUNG', is_array($aggregate['diagnose_spalten'] ?? null) ? $aggregate['diagnose_spalten'] : [], true);
+    $leadHours = 0.0;
+    foreach (($aggregate['stunden'] ?? []) as $hour) {
+        if ($leadIndex !== false && (int)($hour[2] ?? 0) > 0 && is_array($hour[13] ?? null)) {
+            $leadHours += min(1.0, (int)($hour[13][(string)$leadIndex] ?? 0) / (int)$hour[2]);
+        }
+    }
+    if ($leadHours > 0) $lead['rows']['Führungsstunden (14 Tage)'] = number_format($leadHours, 1, ',', '.') . ' h';
+    $values = $lead['rows'] + [
         'Stand' => $status,
         'Letzter Vergleich' => $class . ' · ' . $pair,
         'Heute' => $shares . ($causeText ? '; nicht vergleichbar: ' . implode('; ', $causeText) : ''),
@@ -2549,7 +2603,8 @@ function installCenterStorageComparisonCard() {
         'Abdeckung / angefordert' => $coverage ? implode('; ', $coverage) : ($coverageKnown ? 'Keine Sonderfunktion konfiguriert' : 'unbekannt'),
         'Laufzeit p95' => is_numeric($p95) ? number_format($p95, 1, ',', '.') . ' ms' : 'unbekannt',
     ];
-    $html = '<section id="storageComparisonCard" class="installer-status mb-3"><strong>Neue Speicherregelung im Vergleichsbetrieb</strong><div class="small text-secondary">E3DC-Control vergleicht Vorschläge. Die neue Regelung steuert keine Geräte.</div><dl class="row small mt-2 mb-0">';
+    $html = '<section id="storageComparisonCard" class="installer-status mb-3"><strong>' . htmlspecialchars($lead['title'], ENT_QUOTES, 'UTF-8')
+        . '</strong><div class="small text-secondary">' . htmlspecialchars($lead['intro'], ENT_QUOTES, 'UTF-8') . '</div><dl class="row small mt-2 mb-0">';
     foreach ($values as $label => $value) {
         $red = $label === 'Schrankenkonflikte / Schreibweg' && ($a3 + $a4 + $hidden) > 0 ? ' text-danger' : '';
         $html .= '<dt class="col-sm-4">' . htmlspecialchars($label, ENT_QUOTES, 'UTF-8') . '</dt><dd class="col-sm-8' . $red . '">' . htmlspecialchars($value, ENT_QUOTES, 'UTF-8') . '</dd>';
@@ -3361,6 +3416,7 @@ function installCenterDiagnosticPresets($items) {
         'ramdisk:speicherkern_schatten.json',
         'ramdisk:speicherkern_schatten_aggregate.json',
         'ramdisk:wb_pv_budget.json',
+        'ramdisk:heizstab_data.json',
     ];
     $powerDecisionPreset = array_merge([
         'status:power_decision',
@@ -3688,7 +3744,9 @@ function installCenterStorageComparisonColumns() {
             'VORHALT_AUFNAHME','VORHALT_KAPAZITAET','HAND_ENTLADEN','HAND_OHNE_ZIEL','HAND_UNBEKANNT','MARKT_HALTEN','MARKT_LADEN','PREIS_BOOST','SONSTIGE',
             'DV_EXPORT','DV_PV_SPEICHER','DV_KURVENFORMUNG','DV_PHASE5','DV_AUFNAHME','DV_LADEBLOCK_FENSTER','MARKT_AUFNAHME',
             'PLATZSCHAFFEN','KURVE_HORIZONT','GEPLANTE_LAST'],
-        'diagnose'=>['BUDGET_WALLBOX','BUDGET_WAERMEPUMPE','BUDGET_HEIZSTAB','WAERME_FREIGABE','WAERME_AKTIV','UNWETTER_WIRKSAM','NEBENPROJEKTION_FEHLER','SMARTCHARGE']]];
+        'diagnose'=>['BUDGET_WALLBOX','BUDGET_WAERMEPUMPE','BUDGET_HEIZSTAB','WAERME_FREIGABE','WAERME_AKTIV','UNWETTER_WIRKSAM','NEBENPROJEKTION_FEHLER','SMARTCHARGE','PHASE5_EINGRIFF',
+            'FUEHRUNG','RUECKWEG_AUS','RUECKWEG_DIREKTVERMARKTUNG','RUECKWEG_NICHT_ABGEDECKT','RUECKWEG_VERGLEICH_GESPERRT','RUECKWEG_AUFNAHME',
+            'RUECKWEG_SOLL_UNGUELTIG','RUECKWEG_BUDGET','RUECKWEG_AUSNAHME']]];
 }
 
 function installCenterStorageComparisonExport($data) {

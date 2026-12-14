@@ -2,17 +2,95 @@
 
 Diese Anleitung fasst die schnellsten Schritte zusammen, um E3DC-Control auf einem frischen Raspberry Pi OS (oder ähnlichem Debian-System) zu installieren.
 
-Aktueller Stable-Stand: `v5.6.2`.
+Aktueller Stable-Stand: `v5.6.3`.
 
 Was sich in den einzelnen Versionen geändert hat, steht in den
 [Release Notes](../RELEASE_NOTES.md) und im [Changelog](../CHANGELOG.md).
+
+## Vor der Installation
+
+Diese Schritte sind einmal nötig, bevor die eigentliche Installation beginnt. Wer schon einen Raspberry Pi mit Fernzugriff betreibt, beginnt bei Schritt 3.
+
+### 1. Speicherkarte mit dem Raspberry Pi Imager vorbereiten
+
+1. Das kostenlose Programm [Raspberry Pi Imager](https://www.raspberrypi.com/software/) auf dem PC installieren und starten.
+2. Nacheinander das Raspberry-Pi-Modell, als Betriebssystem das aktuelle **Raspberry Pi OS in der 64-Bit-Fassung** und die Speicherkarte wählen.
+3. Vor dem Schreiben bietet der Imager an, das System anzupassen. Dort einstellen:
+   - einen Gerätenamen (Hostname), etwa `raspberrypi`,
+   - Benutzername und Passwort; beides wird gleich zum Verbinden gebraucht,
+   - WLAN-Name und WLAN-Passwort, falls der Raspberry Pi nicht per Netzwerkkabel angeschlossen wird,
+   - den Fernzugriff per SSH mit Anmeldung per Passwort.
+
+   Die Beschriftungen unterscheiden sich je nach Imager-Version; gemeint sind immer diese Angaben.
+4. Die Speicherkarte schreiben lassen, in den Raspberry Pi stecken und ihn einschalten. Der erste Start dauert einige Minuten.
+
+### 2. Vom PC aus verbinden
+
+1. Unter Windows die Eingabeaufforderung öffnen (Windows-Taste drücken, `cmd` eintippen, Enter). Unter macOS und Linux das Programm „Terminal“ öffnen.
+2. Diesen Befehl eingeben, dabei `benutzer` durch den Benutzernamen und `raspberrypi` durch den Gerätenamen aus dem Imager ersetzen:
+
+   ```bash
+   ssh benutzer@raspberrypi.local
+   ```
+
+3. Bei der ersten Verbindung fragt `ssh`, ob du dem Gerät vertraust: `yes` eintippen und mit Enter bestätigen. Danach das Passwort aus dem Imager eingeben; beim Tippen erscheinen keine Zeichen, das ist normal.
+4. Findet der PC den Namen nicht, steht die Adresse des Raspberry Pi in der Geräteliste deines Routers. Dann diese Adresse statt `raspberrypi.local` nehmen: `ssh benutzer@<IP-Adresse>`.
+
+Sobald die Verbindung steht, laufen alle eingegebenen Befehle auf dem Raspberry Pi. Hier werden später auch die Befehle der Installation eingefügt.
+
+### 3. RSCP-Passwort und local.user-Passwort am E3DC vergeben
+
+E3DC-Control liest und steuert das Hauskraftwerk über die lokale Schnittstelle RSCP. Dafür braucht es ein eigenes RSCP-Passwort und für die Anmeldung einen Benutzer mit Passwort; beides wird am Display des E3DC vergeben. Der Installer fragt das RSCP-Passwort als „RSCP-Passwort (AES-Passwort)“ ab, der Config-Editor nennt es „RSCP AES-Passwort“. Als Benutzer dient der Gerätebenutzer `local.user`, der sich ohne Zugangsdaten des E3DC-Portals anmeldet; Geräte ohne dieses Feld verwenden stattdessen E-Mail und Passwort des E3DC-Portals. Die Fotos zeigen den Weg an einem Gerät; je nach Modell und Softwarestand kann das Menü abweichen.
+
+1. Auf der Startseite oben links auf **Hauptmenü** tippen.
+
+   ![Kopfzeile der Startseite mit dem Knopf „Hauptmenü“](images/e3dc-display-1-startseite.jpg)
+
+2. **Personalisieren** wählen.
+
+   ![Hauptmenü des E3DC-Displays mit „Personalisieren“ rechts in der zweiten Reihe](images/e3dc-display-2-hauptmenue.jpg)
+
+3. **Benutzerprofil** wählen.
+
+   ![Menü „Personalisieren“ mit „Benutzerprofil“](images/e3dc-display-3-personalisieren.jpg)
+
+4. Die erste Seite zeigt Sprache, Bildschirmanzeigedauer, Bildschirmsperre und **Passwort**. Dieses Passwort gehört zur Bildschirmsperre und ist **nicht** das RSCP-Passwort. Mit dem Pfeil rechts unten auf die zweite Seite blättern.
+
+   ![Benutzerprofil, erste Seite: „Passwort“ gehört zur Bildschirmsperre, der Pfeil rechts unten blättert weiter](images/e3dc-display-4-benutzerprofil-seite1.jpg)
+
+5. Unter **RSCP-Passwort (mind. 6 Zeichen)** ein eigenes Passwort eintragen und **übernehmen** tippen.
+6. Auf derselben Seite darunter unter **Benutzerpasswort für den offline RSCP Benutzer (local.user)** ein zweites Passwort eintragen und ebenfalls **übernehmen** tippen.
+
+   ![Benutzerprofil, zweite Seite mit den Feldern „RSCP-Passwort (mind. 6 Zeichen)“ und „Benutzerpasswort für den offline RSCP Benutzer (local.user)“](images/e3dc-display-5-rscp-passwort.jpg)
+
+Stolpersteine beim local.user-Passwort: nur Buchstaben und Ziffern verwenden, keine Punkte oder Sonderzeichen; damit gab es bei anderen Programmen Probleme. Die Bildschirmtastatur beginnt mit Großbuchstaben, deshalb beim Tippen auf Groß- und Kleinschreibung achten. Fehlt das Feld für `local.user`, bleibt es bei E-Mail und Passwort des E3DC-Portals.
+
+Beide Passwörter notieren; der Installer fragt sie im nächsten Schritt ab.
+
+### 4. Was der Installer abfragt
+
+Bei einer neuen Installation fragt der Installer nach der Auswahl **„1 Installation / Update“** die Verbindung zum E3DC ab und zum Schluss, ob die Speicherregelung gleich arbeiten soll:
+
+- IP-Adresse des E3DC (steht in der Geräteliste des Routers),
+- Port (Vorschlag 5033 in eckigen Klammern; Enter übernimmt ihn),
+- E3DC-Benutzer (Vorschlag `local.user` in eckigen Klammern; Enter übernimmt ihn, ohne local.user-Feld die E-Mail des E3DC-Portals eintragen),
+- Passwort dazu (das local.user-Passwort aus Schritt 3 bzw. das Passwort des E3DC-Portals),
+- RSCP-Passwort (AES-Passwort) aus Schritt 3.
+
+Die beiden Passwörter erscheinen bei der Eingabe nicht auf dem Bildschirm und sind Pflicht; ohne sie meldet sich E3DC-Control nicht am E3DC an. Danach prüft der Installer die Verbindung sofort und meldet, was nicht passt: Der E3DC ist unter der Adresse nicht erreichbar, das RSCP-Passwort passt nicht (die Meldung nennt den Weg am Display aus Schritt 3) oder der E3DC lehnt Benutzer oder Passwort ab (die Meldung nennt beide Wege, `local.user` und Portal). Abgefragt werden dann nur die betroffenen Angaben erneut.
+
+Steht die Verbindung, liest der Installer Anlagenwerte aus dem E3DC und zeigt sie als Vorschlag: nutzbare Speichergröße, Wechselrichterleistung, Einspeisegrenze, installierte PV-Leistung und ob eine E3DC-Wallbox gemeldet ist. Übernommen werden sie nur nach Bestätigung; was der E3DC nicht oder nicht plausibel meldet, bleibt leer. Alle übrigen Einstellungen beginnen mit den Grundwerten. Ohne IP-Adresse geht es ohne Verbindung weiter.
+
+Zum Schluss, vor dem Start der Dienste, fragt der Installer „Speicherregelung gleich einschalten? [J/n]“. Enter übernimmt J: E3DC-Control regelt den Speicher gleich nach dem Start. Mit „n“ beobachtet E3DC-Control den Speicher nur und sendet ihm nichts, bis die Speicherregelung im Browser eingeschaltet wird (Zahnrad, oben der Schalter „Speicherregelung aktiv“); die Abschlussmeldung nennt diesen Weg.
+
+Nach der Installation im Browser oben rechts das Zahnrad (Konfiguration) öffnen und „Einfache Ansicht“ wählen: Dort lassen sich Speicher, Wallbox, Wärmepumpe und Tarif prüfen und einrichten. Bei Docker (Variante B) fragt kein Installer: Dort wird die Verbindung nach dem ersten Start im Config-Editor eingetragen.
 
 ## Variante A: Klassische Installation (Installer)
 
 
 ## Schritt 1: System vorbereiten
 
-Stellen Sie sicher, dass Ihr System auf dem neuesten Stand ist und `git` installiert ist.
+Zuerst das System auf den neuesten Stand bringen und `git` installieren:
 
 ```bash
 sudo apt update && sudo apt upgrade -y
@@ -21,21 +99,21 @@ sudo apt install -y git
 
 ## Schritt 2: Installer herunterladen
 
-Klonen Sie das Repository, das den Installer enthält. Wenn Sie dieses Dokument lesen, haben Sie diesen Schritt wahrscheinlich schon erledigt. Falls nicht, hier ein Beispielbefehl (URL anpassen):
+Das Repository mit dem Installer herunterladen (klonen), hier in den Ordner `Install` im Home-Verzeichnis:
 
 ```bash
 # Beispiel für das Klonen in das Home-Verzeichnis
-export E3DC_INSTALL_PATH="/absoluter/pfad/zur/installation"
+export E3DC_INSTALL_PATH="$HOME/Install"
 git clone https://github.com/A9xxx/Install-E3DC-Control.git "$E3DC_INSTALL_PATH"
 cd "$E3DC_INSTALL_PATH"
 ```
-*Hinweis: Passen Sie die URL und die Verzeichnisnamen entsprechend an.*
+*Hinweis: Einen anderen Ordner kannst du in der ersten Zeile eintragen.*
 
 ## Schritt 3: Installation starten
 
-Starten Sie das Haupt-Installationsskript als normaler Benutzer mit
-`sudo`-Rechten. Das Skript fordert Systemrechte nur für die Schritte an, die
-sie tatsächlich benötigen.
+Das Haupt-Installationsskript als normaler Benutzer mit `sudo`-Rechten
+starten. Das Skript fordert Systemrechte nur für die Schritte an, die sie
+tatsächlich benötigen.
 
 ```bash
 bash "$E3DC_INSTALL_PATH/e3dc-setup"
@@ -46,9 +124,9 @@ Das flache Hauptmenü zeigt nur noch die direkt benötigten Aktionen. Erweiterun
 ## Schritt 4: "Installation / Update" auswählen
 
 Für eine Erstinstallation oder ein Update ist die empfohlene Option **"1 Installation / Update"**.
-1.  Wählen Sie `1` im Hauptmenü.
+1.  Im Hauptmenü `1` wählen.
 2.  Der Installer richtet Pakete, Dienste, Webdateien, Rechte und die sichere Grundkonfiguration ein.
-3.  Folgen Sie den Anweisungen auf dem Bildschirm.
+3.  Den Anweisungen auf dem Bildschirm folgen. Bei einer neuen Installation fragt der Installer dabei die Verbindung zum E3DC ab (siehe [Was der Installer abfragt](#4-was-der-installer-abfragt)).
 
 **Einmaliger Übergang aus einem Altstand:** Kopiere die veröffentlichte Datei
 `e3dc-update-bootstrap` an einen beliebigen Ort auf den Raspberry Pi und starte
@@ -266,7 +344,7 @@ Hauptcontainer auch bei laufendem Watchtower ausgenommen. Einzelheiten stehen
 in der [Docker-Dokumentation](Docker_Dokumentation.md), Abschnitt „Updates:
 Weboberfläche, Host und Watchtower“.
 
-**Docker-Rückfall von v5.6.2 auf den veröffentlichten Docker-Rollback-Root:**
+**Docker-Rückfall von v5.6.3 auf den veröffentlichten Docker-Rollback-Root:**
 
 Der aktuelle Host-Updater ist für die private Rückmigration zwingend. Aus
 Bridge zuerst dieselbe aktuelle Runtime-Version im Hostprofil neu aufbauen
@@ -341,7 +419,7 @@ Passwort und AES-Passwort speichern und den Container einmal neu starten.
 
 ## Wichtige Befehle für die Wartung
 
-Auf Bare Metal kannst Du den Installer nach der Installation über `bash "$E3DC_INSTALL_PATH/e3dc-setup"` starten und die gewünschte Wartungsoption wählen. Für Docker gelten die Host-Update- und Sicherungswege oben:
+Auf Bare Metal kannst du den Installer nach der Installation über `bash "$E3DC_INSTALL_PATH/e3dc-setup"` starten und die gewünschte Wartungsoption wählen. Für Docker gelten die Host-Update- und Sicherungswege oben:
 
 - **E3DC-Control installieren oder aktualisieren:**
   - Option `1` (Installation / Update)

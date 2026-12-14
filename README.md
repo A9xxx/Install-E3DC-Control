@@ -1,12 +1,16 @@
 # E3DC-Control Web-Portal & Installer
 
-Ein hochperformantes, modulares Dashboard und Installations-System für die **native Python-Architektur** [A9xxx/Install-E3DC-Control](https://github.com/A9xxx/Install-E3DC-Control) <kbd>Version 5.6.2</kbd>. Es verwandelt das System in ein intelligentes Smart-Home-Zentrum mit moderner Web-Oberfläche, eigenem Energy Manager und proaktivem Systemschutz.
+Ein hochperformantes, modulares Dashboard und Installations-System für die **native Python-Architektur** [A9xxx/Install-E3DC-Control](https://github.com/A9xxx/Install-E3DC-Control) <kbd>Version 5.6.3</kbd>. Es verwandelt das System in ein intelligentes Smart-Home-Zentrum mit moderner Web-Oberfläche, eigenem Energy Manager und proaktivem Systemschutz.
 
 ![E3DC-Control Dashboard](html/app-icon-512.png)
 
+> **Neu bei E3DC-Control?** Was vor dem ersten Befehl zu tun ist (Speicherkarte vorbereiten, vom PC verbinden, RSCP-Passwort und local.user-Passwort am E3DC vergeben), steht im Abschnitt [Vor der Installation](#vor-der-installation).
+
 ## Aktuelle Version und Update
 
-Die aktuelle stabile Version ist **5.6.2**. Hinweise zum Web-, Konsolen- und Docker-Update sowie zur Wiederherstellung stehen in [doc/Update.md](doc/Update.md). Die vollständigen Änderungen dokumentieren [RELEASE_NOTES.md](RELEASE_NOTES.md) und [CHANGELOG.md](CHANGELOG.md). Der sanitierte Root **v5.3.2b** bleibt ausschließlich als Docker-Rückfall-Image verfügbar. Ein Bare-Metal-Programm-Rückfall auf diesen Stand wird nicht angeboten; dort bleibt die Wiederherstellung aus einem verifizierten Datei-Backup der sichere Rückweg.
+Die aktuelle stabile Version ist **5.6.3**. Hinweise zum Web-, Konsolen- und Docker-Update sowie zur Wiederherstellung stehen in [doc/Update.md](doc/Update.md). Die vollständigen Änderungen dokumentieren [RELEASE_NOTES.md](RELEASE_NOTES.md) und [CHANGELOG.md](CHANGELOG.md). Der sanitierte Root **v5.3.2b** bleibt ausschließlich als Docker-Rückfall-Image verfügbar. Ein Bare-Metal-Programm-Rückfall auf diesen Stand wird nicht angeboten; dort bleibt die Wiederherstellung aus einem verifizierten Datei-Backup der sichere Rückweg.
+
+5.6.3 ist ein Funktions- und Korrekturupdate: Eine neue Installation fragt in der Konsole nur noch die Verbindung zum E3DC ab, die Lastspitzenkappung begrenzt die Wallboxen jetzt in der Regelung selbst, und ein Heizstab läuft ohne Sonne nur noch aus einem kleinen Wolkenpuffer des Akkus. Bestehende Installationen aktualisieren wie gewohnt über **System Update** bzw. das Docker-Update; während des Updates kein Fahrzeug anstecken.
 
 5.6.2 ist ein Funktions- und Korrekturupdate: Der Negativpreis-Boost lädt jetzt über den Marktpfad, am Hausanschluss hebt die Wallbox den Ladestrom erst nach zwei bis drei Minuten Luft wieder an, und das Tariffenster-Heizen der Wärmepumpe nutzt das Fenster ab Beginn. Bestehende Installationen aktualisieren wie gewohnt über **System Update** bzw. das Docker-Update; während des Updates kein Fahrzeug anstecken.
 
@@ -71,6 +75,8 @@ sondern eine eindeutige Auswahl verlangt.
 > **Config-Schutz:** Standardinstallationen speichern `data/e3dc_v4.json` und lokale Config-Backups mit `660` für Install-User und `www-data`, damit WebUI und Dienste weiter automatisch starten, die Datei aber nicht mehr weltlesbar ist. Der normale Config-Download „Einstellungen ohne Zugangsdaten“ enthält keine Zugangsdaten, aber weiterhin IP-Adressen und Gerätekennungen und ist nicht zum Teilen gedacht; der Raw-Download enthält Zugangsdaten und wird nur mit gesetzter Web-PIN und nach Bestätigung angeboten. Im Config-Editor und auf der Wallbox-Seite bleiben Geheimnisfelder leer; leer speichern erhält den Wert, eine neue Eingabe ersetzt ihn und „Wert löschen“ leert ihn ausdrücklich. Der Kompatibilitätsmodus (`664`) ist nur für eigene externe Leser gedacht. Import, Rollback und normales Speichern im Config-Editor prüfen die fertig zusammengeführte JSON-Datei auf höchstens 64 KiB; eine bestandene Rollenprüfung beweist keinen laufenden Regelbetrieb. Für HA-Sicherungen und Ersatzhardware gilt [Rolle und Rollenanker](doc/High_Availability_Dokumentation.md#rolle-und-rollenanker).
 
 > **Bedienansichten:** Config-Editor und Wallbox-Seite unterscheiden zwischen einfacher Ansicht für Einrichtung und täglichen Betrieb sowie erweiterter Ansicht für alle Detailparameter. Die Logik und Abgrenzung sind in [doc/Frontend_Ansichten.md](doc/Frontend_Ansichten.md) dokumentiert.
+
+> **Neu in 5.6.3:** Kürzerer Installer mit Verbindungsprüfung, Lastspitzenkappung an der Wallbox in der Regelung, Heizstab mit Wolkenpuffer, Wegfall des Schalters der gemeinsamen Wärmeplanung, neue Speicherregelung zum Einschalten (experimentell) und Anlagenbild mit Phasenrichtung und Außentemperatur. Einzelheiten stehen in den [Release Notes](RELEASE_NOTES.md).
 
 > **Neu in 5.6.2:** Negativpreis-Laden im Marktpfad, ruhiges Anheben am Hausanschluss, Tariffenster-Heizen ab Fensterbeginn, PV-Start für Wärmepumpen mit direktem Startbefehl (etwa iDM), Config-Editor nach Bereichen, Zielladen-Plan der openWB in der Prognose und Anlagenbild des Energieflusses (beide experimentell). Einzelheiten stehen in den [Release Notes](RELEASE_NOTES.md).
 
@@ -235,7 +241,7 @@ Grundeinstellungen:
 
 | Bereich | Empfehlung | Begründung |
 | :--- | :--- | :--- |
-| **RSCP-Zugang** | Am E3/DC aktivieren und ein eigenes AES-Passwort setzen; IP, Benutzer und Passwörter anschließend im Config-Editor von E3DC-Control hinterlegen. | Live-Daten, Speicherregelung und Vitals benötigen einen gültigen lokalen RSCP-Zugang. |
+| **RSCP-Zugang** | Am E3/DC aktivieren und ein eigenes AES-Passwort setzen (Weg am Display unter [Vor der Installation](#vor-der-installation)); IP, Benutzer und Passwörter anschließend im Config-Editor von E3DC-Control hinterlegen. | Live-Daten, Speicherregelung und Vitals benötigen einen gültigen lokalen RSCP-Zugang. |
 | **Wetterbasiertes Laden / Laden nach Wetterprognose im E3/DC** | Ausschalten, wenn E3DC-Control die Speicher-Ladekurve führt. Im reinen Beobachtungsbetrieb darf die E3/DC-Funktion aktiv bleiben. | Andernfalls arbeiten zwei Ladeplaner gegeneinander; das E3/DC kann Batterieladung zurückhalten, obwohl E3DC-Control bereits eine passende Ladeobergrenze vorgibt. |
 | **Open-Meteo-/Forecast-Prognose in E3DC-Control** | Aktiv lassen und die Dachflächen korrekt konfigurieren. | Diese Prognose gehört zu E3DC-Control und arbeitet unabhängig von der abgeschalteten E3/DC-Wetterladung weiter. |
 | **Notstromreserve** | Die physische Reserve am E3/DC beibehalten und die Untergrenzen in E3DC-Control niemals darunter setzen. | Die Herstellerreserve ist eine harte Schutzgrenze und hat Vorrang vor Preis-, Komfort- und Autarkieoptimierung. |
@@ -247,6 +253,88 @@ E3DC-Control verändert die E3/DC-Wettereinstellung bewusst nicht automatisch.
 Wenn das Hauskraftwerk gleichzeitig `Laden gesperrt` und `Warten auf
 Sonnenschein` meldet, wird dieses externe Veto diagnostisch angezeigt. Weitere
 Details stehen unter [V4-Konfiguration und Regelung](doc/V4_Konfiguration_und_Regelung.md).
+
+---
+
+## Vor der Installation
+
+Diese Schritte sind einmal nötig, bevor die eigentliche Installation beginnt. Wer schon einen Raspberry Pi mit Fernzugriff betreibt, beginnt bei Schritt 3.
+
+### 1. Speicherkarte mit dem Raspberry Pi Imager vorbereiten
+
+1. Das kostenlose Programm [Raspberry Pi Imager](https://www.raspberrypi.com/software/) auf dem PC installieren und starten.
+2. Nacheinander das Raspberry-Pi-Modell, als Betriebssystem das aktuelle **Raspberry Pi OS in der 64-Bit-Fassung** und die Speicherkarte wählen.
+3. Vor dem Schreiben bietet der Imager an, das System anzupassen. Dort einstellen:
+   - einen Gerätenamen (Hostname), etwa `raspberrypi`,
+   - Benutzername und Passwort; beides wird gleich zum Verbinden gebraucht,
+   - WLAN-Name und WLAN-Passwort, falls der Raspberry Pi nicht per Netzwerkkabel angeschlossen wird,
+   - den Fernzugriff per SSH mit Anmeldung per Passwort.
+
+   Die Beschriftungen unterscheiden sich je nach Imager-Version; gemeint sind immer diese Angaben.
+4. Die Speicherkarte schreiben lassen, in den Raspberry Pi stecken und ihn einschalten. Der erste Start dauert einige Minuten.
+
+### 2. Vom PC aus verbinden
+
+1. Unter Windows die Eingabeaufforderung öffnen (Windows-Taste drücken, `cmd` eintippen, Enter). Unter macOS und Linux das Programm „Terminal“ öffnen.
+2. Diesen Befehl eingeben, dabei `benutzer` durch den Benutzernamen und `raspberrypi` durch den Gerätenamen aus dem Imager ersetzen:
+
+   ```bash
+   ssh benutzer@raspberrypi.local
+   ```
+
+3. Bei der ersten Verbindung fragt `ssh`, ob du dem Gerät vertraust: `yes` eintippen und mit Enter bestätigen. Danach das Passwort aus dem Imager eingeben; beim Tippen erscheinen keine Zeichen, das ist normal.
+4. Findet der PC den Namen nicht, steht die Adresse des Raspberry Pi in der Geräteliste deines Routers. Dann diese Adresse statt `raspberrypi.local` nehmen: `ssh benutzer@<IP-Adresse>`.
+
+Sobald die Verbindung steht, laufen alle eingegebenen Befehle auf dem Raspberry Pi. Hier werden später auch die Befehle der Installation eingefügt.
+
+### 3. RSCP-Passwort und local.user-Passwort am E3DC vergeben
+
+E3DC-Control liest und steuert das Hauskraftwerk über die lokale Schnittstelle RSCP. Dafür braucht es ein eigenes RSCP-Passwort und für die Anmeldung einen Benutzer mit Passwort; beides wird am Display des E3DC vergeben. Der Installer fragt das RSCP-Passwort als „RSCP-Passwort (AES-Passwort)“ ab, der Config-Editor nennt es „RSCP AES-Passwort“. Als Benutzer dient der Gerätebenutzer `local.user`, der sich ohne Zugangsdaten des E3DC-Portals anmeldet; Geräte ohne dieses Feld verwenden stattdessen E-Mail und Passwort des E3DC-Portals. Die Fotos zeigen den Weg an einem Gerät; je nach Modell und Softwarestand kann das Menü abweichen.
+
+1. Auf der Startseite oben links auf **Hauptmenü** tippen.
+
+   ![Kopfzeile der Startseite mit dem Knopf „Hauptmenü“](doc/images/e3dc-display-1-startseite.jpg)
+
+2. **Personalisieren** wählen.
+
+   ![Hauptmenü des E3DC-Displays mit „Personalisieren“ rechts in der zweiten Reihe](doc/images/e3dc-display-2-hauptmenue.jpg)
+
+3. **Benutzerprofil** wählen.
+
+   ![Menü „Personalisieren“ mit „Benutzerprofil“](doc/images/e3dc-display-3-personalisieren.jpg)
+
+4. Die erste Seite zeigt Sprache, Bildschirmanzeigedauer, Bildschirmsperre und **Passwort**. Dieses Passwort gehört zur Bildschirmsperre und ist **nicht** das RSCP-Passwort. Mit dem Pfeil rechts unten auf die zweite Seite blättern.
+
+   ![Benutzerprofil, erste Seite: „Passwort“ gehört zur Bildschirmsperre, der Pfeil rechts unten blättert weiter](doc/images/e3dc-display-4-benutzerprofil-seite1.jpg)
+
+5. Unter **RSCP-Passwort (mind. 6 Zeichen)** ein eigenes Passwort eintragen und **übernehmen** tippen.
+6. Auf derselben Seite darunter unter **Benutzerpasswort für den offline RSCP Benutzer (local.user)** ein zweites Passwort eintragen und ebenfalls **übernehmen** tippen.
+
+   ![Benutzerprofil, zweite Seite mit den Feldern „RSCP-Passwort (mind. 6 Zeichen)“ und „Benutzerpasswort für den offline RSCP Benutzer (local.user)“](doc/images/e3dc-display-5-rscp-passwort.jpg)
+
+Stolpersteine beim local.user-Passwort: nur Buchstaben und Ziffern verwenden, keine Punkte oder Sonderzeichen; damit gab es bei anderen Programmen Probleme. Die Bildschirmtastatur beginnt mit Großbuchstaben, deshalb beim Tippen auf Groß- und Kleinschreibung achten. Fehlt das Feld für `local.user`, bleibt es bei E-Mail und Passwort des E3DC-Portals.
+
+Beide Passwörter notieren; der Installer fragt sie im nächsten Schritt ab.
+
+### 4. Was der Installer abfragt
+
+Bei einer neuen Installation fragt der Installer nach der Auswahl **„1 Installation / Update“** die Verbindung zum E3DC ab und zum Schluss, ob die Speicherregelung gleich arbeiten soll:
+
+- IP-Adresse des E3DC (steht in der Geräteliste des Routers),
+- Port (Vorschlag 5033 in eckigen Klammern; Enter übernimmt ihn),
+- E3DC-Benutzer (Vorschlag `local.user` in eckigen Klammern; Enter übernimmt ihn, ohne local.user-Feld die E-Mail des E3DC-Portals eintragen),
+- Passwort dazu (das local.user-Passwort aus Schritt 3 bzw. das Passwort des E3DC-Portals),
+- RSCP-Passwort (AES-Passwort) aus Schritt 3.
+
+Die beiden Passwörter erscheinen bei der Eingabe nicht auf dem Bildschirm und sind Pflicht; ohne sie meldet sich E3DC-Control nicht am E3DC an. Danach prüft der Installer die Verbindung sofort und meldet, was nicht passt: Der E3DC ist unter der Adresse nicht erreichbar, das RSCP-Passwort passt nicht (die Meldung nennt den Weg am Display aus Schritt 3) oder der E3DC lehnt Benutzer oder Passwort ab (die Meldung nennt beide Wege, `local.user` und Portal). Abgefragt werden dann nur die betroffenen Angaben erneut.
+
+Steht die Verbindung, liest der Installer Anlagenwerte aus dem E3DC und zeigt sie als Vorschlag: nutzbare Speichergröße, Wechselrichterleistung, Einspeisegrenze, installierte PV-Leistung und ob eine E3DC-Wallbox gemeldet ist. Übernommen werden sie nur nach Bestätigung; was der E3DC nicht oder nicht plausibel meldet, bleibt leer. Alle übrigen Einstellungen beginnen mit den Grundwerten. Ohne IP-Adresse geht es ohne Verbindung weiter.
+
+Zum Schluss, vor dem Start der Dienste, fragt der Installer „Speicherregelung gleich einschalten? [J/n]“. Enter übernimmt J: E3DC-Control regelt den Speicher gleich nach dem Start. Mit „n“ beobachtet E3DC-Control den Speicher nur und sendet ihm nichts, bis die Speicherregelung im Browser eingeschaltet wird (Zahnrad, oben der Schalter „Speicherregelung aktiv“); die Abschlussmeldung nennt diesen Weg.
+
+Nach der Installation im Browser oben rechts das Zahnrad (Konfiguration) öffnen und „Einfache Ansicht“ wählen: Dort lassen sich Speicher, Wallbox, Wärmepumpe und Tarif prüfen und einrichten. Bei Docker fragt kein Installer: Dort wird die Verbindung nach dem ersten Start im Config-Editor eingetragen (siehe „Installation (Via Docker)“).
+
+Weiter geht es mit dem Abschnitt „Installation (Klassisch auf dem Raspberry Pi)“ direkt im Anschluss.
 
 ---
 
@@ -592,7 +680,7 @@ sudo docker compose logs --tail=80 e3dc-control
 > `ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}`. Ohne Eintrag
 > folgt sie dem geprüften Stable-Tag `latest`. Ein fester Versions-Tag wechselt
 > bei `pull` absichtlich nicht; für einen bewussten Pin oder Rückfall wird
-> `E3DC_IMAGE_TAG=v5.6.2` in `.env` gesetzt und `sudo docker compose up -d`
+> `E3DC_IMAGE_TAG=v5.6.3` in `.env` gesetzt und `sudo docker compose up -d`
 > ausgeführt. `config --images` zeigt vor dem Pull das tatsächlich gewählte
 > Image.
 

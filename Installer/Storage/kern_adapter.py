@@ -89,7 +89,7 @@ def _kurve(plan, cfg, live, jetzt):
 
 
 def _bestand_auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_daten_gueltig, plan_revision=None,
-                     markt=None):
+                     markt=None, kern_vorzustand=None):
     if manual and not manual_override_expired(manual, jetzt, manual_override_max_age_s(cfg)):
         modus = str(manual.get("mode") or "").lower()      # wie im Produkt: Großschreibung ist kein anderer Modus
         ende = manual_override_deadline(manual, jetzt, manual_override_max_age_s(cfg))
@@ -146,6 +146,16 @@ def _bestand_auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_da
             # höchstens PLAN_STALE_GRACE_MS über das Vertragsende; der Kern hält im selben Fenster.
             ende = max(ende, vertrag_ende + PLAN_STALE_GRACE_MS / 1000.0)
         if ende is not None and beginn is not None:
+            return k.Auftrag("HALTEN", beginn, ende, "produkt, Marktvertrag"), None
+        if state == "market_grid_done_hold" and ende is not None:
+            # Fertig-Latch ohne Planvertrag: Der Erzeuger hält nach erreichtem Netzladeziel bis zum Fensterende und
+            # prüft Plan, Freigabe und Ladestand wie der Latch; der Kern hält bis zu diesem Ende. Einen Beginn nennt
+            # der Latch nicht: Es gilt der Beginn des laufenden Markthaltens im Kern (gleiches Ende), sonst jetzt.
+            # Dasselbe Halten ist so kein neuer Auftrag je Takt (wie beim Wallbox-HALTEN).
+            vorher = kern_vorzustand.optimierung.vorgabe[1] if kern_vorzustand and kern_vorzustand.optimierung else None
+            beginn = (vorher.beginn_s if isinstance(vorher, k.Auftrag) and vorher.modus == "HALTEN"
+                and vorher.quelle == "produkt, Marktvertrag" and vorher.ende_s == ende and vorher.beginn_s <= jetzt
+                else jetzt)
             return k.Auftrag("HALTEN", beginn, ende, "produkt, Marktvertrag"), None
         return None, "Markthalten ohne Vertragsfenster"
     if state in ("market_grid_charge", "market_negative_absorb_grid"):
@@ -254,13 +264,14 @@ def _vorhalt(aufnahme, cfg, live, plan, hand_wirksam, jetzt, monoton, zeitbasis,
 
 
 def _vorhalte_auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_daten_gueltig,
-             *, vorhalt=None, context=None, quelle=None, hand_wirksam=False, plan_revision=None):
+             *, vorhalt=None, context=None, quelle=None, hand_wirksam=False, plan_revision=None,
+             kern_vorzustand=None):
     # Die unabhängige Marktentscheidung wurde vor der Produkt- und Reserveentscheidung gebunden (M01–M03).
     # Ohne Marktleser (nur Aufrufer außerhalb des Dienstes) bleibt das Ergebnis die Quelle.
     markt = (quelle or {}).get('markt') if isinstance(quelle, dict) else None
     markt_fehler = isinstance(markt, dict) and markt.get('fehler') is True
     a, marker = _bestand_auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_daten_gueltig, plan_revision,
-        markt={} if markt_fehler else markt)
+        markt={} if markt_fehler else markt, kern_vorzustand=kern_vorzustand)
     if markt_fehler and a is None and marker is None:
         marker = "Markt: Aufnahme fehlgeschlagen"
     if hand_wirksam:
@@ -355,15 +366,16 @@ def _dv_auftrag(dv, cfg, jetzt):
     Wirkungslose Lagen (beobachten, HOLD, NORMAL, gesperrte, ungebundene oder nicht freigegebene Aktion wie
     DV-Netzladen) geben keinen Auftrag und sind abgedeckt. Der Ladeblock (CHARGE_BLOCK_WAIT) wird ein befristeter
     LADEBLOCK am gebundenen Planslot; Hausversorgung bleibt reservebegrenzt. Noch nicht gebaute Wirkungen bleiben
-    ein fester Hinweis. Rückgabe: (Auftrag oder None, Hinweis oder None, Hinweis gilt nur ohne DV-Aktion)."""
+    ein fester Hinweis. Rückgabe: (Auftrag oder None, Hinweis oder None, Hinweis gilt nur ohne DV-Aktion).
+
+    Der Phase-5-Feldmodus ändert den Auftrag nicht: Der Vergleich zeigt so, wo Phase 5 anders handelt als der
+    Richtungspfad. Die Führung schließt der Führungsschalter auf solchen Anlagen aus (``speicherkern_fuehrung``)."""
     if not cfg_bool(cfg, "direct_marketing_enable", False):
         return None, None, False
     if not dv or dv.get("aufnahmefehler") is True or dv.get("aktiv") not in (True, False):
         return None, "Direktvermarktung: Aufnahme fehlt", False
     if dv["aktiv"] is False:
         return None, None, False
-    if dv.get("phase5_feld") is True:
-        return None, "Direktvermarktung: Phase 5", False
     # Die Preisformung der normalen Kurve (D09) rechnet der Kern selbst (Eingang.kurvenformung).
     formung = dv.get("kurvenformung")
     passiv = None if formung is None or isinstance(formung, dict) else "Direktvermarktung: Kurvenformung unbekannt"
@@ -498,7 +510,7 @@ def _auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_daten_guel
              *, live=None, verbraucher=(), intent=None, kern_vorzustand=None, dv=None, platz=None,
              platz_messung=False, **kwargs):
     a, marker = _vorhalte_auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan,
-        lade_daten_gueltig, **kwargs)
+        lade_daten_gueltig, kern_vorzustand=kern_vorzustand, **kwargs)
     # Hand, Reserve, Unwetter und Preis-Boost bleiben vor dem Verbraucherpfad.
     if marker or a and a.quelle != "produkt, Marktvertrag":
         return a, marker
@@ -592,6 +604,9 @@ def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None):
             "live:" + feld, live.get("_ts") if art == "waermepumpe"
                 and str(cfg.get("wp_type", "")).strip() == "6" else live.get(prefix + "_Evidence_TS"),
             live.get(bekannt) is True)
+        if art == "heizstab":
+            # Der Heizstab-Dienst misst alle 15 s; seine Messung gilt zwei Messtakte (siehe HEIZSTAB_FRIST_S).
+            messung = replace(messung, frist_s=k.HEIZSTAB_FRIST_S)
         wert = messung.zahl(jetzt, 0, k.LEISTUNG_MAX_W)
         laeuft = (live.get("Heatpump_Compressor_Running") is True
             if art == "waermepumpe" and live.get("Heatpump_Compressor_Observation_Valid") is True

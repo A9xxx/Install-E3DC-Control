@@ -150,12 +150,15 @@ def energy_source(snapshot):
     return "pv"
 
 
-def energy_shares(boxes, budget_w, budget_pv_w, distribution=0):
+def energy_shares(boxes, budget_w, budget_pv_w, distribution=0, peak_w=None):
     """Absolute Anteile: Netz ohne Budget, Akku zuerst, danach verbleibende PV.
 
     Die elektrische Prüfung mit Phasenlage erfolgt anschließend im Zuteiler.
     Der Speicher zählt Netzboxen im Gesamtbudget mit. Ihre frische
     Messleistung wird dort genau einmal abgezogen, niemals vom PV-Rahmen.
+    ``peak_w`` ist der Rahmen der Lastspitzenkappung für alle Ladepunkte
+    (erlaubter Restbezug der Viertelstunde ohne die Wallboxen); er wird in
+    der Verteilreihenfolge auf die Anteile gelegt (``peak_w`` je Box).
     """
     total = number(budget_w)
     pv = number(budget_pv_w)
@@ -219,6 +222,16 @@ def energy_shares(boxes, budget_w, budget_pv_w, distribution=0):
     used = distribute([box for box in boxes if result[box["id"]]["source"] == "battery"], total)
     distribute([box for box in boxes if result[box["id"]]["source"] == "pv"],
                max(0.0, pv-used) if pv is not None else None)
+    frame = number(peak_w)
+    if frame is not None:
+        # Wie der Hausanschluss ein oberer Rahmen, kein zweites Budget.
+        from .distribution import order_key
+        frame = max(0.0, frame)
+        for box in sorted(boxes, key=lambda box: order_key(box, distribution)):
+            share = number(result[box["id"]]["share_w"])
+            if share is not None:
+                result[box["id"]]["peak_w"] = min(share, frame)
+                frame -= result[box["id"]]["peak_w"]
     return result
 
 
@@ -324,6 +337,11 @@ def decide(snapshot, state, now, previous_snapshot=None):
     if s.get("source") == "grid" and maximum is not None and phases:
         # Netzladen nutzt den gültigen elektrischen Rahmen unabhängig vom PV-Budget.
         share = maximum * 230 * phases
+    peak = number(s.get("peak_w"))
+    if peak is not None and share is not None:
+        # Lastspitzenkappung: Rest der Viertelstunde als oberer Rahmen jeder
+        # Quelle; reicht er nicht für den Mindeststrom, gilt die Unterdeckung.
+        share = min(share, peak)
     offered = number(s.get("offered_amp"))
     power = number(s.get("power_w"))
     if (s.get('native') is True and s.get('abort_restart_seen')

@@ -8,7 +8,6 @@ from .core import register_command
 from .permissions import run_permissions_wizard
 from .utils import install_system_packages
 from .create_config import create_e3dc_config
-from .strompreis_wizard import strompreis_wizard
 
 from .ramdisk import setup_ramdisk
 from .backup import backup_current_version
@@ -1007,6 +1006,24 @@ def _remove_group_other_write_from_product_tree(install_path, install_user):
         )
     return changed
 
+
+def _abschluss_speicherregelung(neue_konfiguration):
+    """Nennt nach einer Neuinstallation mit ausgeschalteter Speicherregelung den Weg zum Einschalten."""
+    if not neue_konfiguration:
+        return False
+    try:
+        from .config_manager import _load_v4
+        from .Storage.regulation_switch import storage_regulation_enabled
+
+        daten = _load_v4()
+    except Exception:
+        return False
+    if not isinstance(daten, dict) or "storage_regulation_enabled" not in daten or storage_regulation_enabled(daten):
+        return False
+    print("Speicherregelung ist aus: E3DC-Control beobachtet den Speicher nur und sendet ihm nichts.")
+    print("  → Einschalten im Browser: Zahnrad öffnen, oben den Schalter „Speicherregelung aktiv“ einschalten.\n")
+    return True
+
 def install_all_main(headless=False, *, bind_first_install_role=False):
     """Komplette Installation mit korrekter Reihenfolge."""
     install_user = get_install_user()
@@ -1021,8 +1038,8 @@ def install_all_main(headless=False, *, bind_first_install_role=False):
     print("  1. Systempakete installieren (Apache, PHP, Python, rsync etc.)")
     print("  2. Legacy-C++-Bestand prüfen (keine Neuinstallation)")
     print("  3. Webportal & Diagramm-System einrichten")
-    print("  4. E3DC-Konfiguration & Wallbox-Datei erstellen")
-    print("  5. Strompreise konfigurieren (optional)")
+    print("  4. Verbindung zum E3DC prüfen, Anlagenwerte übernehmen, Konfiguration erstellen")
+    print("  5. Strompreise: Einstellung später im Browser")
     print("  6. Kerndienst-Installation wird nach RAM-Disk und Backup in Schritt 10 gebündelt")
     print("  7. RAM-Disk einrichten")
     print("  8. Backup der Initialversion erstellen")
@@ -1122,14 +1139,7 @@ def install_all_main(headless=False, *, bind_first_install_role=False):
                     venv_name = possible_venvs[idx]
         else:
             print("Die vollständige Installation benötigt eine isolierte Python-Umgebung.")
-            sel = input("Soll das erforderliche Python venv angelegt werden? (j/n) [j]: ").strip().lower()
-            if sel == 'n':
-                print("✗ Komplettinstallation ohne venv ist nicht freigegeben.")
-                return False
-            else:
-                custom = input("Name für venv [.venv_e3dc]: ").strip()
-                if custom: venv_name = custom
-                print(f"→ Installation erfolgt im venv ({venv_name}).")
+            print(f"→ Installation erfolgt im venv ({venv_name}).")
 
     try:
         authority = _resolve_complete_install_authority(
@@ -1373,16 +1383,7 @@ def install_all_main(headless=False, *, bind_first_install_role=False):
     print("\n" + "=" * 60)
     print("SCHRITT 5/12: Strompreise (optional)")
     print("=" * 60)
-    choice = "n" if headless else input("Strompreise jetzt konfigurieren? (j/n): ").strip().lower()
-    if choice == "j" or (headless and False): # Im Headless Modus Strompreise überspringen oder Default? Eher überspringen.
-        try:
-            strompreis_wizard(headless=headless)
-            log_task_completed("Strompreise konfiguriert")
-        except Exception as e:
-            log_error("Strompreis-Wizard", f"Fehler bei der Strompreis-Konfiguration: {e}", e)
-            failed_steps.append("Strompreise")
-    else:
-        print("→ Übersprungen (kann später hinzugefügt werden).\n")
+    print("→ Übersprungen: Tarif und Strompreise im Browser einstellen (Zahnrad › Einfache Ansicht › Tarif).\n")
 
     # =========================================================
     # SCHRITT 7: RAM-Disk
@@ -1439,20 +1440,15 @@ def install_all_main(headless=False, *, bind_first_install_role=False):
     print("\n" + "=" * 60)
     print("SCHRITT 10/12: Energy Manager (Wärmepumpe & Smart Charging)")
     print("=" * 60)
-    em_exists = os.path.lexists("/etc/systemd/system/energy_manager.service")
-    choice_em = (
-        "j" if em_exists else "n"
-    ) if headless else input(
-        "Energy Manager aktivieren (empfohlen)? (j/n) [j]: "
-    ).strip().lower()
-    if choice_em != "n":
+    # Die Wärmepumpe wird im Browser eingerichtet; die Konsole erneuert nur einen vorhandenen Dienst.
+    if os.path.lexists("/etc/systemd/system/energy_manager.service"):
         from .install_luxtronik import install_luxtronik_menu
 
         if not safe_execute_task(
             "Energy Manager einrichten",
             lambda: install_luxtronik_menu(
-                headless=headless,
-                skip_missing_type=headless,
+                headless=True,
+                skip_missing_type=True,
                 explicit_install_path=authority["install_path"],
                 explicit_install_user=authority["install_user"],
                 explicit_venv_path=authority["venv_path"],
@@ -1463,7 +1459,7 @@ def install_all_main(headless=False, *, bind_first_install_role=False):
             print_installation_summary()
             return False
     else:
-        print("-> Übersprungen.\n")
+        print("-> Übersprungen: Wärmepumpe im Browser einrichten (Zahnrad › Einfache Ansicht).\n")
 
     # =========================================================
     # SCHRITT 10b: Wallbox Manager
@@ -1471,20 +1467,19 @@ def install_all_main(headless=False, *, bind_first_install_role=False):
     print("\n" + "=" * 60)
     print("SCHRITT 10b: Wallbox Manager (Native Python)")
     print("=" * 60)
-    wb_exists = os.path.exists("/etc/systemd/system/e3dc-wallbox-manager.service")
-    choice_wb = ("j" if wb_exists else "n") if headless else input("Native Wallbox Steuerung aktivieren? (j/n) [j]: ").strip().lower()
-    if choice_wb != "n":
+    # Die Wallbox wird im Browser eingerichtet; die Konsole erneuert nur einen vorhandenen Dienst.
+    if os.path.exists("/etc/systemd/system/e3dc-wallbox-manager.service"):
         from .install_native_wallbox import setup_wallbox_service
         if not safe_execute_task(
             "Wallbox Manager installieren",
-            lambda: setup_wallbox_service(headless=headless),
+            lambda: setup_wallbox_service(headless=True),
         ):
             failed_steps.append("Wallbox Manager")
             print("✗ Installation abgebrochen: ausgewählter Wallbox Manager fehlgeschlagen.")
             print_installation_summary()
             return False
     else:
-        print("-> Übersprungen.\n")
+        print("-> Übersprungen: Wallbox im Browser einrichten (Zahnrad › Einfache Ansicht › Wallbox).\n")
 
     # =========================================================
     # SCHRITT 11: Watchdog (Silent)
@@ -1558,12 +1553,13 @@ def install_all_main(headless=False, *, bind_first_install_role=False):
     ip_address = get_ip_address()
 
     print("Nächste Schritte:")
-    print("  1. Webportal öffnen:")
-    print(f"     → http://localhost oder http://{ip_address}\n")
-    print("  2. System-Status prüfen:")
-    print("     → Öffne das Webportal und navigiere zu 'Service Management', um alle Dienste zu sehen.\n")
+    print("  1. Webportal im Browser öffnen:")
+    print(f"     → http://{ip_address}\n")
+    print("  2. Oben rechts auf das Zahnrad tippen und „Einfache Ansicht“ wählen:")
+    print("     → dort Speicher, PV-Anlage, Wallbox, Wärmepumpe und Tarif prüfen bzw. einrichten.\n")
     print("  3. Dokumentation:")
-    print("     → Weitere Infos findest du im Ordner 'Install/doc' (z.B. zu Watchdog, Venv).\n")
+    print("     → Weitere Infos findest du im Ordner 'Install/doc'.\n")
+    _abschluss_speicherregelung(not use_custom_config)
 
     if failed_steps:
         unique_failed_steps = list(dict.fromkeys(failed_steps))

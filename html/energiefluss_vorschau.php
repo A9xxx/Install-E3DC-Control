@@ -230,6 +230,7 @@ function efv_render(array $client): string
 #efv-root .lade-symbol{pointer-events:auto}
 #efv-root .wb-unbekannt .wb-rahmen{stroke:var(--warn-line);stroke-width:3;fill:none;animation:efv-blink 1.4s ease-in-out infinite}
 #efv-root .lbl{font:600 11px system-ui,sans-serif;fill:var(--chip-text);paint-order:stroke;stroke:var(--label-halo);stroke-width:3px}
+#efv-root .aussen{font:600 13px system-ui,sans-serif;fill:var(--chip-text);paint-order:stroke;stroke:var(--label-halo);stroke-width:3.5px}
 #efv-root .lbl-s{font:600 9.5px system-ui,sans-serif;fill:var(--chip-muted);paint-order:stroke;stroke:var(--label-halo);stroke-width:2.5px}
 #efv-root .chip .bg{fill:var(--chip-bg);stroke:var(--chip-line)}
 #efv-root .chip.unbekannt .bg{stroke:var(--warn-line);stroke-dasharray:4 3}

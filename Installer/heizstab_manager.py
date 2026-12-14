@@ -129,6 +129,13 @@ except ModuleNotFoundError:
     from Heat import forecast as heat_forecast
     from Heat import policy as heat_policy
     from heat_actuator_safety import default_heat_actuator_gate
+try:
+    from Installer.Storage.handauftrag_leser import storage_emergency_status
+except ModuleNotFoundError:
+    from Storage.handauftrag_leser import storage_emergency_status
+
+# Notstromstatus des E3DC: 1 Notstrom aktiv, 4 Inselbetrieb (wie Energy Manager).
+EMERGENCY_POWER_ISLAND_STATES = (1, 4)
 
 # Modbus: nur importieren wenn verfuegbar
 try:
@@ -300,7 +307,6 @@ CONFIG_PATHS = [
 POLL_INTERVAL      = 15   # Sekunden zwischen Zyklen (war 10 - hoeher = weniger Modbus-Stress)
 STARTUP_DELAY      = 30   # Sekunden warten nach (Re-)Start bevor erster Modbus-Zugriff
 CONN_ERR_BACKOFF   = 60   # Sekunden Pause nach Connection refused
-HS_HYSTERESIS_W    = 500  # Deadband: Abschalten erst wenn Ueberschuss < min - 500W
 SHELLY_TIMEOUT     = 3    # HTTP Timeout
 HEATER_READBACK_MAX_AGE_S = 45.0
 HEATER_CONSUMER_BUDGET_MAX_AGE_S = 20.0
@@ -383,6 +389,10 @@ def _restore_user_stop(state):
             for key in ("heater_owned_modbus", "heater_owned_shelly"):
                 if type(previous.get(key)) is bool:
                     state[key] = previous[key]
+        if isinstance(previous, dict) and isinstance(previous.get("hs_switch_events"), list):
+            # Die Schaltereignisse der Diagnose überstehen einen Dienstneustart.
+            state["hs_switch_events"] = [event for event in previous["hs_switch_events"]
+                                         if isinstance(event, dict)][-HEATER_SWITCH_EVENTS_MAX:]
         return previous if isinstance(previous, dict) else {}
     except (OSError, ValueError, TypeError):
         return {}
@@ -408,6 +418,19 @@ def _invoke_actuator(func, *args, safety_gate=None):
             episode["owned"] = False
     else:
         result = func(*args) if safety_gate is None else func(*args, safety_gate=safety_gate)
+    if result and state is not None and output in ("modbus", "shelly"):
+        # Eigener Heizstab-Befehl, der den eigenen letzten Befehl ändert:
+        # Nachmessung vor dem Statusschreiben; ein Ein/Aus wird zusätzlich ein
+        # Diagnoseereignis. Ein Wiederholbefehl (etwa das ELWA-Lebenszeichen bei
+        # heißem Wasser) misst nicht nach und füllt den Ereignisring nicht.
+        changed, switched = _heater_command_changes(state, output, args)
+        state.setdefault("heater_last_command", {})[output] = bool(args[1]) if output == "shelly" else int(args[2])
+        if changed:
+            state["heater_command_sent"] = True
+        if switched:
+            state.setdefault("heater_events_pending", []).append(dict(
+                ts=round(time.time(), 1), ausgang=output, an=not off,
+                soll_w=int(args[2]) if output == "modbus" else None))
     if result and state is not None and output is not None:
         if not off:
             episode = state.get("heatpump_user_stop", {}).get(output) or {}
@@ -426,7 +449,72 @@ def _invoke_actuator(func, *args, safety_gate=None):
     return result
 
 
+HEATER_SWITCH_EVENTS_MAX = 20
+HEATER_REMEASURE_STEP_W = 100
+# Kurze Wartezeit zwischen eigenem Schaltbefehl und Nachmessung, damit Relais-
+# Leistungsmesser und ELWA-Status den neuen Zustand melden können.
+HEATER_REMEASURE_WAIT_S = 1.5
+
+
+def _heater_remeasure_pause(seconds):
+    time.sleep(seconds)
+
+
+def _heater_command_changes(state, output, args):
+    """(geändert, geschaltet) eines Heizstab-Befehls gegenüber dem eigenen letzten Befehl dieses Ausgangs; ohne ihn
+    (etwa nach dem Dienststart) gegenüber dem zu Zyklusbeginn gemessenen Zustand. Geändert: Relais anders oder
+    Sollwert mindestens 100 W daneben, oder der Bezug ist unbekannt. Geschaltet: Ein/Aus anders oder unbekannt."""
+    last = (state.get("heater_last_command") or {}).get(output)
+    sample = (state.get("heater_measured") or {}).get(output)
+    sample = sample if isinstance(sample, dict) else {}
+    if output == "shelly":
+        before = last if type(last) is bool else sample.get("relay_on")
+        changed = type(before) is not bool or before != bool(args[1])
+        return changed, changed
+    before = last if type(last) is int else (sample.get("power_w") if sample.get("valid") is True else None)
+    if type(before) is not int:
+        return True, True
+    return abs(int(args[2]) - before) >= HEATER_REMEASURE_STEP_W, (before > 0) != (int(args[2]) > 0)
+
+
+def _heater_remeasure_and_events(status):
+    """Misst nach einem eigenen Heizstab-Befehl einmal nach und hält die letzten Schaltereignisse fest.
+
+    Die Ereignisse enthalten nur feste Codes und Zahlen (Zeit, Ausgang, Ein/Aus, Soll- und Istleistung, Abstand der
+    Nachmessung, Zuteilung, Modus, Pufferstand des Speichers) und stehen in heizstab_data.json für die Diagnose.
+    """
+    state = _HEATER_CYCLE_STATE.get()
+    if not isinstance(state, dict) or not isinstance(status, dict):
+        return
+    remeasure = state.pop("heater_remeasure", None)
+    pending = state.pop("heater_events_pending", None) or []
+    before_w = state.pop("heater_measured_w", None)
+    if state.pop("heater_command_sent", False) and callable(remeasure):
+        _heater_remeasure_pause(HEATER_REMEASURE_WAIT_S)
+        remeasure(after_command=True)
+    events = state.get("hs_switch_events")
+    events = list(events) if isinstance(events, list) else []
+    buffer = status.get("hs_cloud_buffer") if isinstance(status.get("hs_cloud_buffer"), dict) else {}
+    measured_ts = status.get("hs_measurement_ts")
+    for event in pending:
+        events.append(dict(
+            event,
+            ist_vorher_w=before_w if type(before_w) is int else None,
+            ist_nachher_w=status.get("hs_actual_w") if status.get("hs_measurement_valid") is True else None,
+            nachmessung_s=(round(float(measured_ts) - float(event["ts"]), 1)
+                           if type(measured_ts) in (int, float) and status.get("hs_measurement_valid") is True
+                           else None),
+            zuteilung_w=status.get("surplus_w") if type(status.get("surplus_w")) is int else None,
+            modus=str(status.get("hs_mode") or ""),
+            puffer=str(buffer.get("grund") or ""),
+            konto_wh=buffer.get("konto_wh"),
+        ))
+    state["hs_switch_events"] = events[-HEATER_SWITCH_EVENTS_MAX:]
+    status["hs_switch_events"] = list(state["hs_switch_events"])
+
+
 def _with_actuator_safety_status(status, safety_gate=None):
+    _heater_remeasure_and_events(status)
     _finalize_heater_measurement_projection(status)
     gate = safety_gate or _HEATER_ACTUATOR_GATE
     authorization = getattr(gate, "last_authorization", None) if gate is not None else None
@@ -472,7 +560,6 @@ def load_config():
         "shelly_pause_ip":      "",
         "wp_min_runtime_min":    "30",
         "wp_restart_block_min":  "20",
-        "heat_policy_runtime_enable": "0",
         "heat_heater_grid_boost_enable": "0",
         "heat_heater_grid_boost_ack": "0",
         "heat_heater_grid_boost_price_limit_ct": "0",
@@ -576,6 +663,8 @@ def read_live():
                     "soc": soc, "soc_valid": valid, "soc_reason": soc_reason,
                     "price_ct": optional_live_float(data, "price_ct", "billing_price_ct"),
                     "heater_temp_c": optional_live_float(data, "heater_temp_c"),
+                    # Unbekannter Status bleibt None: kein Veto, aber auch kein Beleg.
+                    "emergency_power_status": storage_emergency_status(data),
                     "source": "live_data_py.json", "_ts": stamp,
                 }
     except Exception:
@@ -1706,7 +1795,20 @@ def _read_consumer_budget_envelope_snapshot(*, now_ts=None):
             "wallbox_phase_transition_until_ts",
             0,
         ),
+        "heater_cloud_buffer": _heater_cloud_buffer_snapshot(payload),
     }
+
+
+def _heater_cloud_buffer_snapshot(payload):
+    """Pufferstand des Speichers für einen laufenden Heizstab, nur Zahlen und feste Codes (Diagnose)."""
+    contract = payload.get("consumer_budget_contract")
+    buffer = contract.get("heater_cloud_buffer") if isinstance(contract, dict) else None
+    if not isinstance(buffer, dict):
+        return None
+    result = {key: buffer.get(key) for key in ("konto_wh", "puffer_wh", "kappe_w", "ist_w", "sonne_w")
+              if type(buffer.get(key)) in (int, float) and math.isfinite(buffer.get(key))}
+    result["grund"] = str(buffer.get("grund") or "")[:32]
+    return result
 
 
 def calc_surplus(live, current_hs_power_w=0, cfg=None, *, consumer="heater"):
@@ -1780,16 +1882,18 @@ def shelly_wp_relay_should_run(
     soc_ok,
     surplus_w,
     threshold_on_w,
-    threshold_off_w,
     wp_min_w,
     wallbox_transition,
+    soc_hold_ok=None,
 ):
     """Erhält laufende Teilallokationen exakt und blockiert Unterflurstarts."""
     if wp_is_on:
         # Der zentrale Vertrag hat die laufende Last und ihre Hysterese bereits
         # bewertet. Jede positive gültige Teilallokation bleibt wirksam; ein
-        # zweiter lokaler Mindestfilter würde sie verfälschen.
-        return bool(soc_ok and (wallbox_transition or surplus_w > 0))
+        # zweiter lokaler Mindestfilter würde sie verfälschen. Eine laufende WP
+        # stoppt erst unter der SoC-Stoppschwelle (hs_min_soc minus 5 Punkte).
+        hold_ok = soc_ok if soc_hold_ok is None else soc_hold_ok
+        return bool(hold_ok and (wallbox_transition or surplus_w > 0))
     return bool(
         not wallbox_transition
         and soc_ok
@@ -1918,7 +2022,6 @@ def build_heater_policy_decision(
     hs_max_w,
     is_currently_on,
     min_surplus_w,
-    threshold_off_w,
     expensive_price_window_active=False,
     battery_empty=False,
     price_block_started_ts=0.0,
@@ -1952,7 +2055,8 @@ def build_heater_policy_decision(
         heater_configured=bool(has_heat_device),
         pv_available_budget_w=max(0.0, float(pv_budget_w or 0)),
         pv_start_w=max(0.0, float(min_surplus_w or 0)),
-        pv_stop_w=max(0.0, float(threshold_off_w or 0)),
+        # Laufend entscheidet allein das Zentralbudget (keine eigene Aus-Schwelle).
+        pv_stop_w=0.0,
         pv_hysteresis_active=bool(is_currently_on),
         predump_available_budget_w=max(0.0, float(predump_budget_w or 0)),
         low_price_window_active=low_price_window_active,
@@ -1963,10 +2067,8 @@ def build_heater_policy_decision(
         price_pain_limit_ct=price_block_limit_ct,
         battery_empty=bool(battery_empty),
         price_block_started_ts=price_block_started_ts if price_block_started_ts and price_block_started_ts > 0 else None,
-        # Beim Heizstab ist der bestehende Preisblock weiterhin Teil des
-        # ausdrücklich separat durch `heat_policy_runtime_enable`
-        # aktivierten Aktorpfads. Die Hardwarewirkung wird im Regelzyklus
-        # zusätzlich an genau diesen Schalter gebunden.
+        # Die Heizstab-Wärmeplanung rechnet nur zur Anzeige mit; der Regelzyklus
+        # bindet keine Hardwarewirkung an ihr Ergebnis.
         price_block_control_authorized=True,
         forecast_need_kwh=forecast_result.need_kwh,
         forecast_deficit_kwh=deficit_kwh,
@@ -2196,6 +2298,9 @@ def control_cycle(cfg, live, hs_state, safety_gate=None):
     finally:
         hs_state.pop("user_stop_plans", None)
         hs_state.pop("user_stop_persist", None)
+        for key in ("heater_remeasure", "heater_measured_w", "heater_measured", "heater_command_sent",
+                    "heater_events_pending"):
+            hs_state.pop(key, None)
         try:
             if session is not None:
                 session.close()
@@ -2214,7 +2319,6 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
     global_auto   = global_auto_enabled(cfg)
     local_auto    = cfg_bool(cfg, "hs_auto_mode", True)
     auto_mode     = global_auto and local_auto
-    heat_policy_runtime_enabled = cfg_bool(cfg, "heat_policy_runtime_enable", False)
     min_surplus_w = cfg_float(cfg, "hs_min_surplus_w", 500, min_value=0)
     min_soc       = cfg_float(cfg, "hs_min_soc", 20, min_value=0)
     hs_ip         = str(cfg.get("heizstab_ip", "0.0.0.0")).strip()
@@ -2273,13 +2377,23 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
     soc, soc_valid, soc_reason = _soc_evidence(live.get("soc"), live)
     pv_w = live["pv_w"]
     soc_ok = soc_valid and soc >= min_soc
-    soc_low = soc_valid and not soc_ok
+    # Wie beim Energy Manager: Start ab hs_min_soc, eine laufende Pro3EM-WP
+    # stoppt erst 5 Punkte darunter und behält dabei ihre Mindestlaufzeit.
+    wp_soc_stop = max(5.0, min_soc - 5.0)
+    wp_soc_hold_ok = soc_valid and soc >= wp_soc_stop
+    # Wie beim Energy Manager startet die WP nicht unter ihrer Stoppschwelle
+    # (wirkt bei hs_min_soc unter 10, sonst liegt die Startschwelle höher).
+    wp_soc_start_ok = soc_ok and wp_soc_hold_ok
+    # Sofort wirkt nur der Inselbetrieb (Notstromstatus 1 oder 4).
+    emergency_status = live.get("emergency_power_status")
+    island = emergency_status in EMERGENCY_POWER_ISLAND_STATES
     soc_text = f"{soc:.0f}%" if soc_valid else "unbekannt"
 
-    # Hysterese-Schwellen: Einschalten >= min_surplus, Ausschalten < (min_surplus - deadband)
+    # Einschalten ab min_surplus; ein laufender Heizstab folgt allein seiner
+    # Zuteilung (die Aus-Schwelle min_surplus - 500 W war wirkungslos, weil
+    # der Speicher einem laufenden Heizstab mindestens seine Istleistung bucht).
     is_currently_on     = hs_state.get('is_on', False)
     threshold_on_w      = min_surplus_w
-    threshold_off_w     = max(0, min_surplus_w - HS_HYSTERESIS_W)
 
     status = {
         "Heizstab_Power":   None,
@@ -2335,6 +2449,7 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
         "consumer_budget_reason": str(consumer_budget_snapshot.get("reason") or ""),
         "consumer_budget_revision": consumer_budget_snapshot.get("budget_revision"),
         "consumer_budget_allocations": dict(consumer_allocations),
+        "hs_cloud_buffer": consumer_budget_snapshot.get("heater_cloud_buffer"),
     }
     s3_wallbox_transition = False
     s3_actuator_context_valid = False
@@ -2366,7 +2481,7 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
             s3_relay=s3_relay,
             s3_min_w=s3_min_w,
             s3_max_w=s3_max_w,
-            soc_ok=soc_ok,
+            soc_ok=wp_soc_start_ok,
             restart_left_s=restart_left_s,
             wallbox_transition=s3_wallbox_transition,
             actuator_context_valid=s3_actuator_context_valid,
@@ -2390,85 +2505,111 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
             status["elwa_status"] = "Offline / Modbus nicht erreichbar"
             _elwa_offline_status(status, hs_state)
 
-    modbus_power_w = None
-    modbus_observed_ts = None
     modbus_source = "elwa_status_derived_power" if is_elwa else "modbus_register_1014"
-    sh_state = None
-    sh_observed_ts = None
+
+    def measure_heater(after_command=False):
+        """Bindet die Istleistung aller Heizstab-Ausgänge an den Status.
+
+        Nach einem eigenen Schaltbefehl misst der Dienst im selben Zyklus
+        einmal nach (``after_command``), bevor er den Status schreibt; sonst
+        trüge der Status die Leistung vor dem Schalten, und der Speicher zählte
+        die eigene Last als fremde Hauslast. Scheitert die Nachmessung, bleibt
+        die Messung ungültig; ein Sollwert wird nie zur Istleistung.
+        """
+        nonlocal elwa_modbus_available, elwa_status_code
+        modbus_power_w = None
+        modbus_observed_ts = None
+        sh_state = None
+        sh_observed_ts = None
+        if has_hs and MODBUS_OK and elwa_modbus_available:
+            if is_elwa:
+                # myPV AC ELWA-E: Timeout einmalig setzen + Status-Block lesen
+                elwa_data = elwa_read_status(hs_ip, hs_port)
+                modbus_observed_ts = time.time()
+                if elwa_data:
+                    hs_state["elwa_fail_count"] = 0
+                    hs_state["elwa_backoff_until"] = 0
+                    modbus_power_w              = elwa_data["actual_w"]
+                    if not after_command:
+                        status["hs_target_w"] = elwa_data["setpoint_w"]
+                    status["elwa_setpoint_w"]   = elwa_data["setpoint_w"]
+                    status["elwa_water_temp_c"] = elwa_data["water_temp_c"]
+                    status["elwa_target_temp_c"]= elwa_data["target_temp_c"]
+                    status["elwa_status_code"]  = elwa_data["status_code"]
+                    status["elwa_status"]       = elwa_data["status_text"]
+                    elwa_status_code = elwa_data["status_code"]
+                    if global_auto and not after_command:
+                        _invoke_actuator(elwa_ensure_timeout, hs_ip, hs_port, safety_gate=safety_gate)
+                    print(f"  [ELWA] {'Nachmessung ' if after_command else ''}Status={elwa_data['status_text']} "
+                          f"Soll={elwa_data['setpoint_w']}W "
+                          f"Ist={elwa_data['actual_w']}W "
+                          f"Wasser={elwa_data['water_temp_c']}degC")
+                elif after_command:
+                    print(f"  [ELWA] Nachmessung ohne Daten von {hs_ip}:{hs_port}")
+                else:
+                    _fail_count = int(hs_state.get("elwa_fail_count", 0) or 0) + 1
+                    _backoff_s = min(300, max(30, 30 * _fail_count))
+                    hs_state["elwa_fail_count"] = _fail_count
+                    hs_state["elwa_backoff_until"] = time.time() + _backoff_s
+                    hs_state["is_on"] = False
+                    hs_state["current_w"] = 0
+                    elwa_modbus_available = False
+                    status["success"] = False
+                    status["modbus_offline"] = True
+                    status["elwa_status"] = "Offline / Modbus nicht erreichbar"
+                    _elwa_offline_status(status, hs_state)
+                    print(f"  [ELWA] Keine Daten von {hs_ip}:{hs_port}")
+            else:
+                # Generic: Register 1014 = Istleistung
+                ist = heizstab_read_power(hs_ip, hs_port)
+                modbus_observed_ts = time.time()
+                if ist is not None:
+                    modbus_power_w = ist
+                    if not after_command:
+                        status["hs_target_w"] = ist
+                    print(f"  Heizstab {'Nachmessung' if after_command else 'Istleistung'}: {ist}W")
+
+        # --- Shelly Istleistung auslesen ---
+        if has_sh:
+            sh_state = shelly_get_state(sh_ip)
+            sh_observed_ts = time.time()
+            if sh_state:
+                sh_power_text = (
+                    f"{sh_state['power_w']:.0f}W"
+                    if _strict_finite_number(sh_state.get("power_w")) is not None
+                    else "Istleistung unbekannt"
+                )
+                print(f"  Shelly{' Nachmessung' if after_command else ''}: "
+                      f"{'EIN' if sh_state['on'] else 'AUS'} / {sh_power_text}")
+
+        update_heater_power_measurement(
+            status,
+            modbus_configured=has_hs,
+            modbus_power_w=modbus_power_w,
+            modbus_observed_ts=modbus_observed_ts,
+            modbus_source=modbus_source,
+            shelly_configured=has_sh,
+            shelly_state=sh_state,
+            shelly_observed_ts=sh_observed_ts,
+            max_age_s=cfg_float(
+                cfg,
+                "consumer_acceptance_evidence_max_age_s",
+                HEATER_READBACK_MAX_AGE_S,
+                min_value=1,
+            ),
+        )
 
     # --- Heizstab Status auslesen ---
-    if has_hs and MODBUS_OK and elwa_modbus_available:
-        if is_elwa:
-            # myPV AC ELWA-E: Timeout einmalig setzen + Status-Block lesen
-            elwa_data = elwa_read_status(hs_ip, hs_port)
-            modbus_observed_ts = time.time()
-            if elwa_data:
-                hs_state["elwa_fail_count"] = 0
-                hs_state["elwa_backoff_until"] = 0
-                modbus_power_w              = elwa_data["actual_w"]
-                status["hs_target_w"]       = elwa_data["setpoint_w"]
-                status["elwa_setpoint_w"]   = elwa_data["setpoint_w"]
-                status["elwa_water_temp_c"] = elwa_data["water_temp_c"]
-                status["elwa_target_temp_c"]= elwa_data["target_temp_c"]
-                status["elwa_status_code"]  = elwa_data["status_code"]
-                status["elwa_status"]       = elwa_data["status_text"]
-                elwa_status_code = elwa_data["status_code"]
-                if global_auto:
-                    _invoke_actuator(elwa_ensure_timeout, hs_ip, hs_port, safety_gate=safety_gate)
-                print(f"  [ELWA] Status={elwa_data['status_text']} "
-                      f"Soll={elwa_data['setpoint_w']}W "
-                      f"Ist={elwa_data['actual_w']}W "
-                      f"Wasser={elwa_data['water_temp_c']}degC")
-            else:
-                _fail_count = int(hs_state.get("elwa_fail_count", 0) or 0) + 1
-                _backoff_s = min(300, max(30, 30 * _fail_count))
-                hs_state["elwa_fail_count"] = _fail_count
-                hs_state["elwa_backoff_until"] = time.time() + _backoff_s
-                hs_state["is_on"] = False
-                hs_state["current_w"] = 0
-                elwa_modbus_available = False
-                status["success"] = False
-                status["modbus_offline"] = True
-                status["elwa_status"] = "Offline / Modbus nicht erreichbar"
-                _elwa_offline_status(status, hs_state)
-                print(f"  [ELWA] Keine Daten von {hs_ip}:{hs_port}")
-        else:
-            # Generic: Register 1014 = Istleistung
-            ist = heizstab_read_power(hs_ip, hs_port)
-            modbus_observed_ts = time.time()
-            if ist is not None:
-                modbus_power_w = ist
-                status["hs_target_w"] = ist
-                print(f"  Heizstab Istleistung: {ist}W")
-
-    # --- Shelly Istleistung auslesen ---
-    if has_sh:
-        sh_state = shelly_get_state(sh_ip)
-        sh_observed_ts = time.time()
-        if sh_state:
-            sh_power_text = (
-                f"{sh_state['power_w']:.0f}W"
-                if _strict_finite_number(sh_state.get("power_w")) is not None
-                else "Istleistung unbekannt"
-            )
-            print(f"  Shelly: {'EIN' if sh_state['on'] else 'AUS'} / {sh_power_text}")
-
-    update_heater_power_measurement(
-        status,
-        modbus_configured=has_hs,
-        modbus_power_w=modbus_power_w,
-        modbus_observed_ts=modbus_observed_ts,
-        modbus_source=modbus_source,
-        shelly_configured=has_sh,
-        shelly_state=sh_state,
-        shelly_observed_ts=sh_observed_ts,
-        max_age_s=cfg_float(
-            cfg,
-            "consumer_acceptance_evidence_max_age_s",
-            HEATER_READBACK_MAX_AGE_S,
-            min_value=1,
-        ),
-    )
+    measure_heater()
+    # Nach einem eigenen Heizstab-Befehl misst _with_actuator_safety_status
+    # einmal nach, bevor der Status geschrieben wird (alle Zyklusausgänge).
+    hs_state["heater_remeasure"] = measure_heater
+    hs_state["heater_measured_w"] = status.get("hs_actual_w")
+    hs_state["heater_measured"] = {provider: dict(sample) for provider, sample
+                                   in (status.get("hs_provider_measurements") or {}).items()
+                                   if isinstance(sample, dict)}
+    hs_state.pop("heater_command_sent", None)
+    hs_state.pop("heater_events_pending", None)
 
     if has_s3em:
         status["wp_nominal_w"] = round(s3_max_w)
@@ -2548,7 +2689,7 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
             running=status.get("wp_relay_readback_on") if output == "pro3em" and status.get("wp_relay_readback_valid") else None,
             device_ts=status.get("wp_relay_readback_ts") if output == "pro3em" and status.get("wp_relay_readback_valid") else None,
             e3dc_ts=live.get("_ts") if soc_valid else None,
-            protection=bool(soc_low), volatile=volatile,
+            protection=bool(island), volatile=volatile,
             readback=((False if target[0] == 0 else True if target[0] == previous_stop.get("owned_value") else None)
                 if (target := _modbus_read_regs(hs_ip, hs_port, 1000, count=1)) else None) if output == "modbus" and previous_stop.get("warned") else None)
         stop_states[output]["endpoint"] = endpoint
@@ -2607,8 +2748,8 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
                 if release_ok:
                     status["hs_reason"] = f"Globale Automatik aus – WP-Mindestlaufzeit noch {remaining/60:.1f} Min"
             elif _invoke_actuator(shelly_3em_set_relay, s3_ip, s3_relay, False, safety_gate=safety_gate):
-                if release_ok and soc_low:
-                    status["hs_reason"] = "Globale Automatik aus – WP-SoC-Sicherheitsabschaltung"
+                if release_ok and island:
+                    status["hs_reason"] = "Globale Automatik aus – WP aus: Inselbetrieb"
                 hs_state["s3em_on"] = False
                 hs_state["s3em_auto_off_confirmed"] = True
                 hs_state["s3em_last_off_ts"] = now_ts
@@ -2702,9 +2843,11 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
     else:
         hs_state["heater_module_off_confirmed"] = False
 
-    if is_elwa and has_hs and not elwa_modbus_available and not has_sh:
-        # ELWA ist das einzige Verbraucher-Modul und Modbus ist gerade offline.
-        # Keine weiteren 0W-/Sollwert-Schreibversuche bis zum Backoff-Ende.
+    # ELWA ist das einzige Heizstab-Modul und Modbus ist gerade offline: keine
+    # weiteren 0W-/Sollwert-Schreibversuche bis zum Backoff-Ende. Der Heizstab
+    # bleibt wie im Handbetrieb unberührt; der Pro3EM-WP-Block läuft weiter.
+    elwa_backoff_hold = bool(is_elwa and has_hs and not elwa_modbus_available and not has_sh)
+    if elwa_backoff_hold and not has_s3em:
         return _with_actuator_safety_status(status, safety_gate)
 
     heater_price_block_limit_ct = cfg_float(cfg, "heat_price_block_limit_ct", 35.0)
@@ -2731,28 +2874,12 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
         hs_max_w=hs_max_w,
         is_currently_on=is_currently_on,
         min_surplus_w=min_surplus_w,
-        threshold_off_w=threshold_off_w,
         expensive_price_window_active=expensive_price_window_active,
         battery_empty=battery_empty_for_price_block,
         price_block_started_ts=float(hs_state.get("heat_price_block_started_ts", 0) or 0),
         price_block_limit_ct=heater_price_block_limit_ct,
     )
-    if (
-        heat_policy_runtime_enabled
-        and raw_market_heater_budget_w > 0
-        and heat_policy_decision.target_state == heat_policy.TARGET_BOOST
-        and heat_policy_decision.owner == "heater_grid_boost"
-    ):
-        market_heater_budget_w = min(
-            surplus_w,
-            raw_market_heater_budget_w,
-            heat_policy_decision.available_budget_w,
-        )
-    elif heat_policy_runtime_enabled and raw_market_heater_budget_w > 0:
-        market_heater_ctx = dict(market_heater_ctx)
-        market_heater_ctx["allowed"] = False
-        market_heater_ctx["reason"] = heat_policy_decision.block_reason
-    elif raw_market_heater_budget_w > 0:
+    if raw_market_heater_budget_w > 0:
         market_heater_budget_w = min(surplus_w, raw_market_heater_budget_w)
 
     heat_policy_export = heat_policy_decision.as_dict()
@@ -2761,7 +2888,6 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
         "service": "heizstab_manager",
         "domain": "heater",
         "hal_output": True,
-        "runtime_enabled": bool(heat_policy_runtime_enabled),
         "price_block_control_authorized": True,
         "forecast_input": heat_forecast_result.as_dict(),
         "raw_market_budget_w": int(raw_market_heater_budget_w),
@@ -2773,11 +2899,18 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
     status["market_plan_negative_price"] = bool(market_heater_ctx.get("negative_price"))
     status["surplus_w"] = round(surplus_w)
 
-    manual_override = read_manual_override() if heater_module_enabled else None
+    manual_override = read_manual_override() if heater_module_enabled and not elwa_backoff_hold else None
+    # Ein Handbefehl führt den Heizstab allein; der Pro3EM-WP-Block läuft danach weiter.
+    manual_handled = False
     if manual_override:
         manual_mode = str(manual_override.get("mode", "")).strip().lower()
         status["hs_manual_override"] = manual_mode
+        # Inselbetrieb pausiert Vollgas wie „Manuell AUS“; die Datei bleibt bis zum Ablauf.
+        manual_island_pause = manual_mode == "full" and island
+        if manual_island_pause:
+            manual_mode = "off"
         if manual_mode == "full":
+            manual_handled = True
             target_w = hs_max_w
             status["hs_mode"] = "manual_full"
             status["hs_reason"] = f"Manuell Vollgas: {target_w:.0f}W angefordert"
@@ -2827,11 +2960,12 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
                 else:
                     status["success"] = False
                     status["hs_reason"] = "Shelly EIN nicht bestätigt"
-            return _with_actuator_safety_status(status, safety_gate)
 
         if manual_mode == "off":
-            status["hs_mode"] = "manual_off"
-            status["hs_reason"] = "Manuell AUS: Heizstab gestoppt"
+            manual_handled = True
+            status["hs_mode"] = "manual_full_island_pause" if manual_island_pause else "manual_off"
+            status["hs_reason"] = ("Manuell Vollgas pausiert: Inselbetrieb (Notstrom)"
+                                   if manual_island_pause else "Manuell AUS: Heizstab gestoppt")
             release_ok = True
             if has_hs and MODBUS_OK and elwa_modbus_available:
                 if is_elwa:
@@ -2866,9 +3000,12 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
             else:
                 status["success"] = False
                 status["hs_reason"] = "Manuell AUS fehlgeschlagen: Safe-Readback nicht bestätigt"
-            return _with_actuator_safety_status(status, safety_gate)
 
-    if auto_mode:
+    # Handbefehl oder ELWA-Backoff: die Heizstab-Automatik schreibt in diesem Zyklus nichts.
+    heater_held = manual_handled or elwa_backoff_hold
+    if heater_held:
+        pass
+    elif auto_mode:
         hs_state["heater_auto_off_confirmed"] = False
     elif soc_valid:
         # Der lokale Heizstab-Schalter stoppt ausschließlich Heizstab/BWWP.
@@ -2942,16 +3079,15 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
                 status["hs_reason"] = "WP nur Messung - keine Relaissteuerung"
             return _with_actuator_safety_status(status, safety_gate)
 
-    # --- PV-Ueberschuss-Regelung mit Hysterese ---
-    # Einschalten: Ueberschuss muss >= threshold_on_w sein.
-    # Ausschalten: bei SOC-Freigabe unter/bei threshold_off_w, unter SOC-Schutz wieder erst ab threshold_on_w.
+    # --- PV-Ueberschuss-Regelung ---
+    # Einschalten: Zuteilung muss >= threshold_on_w sein.
+    # Laufend: bei SOC-Freigabe bis zur Zuteilung 0 (der Speicher begrenzt
+    # sie ohne Sonne auf Sonnenanteil plus Wolkenpuffer), unter SOC-Schutz erst ab threshold_on_w.
     if is_currently_on:
-        should_run = (soc_ok and surplus_w > threshold_off_w) or ((not soc_ok) and surplus_w >= threshold_on_w)
+        should_run = (soc_ok and surplus_w > 0) or ((not soc_ok) and surplus_w >= threshold_on_w)
     else:
         should_run = surplus_w >= threshold_on_w
     if not auto_mode or not soc_valid:
-        should_run = False
-    if heat_policy_runtime_enabled and heat_policy_decision.target_state == heat_policy.TARGET_BLOCKED:
         should_run = False
     measurement_blocked = bool(
         status.get("hs_measurement_required") is True
@@ -2963,11 +3099,15 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
     if measurement_blocked:
         should_run = False
 
-    hyst_info = f"(Hyst: Ein>={threshold_on_w:.0f}W, Aus<{threshold_off_w:.0f}W, akt={'EIN' if is_currently_on else 'AUS'})"
-    print(f"  PV-Ueberschuss: {surplus_w:.0f}W | SOC: {soc_text} (Min: {min_soc}%) | "
-          f"Regelung: {'AKTIV' if should_run else 'STOP'} {hyst_info}")
+    hyst_info = f"(Ein>={threshold_on_w:.0f}W, Aus bei Zuteilung 0, akt={'EIN' if is_currently_on else 'AUS'})"
+    if not heater_held:
+        print(f"  PV-Ueberschuss: {surplus_w:.0f}W | SOC: {soc_text} (Min: {min_soc}%) | "
+              f"Regelung: {'AKTIV' if should_run else 'STOP'} {hyst_info}")
 
-    if should_run:
+    if heater_held:
+        # Der Handsollwert dieses Zyklus bleibt; die Automatik schreibt nichts.
+        pass
+    elif should_run:
         target_w = min(surplus_w, hs_max_w)
         try:
             min_change_w = max(0, float(cfg.get("hs_min_change_w", 100) or 0))
@@ -3003,21 +3143,12 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
                 if ok:
                     status["hs_requested_w"]   = target_w
                     status["hs_target_w"]     = target_w
-                    # Der ELWA-Status wurde vor dem Schreiben gelesen. Direkt
-                    # nach Standby darf die Anforderung trotzdem als laufende
-                    # Last fuer die naechste Netzpunktrechnung gelten, sonst
-                    # rechnet sich der Regler seine eigene Last weg und taktet.
-                    # Nur "Fertig" und echte Fehler zaehlen nicht als Last.
+                    # Die Istleistung kommt aus der Nachmessung nach dem
+                    # Schreiben; "Fertig" und echte Fehler zählen nicht als Last.
                     if elwa_can_accept_power(elwa_status_code):
-                        status["Heizstab_Power"] = target_w
-                        status["hs_actual_w"] = target_w
-                        status["hs_active"] = target_w > 0
                         hs_state['is_on'] = True
                         hs_state['current_w'] = target_w
                     else:
-                        status["Heizstab_Power"] = 0
-                        status["hs_actual_w"] = 0
-                        status["hs_active"] = False
                         hs_state['is_on'] = False
                         hs_state['current_w'] = 0
                     print(f"  [ELWA] -> Sollleistung {target_w:.0f}W gesetzt")
@@ -3028,10 +3159,7 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
                 ok = _invoke_actuator(heizstab_set_power, hs_ip, hs_port, target_w, safety_gate=safety_gate)
                 if ok:
                     status["hs_requested_w"] = target_w
-                    status["Heizstab_Power"] = target_w
-                    status["hs_actual_w"] = target_w
                     status["hs_target_w"] = target_w
-                    status["hs_active"] = target_w > 0
                     hs_state['is_on']    = True
                     hs_state['current_w'] = target_w
                     print(f"  -> Heizstab auf {target_w:.0f}W gesetzt")
@@ -3043,10 +3171,7 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
             shelly_on_ok = _invoke_actuator(shelly_set_state, sh_ip, True, safety_gate=safety_gate)
             if shelly_on_ok:
                 status["shelly_heiz_on"] = True
-                status["Heizstab_Power"] = max(float(status.get("Heizstab_Power", 0) or 0), sh_nominal_w)
-                status["hs_actual_w"] = max(float(status.get("hs_actual_w", 0) or 0), sh_nominal_w)
                 status["hs_target_w"] = max(float(status.get("hs_target_w", 0) or 0), sh_nominal_w)
-                status["hs_active"] = True
                 hs_state['is_on'] = True
                 hs_state['current_w'] = max(target_w, sh_nominal_w)
                 print(f"  -> Shelly EINgeschaltet")
@@ -3064,16 +3189,13 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
                 "Heizstab-Istwert unbekannt/ungültig; Start bleibt fail-closed"
             )
             status["hs_mode"] = "measurement_blocked"
-        elif heat_policy_runtime_enabled and heat_policy_decision.target_state == heat_policy.TARGET_BLOCKED:
-            status["hs_reason"] = heat_policy_decision.block_reason
-            status["hs_mode"] = "blocked"
-        elif heat_policy_runtime_enabled and raw_market_heater_budget_w > 0 and market_heater_budget_w <= 0:
-            status["hs_reason"] = f"Marktfenster blockiert: {heat_policy_decision.block_reason}"
-            status["hs_mode"] = "market_blocked"
         elif not soc_ok:
             status["hs_reason"] = f"SOC zu niedrig ({soc:.0f}% < {min_soc}%)"
         else:
-            status["hs_reason"] = f"PV-Ueberschuss zu gering ({surplus_w:.0f}W < {threshold_off_w:.0f}W Ausschalt-Schwelle)"
+            status["hs_reason"] = (
+                f"Keine Zuteilung ({surplus_w:.0f}W)" if is_currently_on
+                else f"PV-Ueberschuss zu gering ({surplus_w:.0f}W < {threshold_on_w:.0f}W Einschalt-Schwelle)"
+            )
 
         aux_release_ok = True
         if auto_mode and has_hs and MODBUS_OK and elwa_modbus_available:
@@ -3093,8 +3215,6 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
                     hs_state['is_on']    = False
                     hs_state['current_w'] = 0
             if heater_off_ok:
-                status["Heizstab_Power"] = 0
-                status["hs_actual_w"] = 0
                 status["hs_target_w"] = 0
                 status["hs_active"] = False
             else:
@@ -3132,16 +3252,16 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
                 int(math.ceil(s3_min_w)),
             )
             # Ein Wallbox-Phasen-/Stromübergang darf das gemeinsame Budget reservieren,
-            # aber einen bereits laufenden Verdichter nie stoppen. Der unabhängige
-            # SoC-Schutz bleibt unverändert.
+            # aber einen bereits laufenden Verdichter nie stoppen. Sofort stoppen
+            # nur Inselbetrieb und EVU-Sperrkontakt.
             should_wp = shelly_wp_relay_should_run(
                 wp_is_on=wp_is_on,
-                soc_ok=soc_ok,
+                soc_ok=wp_soc_start_ok,
                 surplus_w=s3_surplus_w,
                 threshold_on_w=threshold_on_w,
-                threshold_off_w=threshold_off_w,
                 wp_min_w=start_floor_w,
                 wallbox_transition=s3_wallbox_transition,
+                soc_hold_ok=wp_soc_hold_ok,
             )
 
             now_ts = time.time()
@@ -3160,9 +3280,10 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
                 evu_gap_hold = 0.0 <= mono - gap_since < 45.0
             else:
                 hs_state.pop("s3em_evu_gap_since_mono", None)
-            relay_emergency_stop = soc_low or evu_block == EVU_OFF
+            relay_emergency_stop = island or evu_block == EVU_OFF
             evu_withdrawal_due = evu_block == EVU_UNKNOWN and not evu_gap_hold
-            withdrawal_due = (not soc_valid or evu_withdrawal_due) and runtime_left_s <= 0
+            # Nach der Mindestlaufzeit ist auch der SoC-Stopp fällig; ein Wallbox-Übergang hält ihn nicht auf.
+            withdrawal_due = (not wp_soc_hold_ok or evu_withdrawal_due) and runtime_left_s <= 0
 
             if s3_wallbox_transition and wp_is_on and not relay_emergency_stop and not withdrawal_due:
                 status["wp_relay_on"] = bool(managed_relay_on)
@@ -3181,6 +3302,10 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
                 should_wp = False
                 status["hs_reason"] = ("WP EIN gesperrt: EVU-Kontakt aus" if evu_block == EVU_OFF
                                        else "WP EIN gesperrt: EVU-Rücklesung fehlt oder ist veraltet")
+
+            if island:
+                should_wp = False
+                status["hs_reason"] = "WP EIN gesperrt: Inselbetrieb"
 
             if should_wp and not wp_is_on:
                 if not relay_readback_valid:
@@ -3284,10 +3409,12 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
                     status["wp_relay_on"] = False
                     status["wp_takt_protect_active"] = False
                     status["wp_restart_block_remaining_s"] = round(s3_restart_block_s)
-                    reason_off = ("SoC unbekannt – Mindestlaufzeit beendet" if not soc_valid
-                                  else f"SOC zu niedrig ({soc:.0f}% < {min_soc}%)" if soc_low
+                    reason_off = ("Inselbetrieb" if island
+                                  else "SoC unbekannt – Mindestlaufzeit beendet" if not soc_valid
                                   else "EVU-Kontakt aus" if evu_block == EVU_OFF
                                   else "EVU-Rücklesung fehlt oder ist veraltet" if evu_withdrawal_due
+                                  else f"SOC unter Stoppschwelle ({soc:.0f}% < {wp_soc_stop:.0f}%), "
+                                       f"Mindestlaufzeit beendet" if not wp_soc_hold_ok
                                   else f"kein zugewiesenes WP-Budget ({s3_surplus_w:.0f}W)")
                     status["hs_reason"] = f"WP AUS: {reason_off}"
                     print(f"  [3EM] -> WP Relais {s3_relay} AUSgeschaltet ({reason_off})")
@@ -3314,6 +3441,10 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
             if (not s3_enable or s3_relay < 0) and not (has_hs or has_sh):
                 status["hs_reason"] = "WP nur Messung - keine Relaissteuerung"
             refresh_shelly_3em_provider()
+
+    if heater_held:
+        # Handbetrieb und ELWA-Backoff melden wie bisher weder Startbereitschaft noch Rücknehmbarkeit.
+        return _with_actuator_safety_status(status, safety_gate)
 
     # Bereitschaft gehört zur frischen Messung, auch wenn der Sollwert
     # in diesem Zyklus geändert wurde. Zuerst die Istprojektion abschließen.

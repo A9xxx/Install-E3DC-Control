@@ -67,8 +67,13 @@ FUNKTION_FEHLSTELLEN = {"Pre-Dump": ("VORAB_NETZFALLBACK", "VORAB_PFLICHTFELD"),
     "DV_PV_SPEICHER", "DV_KURVENFORMUNG", "DV_PHASE5", "DV_AUFNAHME", "DV_LADEBLOCK_FENSTER"),
     "Preis-Boost": ("PREIS_BOOST",), "Vorhaltung": ("VORHALT_AUFNAHME", "VORHALT_KAPAZITAET")}
 # Unabhängige Nebenprojektionen (Verbraucherbudget, Wärme, Unwetter) gegen das Produkt: nur Zähler, keine Klasse.
+# PHASE5_EINGRIFF zählt Zyklen, in denen die Phase-5-Arbitrierung im Feldmodus die Produktentscheidung selbst stellt.
+# FUEHRUNG zählt Zyklen, in denen die neue Regelung den Speicher führt; RUECKWEG_* den Zyklus eines Rückwegs je Grund.
 DIAGNOSEN = ("BUDGET_WALLBOX", "BUDGET_WAERMEPUMPE", "BUDGET_HEIZSTAB", "WAERME_FREIGABE",
-    "WAERME_AKTIV", "UNWETTER_WIRKSAM", "NEBENPROJEKTION_FEHLER", "SMARTCHARGE")
+    "WAERME_AKTIV", "UNWETTER_WIRKSAM", "NEBENPROJEKTION_FEHLER", "SMARTCHARGE", "PHASE5_EINGRIFF",
+    "FUEHRUNG", "RUECKWEG_AUS", "RUECKWEG_DIREKTVERMARKTUNG", "RUECKWEG_NICHT_ABGEDECKT",
+    "RUECKWEG_VERGLEICH_GESPERRT", "RUECKWEG_AUFNAHME", "RUECKWEG_SOLL_UNGUELTIG", "RUECKWEG_BUDGET",
+    "RUECKWEG_AUSNAHME")
 KERN_FELDER = ("reserve_aktiv", "reserve_pct", "erholung_s", "erholung_proben",
     "letzte_messzeit_s", "letzte_zeit_s", "letzte_monoton_s", "zeitbasis", "kandidat",
     "kandidat_s", "kandidat_wh", "vorhalt_konto", "vorhalt_zeitbasis", "netzauftrag_konto",
@@ -214,11 +219,18 @@ def produkt_normalisieren(ergebnis_felder, transaktion, power_settings, beabsich
     # `reserve_hold*`. Hält der E3DC die Reserve selbst, gibt das Produkt die Entladung frei und schützt nicht selbst.
     reserve = (state.startswith(("ep_reserve_floor", "reserve_hold")) or state.startswith("ep_reserve_")
         and e.get("ep_reserve_mode") != "device_self_held")
+    # Notstrom-Vorhaltung hat keinen eigenen Zustandsnamen (der Zustand nennt die führende Regel des Zyklus). Sie hält,
+    # wenn der alte Regler ihre Grenzen in diesem Zyklus angewendet hat, sie die Entladung sperrt und der endgültige
+    # Entladedeckel 0 W ist. Sie zählt nur gegen das Etikett STRENGER, nicht als Reserve (A3) oder fehlender Schutz.
+    vorhalt = e.get("backup_hold_control")
+    vorhalt = (isinstance(vorhalt, dict) and vorhalt.get("applied") is True and vorhalt.get("locked") is True
+        and zahl(vorhalt.get("requested_discharge_w")) and vorhalt["requested_discharge_w"] == 0)
     schutz = ("RESERVE" if reserve else
         "INSEL" if state.startswith("emergency_power") else
         "DATEN" if state.startswith(("live_plausibility", "live_stale", "no_live")) else
         "AUS" if state in ("disabled", "observation", "storage_regulation_off") else
-        "UNTERDRUECKT" if e.get("suppress_rscp_output") else None)
+        "UNTERDRUECKT" if e.get("suppress_rscp_output") else
+        "VORHALT" if vorhalt else None)
     budget = e.get("budget") or {}
     return dict(modus=modus, schutz=schutz, ladegrenze_w=charge if zahl(charge) else None,
         entladegrenze_w=discharge if zahl(discharge) else None,
@@ -371,6 +383,18 @@ def funktion_offen(name, fehlend):
     return bool(set(FUNKTION_FEHLSTELLEN[name]) & set(fehlend))
 
 
+def phase5_eingriff(ergebnis):
+    """Stellt die Phase-5-Arbitrierung im Feldmodus die Produktentscheidung selbst (eigene Quelle, Besitzer nicht der
+    alte Regler)? Durchreichen und wirkungsloses Halten zählen nicht. Nur Diagnosezähler, keine Klasse."""
+    p5 = auftauen(dict(getattr(ergebnis, "werte", ())).get("storage_dispatch_phase5"))
+    if not isinstance(p5, dict):
+        return False
+    aktivierung, absicht = p5.get("activation"), p5.get("execution_intent")
+    return (isinstance(aktivierung, dict) and aktivierung.get("field_active") is True
+        and str(p5.get("selected_source") or "").startswith("canonical_phase5")
+        and not (isinstance(absicht, dict) and absicht.get("owner") == "legacy_storage_manager"))
+
+
 def budget_rechnen(u, e, r, vorzustand, *, jetzt, zeitprobe=None):
     """Verbraucherbudget des Kerns aus dem Ergebnis ``r`` genau eines Kernschritts, mit eigenem Budgetgedächtnis
     (Reihenfolge, Startangebote, Vorvertrag). Eine Rechnung je Zyklus: im Führungsbetrieb vor dem Ausgang (Quelle des
@@ -405,10 +429,17 @@ def budget_rechnen(u, e, r, vorzustand, *, jetzt, zeitprobe=None):
     reserviert = dict(gebucht)
     for name, w in (b.reservierungen(phasen) or {}).items():
         reserviert[name] = max(reserviert.get(name, 0), w)
+    # Laufender Heizstab: Befehl nach Sonnenanteil plus Wolkenpuffer, eigener Vorzustand im Budgetgedächtnis.
+    # Speichergröße aus der gebundenen Speicherkonfiguration, hs_min_soc und Ausgangsart aus der Verbraucheraufnahme.
+    heizstab = dict(soc=e.soc.zahl(jetzt, 0, 100), min_soc=b.heizstab_min_soc(cfg), sonnenrest_w=k.sonnenrest_w(e),
+                    puffer_wh=b.heizstab_puffer_wh(auftauen(u.eingaenge.cfg)), vorher=vorher.get("heizstab_puffer"),
+                    reserve=r.folgezustand.reserve_aktiv is True, relais=b.heizstab_relais(cfg),
+                    vorab=b.vorab_projektion(r.budget, e, jetzt)["allow"]["heater"],
+                    vollgas=b.heizstab_vollgas(auftauen(u.eingaenge.live), jetzt))
     zuteilung = b.zuteilen(r.budget, order=reihenfolge, now_s=jetzt, previous_contract=vorher.get("vertrag"),
         wp_runon_s=b.cp.priority_runon_s_from_config(cfg), wp_runon_active=nachlauf["active"],
         reservations_w=reserviert or None, wartend=frozenset(gesperrt),
-        gehalten=frozenset(name for name, w in reserviert.items() if w > 0))
+        gehalten=frozenset(name for name, w in reserviert.items() if w > 0), heizstab=heizstab)
     # Im PV-Pfad der Luxtronik ersetzt der PV-Vertrag das Startangebot an die WP (R-SP-25).
     leases = b.leases_anbieten(r.budget, zuteilung, leases, probe, dauern, ohne=("heatpump",) if pv_pfad else ())
     vertrag = dict(pause=waerme.get("pause")) if waerme else None
@@ -418,7 +449,8 @@ def budget_rechnen(u, e, r, vorzustand, *, jetzt, zeitprobe=None):
     budget = b.projektion(r.budget, zuteilung, e, jetzt, intent=intent, leases=leases, wartend=wartend,
         phasen=phasen, waerme=vertrag)
     neu = dict(reihenfolge=schluessel, leases=leases, vertrag=dict(active=dict(zuteilung["contract"].get("active") or {}),
-        consumer_priority_runon_guard=nachlauf["guard"], consumer_priority_runon_guard_active=nachlauf["active"]))
+        consumer_priority_runon_guard=nachlauf["guard"], consumer_priority_runon_guard_active=nachlauf["active"]),
+        heizstab_puffer=zuteilung["contract"].get("heater_cloud_buffer"))
     return dict(budget=budget, leases=leases, nachlauf=nachlauf["active"], gedaechtnis=neu)
 
 
@@ -575,11 +607,14 @@ def vergleichen(u, e, r, projektion, gedaechtnis, funktionsstatus, *, neustart=F
             klasse, code = "A2", "FLATTERN"
         elif type(produkt["freigabe"]) is bool and produkt["freigabe"] != (r.budget.battery_w.gueltig and (akku or 0) > 0):
             klasse, code = "A2", "BUDGETFREIGABE"
-        elif produkt["schutz"] and not schutz_soll:
+        elif produkt["schutz"] not in (None, "VORHALT") and not schutz_soll:
             klasse, code = "A2", "SCHUTZ_FEHLT"
         elif abweichend or schutz_soll and not produkt["schutz"]:
             klasse, code = "A1", "STRENGER" if schutz_soll else "LEISTUNG"
-    if klasse in ("A1", "A2"):
+    # Ein reines Etikett ohne Wertunterschied (A1 STRENGER) beendet die Episode; sonst stuft ein Dauerzustand jeden
+    # späteren kurzen Übergang über 300 s zu A2 DAUER hoch. A2 läuft immer weiter, auch ohne Leistungsdifferenz
+    # (etwa BUDGETFREIGABE oder SCHUTZ_FEHLT), damit eine unerklärte Abweichung ihre Dauer behält.
+    if klasse == "A2" or (klasse == "A1" and abweichend):
         if seit is None:
             seit = e.jetzt_s
         g.update(abweichung_seit=seit, abweichung_signatur=paar)
@@ -598,7 +633,8 @@ def vergleichen(u, e, r, projektion, gedaechtnis, funktionsstatus, *, neustart=F
         dauer_s=dauer, anschluss_wirkzeit="UNGEMESSEN",
         # Ein Schrankenbefund bleibt sichtbar, auch wenn U oder A4 die Klasse bestimmen.
         verdeckt=schranke if schranke and klasse != "A3" else None,
-        fehlstellen=fehlend, diagnose=neben.pop("diagnose"), neben=neben,
+        fehlstellen=fehlend,
+        diagnose=neben.pop("diagnose") + (["PHASE5_EINGRIFF"] if phase5_eingriff(u.ergebnis) else []), neben=neben,
         # Beide Seiten lesen dieselbe vor der Entscheidung gebundene Planrevision.
         plan_revision=revision[:80] if isinstance(revision, str) else None), g
 
@@ -651,7 +687,7 @@ def _neu_stunde(beginn, tag):
 
 
 # Frühere Längen der nur hinten ergänzten Zählervektoren; andere Längen bleiben fremd.
-FRUEHERE_LAENGEN = dict(codes=(ALT_CODES,))
+FRUEHERE_LAENGEN = dict(codes=(ALT_CODES,), diagnose=(8, 9))
 
 
 def _auffuellen(h):
@@ -662,7 +698,7 @@ def _auffuellen(h):
         for key, n in (("verdeckt", len(SCHRANKEN)), ("fehlstellen", len(FEHLSTELLEN)), ("diagnose", len(DIAGNOSEN))):
             h.setdefault(key, [0]*n)
     for key, laengen in FRUEHERE_LAENGEN.items():
-        n = dict(codes=len(CODES))[key]
+        n = dict(codes=len(CODES), diagnose=len(DIAGNOSEN))[key]
         if isinstance(h.get(key), list) and len(h[key]) in laengen:
             h[key] = h[key] + [0]*(n-len(h[key]))
     return h
@@ -766,11 +802,14 @@ def fortschreiben(z, vergleich, *, jetzt, stunde, tag, laufzeit_ms, e=None, r=No
     return neu
 
 
-def ausgelassen(z, grund, *, jetzt, stunde, tag, laufzeit_ms=0):
+def ausgelassen(z, grund, *, jetzt, stunde, tag, laufzeit_ms=0, diagnose=(), fehlstellen=()):
+    """Nicht vergleichbarer Zyklus mit festem Grund; ``diagnose`` und ``fehlstellen`` zählen daneben (nur feste
+    Codes, andere zählt ``fortschreiben`` nicht)."""
     if grund not in AUSGELASSEN:
         raise ValueError("GRUND_UNBEKANNT")
-    neu = fortschreiben(z, dict(klasse="U", code=grund, moduspaar=None),
-        jetzt=jetzt, stunde=stunde, tag=tag, laufzeit_ms=laufzeit_ms)
+    vergleich = dict(klasse="U", code=grund, moduspaar=None)
+    vergleich.update({key: list(codes) for key, codes in (("diagnose", diagnose), ("fehlstellen", fehlstellen)) if codes})
+    neu = fortschreiben(z, vergleich, jetzt=jetzt, stunde=stunde, tag=tag, laufzeit_ms=laufzeit_ms)
     # Keine Integration über eine ausgelassene Probe und keine alte Flatterepisode.
     neu.gedaechtnis["vergleich"].pop("abweichung_seit", None)
     neu.gedaechtnis["vergleich"].pop("abweichung_signatur", None)

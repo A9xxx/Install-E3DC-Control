@@ -22,6 +22,7 @@
 !/Installer/matter/
 !/Installer/stiebel/
 !/Installer/systemd/
+!/doc/images/
 !/html/assets/
 !/html/assets/vendor/
 !/html/assets/vendor/bootstrap/
@@ -342,6 +343,11 @@
 !/doc/Watchdog.md
 !/doc/Web_Push_Dokumentation.md
 !/doc/Zusatzwechselrichter.md
+!/doc/images/e3dc-display-1-startseite.jpg
+!/doc/images/e3dc-display-2-hauptmenue.jpg
+!/doc/images/e3dc-display-3-personalisieren.jpg
+!/doc/images/e3dc-display-4-benutzerprofil-seite1.jpg
+!/doc/images/e3dc-display-5-rscp-passwort.jpg
 !/docker-compose.yml
 !/docker-compose.bridge.yml
 !/e3dc-bootstrap

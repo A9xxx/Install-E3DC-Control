@@ -277,6 +277,10 @@ Ansicht hat keine Bedienung.
 - Auf schmalen Bildschirmen teilt sich das Bild in zwei Streifen. Himmel,
   Sonnenstand und Wetter der aktuellen Stunde folgen dem gerundeten Standort
   der Konfiguration; ohne gültige Wetterdaten bleibt der Himmel neutral.
+- Links oben im Himmel steht die Außentemperatur, sofern die Anlage einen
+  gültigen Wert meldet (etwa vom Außenfühler der Wärmepumpe): Messwert, die
+  gemittelte Außentemperatur („Ø“) und die Jahreszeit wie auf der
+  Wärmepumpenseite. Ohne gültigen Wert bleibt die Zeile weg.
 
 ### Kurze Testanleitung
 

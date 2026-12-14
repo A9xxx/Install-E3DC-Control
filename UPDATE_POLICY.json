@@ -1,9 +1,9 @@
 {
-  "version": "5.6.2",
+  "version": "5.6.3",
   "min_version": "4.0.0",
-  "stable_release": "v5.6.2",
-  "release_date": "2026-12-12",
-  "description": "v5.6.2 - Negativpreis-Laden im Marktpfad, ruhiges Anheben am Hausanschluss, Tariffenster-Heizen ab Fensterbeginn, PV-Start für iDM-Wärmepumpen, Config-Editor nach Bereichen",
+  "stable_release": "v5.6.3",
+  "release_date": "2026-12-14",
+  "description": "v5.6.3 - Kürzerer Installer mit Verbindungsprüfung, Lastspitzenkappung an der Wallbox, Heizstab mit Wolkenpuffer, neue Speicherregelung als experimentelle Funktion",
   "update_strategy": "backup_replace_restart_v1",
   "installer_requires": "python3",
   "sanitized_republication": false,

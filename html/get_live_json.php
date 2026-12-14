@@ -9877,11 +9877,14 @@ if (
             $data['storage_grid_charge_forecast_text'] = $chargeForecastText;
         }
 
+        // Uhr mit Bruchteil: Der Speicherdienst schreibt alle paar Sekunden mit Bruchteil; mit time() (ganze Sekunde)
+        // galt ein Stand aus derselben Sekunde als künftig, und die Anzeige wechselte laufend auf „zu alt“.
+        $reserveJetztS = microtime(true);
         if (!$isShadowMode && is_array($storState['backup_hold_observation'] ?? null)) {
             $backupObservation = $storState['backup_hold_observation'];
             $backupUntil = liveStorageFiniteNumber($backupObservation['valid_until_ts_ms'] ?? null);
             $backupGenerated = liveStorageFiniteNumber($backupObservation['generated_at_ts_ms'] ?? null);
-            if ($backupUntil === null || $backupGenerated === null || $backupUntil <= time() * 1000 || $backupGenerated > time() * 1000) {
+            if ($backupUntil === null || $backupGenerated === null || $backupUntil <= $reserveJetztS * 1000 || $backupGenerated > $reserveJetztS * 1000) {
                 if (($backupObservation['valid'] ?? null) === true || empty($backupObservation['reason'])) {
                     $backupObservation['reason'] = 'backup_observation_stale_or_unknown';
                 }
@@ -9892,7 +9895,8 @@ if (
         if (!$isShadowMode && is_array($storState['backup_hold_control'] ?? null)) {
             $backupControl = $storState['backup_hold_control'];
             $backupControlTs = liveStorageFiniteNumber($backupControl['now_s'] ?? null);
-            if ($backupControlTs === null || time() - $backupControlTs < 0 || time() - $backupControlTs >= 10) {
+            $alterS = $backupControlTs === null ? null : $reserveJetztS - $backupControlTs;
+            if ($alterS === null || $alterS < 0 || $alterS >= 10) {
                 $backupControl['active'] = false;
                 $backupControl['valid'] = false;
                 $backupControl['release_confirmed'] = false;

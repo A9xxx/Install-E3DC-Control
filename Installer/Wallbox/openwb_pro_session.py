@@ -1574,23 +1574,6 @@ def automatic_start_cp_contract(
     }
 
 
-def automatic_start_cp_enabled(
-    config: Optional[Dict[str, Any]] = None,
-    status: Optional[Dict[str, Any]] = None,
-    *,
-    is_openwb_pro: bool = False,
-) -> bool:
-    """Kompatibler boolescher Zugriff auf den typisierten Freigabevertrag."""
-
-    return bool(
-        automatic_start_cp_contract(
-            config,
-            status,
-            is_openwb_pro=is_openwb_pro,
-        ).get("enabled", False)
-    )
-
-
 def cp_interrupt_payload(
     config: Optional[Dict[str, Any]] = None,
     status: Optional[Dict[str, Any]] = None,

@@ -2393,6 +2393,20 @@ def validate_storage_config(
         severity="info", message='Die experimentelle gemeinsame PV-Aufteilung richtet den Speicheranteil nach der Ladekurve aus. Ladestrom, Phasenwechsel und Anhalten steuert weiterhin die Wallboxregelung.',
     )
 
+    kern_ein = _is_enabled(cfg, "speicherkern_fuehrung_enable")
+    kern_dv = _is_enabled(cfg, "direct_marketing_enable")
+    storage["speicherkern_fuehrung_enable"] = _entry(
+        key="speicherkern_fuehrung_enable",
+        label="Neue Speicherregelung führt den Speicher (experimentell)", unit="-",
+        configured=cfg.get("speicherkern_fuehrung_enable"), live_value=None, live_key=None,
+        effective=kern_ein and not kern_dv,
+        source="user" if _has_user_value(cfg, "speicherkern_fuehrung_enable") else "default",
+        severity="info",
+        message=("Die Direktvermarktung ist eingeschaltet; die neue Speicherregelung führt dann nicht, die bestehende Regelung bleibt aktiv." if kern_ein and kern_dv
+                 else "Wirkt ab dem nächsten Neustart des Speicherdienstes. Bei einer nicht abgedeckten Funktion oder nach dem Ausschalten führt bis zum nächsten Neustart wieder die bestehende Regelung; der Stand steht in der Installationszentrale." if kern_ein
+                 else "Aus (Standard): Die bestehende Speicherregelung führt; die neue Regelung rechnet nur im Vergleich mit."),
+    )
+
     phase_cp_configured = (
         safe_float(cfg.get("openwb_pro_phase_cp_interrupt_duration_s"), 5.0)
         if _has_user_value(cfg, "openwb_pro_phase_cp_interrupt_duration_s")
@@ -2957,7 +2971,6 @@ def validate_storage_config(
         and _is_enabled(cfg, "luxtronik")
         and safe_float(cfg.get("wp_type"), -1.0) == 0
         and _is_enabled({"auto_mode": cfg.get("auto_mode", 1)}, "auto_mode")
-        and _is_enabled(cfg, "heat_policy_runtime_enable")
         and cheap_grid_enabled
         and _is_enabled(cfg, "cheap_grid_heatpump_enable")
     )
@@ -2978,7 +2991,7 @@ def validate_storage_config(
         )),
         severity="warning" if heat_price_boost_requested else "ok",
         message=(
-            'Aus: Der experimentelle Wärmepumpen-Netzboost ist nicht freigegeben.' if not heat_price_boost_requested else 'Der experimentelle Testbetrieb ist freigegeben; eine Luxtronik darf bei negativem Abrechnungspreis, Wärmebedarf und aktueller Speicherzusage zusätzlich heizen, eine laufende Heizung ist damit nicht bestätigt. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Preis und Netzstrom“ den Block „Negativpreis-Netzboost“ nur für Tests eingeschaltet lassen.' if heat_price_pilot_ready else 'Der experimentelle Testbetrieb ist angefordert, aber Voraussetzungen fehlen; zusätzliche Wärmepumpenheizung bei Negativpreis bleibt aus. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Preis und Netzstrom“ den Block „Negativpreis-Netzboost“ sowie Luxtronik, Automatik, gemeinsame Wärmeplanung, Börsentarif und beide Negativpreisfreigaben prüfen; zusätzlich ist eine aktuelle Speicherzusage nötig.'
+            'Aus: Der experimentelle Wärmepumpen-Netzboost ist nicht freigegeben.' if not heat_price_boost_requested else 'Der experimentelle Testbetrieb ist freigegeben; eine Luxtronik darf bei negativem Abrechnungspreis, Wärmebedarf und aktueller Speicherzusage zusätzlich heizen, eine laufende Heizung ist damit nicht bestätigt. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Preis und Netzstrom“ den Block „Negativpreis-Netzboost“ nur für Tests eingeschaltet lassen.' if heat_price_pilot_ready else 'Der experimentelle Testbetrieb ist angefordert, aber Voraussetzungen fehlen; zusätzliche Wärmepumpenheizung bei Negativpreis bleibt aus. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Preis und Netzstrom“ den Block „Negativpreis-Netzboost“ sowie Luxtronik, Automatik, Börsentarif und beide Negativpreisfreigaben prüfen; zusätzlich ist eine aktuelle Speicherzusage nötig.'
         ),
     )
     price["heat_price_boost_scope"] = _entry(
@@ -3367,7 +3380,6 @@ def validate_storage_config(
             message='Die alte Einstellung wird nicht mehr ausgewertet; sie schaltet weder Netzladen noch Speicherhalten ein. Im Config-Editor unter „Netz & Tarif › Preisgesteuertes Laden“ die Nachfolgefelder „Speicher-Netzladen“ und „Speicher halten“ verwenden.',
         )
 
-    heat_policy_runtime = _is_enabled(cfg, "heat_policy_runtime_enable")
     ems_budget_runtime = _is_enabled(cfg, "ems_budget_runtime_enable")
     heater_grid_boost = _is_enabled(cfg, "heat_heater_grid_boost_enable")
     heater_grid_ack = _is_enabled(cfg, "heat_heater_grid_boost_ack")
@@ -3377,20 +3389,6 @@ def validate_storage_config(
     heater_max_temp = safe_float(cfg.get("heat_heater_max_temp_c"), 60.0)
     heat_daily_fallback = safe_float(cfg.get("heat_wp_daily_kwh"), 0.0)
 
-    price["heat_policy_runtime_enable"] = _entry(
-        key="heat_policy_runtime_enable",
-        label='Gemeinsame Wärmeplanung (experimentell)',
-        unit="-",
-        configured=cfg.get("heat_policy_runtime_enable") if _has_user_value(cfg, "heat_policy_runtime_enable") else None,
-        live_value=None,
-        live_key=None,
-        effective=heat_policy_runtime,
-        source="user" if _has_user_value(cfg, "heat_policy_runtime_enable") else "default",
-        severity="warning" if heat_policy_runtime else "ok",
-        message=(
-            'Die experimentelle gemeinsame Wärmeplanung ist eingeschaltet und darf Wärmepumpenstarts und zusätzliches Heizstabheizen mit Netzstrom begrenzen; sie aktiviert allein kein preisabhängiges Wärmepumpenheizen. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Preis und Netzstrom“ im Block „Wärme in die Gesamtplanung einbeziehen“ das Feld „Aktiv nutzen“ nur zum Testen eingeschaltet lassen.' if heat_policy_runtime else 'Die experimentelle gemeinsame Wärmeplanung wertet nur zur Diagnose aus; die bisherige Regelung steuert weiter. Zusätzliches Wärmepumpenheizen nach Strompreis bleibt damit aus.'
-        ),
-    )
     price["ems_budget_runtime_enable"] = _entry(
         key="ems_budget_runtime_enable",
         label='Gemeinsame Verbraucherleistung (experimentell)',

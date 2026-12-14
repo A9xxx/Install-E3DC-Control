@@ -5,12 +5,23 @@ Updates werden ausschließlich über den Installer ausgeführt. Ein manuelles
 Nutzerinstallation ist für den regulären Ziel-Updater weder Voraussetzung noch
 Updateautorität.
 
-Der aktuelle Stable-Stand ist `v5.6.2`. Das Dashboard startet ausschließlich
+Der aktuelle Stable-Stand ist `v5.6.3`. Das Dashboard startet ausschließlich
 den root-eigenen Systemjob ohne freie Argumente. Die einzige Ausnahme ist
 die tokengebundene Driftfreigabe. Dieser installiert den neuesten
 veröffentlichten Stable-Stand oder repariert dieselbe Version. Der
 Stable-Versionscheck ist nur eine Anzeige und keine Startfreigabe. Freie Pfade,
 Release-Tags, Neuinstallationen und Rückfälle bleiben im Web gesperrt.
+
+5.6.3 ist ein Funktions- und Korrekturupdate zu 5.6.2 (kürzerer Installer,
+Lastspitzenkappung an der Wallbox, Heizstab mit Wolkenpuffer). Bestehende
+Installationen aktualisieren wie gewohnt über **System Update** bzw. das
+[Docker-Update](#docker-update). Während des Updates kein Fahrzeug anstecken.
+Der experimentelle Schalter „Wärme in die Gesamtplanung einbeziehen“ entfällt;
+Tariffenster-Heizen und Negativpreis-Netzboost hängen nur noch an ihrem eigenen
+Schalter. Ein laufender Heizstab läuft ohne Sonne nur noch aus einem
+Wolkenpuffer des Akkus. Ein fester Docker-Pin wird bewusst auf
+`E3DC_IMAGE_TAG=v5.6.3` geändert. Einzelheiten stehen in den
+[Release Notes](../RELEASE_NOTES.md).
 
 5.6.2 ist ein Funktions- und Korrekturupdate zu 5.6.1 (Negativpreis-Laden im
 Marktpfad, ruhiges Anheben am Hausanschluss, Tariffenster-Heizen ab

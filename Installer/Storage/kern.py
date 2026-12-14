@@ -18,6 +18,9 @@ except ModuleNotFoundError:
 
 # Startwerte; keine Herstellerparameter. Herkunft steht in der Spezifikation.
 LIVE_FRIST_S = 10.0
+# Heizstab: zwei Messtakte des Heizstab-Dienstes (15 s), wie LIVE_FRIST_S zwei Speichertakte (5 s); bleibt unter der
+# Messfrist des alten Reglers (45 s). Eine kürzere Frist verlöre den laufenden Heizstab zwischen zwei Messungen.
+HEIZSTAB_FRIST_S = 30.0
 UEBERBRUECKUNG_S = 60.0             # Nur Deckel der im Haus gemessenen Wärmepumpe; Wallboxen nur mit Messfrist.
 UHR_ABWEICHUNG_S = 2.0
 GERAETE_FRIST_S = 1800.0
@@ -55,9 +58,12 @@ class Messwert:
     quelle: str = "unbekannt"
     zeit_s: float | None = None
     grund: str = "fehlend"
+    frist_s: float | None = None     # Messfrist der Quelle; ohne Angabe LIVE_FRIST_S.
 
     def zahl(self, jetzt: float, unten: float, oben: float,
-             frist: float = LIVE_FRIST_S) -> float | None:
+             frist: float | None = None) -> float | None:
+        if frist is None:
+            frist = self.frist_s if _zahl(self.frist_s) else LIVE_FRIST_S
         if (not _zahl(jetzt) or self.gueltig is not True or not isinstance(self.quelle, str) or not self.quelle
                 or not _zahl(self.wert) or not _zahl(self.zeit_s)
                 or not 0 <= jetzt - self.zeit_s <= frist
@@ -94,7 +100,7 @@ class Verbraucher:
 
         Eine Wallbox (E3DC-Box und externe Box) zählt nur mit frischer Messung; nach der Messfrist gilt sie
         wie ohne Box. Nur die im Haus gemessene Wärmepumpe überbrückt eine fehlende Messung bis 60 s."""
-        frist = UEBERBRUECKUNG_S if self.im_haus and self.art == "waermepumpe" else LIVE_FRIST_S
+        frist = UEBERBRUECKUNG_S if self.im_haus and self.art == "waermepumpe" else None
         return self.leistung.zahl(jetzt, 0, LEISTUNG_MAX_W, frist=frist)
 
 
@@ -496,6 +502,19 @@ def hauslast_fuer_rechte_w(haus_w: float | None) -> float | None:
     Unbekannt bleibt unbekannt; ein positiver Wert bleibt unverändert (auch im Typ).
     """
     return None if haus_w is None else max(0, haus_w)
+
+
+def sonnenrest_w(e: Eingang) -> float | None:
+    """PV nach der Hauslast für Rechte (samt laufender Wärme) und der festen Anlagenlast, aus der aktuellen Probe:
+    mit Vorzeichen, ohne Ladeanspruch und ungehalten. Der Zuteiler leitet daraus den Sonnenanteil eines laufenden
+    Heizstabs ab. None, wenn PV, Haus oder eine vorhandene Anlagenmessung fehlt."""
+    haus = hauslast_fuer_rechte_w(_hausbasis(e))
+    pv = e.pv.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W)
+    nativ = e.native_anlage.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) if e.native_anlage is not None else None
+    if pv is None or haus is None or (e.native_anlage is not None and nativ is None):
+        return None
+    return pv - haus - (nativ if nativ is not None and not any(v.art == "wallbox_nativ" for v in e.verbraucher)
+                        else 0.0)
 
 
 def _entladegrenze_wirksam(soll: Stellgroesse | None) -> float | None:

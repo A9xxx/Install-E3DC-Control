@@ -560,29 +560,6 @@ class PhaseSwitchSequencer:
         self._pending_clock_sample = None
         return self.snapshot()
 
-    def transition_reservation(
-        self,
-        *,
-        status: Optional[Dict[str, Any]] = None,
-        now_ts: Any = 0,
-        connected: Optional[bool] = None,
-        clock_sample: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        """Liefere die temporäre Leistungsreservierung während des Wechsels.
-
-        Die Reservierung endet erst nach zehn Sekunden bestätigter Ladeleistung
-        auf der Zielphasenzahl. Ein harter Timeout verhindert, dass ein nicht
-        wieder anlaufendes Fahrzeug andere flexible Verbraucher dauerhaft sperrt.
-        """
-
-        return phase_transition_reservation(
-            self._state,
-            status=status,
-            now_ts=now_ts,
-            connected=connected,
-            clock_sample=clock_sample,
-        )
-
     def reset(self, *, clear_phase_wait: bool = False) -> Dict[str, Any]:
         """Breche die aktive Sequenz ohne Treiberkommando ab.
 

@@ -1,7 +1,11 @@
+import contextlib
+import getpass
 import hashlib
 import io
+import math
 import os
 import pwd
+import time
 
 from .core import register_command
 from .location_defaults import DEFAULT_LATITUDE, DEFAULT_LONGITUDE
@@ -176,7 +180,8 @@ def ask(prompt, default=None, headless=False):
     """Fragt Benutzer mit Standardwert ab."""
     if headless:
         return default
-    value = input(f"{prompt} [{default}]: ").strip()
+    vorschlag = f" [{default}]" if default not in (None, "") else ""
+    value = input(f"{prompt}{vorschlag}: ").strip()
     return value if value else default
 
 
@@ -254,8 +259,347 @@ def copy_existing_config(*, install_path=None, install_user=None):
         return False
 
 
+def _standard_konfiguration():
+    """Vorgaben der Grundkonfiguration; die Konsole fragt sie nicht ab, der Browser stellt sie ein."""
+    return {
+        # Direktvermarktung
+        "dv": "0", "dvwbkwh": "30", "dvmp": "60",
+        # Verbindung zum E3DC
+        "server_ip": "", "server_port": "5033", "user": "", "password": "", "aes": "",
+        # Leistungs- und Speicherparameter
+        "wrleistung": "11700", "speichergroesse": "15", "speicherEV": "80", "speicherETA": "0.97",
+        "einspeiselimit": "10.3", "unload": "65", "ladeschwelle": "70", "ladeende": "85",
+        "ladeende2": "91", "Ladeende2rampe": "2", "maximumLadeleistung": "12500",
+        "powerfaktor": "1.75", "rb": "7", "re": "12.5", "le": "14.2",
+        # Wallbox: 32 A nur nach bewusster Auswahl im Browser; die Vorgabe bleibt beim
+        # verbreiteten und konservativen 16-A-Vertrag.
+        "wallbox": "0", "wbmode": "4", "wbminlade": "1200", "wbminSoC": "85",
+        "wbmaxladestrom": "16", "wbminladestrom": "6", "wbhour": "0", "Wbvon": "22", "Wbbis": "6",
+        # Wärmepumpe und Heizstab
+        "WP": False, "shellyem_ip": "", "WPHeizlast": "", "WPHeizgrenze": "", "WPLeistung": "",
+        "WPMin": "", "WPMax": "", "heizstab": "0", "heizstab_ip": "",
+        # Awattar
+        "awattar": True, "awmwst": "19", "awnebenkosten": "15.915", "awaufschlag": "10",
+        "awland": "de", "awreserve": "20",
+        # OpenMeteo und Prognose
+        "openmeteo": True,
+        "hoehe": str(DEFAULT_LATITUDE),
+        "laenge": str(DEFAULT_LONGITUDE),
+        "forecast1": "35/0/10.0", "forecast2_enabled": False, "forecast2": "",
+        "forecast3_enabled": False, "forecast3": "",
+        "ForecastSoc": "1.2", "ForecastConsumption": "1", "ForecastReserve": "5",
+        # Telegram
+        "telegram_token": "", "telegram_chat_id": "", "telegram_stats_enable": "0",
+        "telegram_weekly_enable": "1",
+    }
+
+
+_RSCP_PASSWORT_WEG = (
+    "Das RSCP-Passwort steht am E3DC-Display unter Hauptmenü › Personalisieren › Benutzerprofil;\n"
+    "mit dem Pfeil auf Seite 2 blättern, dort „RSCP-Passwort (mind. 6 Zeichen)“."
+)
+# Vorschlag für den Benutzer: das Gerätekonto local.user meldet sich ohne Portal-Zugangsdaten an.
+_BENUTZER_VORSCHLAG = "local.user"
+_BENUTZER_WEG = (
+    "Als Benutzer ist „local.user“ vorgeschlagen; sein Passwort steht auf derselben Seite unter dem\n"
+    "RSCP-Passwort („Benutzerpasswort für den offline RSCP Benutzer (local.user)“).\n"
+    "Geräte ohne dieses Feld: stattdessen E-Mail und Passwort des E3DC-Portals eintragen."
+)
+# Startwert des bestehenden Schalters „Speicherregelung aktiv“ (storage_regulation_enabled, fehlt = an).
+_SPEICHERREGELUNG_FRAGE = "Speicherregelung gleich einschalten? [J/n]: "
+_SPEICHERREGELUNG_WEG = "im Browser über das Zahnrad, oben der Schalter „Speicherregelung aktiv“"
+_VERBINDUNG_MELDUNG = {
+    "nicht_erreichbar": (
+        "✗ Der E3DC ist unter dieser Adresse nicht erreichbar.\n"
+        "  IP-Adresse (steht in der Geräteliste des Routers) und Port prüfen; E3DC und dieses Gerät\n"
+        "  müssen im selben Netz sein."
+    ),
+    "rscp_passwort": (
+        "✗ Das RSCP-Passwort (AES-Passwort) passt nicht: Der E3DC hat die verschlüsselte Verbindung\n"
+        "  nicht angenommen.\n"
+        "  " + _RSCP_PASSWORT_WEG.replace("\n", "\n  ") + "\n"
+        "  Achtung: Das „Passwort“ auf Seite 1 gehört zur Bildschirmsperre und ist nicht das RSCP-Passwort."
+    ),
+    "anmeldung": (
+        "✗ Benutzer oder Passwort falsch: Der E3DC hat die Anmeldung abgelehnt.\n"
+        "  Bei „local.user“ das Passwort von der zweiten Seite des Benutzerprofils eingeben (unter dem\n"
+        "  RSCP-Passwort); bei Geräten ohne dieses Feld E-Mail und Passwort des E3DC-Portals."
+    ),
+}
+# Je Fehlerart fragt der Installer nur die Angaben neu ab, die ihn verursachen können.
+_VERBINDUNG_NACHFRAGE = {
+    "nicht_erreichbar": ("adresse",),
+    "rscp_passwort": ("rscp",),
+    "anmeldung": ("benutzer",),
+}
+_ANMELDUNG_ABGELEHNT = "RSCP-Authentifizierung fehlgeschlagen"
+
+
+def e3dc_verbindung_pruefen(server_ip, server_port, user, password, aes):
+    """Meldet sich einmal am E3DC an; gesendet wird nur die Anmeldung, geschrieben wird nichts.
+
+    Rückgabe (ergebnis, verbindung): "ok" mit offener, angemeldeter Verbindung, sonst
+    "nicht_erreichbar", "rscp_passwort" oder "anmeldung" und None. Ein falsches RSCP-Passwort
+    trennt der E3DC ohne Antwort, einen falschen Benutzer oder ein falsches Passwort
+    beantwortet er mit Anmeldestufe 0.
+    """
+    from .rscp_client import RscpConnection
+
+    try:
+        port = int(str(server_port).strip())
+        if not 0 < port < 65536:
+            raise ValueError("Port außerhalb des gültigen Bereichs")
+    except (TypeError, ValueError):
+        return "nicht_erreichbar", None
+    try:
+        verbindung = RscpConnection(str(server_ip or "").strip(), port, str(aes or ""))
+    except ValueError:
+        # Zeichen außerhalb von Latin-1 taugen nicht als RSCP-Schlüssel.
+        return "rscp_passwort", None
+    try:
+        verbindung.connect()
+    except (OSError, ValueError, OverflowError):
+        verbindung.close()
+        return "nicht_erreichbar", None
+    try:
+        verbindung.authenticate(str(user or ""), str(password or ""))
+    except ConnectionError as exc:
+        if str(exc).startswith(_ANMELDUNG_ABGELEHNT):
+            return "anmeldung", None
+        return "rscp_passwort", None
+    except (OSError, ValueError):
+        return "rscp_passwort", None
+    return "ok", verbindung
+
+
+def _e3dc_live_laden():
+    """Lädt die Lesefunktionen des Livedienstes, ohne dessen Logdatei anzulegen."""
+    vorher = os.environ.get("E3DC_LOG_TO_FILE")
+    os.environ["E3DC_LOG_TO_FILE"] = "0"
+    try:
+        from . import e3dc_live
+
+        return e3dc_live
+    except Exception:
+        return None
+    finally:
+        if vorher is None:
+            os.environ.pop("E3DC_LOG_TO_FILE", None)
+        else:
+            os.environ["E3DC_LOG_TO_FILE"] = vorher
+
+
+def _gueltige_zahl(daten, schluessel, gueltig_schluessel):
+    if daten.get(gueltig_schluessel) is not True:
+        return None
+    wert = daten.get(schluessel)
+    if isinstance(wert, bool) or not isinstance(wert, (int, float)) or not math.isfinite(wert):
+        return None
+    return float(wert)
+
+
+def e3dc_anlage_erkennen(verbindung):
+    """Liest Anlagenwerte nur lesend über die Lesefunktionen des Livedienstes.
+
+    Unbekannte, ungültige oder unplausible Werte bleiben None, nie 0. Die Verbindung wird
+    danach geschlossen.
+    """
+    vorschlag = dict.fromkeys(("speichergroesse", "wrleistung", "einspeiselimit", "pv_kwp", "wallbox"))
+    live = _e3dc_live_laden()
+    daten = {}
+    if live is not None:
+        for lesen in (
+            live.get_system_info,
+            lambda c: live.get_ems_config(c, include_house_fuse=False),
+            lambda c: live.get_bat(c, None),
+            lambda c: live.get_wb(c, {}),
+        ):
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    gelesen = lesen(verbindung)
+            except Exception:
+                # Ein fehlgeschlagener Lesevorgang lässt nur seine Vorschläge leer.
+                continue
+            if isinstance(gelesen, dict):
+                daten.update(gelesen)
+    verbindung.close()
+    speicher = _gueltige_zahl(daten, "bat_total_usable_kwh", "bat_capacity_valid")
+    if speicher is not None and 1.0 <= speicher <= 1000.0:
+        vorschlag["speichergroesse"] = round(speicher, 1)
+    leistung = _gueltige_zahl(daten, "e3dc_ac_nominal_power_w", "e3dc_ac_nominal_power_valid")
+    if leistung is not None and 1000.0 <= leistung <= 100000.0:
+        vorschlag["wrleistung"] = int(round(leistung))
+    # Werte ab 100 liest der Speicherplaner als Watt; höhere Grenzen bleiben leer, dann gilt der Livewert.
+    grenze = _gueltige_zahl(daten, "derate_at_power_w", "derate_at_power_w_valid")
+    if grenze is not None and grenze >= 100.0 and round(grenze / 1000.0, 1) < 100.0:
+        vorschlag["einspeiselimit"] = round(grenze / 1000.0, 1)
+    kwp = _gueltige_zahl(daten, "installed_peak_power_kwp", "installed_peak_power_valid")
+    if kwp is not None and 0.5 <= kwp <= 500.0:
+        vorschlag["pv_kwp"] = round(kwp, 1)
+    if "wb_status_valid" in daten:
+        vorschlag["wallbox"] = daten.get("wb_status_valid") is True
+    return vorschlag
+
+
+def _zahl_text(wert):
+    return f"{wert:g}".replace(".", ",")
+
+
+def vorschlaege_bestaetigen(vorschlag):
+    """Zeigt die gelesenen Werte und übernimmt sie nur nach Bestätigung; sonst bleiben sie leer."""
+    werte = {"speichergroesse": "", "wrleistung": "", "einspeiselimit": "", "forecast1": ""}
+    zeilen = (
+        ("Speicher (nutzbar)", vorschlag.get("speichergroesse"), "kWh"),
+        ("Wechselrichter", vorschlag.get("wrleistung"), "W"),
+        ("Einspeisegrenze", vorschlag.get("einspeiselimit"), "kW"),
+        ("PV-Leistung", vorschlag.get("pv_kwp"), "kWp"),
+    )
+    print("\n--- VOM E3DC GELESEN ---\n")
+    for name, wert, einheit in zeilen:
+        text = f"{_zahl_text(wert)} {einheit}" if wert is not None else "nicht gelesen, später im Browser eintragen"
+        print(f"  {name + ':':<22}{text}")
+    if vorschlag.get("pv_kwp") is not None:
+        print("  Dachneigung und Ausrichtung kennt der E3DC nicht; sie lassen sich im Browser anpassen.")
+    wallbox = vorschlag.get("wallbox")
+    if wallbox is True:
+        wallbox_text = "gemeldet, Einrichtung im Browser (Einfache Ansicht › Wallbox)"
+    else:
+        wallbox_text = "keine gemeldet" if wallbox is False else "nicht gelesen"
+    print(f"  {'E3DC-Wallbox:':<22}{wallbox_text}")
+    if all(wert is None for _name, wert, _einheit in zeilen):
+        return werte
+    if str(ask("\nDiese Werte übernehmen? (j/n)", "j", False) or "").strip().lower() != "j":
+        print("→ Nicht übernommen; die Werte lassen sich im Browser eintragen.")
+        return werte
+    for schluessel in ("speichergroesse", "wrleistung", "einspeiselimit"):
+        if vorschlag.get(schluessel) is not None:
+            werte[schluessel] = f"{vorschlag[schluessel]:g}"
+    if vorschlag.get("pv_kwp") is not None:
+        werte["forecast1"] = f"35/0/{vorschlag['pv_kwp']:g}"
+    return werte
+
+
+def _verdeckt(prompt, bisher):
+    hinweis = " (Enter behält die bisherige Eingabe)" if bisher else ""
+    return getpass.getpass(f"{prompt}{hinweis}: ") or bisher
+
+
+def _pflichtangabe(abfrage, name):
+    """Wiederholt die Abfrage, bis sie nicht leer ist; ohne Passwort und RSCP-Passwort startet der Livedienst nicht."""
+    while True:
+        wert = abfrage()
+        if str(wert or "").strip():
+            return wert
+        print(f"✗ {name} ist Pflicht: Ohne diese Angabe meldet sich E3DC-Control nicht am E3DC an.")
+
+
+def verbindung_und_anlage_abfragen():
+    """Fragt die Verbindung zum E3DC ab, prüft sie sofort und schlägt Anlagenwerte vor.
+
+    Anlagenwerte stehen nur nach Bestätigung in der Konfiguration; ohne Bestätigung, ohne
+    Verbindung oder bei unbekannten Werten bleiben sie leer.
+    """
+    werte = {
+        "server_ip": "", "server_port": "5033", "user": "", "password": "", "aes": "",
+        "speichergroesse": "", "wrleistung": "", "einspeiselimit": "", "forecast1": "",
+    }
+    print("\n--- VERBINDUNG ZUM E3DC ---\n")
+    print("Benötigt werden IP-Adresse, Benutzer mit Passwort und RSCP-Passwort des E3DC.")
+    print(_RSCP_PASSWORT_WEG)
+    print(_BENUTZER_WEG)
+    print("Ohne IP-Adresse geht es ohne Verbindung weiter; alles lässt sich später im Browser eintragen.\n")
+    fragen = ("adresse", "benutzer", "rscp")
+    while True:
+        if "adresse" in fragen:
+            werte["server_ip"] = str(ask("IP-Adresse des E3DC", werte["server_ip"], False) or "").strip()
+            if not werte["server_ip"]:
+                print("→ Ohne IP-Adresse: Verbindung später im Browser eintragen.")
+                return werte
+            werte["server_port"] = str(ask("Port", werte["server_port"] or "5033", False) or "5033").strip()
+        if "benutzer" in fragen:
+            # Enter übernimmt den Vorschlag bzw. die vorige Eingabe; leer bleibt der Benutzer nie.
+            werte["user"] = str(ask("E3DC-Benutzer", werte["user"] or _BENUTZER_VORSCHLAG, False) or "").strip()
+            werte["password"] = _pflichtangabe(
+                lambda: _verdeckt("Passwort des E3DC-Benutzers", werte["password"]),
+                "Das Passwort des E3DC-Benutzers",
+            )
+        if "rscp" in fragen:
+            werte["aes"] = _pflichtangabe(
+                lambda: _verdeckt("RSCP-Passwort (AES-Passwort)", werte["aes"]),
+                "Das RSCP-Passwort",
+            )
+        print("\n→ Verbindung zum E3DC wird geprüft …")
+        ergebnis, verbindung = e3dc_verbindung_pruefen(
+            werte["server_ip"], werte["server_port"], werte["user"], werte["password"], werte["aes"],
+        )
+        if ergebnis == "ok":
+            print("✓ Verbindung und Anmeldung in Ordnung.")
+            werte.update(vorschlaege_bestaetigen(e3dc_anlage_erkennen(verbindung)))
+            return werte
+        print(_VERBINDUNG_MELDUNG[ergebnis])
+        if str(ask("Eingabe korrigieren? (j/n)", "j", False) or "").strip().lower() != "j":
+            print("→ Die Angaben werden ungeprüft übernommen und lassen sich im Browser ändern.")
+            return werte
+        fragen = _VERBINDUNG_NACHFRAGE[ergebnis]
+
+
+def speicherregelung_abfragen():
+    """Letzte Frage der Neuinstallation vor dem Start der Dienste; Vorschlag J, nur „n“ schaltet aus."""
+    print("\n--- SPEICHERREGELUNG ---\n")
+    print("Eingeschaltet regelt E3DC-Control den Speicher gleich nach dem Start der Dienste.")
+    print("Ausgeschaltet beobachtet E3DC-Control nur und sendet dem Speicher nichts; einschalten lässt sie sich")
+    print(f"jederzeit {_SPEICHERREGELUNG_WEG}.")
+    antwort = str(input(_SPEICHERREGELUNG_FRAGE) or "").strip().lower()
+    return not antwort.startswith("n")
+
+
+def _in_web_konfiguration(cfg, speicherregelung=None):
+    """Überträgt Verbindung und Startwert der Speicherregelung in die Web-Konfiguration einer neuen Installation.
+
+    Die Web-Konfiguration entsteht schon beim Einrichten des Webportals mit leeren
+    Verbindungsfeldern; der spätere Import aus e3dc.config.txt füllt nur fehlende Schlüssel
+    und übernimmt die Verbindung deshalb nicht. Steht dort schon eine Verbindung (bestehende
+    Installation), bleibt die Web-Konfiguration unverändert. Die Speicherregelung wird nur bei
+    „n“ geschrieben; ohne Schlüssel bleibt sie wie bisher eingeschaltet.
+    """
+    aenderung = {}
+    if str(cfg.get("server_ip") or "").strip():
+        aenderung.update({
+            "server_ip": cfg["server_ip"],
+            "server_port": cfg["server_port"],
+            "e3dc_user": cfg["user"],
+            "e3dc_password": cfg["password"],
+            "aes_password": cfg["aes"],
+        })
+    if speicherregelung is False:
+        # Wie der Schalter im Config-Editor: Wert und Zeitpunkt in einer Speicherung.
+        aenderung.update({
+            "storage_regulation_enabled": 0,
+            "storage_regulation_changed_ts": f"{time.time():.6f}",
+        })
+    if not aenderung:
+        return None
+    from . import config_manager
+
+    daten = config_manager._load_v4()
+    if isinstance(daten, dict) and daten:
+        if str(daten.get("server_ip") or "").strip():
+            print("ℹ️  Die Web-Konfiguration enthält bereits eine E3DC-Verbindung; sie bleibt unverändert.")
+            return False
+        daten.update(aenderung)
+        if config_manager._save_v4(config_manager._sort_by_blocks(daten)) is True:
+            if "server_ip" in aenderung:
+                print("✓ Verbindung zum E3DC in die Web-Konfiguration übernommen.")
+            if speicherregelung is False:
+                print(f"✓ Die Speicherregelung bleibt nach dem Start aus; einschalten {_SPEICHERREGELUNG_WEG}.")
+            return True
+    print("⚠ Die Angaben konnten nicht in die Web-Konfiguration übernommen werden; bitte im Browser prüfen.")
+    log_warning("create_config", "Angaben konnten nicht in die Web-Konfiguration übernommen werden")
+    return False
+
+
 def create_e3dc_config(headless=False, *, install_path=None, install_user=None):
-    """Kompletter Config-Wizard mit allen Parametern und Defaults."""
+    """Grundkonfiguration: Verbindung prüfen, Anlagenwerte vorschlagen, übrige Werte mit Vorgaben."""
     print("\n=== E3DC-Konfiguration erstellen ===\n")
     config_logger.info("Starte Konfigurations-Wizard.")
 
@@ -279,198 +623,17 @@ def create_e3dc_config(headless=False, *, install_path=None, install_user=None):
         ):
             return True
         else:
-            print("\nFortfahren mit manuellem Wizard...\n")
-            config_logger.warning("Kopieren der Konfiguration fehlgeschlagen, fahre mit manuellem Wizard fort.")
+            print("\nFortfahren mit neuer Konfiguration...\n")
+            config_logger.warning("Kopieren der Konfiguration fehlgeschlagen, fahre mit neuer Konfiguration fort.")
 
-    cfg = {}
+    # Alle Werte außer der Verbindung und den bestätigten Anlagenwerten folgen den Vorgaben;
+    # eingestellt werden sie im Browser (Zahnrad › Einfache Ansicht).
+    cfg = _standard_konfiguration()
+    speicherregelung = None
+    if not headless:
+        cfg.update(verbindung_und_anlage_abfragen())
+        speicherregelung = speicherregelung_abfragen()
 
-    # =========================================================
-    # DIREKTVERMARKTUNG
-    # =========================================================
-    print("\n--- DIREKTVERMARKTUNG ---\n")
-    dv_input = ask("Direktvermarktung aktiv? (j/n)", "n", headless)
-    cfg["dv"] = "1" if dv_input.lower() == "j" else "0"
-
-    if cfg["dv"] == "1":
-        cfg["dvwbkwh"] = ask("Wallbox-Bedarf E-Auto (kWh)", "30", headless)
-        cfg["dvmp"] = ask("Marktprämie (€/MWh)", "60", headless)
-    else:
-        cfg["dvwbkwh"] = "30"
-        cfg["dvmp"] = "60"
-
-    # =========================================================
-    # GRUNDDATEN
-    # =========================================================
-    print("--- GRUNDDATEN ---\n")
-    cfg["server_ip"] = ask("E3DC IP-Adresse", "", headless)
-    cfg["server_port"] = ask("Port", "5033", headless)
-    cfg["user"] = ask("Benutzername", "", headless)
-    cfg["password"] = ask("Passwort", "", headless)
-    cfg["aes"] = ask("AES-Passwort", "", headless)
-
-    # =========================================================
-    # LEISTUNGS- UND SPEICHERPARAMETER
-    # =========================================================
-    print("\n--- LEISTUNGS- UND SPEICHERPARAMETER ---\n")
-    cfg["wrleistung"] = ask("Wechselrichterleistung (W)", "11700", headless)
-    cfg["speichergroesse"] = ask("Speichergröße (kWh)", "15", headless)
-    cfg["speicherEV"] = ask("Speicher Eigenverbrauch (W)", "80", headless)
-    cfg["speicherETA"] = ask("Speicher Wirkungsgrad", "0.97", headless)
-    cfg["einspeiselimit"] = ask("Einspeiselimit (kW)", "10.3", headless)
-    cfg["unload"] = ask("Unload (%)", "65", headless)
-    cfg["ladeschwelle"] = ask("Ladeschwelle (%)", "70", headless)
-    cfg["ladeende"] = ask("Ladeende (%)", "85", headless)
-    cfg["ladeende2"] = ask("Ladeende2 (%)", "91", headless)
-    cfg["Ladeende2rampe"] = ask("Ladeende2-Rampe", "2", headless)
-    cfg["maximumLadeleistung"] = ask("Maximale Ladeleistung (W)", "12500", headless)
-    cfg["powerfaktor"] = ask("Powerfaktor", "1.75", headless)
-    cfg["rb"] = ask("Regelbeginn", "7", headless)
-    cfg["re"] = ask("Regelende", "12.5", headless)
-    cfg["le"] = ask("Ladeende", "14.2", headless)
-
-    # =========================================================
-    # WALLBOX
-    # =========================================================
-    print("\n--- WALLBOX ---\n")
-    wb_id = ask("E3DC Wallbox ID (0-n, oder -1 für keine)", "0", headless)
-    cfg["wallbox"] = wb_id
-
-    is_wb_configured = False
-    try:
-        is_wb_configured = int(cfg.get("wallbox", -1)) >= 0
-    except (ValueError, TypeError):
-        pass
-
-    if is_wb_configured:
-        cfg["wbmode"] = ask("WB Modus", "4", headless)
-        cfg["wbminlade"] = ask("WB Mindestladeleistung (W)", "1200", headless)
-        cfg["wbminSoC"] = ask("WB Mindest-SoC (%)", "85", headless)
-        # 32 A nur nach bewusster Auswahl; unbeaufsichtigte/Enter-Installationen
-        # bleiben auf dem verbreiteten und konservativen 16-A-Vertrag.
-        cfg["wbmaxladestrom"] = ask("WB Maximalstrom (A)", "16", headless)
-        cfg["wbminladestrom"] = ask("WB Mindeststrom (A)", "6", headless)
-        cfg["wbhour"] = ask("WB hour-Modus", "0", headless)
-        cfg["Wbvon"] = ask("WB hour Startzeit", "22", headless)
-        cfg["Wbbis"] = ask("WB hour Endzeit", "6", headless)
-    else:
-        # Defaults setzen, falls keine Wallbox
-        cfg["wbmode"] = ""
-        cfg["wbminlade"] = ""
-        cfg["wbminSoC"] = ""
-        cfg["wbmaxladestrom"] = ""
-        cfg["wbminladestrom"] = ""
-        cfg["wbhour"] = ""
-        cfg["Wbvon"] = ""
-        cfg["Wbbis"] = ""
-
-    # =========================================================
-    # WÄRMEPUMPE
-    # =========================================================
-    print("\n--- WÄRMEPUMPE & HEIZSTAB ---\n")
-    wp = ask("Wärmepumpe vorhanden? (j/n)", "n", headless)
-    cfg["WP"] = (wp.lower() == "j")
-
-    if cfg["WP"]:
-        cfg["shellyem_ip"] = ask("Shelly EM IP", "", headless)
-        cfg["WPHeizlast"] = ask("Heizlast (kW)", "18", headless)
-        cfg["WPHeizgrenze"] = ask("Heizgrenze (°C)", "13", headless)
-        cfg["WPLeistung"] = ask("Heizleistung (kW)", "20", headless)
-        cfg["WPMin"] = ask("Min-Verbrauch (kW)", "0.5", headless)
-        cfg["WPMax"] = ask("Max-Verbrauch (kW)", "4.7", headless)
-    else:
-        # Defaults setzen
-        cfg["shellyem_ip"] = ""
-        cfg["WPHeizlast"] = ""
-        cfg["WPHeizgrenze"] = ""
-        cfg["WPLeistung"] = ""
-        cfg["WPMin"] = ""
-        cfg["WPMax"] = ""
-
-    hs = ask("Heizstab vorhanden? (j/n)", "n", headless)
-    cfg["heizstab"] = "1" if hs.lower() == "j" else "0"
-    if cfg["heizstab"] == "1":
-        cfg["heizstab_ip"] = ask("Heizstab IP-Adresse", "", headless)
-    else:
-        cfg["heizstab_ip"] = ""
-
-    # =========================================================
-    # AWATTAR
-    # =========================================================
-    print("\n--- AWATTAR ---\n")
-    aw = ask("Awattar aktiv? (j/n)", "j", headless)
-    cfg["awattar"] = (aw.lower() == "j")
-
-    if cfg["awattar"]:
-        cfg["awmwst"] = ask("MwSt (%)", "19", headless)
-        cfg["awnebenkosten"] = ask("Nebenkosten (ct)", "15.915", headless)
-        cfg["awaufschlag"] = ask("Aufschlag (%)", "10", headless)
-        cfg["awland"] = ask("Land (de/at/ch)", "de", headless)
-        cfg["awreserve"] = ask("Reserve (%)", "20", headless)
-    else:
-        cfg["awmwst"] = ""
-        cfg["awnebenkosten"] = ""
-        cfg["awaufschlag"] = ""
-        cfg["awland"] = ""
-        cfg["awreserve"] = ""
-
-    # =========================================================
-    # OPENMETEO + FORECAST
-    # =========================================================
-    print("\n--- OPENMETEO & FORECAST ---\n")
-    om = ask("OpenMeteo aktiv? (j/n)", "j", headless)
-    cfg["openmeteo"] = (om.lower() == "j")
-
-    if cfg["openmeteo"]:
-        cfg["hoehe"] = ask("Breitengrad (°N)", str(DEFAULT_LATITUDE), headless)
-        cfg["laenge"] = ask("Längengrad (°E)", str(DEFAULT_LONGITUDE), headless)
-
-        print("\n--- Forecast Parameter ---")
-        cfg["forecast1"] = ask("Forecast1 (Neigung/Azimut/kWp)", "35/0/10.0", headless)
-
-        # Forecast 2?
-        f2 = ask("Forecast2 hinzufügen? (j/n)", "n", headless)
-        cfg["forecast2_enabled"] = (f2.lower() == "j")
-        if cfg["forecast2_enabled"]:
-            cfg["forecast2"] = ask("Forecast2 (Neigung/Azimut/kWp)", "0/90/5.0", headless)
-        else:
-            cfg["forecast2"] = ""
-
-        # Forecast 3?
-        f3 = ask("Forecast3 hinzufügen? (j/n)", "n", headless)
-        cfg["forecast3_enabled"] = (f3.lower() == "j")
-        if cfg["forecast3_enabled"]:
-            cfg["forecast3"] = ask("Forecast3 (Neigung/Azimut/kWp)", "0/-90/5.0", headless)
-        else:
-            cfg["forecast3"] = ""
-
-        cfg["ForecastSoc"] = ask("Forecast SOC-Faktor", "1.2", headless)
-        cfg["ForecastConsumption"] = ask("Forecast Verbrauchsfaktor", "1", headless)
-        cfg["ForecastReserve"] = ask("Forecast Reserve (%)", "5", headless)
-    else:
-        # Defaults setzen
-        cfg["hoehe"] = ""
-        cfg["laenge"] = ""
-        cfg["forecast1"] = ""
-        cfg["forecast2"] = ""
-        cfg["forecast3"] = ""
-        cfg["forecast2_enabled"] = False
-        cfg["forecast3_enabled"] = False
-        cfg["ForecastSoc"] = ""
-        cfg["ForecastConsumption"] = ""
-        cfg["ForecastReserve"] = ""
-
-    # =========================================================
-    # TELEGRAM
-    # =========================================================
-    print("\n--- TELEGRAM BENACHRICHTIGUNGEN ---\n")
-    cfg["telegram_token"] = ask("Telegram Bot Token", "", headless)
-    cfg["telegram_chat_id"] = ask("Telegram Chat ID", "", headless)
-    cfg["telegram_stats_enable"] = "1" if ask("Tägliche Statistik (07:00 Uhr) senden? (j/n)", "n", headless).lower() == "j" else "0"
-    cfg["telegram_weekly_enable"] = "1" if ask("Wöchentliche Statistik (Sonntag 20:00) senden? (j/n)", "j", headless).lower() == "j" else "0"
-
-    # =========================================================
-    # DATEI SCHREIBEN
-    # =========================================================
     if write_e3dc_config(
         cfg,
         install_path=authority["install_path"],
@@ -478,6 +641,8 @@ def create_e3dc_config(headless=False, *, install_path=None, install_user=None):
     ) is not True:
         return False
     print(f"\n✓ Konfiguration gespeichert unter {authority['config_path']}\n")
+    if not headless:
+        _in_web_konfiguration(cfg, speicherregelung)
     log_task_completed("Konfiguration erstellen", details="Manuell über Wizard erstellt")
     return True
 

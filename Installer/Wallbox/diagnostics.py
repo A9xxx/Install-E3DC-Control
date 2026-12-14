@@ -311,7 +311,6 @@ def wallbox_critical_events(wallboxes, *, budget_stale=False, budget_timeout=Fal
             "effective_current_output_gate",
             "vehicle_current_output_gate",
             "multi_allocation_output_gate",
-            "peak_shaving_output_gate",
             "openwb_pro_one_phase_output_gate",
         ):
             blocked = _blocked_gate_event(gate_name, raw.get(gate_name))

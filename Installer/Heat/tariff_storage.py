@@ -88,8 +88,7 @@ def apply(config, live, payload, request, *, now, reserve_pct, previous_state=No
                 and ((result.get('mode') == 0 and (not result.get('protected') or peak_owner))
                      or battery_not_feeding)
                 and not result.get('hard_mode_guard_errors')
-                and enabled(config.get('auto_mode')) and (boost_active or str(config.get('wp_type')) == '0')
-                and enabled(config.get('heat_policy_runtime_enable')))
+                and enabled(config.get('auto_mode')) and (boost_active or str(config.get('wp_type')) == '0'))
     contract = {'ts': now, 'safety_free': safe, 'intent_revision': request.get('intent_revision'),
                 'hold_w': None, 'peak_priority_w': None, 'active': False, 'reason': 'safety_or_source_blocked' if not safe else 'no_active_request'}
     # Das Reserve-Veto entfällt nur mit vollständigem Beleg; Insel, ungültige Daten und

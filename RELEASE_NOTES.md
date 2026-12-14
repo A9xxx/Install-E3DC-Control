@@ -1,3 +1,44 @@
+# E3DC-Control v5.6.3
+
+E3DC-Control 5.6.3 ist ein Funktions- und Korrekturupdate zu 5.6.2. Die wichtigsten Änderungen betreffen die Einrichtung neuer Installationen, die Lastspitzenkappung an der Wallbox, den Heizstab bei Wolken und die neue Speicherregelung, die sich jetzt als experimentelle Funktion einschalten lässt.
+
+## Vor dem Update und geändertes Verhalten
+
+- **Während des Updates kein Fahrzeug anstecken.** Solange die Dienste neu starten, regelt E3DC-Control keine Wallbox.
+- **Heizstab bei Wolken:** Ein laufender Heizstab folgt dem Sonnenanteil. Den Rest trägt der Akku nur noch aus einem Wolkenpuffer von 0,5 % der Speicherkapazität, mindestens 50 Wh; bisher lief der Heizstab ohne Sonne unbegrenzt aus dem Akku weiter. Ist der Puffer aufgebraucht, schaltet ein Shelly-Heizstab aus, eine ELWA folgt dem Sonnenanteil. Bei wechselhaftem Wetter kann das Warmwasser abends dadurch weniger heiß sein. Die Ausschalt-Schwelle „Mindestüberschuss minus 500 W“ entfällt; manuelles Vollgas belastet den Puffer nicht.
+- **Lastspitzenkappung an der Wallbox:** Der Rest der laufenden Zähler-Viertelstunde begrenzt die Wallboxen jetzt in der Regelung selbst, auch beim Laden aus dem Netz; eine laufende Ladung wird darauf gesenkt. Reicht der Rest nicht für den Mindeststrom, endet die Ladung nach drei Minuten, frühestens nach der Mindestladezeit.
+- **Gemeinsame Wärmeplanung entfällt:** Der experimentelle Schalter „Wärme in die Gesamtplanung einbeziehen“ entfällt. War er eingeschaltet, arbeiten PV-Pause, Quell-Erholung, der Wärmepumpenstart bei Pre-Dump und der PV-Start von iDM, Stiebel, Dimplex und SG-Ready jetzt wieder wie bei ausgeschaltetem Schalter. Tariffenster-Heizen und Negativpreis-Netzboost hängen nur noch an ihrem eigenen Schalter (Standard aus).
+- **Wärmepumpe am Shelly-Pro3EM-Relais:** Eine laufende Wärmepumpe stoppt erst mehr als 5 Punkte unter dem Mindest-SoC des Heizstabs und erst nach ihrer Mindestlaufzeit; im Inselbetrieb schaltet das Relais sofort aus.
+- **E3DC-Wallbox ohne Fahrzeug:** Steht eine Abschaltung an, während die Box kein Fahrzeug meldet, stellt E3DC-Control sie nur auf 6 A und sendet kein Start-/Stopp-Umschaltsignal mehr. Ein angestecktes Fahrzeug beginnt deshalb mit 6 A; ab dem nächsten Regeltakt gilt wieder die Regelung. Pause, Not-Aus und die Ladepunktsperre stoppen unverändert.
+- **Neue Installation:** Die Konsole fragt nur noch die Verbindung zum E3DC und zum Schluss die Speicherregelung ab; alles Weitere wird im Browser über das Zahnrad › „Einfache Ansicht“ eingerichtet. Bestehende Installationen, das Update und die unbeaufsichtigte Installation bleiben unverändert.
+
+## Änderungen
+
+- **Installation:** Der Installer schlägt als Benutzer den Gerätebenutzer `local.user` vor und prüft die Verbindung sofort; bei einem Fehler fragt er nur die betroffenen Angaben erneut. Mit bestehender Verbindung übernimmt er nutzbare Speichergröße, Wechselrichterleistung, Einspeisegrenze, installierte PV-Leistung und eine gemeldete E3DC-Wallbox nach Bestätigung. Die Abfrage „Speicherregelung gleich einschalten?“ entscheidet, ob E3DC-Control den Speicher gleich nach dem Start mit Grundwerten regelt oder zunächst nur beobachtet. Die eingegebene Verbindung steht auch in der Web-Konfiguration.
+- **Wallbox:** Führt E3DC-Control eine Ladung, nennt die Statuszeile die Ladefreigabe mit dem angebotenen Strom (etwa „Ladefreigabe 32 A“) statt „Wallbox führt autonom“; sie springt gegen Ladeende nicht mehr hin und her. „Negativpreis-Boost: Wallbox freigegeben“ erscheint nur noch bei negativem Preis.
+- **Speicher:** Die neue Speicherregelung lässt sich als experimentelle Funktion einschalten (Standard aus): Schalter „Neue Speicherregelung führt den Speicher (experimentell)“ im Config-Editor unter „E3DC-Heimspeicher › Experimentelle Speicherregelung“, dann den angebotenen Neustart des Speicherdienstes bestätigen (Docker: Container neu starten). Die bestehende Regelung rechnet als Rückweg mit. Die Karte „Neue Speicherregelung“ in der Installationszentrale nennt Zustand und Rückweggründe im Klartext; das Diagnosepaket „Forum kompakt“ enthält Führungsstunden und Rückweggründe als feste Codes. Im Vergleichsbetrieb zählen gleich strenge Entscheidungen an der Notstrom-Vorhaltung nicht mehr als Abweichung, und bei Direktvermarktung mit Steuerung im Feldbetrieb rechnet die neue Regelung die Direktvermarktung mit.
+- **Wärmepumpe und Heizstab:** Der Heizstab-Dienst misst nach einem eigenen Schaltbefehl im selben Zyklus nach; ein Shelly-Heizstab schaltet beim Start aus dem Stand nicht mehr im Takt ein und aus. Heizstab „Vollgas 2h“ pausiert im Inselbetrieb und läuft nach der Rückkehr des Netzes weiter. Während Vollgas steuert E3DC-Control ein Pro3EM-Wärmepumpenrelais weiter. „Forum kompakt“ enthält bei eingerichtetem Heizstab die letzten 20 Ein- und Ausschaltvorgänge ohne Geräteadressen.
+- **Oberfläche:** Das Anlagenbild (experimentell) zeigt den Strom je Phase mit Richtung (Einspeisung mit Minuszeichen) und links oben die Außentemperatur. Die Speicherkarte im Dashboard wechselt bei aktiver Notstrom-Vorhaltung nicht mehr laufend auf „Reglerstatus fehlt oder ist zu alt“.
+- **Dokumentation:** Neuer Abschnitt „Vor der Installation“ in der README und im Quickstart: Speicherkarte vorbereiten, per SSH verbinden, RSCP-Passwort und Passwort für `local.user` am Display des E3DC vergeben (mit Fotos des Menüwegs).
+
+## Grenzen
+
+- Die neue Speicherregelung ist experimentell und standardmäßig aus. Bei eingeschalteter Direktvermarktung führt sie nicht. Verlangt eine Funktion, die sie nicht abdeckt, oder scheitert ihre Rechnung, führt bis zum nächsten Neustart des Speicherdienstes wieder die bestehende Regelung.
+- Im Feld geprüft sind in dieser Version das Anlagenbild mit Phasenrichtung und Außentemperatur auf einer Bare-Metal-Anlage sowie die Speicherführung der neuen Regelung auf zwei Bare-Metal-Anlagen; Bedienung über den Schalter, Rückweg und Anzeige im Führungsbetrieb sind in Tests geprüft. Lastspitzenkappung an der Wallbox, Heizstab mit Wolkenpuffer, das Shelly-Pro3EM-Wärmepumpenrelais, die E3DC-Wallbox ohne Fahrzeug und die neue Konsoleneinrichtung sind in Tests bzw. einer Testumgebung geprüft, im Feld noch nicht.
+- Die in den Release Notes zu 5.6.2 genannten Grenzen gelten weiter, soweit die Änderungen oben sie nicht ausdrücklich betreffen.
+
+## Updatehinweise
+
+- **Bare Metal:** Über „System Update“ aktualisieren und anschließend die Seite neu laden.
+- **Docker:** Den bestehenden Updateweg verwenden. Einen festen Versionsstand bei Veröffentlichung bewusst auf 5.6.3 ändern; eine reine Image-Aktualisierung ohne Neuerstellen des Containers aktiviert die neue Version nicht.
+- **Von älteren Versionen:** Die Updatehinweise der übersprungenen Versionen gelten weiter.
+
+## Rückfall
+
+Auf Bare Metal das beim Update angelegte verifizierte Backup verwenden. Bei Docker den bestehenden Updateweg mit der vorherigen Version 5.6.2 nutzen und den Container neu erstellen. Anschließend den Wallbox-Modus und den Schalter „Wärme in die Gesamtplanung einbeziehen“ prüfen; unter 5.6.2 führt wieder die bisherige Speicherregelung. Einzelheiten stehen in [doc/Rollback.md](doc/Rollback.md).
+
+---
+
 # E3DC-Control v5.6.2
 
 E3DC-Control 5.6.2 ist ein Funktions- und Korrekturupdate zu 5.6.1. Die wichtigsten Änderungen betreffen das Laden bei negativen Strompreisen, die Wallbox am Hausanschluss, das Tariffenster-Heizen und den PV-Start der Wärmepumpe sowie den Config-Editor.

@@ -4944,6 +4944,7 @@ def augment_consumer_live(
             "Heater_Start_Ready",
             "Heater_Running_Reclaimable",
             "Heater_Start_Request_W",
+            "hs_manual_override",
             "Heizstab_Power",
         ):
             merged.pop(key, None)
@@ -4987,6 +4988,8 @@ def augment_consumer_live(
         )
         if heater_measurement_contract_valid:
             merged["Heater_Evidence_TS"] = float(heater_measurement_ts)
+            if heater.get("hs_manual_override") == "full":
+                merged["hs_manual_override"] = "full"
             merged["Heizstab_Power"] = heater_power_w
     return merged
 
@@ -6327,6 +6330,11 @@ def build_decision_history_record_with_context(
         "external_veto": copy.deepcopy(payload.get("smartcharge_external_veto"))
         if isinstance(payload.get("smartcharge_external_veto"), dict)
         else None,
+        # Welcher Regler führt (Code und Satz des Kerns) und dessen Ausfallblock der Wallbox-Daten; nur Diagnose.
+        "speicherkern_fuehrung": copy.deepcopy(payload.get("speicherkern_fuehrung"))
+        if isinstance(payload.get("speicherkern_fuehrung"), dict)
+        else None,
+        "wallbox_data_outage": wallbox_ausfallblock_fuehrend(payload),
         "decision": {
             "state": payload.get("state"),
             "label": payload.get("state_label", payload.get("state")),
@@ -8949,13 +8957,18 @@ def build_display(payload: Dict[str, Any], *, now_s: Optional[float] = None) -> 
             safe_int(central.get("battery_share_w"), 0),
             "%d W" % frame if frame is not None else "unbekannt (Messung fehlt)",
         )
-    return {
+    display = {
         "manager_title": "Speicher-Regelung",
         "control_owner": control_owner,
         "control_owner_label": f"{control_owner} führt" if control_owner else "",
         "state_label": label,
         "display_reason": market_control_display_text(payload) or reason,
     }
+    fuehrung = payload.get("speicherkern_fuehrung")
+    if isinstance(fuehrung, dict) and fuehrung.get("aktiv") is True and fuehrung.get("code"):
+        # Führt der Kern, nennt die Anzeige ihn mit Code und Satz statt Zustand und Grund des mitrechnenden Reglers.
+        display.update(speicherkern_anzeige(fuehrung))
+    return display
 
 
 def negative_price_absorb_contract_active(
@@ -23312,10 +23325,39 @@ def build_flexible_consumer_budget_contract(
                      and heater_command_eligible and heater_evidence_fresh
                      and live.get("Heater_Running_Reclaimable") is True))
     )
+    # Heizstab ohne Sonne: Die Buchung bleibt seine Istleistung (Untergrenze
+    # oben, genau einmal); nur der Befehl folgt dem Sonnenanteil plus
+    # Wolkenpuffer, und nach einer Wolke startet er erst, wenn die Sonne das
+    # Konto zurückgezahlt hat, wie im Speicherkern (eine Funktion). Bis dahin
+    # (Kappe 0 für den stehenden Heizstab) gibt es kein Startangebot, damit
+    # kein unannehmbares Angebot die Startfreigabe verbraucht. Sonnenanteil ist
+    # PV nach dem Haus ohne Heizstab und ohne Wallboxen, nach laufender
+    # Wärmepumpe. Eine Pre-Dump-Freigabe für den Heizstab entlädt den Akku
+    # bewusst und kappt deshalb nicht.
+    heater_running_w = measured_acceptance_w["heater"]
+    heater_buffer = {"kappe_w": None, "zustand": None}
+    if not protected_release["heater"]:
+        heater_buffer = kern_budget.heizstab_puffer(
+            heater_running_w,
+            int(signed_residual_w)
+            + (max(0, int(wallbox_current_w)) if wallbox_power_evidence_fresh else 0)
+            + heater_running_w
+            if evidence_valid
+            else None,
+            puffer_wh=kern_budget.heizstab_puffer_wh(cfg),
+            vorher=previous_contract.get("heater_cloud_buffer"),
+            jetzt_s=now_s,
+            soc=source.soc if source.soc_valid else None,
+            min_soc=kern_budget.heizstab_min_soc(cfg),
+            reserve=protected,
+            relais=kern_budget.heizstab_relais(cfg),
+            vollgas=kern_budget.heizstab_vollgas(live, now_s),
+        )
     heater_start_ready = bool(
         heater_command_eligible
         and heater_evidence_fresh
         and live.get("Heater_Start_Ready") is True
+        and (heater_running_w > 0 or heater_buffer["kappe_w"] != 0)
     )
     heatpump_start_request_w = (
         live.get("Heatpump_Start_Request_W")
@@ -25207,6 +25249,19 @@ def build_flexible_consumer_budget_contract(
         else 0
         for consumer in ("heatpump", "wallbox", "heater")
     }
+    # Heizstab ohne Sonne (Wolkenpuffer, berechnet vor dem Startangebot): Die
+    # Buchung bleibt seine Istleistung, nur der Befehl folgt der Kappe.
+    contract["heater_cloud_buffer"] = heater_buffer["zustand"]
+    heater_buffer_cap_w = heater_buffer["kappe_w"]
+    if heater_buffer_cap_w is not None and command_allocations["heater"] > heater_buffer_cap_w:
+        contract["runtime_caps_w"] = dict(
+            contract.get("runtime_caps_w") or {}, heater=heater_buffer_cap_w
+        )
+        command_allocations["heater"] = (
+            0
+            if 0 < heater_buffer_cap_w < safe_int((contract.get("minimums_w") or {}).get("heater"), 0)
+            else heater_buffer_cap_w
+        )
     contract["accounting_allocations"] = accounting_allocations
     contract["command_eligible"] = command_eligible_map
     contract["command_allocations"] = command_allocations
@@ -37392,13 +37447,23 @@ def write_state(payload: Dict[str, Any], plan: Dict[str, Any]) -> None:
     if isinstance(payload.get("heat_tariff_shift"), dict):
         state["heat_tariff_shift"] = copy.deepcopy(payload["heat_tariff_shift"])
     # Das Dashboard liest den Ausfallblock der Wallbox-Daten aus dieser Datei (get_live_json.php).
-    if isinstance(payload.get("wallbox_data_outage"), dict):
-        state["wallbox_data_outage"] = copy.deepcopy(payload["wallbox_data_outage"])
+    ausfall = wallbox_ausfallblock_fuehrend(payload)
+    if ausfall is not None:
+        state["wallbox_data_outage"] = ausfall
     for key in ("direct_marketing_grid_blocked", "direct_marketing_grid_owner_reason",
                 "direct_marketing_grid_owner_hint"):
         if key in payload:
             state[key] = payload[key]
     atomic_write_on_change(STATE_F, state, indent=2)
+
+
+def wallbox_ausfallblock_fuehrend(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Ausfallblock der Wallbox-Daten für Zustands- und Entscheidungsdatei: der des führenden Reglers. Führt der Kern,
+    steht er im Führungsbudget (eigene Aufnahme des Kerns); fehlt er dort, fehlt der Schlüssel, nie der Block des
+    mitrechnenden alten Reglers."""
+    quelle = payload.get("budget") if (payload.get("speicherkern_fuehrung") or {}).get("aktiv") is True else payload
+    block = quelle.get("wallbox_data_outage") if isinstance(quelle, dict) else None
+    return copy.deepcopy(block) if isinstance(block, dict) else None
 
 
 def write_peak_shaving_interval_state(payload: Dict[str, Any]) -> None:
@@ -46914,9 +46979,12 @@ def schatten_datei_schreiben(path, data, maximum):
 
 
 def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=None,
-                    uebergabe=None, bindefehler=None, grund=None, ende=False, vorab=None):
-    """Abgeschlossener Diagnoseblock hinter sämtlichen produktiven Schreibern."""
+                    uebergabe=None, bindefehler=None, grund=None, ende=False, vorab=None, kennzahlen=None):
+    """Abgeschlossener Diagnoseblock hinter sämtlichen produktiven Schreibern. ``kennzahlen``: feste Zusatzzähler der
+    Führung (Diagnose, Fehlstellen) für diesen Zyklus, auch wenn er nicht vergleichbar ist."""
     t0 = time.monotonic()
+    zusatz = dict(diagnose=tuple((kennzahlen or {}).get("diagnose") or ()),
+                  fehlstellen=tuple((kennzahlen or {}).get("fehlstellen") or ()))
     neu = zustand
     stunde, tag, boot_id = int(start // 3600 * 3600), 0, None
     before_payload = None
@@ -46944,15 +47012,15 @@ def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=
             schreiben(zustand, aggregate=True)
             return zustand
         if zustand.gesperrt:
-            neu = schatten.ausgelassen(zustand, "gesperrt", **args)
+            neu = schatten.ausgelassen(zustand, "gesperrt", **args, **zusatz)
         elif grund:
-            neu = schatten.ausgelassen(zustand, grund, **args)
+            neu = schatten.ausgelassen(zustand, grund, **args, **zusatz)
         elif time.time() - start >= 0.5 * cycle_s:
-            neu = schatten.ausgelassen(zustand, "zeitbudget", **args)
+            neu = schatten.ausgelassen(zustand, "zeitbudget", **args, **zusatz)
         elif bindefehler is not None:
             raise bindefehler
         elif uebergabe is None:
-            neu = schatten.ausgelassen(zustand, "produktpfad_ohne_vergleich:ausgang", **args)
+            neu = schatten.ausgelassen(zustand, "produktpfad_ohne_vergleich:ausgang", **args, **zusatz)
         else:
             if vorab is not None:
                 # Kernbetrieb: der vor dem Ausgang gerechnete und gesendete Schritt; der alte Pfad ist die
@@ -46998,8 +47066,11 @@ def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=
             if (isinstance(produkt_veto, dict) and type(produkt_veto.get("active")) is bool
                     and produkt_veto["active"] != eigen_veto["active"]):
                 vergleich["diagnose"] = list(vergleich["diagnose"]) + ["SMARTCHARGE"]
+            for key, codes in zusatz.items():
+                if codes:
+                    vergleich[key] = list(vergleich.get(key) or ()) + list(codes)
             if time.time() - start >= 0.5 * cycle_s:
-                neu = schatten.ausgelassen(zustand, "zeitbudget", **args,
+                neu = schatten.ausgelassen(zustand, "zeitbudget", **args, **zusatz,
                     laufzeit_ms=(time.monotonic() - t0) * 1000)
             else:
                 neu = schatten.fortschreiben(zustand, vergleich, **args,
@@ -47020,7 +47091,7 @@ def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=
         if note.get("log_traceback"):
             log.error("Neue Speicherregelung im Vergleichsbetrieb: Diagnosefehler (%d in Folge)", note["count"])
         try:
-            neu = schatten.ausgelassen(zustand, "schattenfehler", jetzt=start, stunde=stunde, tag=tag)
+            neu = schatten.ausgelassen(zustand, "schattenfehler", jetzt=start, stunde=stunde, tag=tag, **zusatz)
             neu.fehler = {"count": note["count"], "code": "SCHATTENFEHLER"}
             schreiben(neu)
         except Exception:
@@ -47048,15 +47119,19 @@ def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=
     return neu
 
 
-# Speicherkern-Führung mit Rückweg bis zum Dienstneustart. Der Kern führt die
-# Akkubefehle nur im Pilotstand (KERN_PILOTSTAND; in Releases False, dort wirkt der Eintrag nicht) und nur vor dem
-# Ablaufdatum des Eintrags. Die Führung ist eine Prozessgröße: Sie entsteht nur im ersten Zyklus nach dem Dienststart
-# und endet im Lauf nur (Eintrag aus oder abgelaufen, Kernfehler). Der alte Entscheider rechnet jeden Zyklus mit und
-# ist der Rückweg. Eine Stufe auf Zeit: entfällt mit dem Rückbau der alten Entscheidungskette.
-KERN_PILOTSTAND = False
-KERN_FUEHRUNG_SCHLUESSEL = "speicherkern_fuehrung_bis"
-KERN_FUEHRUNG_HOECHSTENS_TAGE = 92
+# Speicherkern-Führung mit Rückweg bis zum Dienstneustart (experimentell, Schalter Standard aus). Die Führung ist eine
+# Prozessgröße: Sie entsteht nur im ersten Zyklus nach dem Dienststart und endet im Lauf nur (Schalter aus,
+# Direktvermarktung ein, nicht abgedeckte Funktion, Kernfehler). Der alte Entscheider rechnet jeden Zyklus mit und ist
+# der Rückweg. Eine Stufe auf Zeit: entfällt mit dem Rückbau der alten Entscheidungskette.
+KERN_FUEHRUNG_SCHLUESSEL = "speicherkern_fuehrung_enable"
+# Rückweggrund → fester Diagnosezähler (Stundentabelle des Vergleichs); ``nicht_abgedeckt:<Fehlstelle>`` zählt unter
+# seinem Präfix, die Fehlstelle im Fehlstellenzähler desselben Zyklus.
+KERN_RUECKWEG_DIAGNOSE = {"aus": "RUECKWEG_AUS", "direktvermarktung": "RUECKWEG_DIREKTVERMARKTUNG",
+                          "nicht_abgedeckt": "RUECKWEG_NICHT_ABGEDECKT", "vergleich_gesperrt": "RUECKWEG_VERGLEICH_GESPERRT",
+                          "aufnahme": "RUECKWEG_AUFNAHME", "soll_ungueltig": "RUECKWEG_SOLL_UNGUELTIG",
+                          "budget": "RUECKWEG_BUDGET", "ausnahme": "RUECKWEG_AUSNAHME"}
 KERN_RUECKWEG_MELDUNG = "Neue Speicherregelung: Rückweg zum bisherigen Regler bis zum Dienstneustart"
+KERN_ANZEIGE_TITEL = "Neue Speicherregelung"
 # Positivliste des einen Ausgangs im Kernbetrieb: Messung und Gerätegrenzen des Takts. Kein Ausgangsschalter des alten
 # Entscheiders (Unterdrückung, WP-Befehlsform, Schutzflag, Besitzerfelder) erreicht den Kernbefehl.
 KERN_AUSGANGSFELDER = (
@@ -47067,25 +47142,14 @@ KERN_AUSGANGSFELDER = (
 )
 
 
-def speicherkern_fuehrung(cfg, jetzt, pilotstand=None):
-    """Schalterstand je Zyklus. Wirksam nur im Pilotstand, mit gültigem Datum, vor dem Ablauftag und höchstens
-    92 Tage voraus; jeder andere Stand lässt den alten Regler führen."""
-    pilotstand = KERN_PILOTSTAND if pilotstand is None else pilotstand
-    roh = (cfg or {}).get(KERN_FUEHRUNG_SCHLUESSEL)
-    if roh is None or str(roh).strip() == "":
+def speicherkern_fuehrung(cfg, jetzt=None):
+    """Schalterstand je Zyklus: wirksam nur mit eingeschaltetem Schalter und ohne Direktvermarktung (die rechnet der
+    Kern nur im Vergleich mit); jeder andere Stand lässt den alten Regler führen."""
+    if not cfg_bool(cfg or {}, KERN_FUEHRUNG_SCHLUESSEL, False):
         return dict(aktiv=False, grund="aus")
-    if pilotstand is not True:
-        return dict(aktiv=False, grund="kein_pilotstand")
-    try:
-        bis = datetime.date.fromisoformat(str(roh).strip())
-    except ValueError:
-        return dict(aktiv=False, grund="datum_ungueltig")
-    heute = datetime.datetime.fromtimestamp(jetzt).date()
-    if heute >= bis:
-        return dict(aktiv=False, grund="abgelaufen", bis=bis.isoformat())
-    if (bis - heute).days > KERN_FUEHRUNG_HOECHSTENS_TAGE:
-        return dict(aktiv=False, grund="ablauf_zu_weit", bis=bis.isoformat())
-    return dict(aktiv=True, grund="aktiv", bis=bis.isoformat())
+    if cfg_bool(cfg or {}, "direct_marketing_enable", False):
+        return dict(aktiv=False, grund="direktvermarktung")
+    return dict(aktiv=True, grund="aktiv")
 
 
 def schatten_uebergabe_binden(eingaenge, payload, power_settings):
@@ -47141,8 +47205,9 @@ def speicherkern_auftrag_gueltig(auftrag):
 def speicherkern_vor_ausgang(zustand, eingaenge, bindefehler, payload, power_settings, *, start, insel=False):
     """Kernschritt vor dem einen Ausgang, ohne Verbindungsobjekt. Rückgabe (Ausgang, Vorab, Fehlercode).
 
-    Ein Fehlercode (Ausnahme, ungültiges Ergebnis, gesperrter Vergleich, gescheiterte Aufnahme) rastet den Rückweg
-    ein; der Ausgang trägt dann ``speicherkern_rueckweg`` und sendet in diesem Zyklus nichts. Liefert der Kern nur
+    Ein Fehlercode (Ausnahme, ungültiges Ergebnis, gesperrter Vergleich, gescheiterte Aufnahme, nicht abgedeckte
+    Funktion als ``nicht_abgedeckt:<Fehlstelle>``) rastet den Rückweg ein; der Ausgang trägt dann
+    ``speicherkern_rueckweg`` und sendet in diesem Zyklus nichts. Liefert der Kern nur
     keine sendbare Vorgabe (Projektion unbekannt, etwa ohne Gerätegrenzen), sendet der Zyklus nichts, ohne
     einzurasten. Keine Zeitgrenze: Die Laufzeit ist Kennzahl, kein Rückweggrund."""
     fehler = None
@@ -47162,7 +47227,11 @@ def speicherkern_vor_ausgang(zustand, eingaenge, bindefehler, payload, power_set
             vorab = dict(uebergabe=uebergabe, eingang=eingang, ergebnis=ergebnis, projektion=projektion,
                 projektionszustand=projektionszustand,
                 quellen_neu=schatten_quellen_fortschreiben(quellen, ergebnis, start))
-            if not speicherkern_auftrag_gueltig(auftrag):
+            if ergebnis.grundcode == "NICHT_ABGEDECKT":
+                # Eine Funktion, die der Kern nicht abdeckt, führt der bisherige Regler: Rückweg statt Freilauf, mit
+                # der ersten fehlenden Funktion als festem Code.
+                fehler = "nicht_abgedeckt:" + (schatten.fehlstellen(eingang) or ["SONSTIGE"])[0]
+            elif not speicherkern_auftrag_gueltig(auftrag):
                 fehler = "soll_ungueltig"
             else:
                 # Verbraucherbudget aus demselben Kernschritt samt veröffentlichter Form; ein Fehler in
@@ -47171,13 +47240,17 @@ def speicherkern_vor_ausgang(zustand, eingaenge, bindefehler, payload, power_set
                     vorab["budget"] = schatten.budget_rechnen(uebergabe, eingang, ergebnis,
                         (zustand.gedaechtnis.get("vergleich") or {}).get("budget"), jetzt=eingang.jetzt_s)
                     vorab["fuehrungsbudget"] = kern_budget.fuehrungsbudget(payload.get("budget"),
-                        vorab["budget"]["budget"], reserve=ergebnis.folgezustand.reserve_aktiv is True)
-                except Exception:
+                        vorab["budget"]["budget"], reserve=ergebnis.folgezustand.reserve_aktiv is True,
+                        ausfall=kern_uebergabe.auftauen(uebergabe.eingaenge.ausfall))
+                except Exception as exc:
                     fehler = "budget"
+                    log.error("Neue Speicherregelung: %s im Verbraucherbudget", type(exc).__name__)
                 else:
                     return speicherkern_ausgang(payload, auftrag, projektionszustand, insel=insel), vorab, None
-    except Exception:
+    except Exception as exc:
         fehler = "ausnahme"
+        # Nur der Ausnahmetyp, kein Freitext und keine Werte.
+        log.error("Neue Speicherregelung: %s im Kernschritt", type(exc).__name__)
     ausgang = speicherkern_ausgang(payload, None, None, insel=False)
     ausgang.pop("speicherkern_ohne_vorgabe", None)
     ausgang["speicherkern_rueckweg"] = True
@@ -47223,18 +47296,49 @@ def speicherkern_haelt_reserve(zustand):
     return wert if type(wert) is bool else None
 
 
-def speicherkern_status(fuehrt, schalter, rueckweg):
-    """Status für Zustand und Anzeige; ohne Eintrag und ohne Rückweg kein Feld."""
+def speicherkern_status(fuehrt, schalter, rueckweg, ergebnis=None):
+    """Status für Zustand und Anzeige; ohne Eintrag und ohne Rückweg kein Feld. Führt der Kern, trägt der Status Code
+    und Satz des gesendeten Kernschritts (``ergebnis``)."""
     if rueckweg is not None:
         return dict(aktiv=False, quelle="alt", grund="rueckweg", code=rueckweg["code"], seit_ts=rueckweg["ts"],
-                    meldung=KERN_RUECKWEG_MELDUNG, bis=schalter.get("bis"))
+                    meldung=KERN_RUECKWEG_MELDUNG)
     if fuehrt:
-        return dict(aktiv=True, quelle="kern", grund="aktiv", bis=schalter.get("bis"))
+        return dict(aktiv=True, quelle="kern", grund="aktiv",
+                    **({"code": ergebnis.grundcode, "satz": ergebnis.satz,
+                        "reserve_aktiv": ergebnis.folgezustand.reserve_aktiv} if ergebnis is not None else {}))
     if schalter.get("grund") == "aus":
         return None
-    # Ein im Lauf gesetzter Eintrag wirkt erst nach dem nächsten Dienststart.
-    return dict(aktiv=False, quelle="alt", grund="erst_nach_neustart" if schalter.get("aktiv") else schalter.get("grund"),
-                bis=schalter.get("bis"))
+    # Ein im Lauf eingeschalteter Schalter wirkt erst nach dem nächsten Dienststart.
+    return dict(aktiv=False, quelle="alt", grund="erst_nach_neustart" if schalter.get("aktiv") else schalter.get("grund"))
+
+
+# Lesbares Zustandsetikett im Führungsbetrieb. Die frühen Ausgänge des Kerns haben ein eigenes Etikett, sonst nennt das
+# Moduswort am Satzanfang („<MODUS>: Grund <Code>.“) den Zustand; eine aktive Notstromreserve sperrt dabei die
+# Entladung. Ein unbekannter Satz behält den Code als Etikett.
+KERN_ETIKETT_CODE = {"REGELUNG_AUS": "Regelung aus", "INSEL": "Inselbetrieb", "DATENFEHLER": "Messdaten fehlen",
+                     "GERAETEGRENZE_UNBEKANNT": "Gerätegrenzen unbekannt",
+                     "NICHT_ABGEDECKT": "Sonderfunktion nicht abgedeckt"}
+KERN_ETIKETT_MODUS = {"FREI": "Freilauf", "KURVE": "Ladekurve", "HALTEN": "Halten", "NETZLADEN": "Netzladen",
+                      "ENTLADEN": "Entladen", "LADEN": "PV-Laden"}
+
+
+def speicherkern_etikett(code, satz, reserve_aktiv=None):
+    if code in KERN_ETIKETT_CODE:
+        return KERN_ETIKETT_CODE[code]
+    modus = satz.split(": Grund ", 1)[0] if ": Grund " in satz else ""
+    if reserve_aktiv is True and modus in ("FREI", "KURVE", "HALTEN"):
+        return "Notstromreserve"
+    return KERN_ETIKETT_MODUS.get(modus, code)
+
+
+def speicherkern_anzeige(status):
+    """Anzeigefelder im Führungsbetrieb: welcher Regler führt, mit lesbarem Etikett sowie Code und Satz des gesendeten
+    Kernschritts im Grund. Der Zustandsname und der Maschinengrund (``state``, ``reason``) bleiben beim alten Regler,
+    weil der Planer den Zustandsnamen liest."""
+    code, satz = str(status.get("code") or ""), str(status.get("satz") or "")
+    text = satz if code in satz else f"{satz} ({code})"
+    etikett = speicherkern_etikett(code, satz, status.get("reserve_aktiv"))
+    return dict(manager_title=KERN_ANZEIGE_TITEL, state_label=etikett, display_reason=f"{KERN_ANZEIGE_TITEL}: {text}")
 
 
 def main() -> None:
@@ -47343,6 +47447,8 @@ def main() -> None:
     kern_rueckweg: Optional[Dict[str, Any]] = None
     kern_wiederaufnahme: Optional[str] = None
     kern_modus: Optional[int] = None
+    # Feste Diagnosezähler (Rückweggrund, Fehlstelle) bis zum nächsten vollständigen Vergleichszyklus.
+    kern_kennzahlen: Dict[str, List[str]] = dict(diagnose=[], fehlstellen=[])
     while not _stop:
         start = time.time()
         # The user's off switch must not wait for the old 60-second reload.
@@ -47354,13 +47460,14 @@ def main() -> None:
         if kern_fuehrt is None:
             kern_fuehrt = kern_schalter["aktiv"] is True
             if kern_fuehrt:
-                log.warning("Neue Speicherregelung führt die Akkubefehle (Pilot bis %s).", kern_schalter.get("bis"))
+                log.warning("Neue Speicherregelung (experimentell) führt die Akkubefehle.")
         elif kern_fuehrt and kern_schalter["aktiv"] is not True:
-            # Eintrag aus oder abgelaufen: derselbe Rückweg wie nach einem Kernfehler, ohne Fehlerzyklus.
+            # Schalter aus oder Direktvermarktung ein: derselbe Rückweg wie nach einem Kernfehler, ohne Fehlerzyklus.
             kern_fuehrt, kern_rueckweg = False, dict(code=kern_schalter["grund"], ts=int(start))
             kern_wiederaufnahme = "speicherkern_schalter_aus"
             ownership.require_successor_confirmation(kern_wiederaufnahme)
-            log.warning("%s (Eintrag: %s)", KERN_RUECKWEG_MELDUNG, kern_schalter["grund"])
+            kern_kennzahlen["diagnose"].extend(c for c in (KERN_RUECKWEG_DIAGNOSE.get(kern_schalter["grund"]),) if c)
+            log.warning("%s (Schalter: %s)", KERN_RUECKWEG_MELDUNG, kern_schalter["grund"])
         new_settings = rscp_settings_from_cfg(cfg)
         if new_settings != rscp_settings:
             if ctrl:
@@ -47797,6 +47904,9 @@ def main() -> None:
             if kern_fehler is not None:
                 kern_fuehrt, kern_rueckweg = False, dict(code=kern_fehler, ts=int(start))
                 kern_wiederaufnahme = "speicherkern_rueckweg"
+                grund, _, fehlstelle = kern_fehler.partition(":")
+                kern_kennzahlen["diagnose"].extend(c for c in (KERN_RUECKWEG_DIAGNOSE.get(grund),) if c)
+                kern_kennzahlen["fehlstellen"].extend(c for c in (fehlstelle,) if c in schatten.FEHLSTELLEN)
                 log.error("%s (Code %s)", KERN_RUECKWEG_MELDUNG, kern_fehler)
             else:
                 # Eine Stelle: Ab hier sehen alle Schreiber das Kernbudget desselben Kernschritts.
@@ -47806,7 +47916,8 @@ def main() -> None:
                     now=start, reserve_pct=ep_reserve_soc(cycle_cfg, live), kern=dict(ausgang=ausgang, vorab=kern_vorab))
                 if ausgang.get("speicherkern_ohne_vorgabe") is not True:
                     kern_modus = ausgang.get("mode")
-        kern_status = speicherkern_status(kern_fuehrt, kern_schalter, kern_rueckweg)
+        kern_status = speicherkern_status(kern_fuehrt, kern_schalter, kern_rueckweg,
+                                          kern_vorab["ergebnis"] if kern_vorab is not None else None)
         if kern_status is not None:
             ausgang["speicherkern_fuehrung"] = kern_status
         payload_auto_limit = ausgang.get("auto_limit") if isinstance(ausgang.get("auto_limit"), dict) else {}
@@ -47925,6 +48036,13 @@ def main() -> None:
             'measured_at_ts_ms': None if backup_stamp is None else backup_stamp * 1000,
             'energy_wh': None if backup_soc is None or backup_capacity is None else backup_soc * backup_capacity * 10,
         }
+        if kern_vorab is not None:
+            # Führt der Kern, nennen Budget (Anzeigefelder aus der Hülle) und Entscheidung ihn mit Code und Satz; die
+            # Zustandsdatei baut ihre Anzeige über build_display, das den führenden Kern ebenso nennt.
+            kern_anzeige = speicherkern_anzeige(payload["speicherkern_fuehrung"])
+            payload.update(kern_anzeige)
+            if isinstance(payload.get("budget"), dict):
+                payload["budget"].update(kern_anzeige)
         for writer_name, writer in (
             ("write_state", lambda: write_state(payload, plan)),
             ("write_peak_shaving_interval_state", lambda: write_peak_shaving_interval_state(payload)),
@@ -47952,12 +48070,15 @@ def main() -> None:
             write_storage_decision_surface(payload)
         except Exception as write_exc:
             log.exception("Zustandsschreiber write_storage_decision_surface fehlgeschlagen: %s", write_exc)
+        if kern_vorab is not None:
+            kern_kennzahlen["diagnose"].append("FUEHRUNG")
         schatten_zustand = schatten_zyklus(schatten_zustand, schatten_fault_state,
             start=start, cycle_s=cycle_s, ctrl=ctrl, payload=payload, uebergabe=schatten_uebergabe,
             bindefehler=schatten_bindefehler, grund=("produktpfad_ohne_vergleich:fallback"
                 if payload.get("storage_cycle_fault") else "produktpfad_ohne_vergleich:ausgang"
                 if payload.get("suppress_rscp_output") or payload.get("speicherkern_rueckweg") else None),
-            vorab=kern_vorab)
+            vorab=kern_vorab, kennzahlen=kern_kennzahlen)
+        kern_kennzahlen = dict(diagnose=[], fehlstellen=[])
         previous_state = payload
         decision_log_sig = (
             payload["mode"],

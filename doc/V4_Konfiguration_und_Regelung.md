@@ -1584,6 +1584,9 @@ ein aktueller Ladezustand reicht dafür nicht aus.
 Dashboard-Badge und Wallbox-Kachel kennzeichnen die Wallboxmessung spätestens
 zehn Sekunden nach ihrer Originalzeit als unbekannt und warnen bis zur Rückkehr
 gültiger Daten.
+Den Hinweis, dass der Speicher eine Wallbox mit Datenausfall herausrechnet, liefert
+der Regler, der den Speicher führt; führt die neue Speicherregelung, stammt er aus
+ihrer eigenen Erfassung. Ist diese Erfassung gestört, fehlt der Hinweis.
 Ohne angeschlossenes Fahrzeug, im Modus „Beobachten“ und während „Akku bis
 Abfahrt“ fragt E3DC-Control die Wallbox im Ruhetakt mit höchstens vier Sekunden
 Pause ab; eine gültige Messung läuft deshalb zwischen zwei Abfragen nicht ab,
@@ -1818,11 +1821,14 @@ werden diese bis zum Neustart weiter verwendet.
 
 ### Gemeinsame Messfrist der Verbraucher
 
-Für Wallbox, Wärmepumpe und Heizstab gilt dieselbe Messfrist wie für die
-Speicherregelung (Abschnitt „Speicher und Ladekurve“). Eine frische Datei ersetzt
-keinen fehlenden oder alten Messzeitstempel. Die alten Fristparameter bleiben
-lesbar, haben aber keine Wirkung. Rücklesungen der Geräte, Budgetverträge und
-Watchdogs behalten ihre eigenen Fristen.
+Für Wallbox und Wärmepumpe gilt dieselbe Messfrist wie für die
+Speicherregelung (Abschnitt „Speicher und Ladekurve“). Für den Heizstab wertet
+die neue Speicherregelung die Messung bis 30 s nach der Messzeit: Der
+Heizstab-Dienst misst alle 15 s, und so zählt ein laufender Heizstab zwischen
+zwei Messungen nicht als fremde Hauslast. Danach ist auch sein Wert unbekannt.
+Eine frische Datei ersetzt keinen fehlenden oder alten Messzeitstempel. Die
+alten Fristparameter bleiben lesbar, haben aber keine Wirkung. Rücklesungen der
+Geräte, Budgetverträge und Watchdogs behalten ihre eigenen Fristen.
 
 Unbekannte Kernmesswerte bleiben `null`. Ohne gültigen Ladestand gibt es keine
 Akkustützung oder Entscheidung an der Wallbox-Untergrenze und keine automatische
@@ -1959,9 +1965,51 @@ Das Diagnosepaket „Forum kompakt“ enthält den Vergleichsstand
 Stundentabelle (`speicherkern_schatten_aggregate.json`) mit bis zu 336 Stunden.
 
 Der Vergleich beschreibt Entscheidungen und keine gemessene Wirkung der neuen
-Regelung. Nicht abgedeckte Anforderungen bleiben sichtbar unvergleichbar.
-Verbraucherzuteilung, Netzfallback und Gerätewirkung benötigen weitere Abnahme;
-die Verbraucher lesen weiterhin ausschließlich das Budget der bestehenden
-Regelung. Eine Umschaltung erfolgt durch den Vergleich nicht. Die Wirkzeit am Anschluss
+Regelung. Nicht abgedeckte Anforderungen bleiben sichtbar unvergleichbar. Im
+Vergleichsbetrieb lesen die Verbraucher ausschließlich das Budget der bestehenden
+Regelung. Der Vergleich selbst schaltet nie um; die Führung übernimmt die neue
+Regelung nur über den Schalter im folgenden Abschnitt. Die Wirkzeit am Anschluss
 ist noch ungemessen. Überschreitet die Berechnung das Zeitbudget, verwirft E3DC-Control das Vergleichsergebnis. Die Berechnung läuft im Speicherdienst und kann dessen nächsten Zyklus verzögern.
 
+### Neue Speicherregelung führt den Speicher (experimentell)
+
+Der Schalter „Neue Speicherregelung führt den Speicher (experimentell)“
+(`speicherkern_fuehrung_enable`, Config-Editor › E3DC-Heimspeicher ›
+Experimentelle Speicherregelung) ist standardmäßig aus. Eingeschaltet sendet die
+neue Regelung die Akkubefehle und schreibt das Verbraucherbudget für Wallbox,
+Wärmepumpe und Heizstab. Die bestehende Regelung rechnet jeden Zyklus mit und
+ist der Rückweg; je Zyklus gibt es einen Entscheider und einen Ausgang.
+
+- **Übernahme nur beim Dienststart:** Die neue Regelung übernimmt die Führung
+  nur im ersten Zyklus nach einem Start des Speicherdienstes. Ein im Betrieb
+  eingeschalteter Schalter wirkt erst nach dem nächsten Neustart; der
+  Einrichtungsplan der Installationszentrale bietet ihn nach dem Speichern an.
+  Unter Docker ist dafür der Container neu zu starten.
+- **Rückweg bis zum Neustart:** Die bestehende Regelung übernimmt wieder, wenn
+  der Schalter ausgeschaltet wird, die Direktvermarktung eingeschaltet wird, eine
+  angeforderte Funktion von der neuen Regelung nicht abgedeckt ist oder ihre
+  Rechnung scheitert (Fehler, ungültige Vorgabe, fehlende Eingangsdaten). Der
+  Rückweg rastet bis zum nächsten Neustart des Speicherdienstes ein; ein
+  Zurückschalten im laufenden Betrieb gibt es nicht. Im Zyklus einer nicht
+  abgedeckten Funktion oder eines Fehlers sendet E3DC-Control keinen Akkubefehl;
+  ab dem nächsten Zyklus führt die bestehende Regelung über eine neue
+  Verbindung. Eine aktive Sperre der Notstromreserve geht dabei mit, der Akku
+  entlädt im Erholungsband nicht. Das Verbraucherbudget zählt im Übergang genau
+  einmal: Im Rückwegzyklus gilt das Budget der bestehenden Regelung.
+- **Direktvermarktung:** Bei eingeschalteter Direktvermarktung führt die neue
+  Regelung nicht, auch nicht nach einem Neustart; sie rechnet dann nur im
+  Vergleich mit. Die Lastspitzenkappung schließt die Führung nicht aus.
+- **Anzeige und Diagnose:** Die Installationszentrale zeigt unter „Neue
+  Speicherregelung“, welche Regelung führt, Code und Satz des letzten Schritts,
+  nach einem Rückweg den Grund im Klartext mit Zeitpunkt und festem Code (etwa
+  „Funktion nicht abgedeckt: Lastspitzenkappung“) sowie die Führungsstunden der
+  letzten vierzehn Tage. Die Stundentabelle des Vergleichs zählt die Zyklen unter
+  Führung und jeden Rückweg je Grund als feste Codes, die nicht abgedeckte
+  Funktion im Fehlstellenzähler; das Diagnosepaket „Forum kompakt“ enthält sie
+  ohne freie Texte. Das Log nennt bei einem Rechenfehler nur dessen Art.
+
+Zum Ausprobieren den Schalter einschalten, speichern, den angebotenen Neustart
+des Speicherdienstes bestätigen und die Karte „Neue Speicherregelung“ in der
+Installationszentrale beobachten. Zum Beenden den Schalter ausschalten; die
+bestehende Regelung führt sofort, ein Neustart des Speicherdienstes beendet auch
+die Rückweganzeige.

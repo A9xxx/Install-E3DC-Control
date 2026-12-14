@@ -16,6 +16,45 @@ export E3DC_INSTALL_PATH="/absoluter/pfad/zur/installation"
 test -f "$E3DC_INSTALL_PATH/e3dc-setup"
 ```
 
+## Rückfall von 5.6.3 auf 5.6.2
+
+**Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.2` setzen und
+`sudo docker compose up -d` ausführen; die vorhandenen Daten-Volumes bleiben
+erhalten.
+
+**Bare Metal:** Der Rückweg ist das beim Update angelegte verifizierte Backup
+(siehe „Betriebsdaten wiederherstellen“). Nach dem Update geänderte
+Einstellungen und hinzugekommene Statistik- und Diagnosedaten sind darin nicht
+enthalten und vorher gesondert zu sichern.
+
+**Speicher:** Unter 5.6.2 führt die bisherige Speicherregelung; der Schalter
+„Neue Speicherregelung führt den Speicher (experimentell)“ bleibt dort ohne
+Wirkung, die neue Regelung rechnet nur im Vergleich mit.
+
+**Wallbox:** Die Lastspitzenkappung wirkt wieder nur auf Befehle, die ohnehin
+gesendet werden, und senkt eine laufende Ladung nicht. Eine E3DC-Wallbox ohne
+Fahrzeug bekommt bei einer Abschaltung wieder das Start-/Stopp-Umschaltsignal;
+beim nächsten Anstecken kann wieder „Stoppwirkung prüfen“ erscheinen. Die
+Statuszeile zeigt wieder „Wallbox führt autonom“.
+
+**Wärmepumpe und Heizstab:** Unter 5.6.2 gibt es den Schalter „Wärme in die
+Gesamtplanung einbeziehen“ wieder; ohne ihn bleiben Tariffenster-Heizen und
+Negativpreis-Netzboost wirkungslos. Den Schalter nach dem Rückfall im
+Config-Editor prüfen. Ein laufender Heizstab läuft ohne Sonne wieder aus dem
+Akku weiter, und die Ausschalt-Schwelle „Mindestüberschuss minus 500 W“
+gilt wieder. Ein Pro3EM-Wärmepumpenrelais schaltet knapp unter der
+Ladestandsgrenze wieder sofort ab; „Vollgas 2h“ pausiert im Inselbetrieb
+nicht.
+
+**Oberfläche:** Das Anlagenbild zeigt den Phasenstrom wieder ohne Richtung und
+ohne Außentemperatur. Die Speicherkarte kann bei aktiver Notstrom-Vorhaltung
+wieder zwischen dem vollständigen Text und „Reglerstatus fehlt oder ist zu
+alt“ wechseln.
+
+**Daten und Dienste:** 5.6.3 ändert keine Datenbankstruktur und führt keine
+neuen Dienste ein. Zusätzliche Felder in Status- und Zustandsdateien und neue
+Einstellungen wertet 5.6.2 nicht aus.
+
 ## Rückfall von 5.6.2 auf 5.6.1
 
 **Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.1` setzen und
@@ -727,7 +766,7 @@ oder einen Prozessabbruch außerhalb des erkannten Fehlerpfads.
 
 ## Programmstand zurücksetzen
 
-Der aktuelle Stable-Stand ist `v5.6.2`.
+Der aktuelle Stable-Stand ist `v5.6.3`.
 
 Beim Rücklauf wird der tatsächliche Dateisystemzustand einer Unit weiterhin
 streng gegen reguläre Unit-Datei, kanonische `/dev/null`-Maske, unerwarteten

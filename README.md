@@ -1,6 +1,6 @@
 # E3DC-Control Web-Portal & Installer
 
-Ein hochperformantes, modulares Dashboard und Installations-System für die **native Python-Architektur** [A9xxx/Install-E3DC-Control](https://github.com/A9xxx/Install-E3DC-Control) <kbd>Version 5.6.3</kbd>. Es verwandelt das System in ein intelligentes Smart-Home-Zentrum mit moderner Web-Oberfläche, eigenem Energy Manager und proaktivem Systemschutz.
+Ein hochperformantes, modulares Dashboard und Installations-System für die **native Python-Architektur** [A9xxx/Install-E3DC-Control](https://github.com/A9xxx/Install-E3DC-Control) <kbd>Version 5.6.4</kbd>. Es verwandelt das System in ein intelligentes Smart-Home-Zentrum mit moderner Web-Oberfläche, eigenem Energy Manager und proaktivem Systemschutz.
 
 ![E3DC-Control Dashboard](html/app-icon-512.png)
 
@@ -8,7 +8,9 @@ Ein hochperformantes, modulares Dashboard und Installations-System für die **na
 
 ## Aktuelle Version und Update
 
-Die aktuelle stabile Version ist **5.6.3**. Hinweise zum Web-, Konsolen- und Docker-Update sowie zur Wiederherstellung stehen in [doc/Update.md](doc/Update.md). Die vollständigen Änderungen dokumentieren [RELEASE_NOTES.md](RELEASE_NOTES.md) und [CHANGELOG.md](CHANGELOG.md). Der sanitierte Root **v5.3.2b** bleibt ausschließlich als Docker-Rückfall-Image verfügbar. Ein Bare-Metal-Programm-Rückfall auf diesen Stand wird nicht angeboten; dort bleibt die Wiederherstellung aus einem verifizierten Datei-Backup der sichere Rückweg.
+Die aktuelle stabile Version ist **5.6.4**. Hinweise zum Web-, Konsolen- und Docker-Update sowie zur Wiederherstellung stehen in [doc/Update.md](doc/Update.md). Die vollständigen Änderungen dokumentieren [RELEASE_NOTES.md](RELEASE_NOTES.md) und [CHANGELOG.md](CHANGELOG.md). Der sanitierte Root **v5.3.2b** bleibt ausschließlich als Docker-Rückfall-Image verfügbar. Ein Bare-Metal-Programm-Rückfall auf diesen Stand wird nicht angeboten; dort bleibt die Wiederherstellung aus einem verifizierten Datei-Backup der sichere Rückweg.
+
+5.6.4 ist ein Funktions- und Korrekturupdate: Die Marktplanung der Direktvermarktung lädt den Speicher jetzt in den billigsten Stunden mit PV-Überschuss und hält teurere Stunden davor für die Einspeisung frei, die SoC-Prognose zeichnet Halten und Nachladen in einem Ablauf, und die Verlaufsdiagramme zeigen keine Scheinlücken mehr. Bestehende Installationen aktualisieren wie gewohnt über **System Update** bzw. das Docker-Update; während des Updates kein Fahrzeug anstecken.
 
 5.6.3 ist ein Funktions- und Korrekturupdate: Eine neue Installation fragt in der Konsole nur noch die Verbindung zum E3DC ab, die Lastspitzenkappung begrenzt die Wallboxen jetzt in der Regelung selbst, und ein Heizstab läuft ohne Sonne nur noch aus einem kleinen Wolkenpuffer des Akkus. Bestehende Installationen aktualisieren wie gewohnt über **System Update** bzw. das Docker-Update; während des Updates kein Fahrzeug anstecken.
 
@@ -75,6 +77,8 @@ sondern eine eindeutige Auswahl verlangt.
 > **Config-Schutz:** Standardinstallationen speichern `data/e3dc_v4.json` und lokale Config-Backups mit `660` für Install-User und `www-data`, damit WebUI und Dienste weiter automatisch starten, die Datei aber nicht mehr weltlesbar ist. Der normale Config-Download „Einstellungen ohne Zugangsdaten“ enthält keine Zugangsdaten, aber weiterhin IP-Adressen und Gerätekennungen und ist nicht zum Teilen gedacht; der Raw-Download enthält Zugangsdaten und wird nur mit gesetzter Web-PIN und nach Bestätigung angeboten. Im Config-Editor und auf der Wallbox-Seite bleiben Geheimnisfelder leer; leer speichern erhält den Wert, eine neue Eingabe ersetzt ihn und „Wert löschen“ leert ihn ausdrücklich. Der Kompatibilitätsmodus (`664`) ist nur für eigene externe Leser gedacht. Import, Rollback und normales Speichern im Config-Editor prüfen die fertig zusammengeführte JSON-Datei auf höchstens 64 KiB; eine bestandene Rollenprüfung beweist keinen laufenden Regelbetrieb. Für HA-Sicherungen und Ersatzhardware gilt [Rolle und Rollenanker](doc/High_Availability_Dokumentation.md#rolle-und-rollenanker).
 
 > **Bedienansichten:** Config-Editor und Wallbox-Seite unterscheiden zwischen einfacher Ansicht für Einrichtung und täglichen Betrieb sowie erweiterter Ansicht für alle Detailparameter. Die Logik und Abgrenzung sind in [doc/Frontend_Ansichten.md](doc/Frontend_Ansichten.md) dokumentiert.
+
+> **Neu in 5.6.4:** Marktplanung der Direktvermarktung mit Ladezeitpunkt nach Preis und 12 Stunden Vorlauf, SoC-Prognose mit gemeinsamem Ablauf für Halten und Nachladen, Verlaufsdiagramme nach der 5-Minuten-Regel der Tageswerte, Schalter des Anlagenbilds unter „System › Oberfläche“ und neue Speicherregelung testweise auch bei Direktvermarktung (Standard aus). Einzelheiten stehen in den [Release Notes](RELEASE_NOTES.md).
 
 > **Neu in 5.6.3:** Kürzerer Installer mit Verbindungsprüfung, Lastspitzenkappung an der Wallbox in der Regelung, Heizstab mit Wolkenpuffer, Wegfall des Schalters der gemeinsamen Wärmeplanung, neue Speicherregelung zum Einschalten (experimentell) und Anlagenbild mit Phasenrichtung und Außentemperatur. Einzelheiten stehen in den [Release Notes](RELEASE_NOTES.md).
 
@@ -680,7 +684,7 @@ sudo docker compose logs --tail=80 e3dc-control
 > `ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}`. Ohne Eintrag
 > folgt sie dem geprüften Stable-Tag `latest`. Ein fester Versions-Tag wechselt
 > bei `pull` absichtlich nicht; für einen bewussten Pin oder Rückfall wird
-> `E3DC_IMAGE_TAG=v5.6.3` in `.env` gesetzt und `sudo docker compose up -d`
+> `E3DC_IMAGE_TAG=v5.6.4` in `.env` gesetzt und `sudo docker compose up -d`
 > ausgeführt. `config --images` zeigt vor dem Pull das tatsächlich gewählte
 > Image.
 
@@ -717,6 +721,12 @@ entfernt.
 > eingebunden.
 
 ---
+
+## Lokale Wiedergabe der neuen Speicherregelung
+
+E3DC-Control zeichnet auf Wunsch die Eingänge und Entscheidungen des Vergleichsbetriebs auf. Das System zeichnet nur Takte auf, in denen der Vergleich zustande kommt. Der experimentelle Schlüssel `speicherkern_wiedergabe_enable` steht auf der obersten Ebene von `data/e3dc_v4.json`. Bis zum 31.03.2027 wird über die Fortführung oder das Entfernen der Funktion entschieden. Er ist standardmäßig aus. Der Wert `1` startet die Aufzeichnung, `0` beendet sie. Die Führung und die Gerätebefehle bleiben unverändert.
+
+Die Datei `ramdisk/speicherkern.wds` enthält zeitgenaue Verbrauchsverläufe und bleibt vertraulich. Sie belegt auf der Ramdisk höchstens 8 MiB. Bei vollem Ring überschreibt das System die ältesten Sätze. Die Wiedergabe beginnt am ersten erhaltenen Stützpunkt. Jede neue Stunde und jeder Dienstneustart beginnen mit einem Stützpunkt. Beim Ausschalten bleibt die Datei bis zum Löschen oder Neustart des Systems erhalten. Ohne flüchtige Ramdisk (tmpfs) entfällt die Aufzeichnung.
 
 ## 🛠️ Wartung & Updates
 

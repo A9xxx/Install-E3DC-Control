@@ -1,3 +1,43 @@
+# E3DC-Control v5.6.4
+
+E3DC-Control 5.6.4 ist ein Funktions- und Korrekturupdate zu 5.6.3. Die wichtigsten Änderungen betreffen die Marktplanung der Direktvermarktung, die SoC-Prognose bei Halten und Nachladen, die Verlaufsdiagramme und die neue Speicherregelung, die sich jetzt testweise auch bei eingeschalteter Direktvermarktung einschalten lässt.
+
+## Vor dem Update und geändertes Verhalten
+
+- **Während des Updates kein Fahrzeug anstecken.** Solange die Dienste neu starten, regelt E3DC-Control keine Wallbox.
+- **Direktvermarktung, Ladezeitpunkt nach Preis:** Füllt die Prognose den Speicher ohnehin bis zum Ladeziel, lädt er jetzt in den billigsten Viertelstunden mit PV-Überschuss. Abschnitte davor mit höherem Verkaufspreis werden freigehalten: Das Laden des Speichers ist gesperrt, die PV wird eingespeist, die Hausversorgung aus dem Speicher bleibt möglich. Bisher sah die Marktplanung dafür nur vier Stunden voraus und lud oft schon in teureren Stunden. Deckt die Prognose den Füllbedarf nicht, fehlt sie oder liegt der Speicher unter der wirksamen Untergrenze, wird nicht freigehalten. **Trifft die Prognose nicht ein, wird der Speicher an diesem Tag nicht ganz voll.**
+- **Direktvermarktung, Fenster „PV speichern“:** Ein ausdrückliches Fenster „PV speichern“ entsteht nur noch bei negativen Preisen. In günstigen Stunden mit positivem Preis lädt der Speicher im Normalbetrieb.
+- **Direktvermarktung, Vorlauf:** Der Standard von „Preisfenster-Vorlauf“ beträgt jetzt 720 Minuten (bisher 240). Ein gespeicherter früherer Standard 240 wird beim Update auf 720 gesetzt; andere Werte bleiben unverändert.
+- **Direktvermarktung, Einspeisen aus dem Speicher vor einem sonnigen Tag:** Füllt die Prognose den Speicher an einem kommenden Tag wieder ganz, dürfen die teuersten Abschnitte davor den Inhalt über der Untergrenze verkaufen, auch wenn nach dem Auffüllen noch höhere Preise folgen. Verkauft wird nur, wenn der Erlös nach Wirkungsgrad und Verschleiß über dem Verkaufspreis der billigsten Überschussstunde des Ladetags liegt. Notstrom-, Haus- und Nachtreserve gelten unverändert.
+- **Schalter des Anlagenbilds:** „Neue Ansichten mit Anlagenbild (Vorschau)“ steht im Config-Editor jetzt unter „System › Oberfläche“; eine gespeicherte Einstellung bleibt erhalten.
+
+## Änderungen
+
+- **SoC-Prognose:** Hält der Speicher für teurere Stunden und ist ein späteres Nachladen geplant, zeichnet die Linie jetzt einen gemeinsamen Ablauf der Marktplanung: Halten bis zum Nachladefenster, Laden vom gehaltenen Bestand, danach weiter mit dem Bestand nach dem Laden. Das blaue Feld „Nachladen bei günstigem Preis“ endet dort, wo die Linie das Ladeziel erreicht; der Rest des Fensters erscheint als „Speicher halten“. Beginnt ein geplantes Halten nicht heute, nennt der Hinweis den Tag. Die Regelung bleibt dabei unverändert.
+- **Verlaufsdiagramme:** Eine einzelne Probe ohne gültigen Messwert leert nicht mehr den ganzen Diagrammpunkt von Wallbox und Hausverbrauch; eine Unterbrechung der Aufzeichnung erscheint wie in den Tageswerten erst ab mehr als 5 Minuten als Lücke. E3DC-Control schreibt wieder zuverlässig eine Verlaufszeile je Minute.
+- **Neue Speicherregelung bei Direktvermarktung (Test, Standard aus):** Mit dem Schalter „Neue Speicherregelung auch bei Direktvermarktung (Test)“ im Config-Editor unter „E3DC-Heimspeicher › Experimentelle Speicherregelung“ führt die neue Speicherregelung den Speicher auch bei eingeschalteter Direktvermarktung. Der Schalter wirkt nur zusammen mit „Neue Speicherregelung führt den Speicher (experimentell)“ und nach einem Neustart des Speicherdienstes; Ausschalten wirkt sofort. Ablauf, Rückweg und bekannte Eigenheiten stehen in der Dokumentation der Direktvermarktung, Abschnitt „Testbetrieb mit der neuen Speicherregelung“.
+- **Neue Speicherregelung (experimentell):** Die Ladekurve gilt noch 20 Sekunden über die Viertelstunde, bis der Folgeplan vorliegt; die Leistungsgrenzen des Speichers werden zur Viertelstunde nicht mehr kurz freigegeben und wieder gesetzt. Beginnt die nächste Ladekurve erst an einem späteren Tag, lädt der Speicher den heutigen PV-Überschuss wie bei der bestehenden Regelung. Lädt ein Auto gewollt aus dem Netz, lädt der Speicher seinen Kurvenbedarf aus der PV weiter. „PV speichern“ der Direktvermarktung öffnet die Ladegrenze, statt einen festen Ladebefehl zu senden. Fehlt im Marktplan die Untergrenze für den Verkauf, gibt es keinen Verkaufsauftrag.
+- **Vergleichsbetrieb der neuen Speicherregelung:** Der Unterschied bei „Speicherladung auf E3DC-DC begrenzen“ zählt als gewollte Abweichung. Der Vergleich hält je Abweichung fest, worauf sie wirkt. Eine Aufzeichnung der Eingangswerte lässt sich als experimentelle Funktion einschalten (Standard aus); die Datei bleibt auf dem Gerät.
+
+## Grenzen
+
+- Die neue Speicherregelung ist experimentell und standardmäßig aus. Bei eingeschalteter Direktvermarktung führt sie nur mit dem zusätzlichen Testschalter; dieser Betrieb ist im Feld noch nicht belegt. Verlangt eine Funktion, die sie nicht abdeckt, oder scheitert ihre Rechnung, führt bis zum nächsten Neustart des Speicherdienstes wieder die bestehende Regelung.
+- Die geänderte Marktplanung ist in Tests und in Nachrechnungen ganzer Tage geprüft, im Feld noch nicht. Die Planung ist nur so gut wie die Prognose: An einem Tag mit zu optimistischer Prognose bleibt der Speicher unter dem Ladeziel.
+- SoC-Prognose: Führt die Marktplanung ein späteres Nachladefenster größer aus, als sie es vorab eingeplant hat, zeigt die Linie dort noch zu wenig Nachladung.
+- Die in den Release Notes zu 5.6.3 genannten Grenzen gelten weiter, soweit die Änderungen oben sie nicht ausdrücklich betreffen.
+
+## Updatehinweise
+
+- **Bare Metal:** Über „System Update“ aktualisieren und anschließend die Seite neu laden.
+- **Docker:** Den bestehenden Updateweg verwenden. Einen festen Versionsstand bei Veröffentlichung bewusst auf 5.6.4 ändern; eine reine Image-Aktualisierung ohne Neuerstellen des Containers aktiviert die neue Version nicht.
+- **Von älteren Versionen:** Die Updatehinweise der übersprungenen Versionen gelten weiter.
+
+## Rückfall
+
+Auf Bare Metal das beim Update angelegte verifizierte Backup verwenden. Bei Docker den bestehenden Updateweg mit der vorherigen Version 5.6.3 nutzen und den Container neu erstellen. Anschließend „Preisfenster-Vorlauf“ der Direktvermarktung prüfen; unter 5.6.3 führt bei eingeschalteter Direktvermarktung wieder die bestehende Speicherregelung. Einzelheiten stehen in [doc/Rollback.md](doc/Rollback.md).
+
+---
+
 # E3DC-Control v5.6.3
 
 E3DC-Control 5.6.3 ist ein Funktions- und Korrekturupdate zu 5.6.2. Die wichtigsten Änderungen betreffen die Einrichtung neuer Installationen, die Lastspitzenkappung an der Wallbox, den Heizstab bei Wolken und die neue Speicherregelung, die sich jetzt als experimentelle Funktion einschalten lässt.

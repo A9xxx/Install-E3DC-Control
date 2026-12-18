@@ -20,6 +20,7 @@ FUNKTIONEN = ("Pre-Dump", "Unwetter", "Wärme-Tarif", "Lastspitzen",
               "Direktvermarktung", "Preis-Boost", "Vorhaltung")
 MODI = ("FREI", "KURVE", "HALTEN", "NETZLADEN", "SONDER", "ENTLADEN", "LADEN")
 KLASSEN = ("gleich", "A0", "A1", "A2", "A3", "A4", "U")
+WIRKUNGEN = ("keine", "budget", "grenze", "modus", "leistung", "unbekannt")
 # Die drei hinteren Spalten kamen ohne Versionssprung dazu; ältere Zeilen werden beim Laden aufgefüllt.
 STUNDEN_SPALTEN = ("beginn", "tag", "zyklen", "vergleichbar", "klassen", "codes",
     "abweichung_laengste_s", "a3_a4", "abdeckung", "laufzeit_ms", "betriebsfaelle",
@@ -80,11 +81,11 @@ KERN_FELDER = ("reserve_aktiv", "reserve_pct", "erholung_s", "erholung_proben",
     "netzauftrag_rest_wh", "netzauftrag_rate_w", "netzauftrag_ziel_wh", "vorab_latch",
     "vorab_warte_seit_s", "vorab_netz_aktiv", "entlade_konto", "entlade_wh", "entlade_tag", "entlade_tag_wh",
     "hand_konto", "hand_anker_soc", "hand_anker_s", "hand_fertig", "entlade_slot", "entlade_slot_wh",
-    "platz_zuletzt_s", "pv_laden_seit_s")
+    "platz_zuletzt_s")
 # Später ergänzte Kernfelder mit ihrem Startwert; ältere Zustände ohne sie bleiben ladbar.
 KERN_FELDER_NEU = dict(vorab_warte_seit_s=None, vorab_netz_aktiv=False, entlade_konto=None, entlade_wh=0.0,
     entlade_tag=None, entlade_tag_wh=0.0, hand_konto=None, hand_anker_soc=None, hand_anker_s=None, hand_fertig=False,
-    entlade_slot=None, entlade_slot_wh=0.0, platz_zuletzt_s=None, pv_laden_seit_s=None)
+    entlade_slot=None, entlade_slot_wh=0.0, platz_zuletzt_s=None)
 PROJEKTION_FELDER = ("modus", "letzte_grid_zeit_s", "letzter_grid_wert_w", "max_laden_w",
     "max_entladen_w", "readback_bestaetigt")
 GRENZEN_FELDER = ("max_charge_w", "max_discharge_w", "discharge_start_w", "limits_used", "bounded_zero_readback_max_w")
@@ -111,6 +112,9 @@ class Schatten:
     ts: float = 0
     neustart: bool = True
     gespeichert_s: float | None = None
+    wirkung_stunde: dict = field(default_factory=dict)
+    wirkung_heute: dict = field(default_factory=dict)
+    wirkung_stunden: dict = field(default_factory=dict)
 
 
 def _form(v, tiefe=0):
@@ -122,6 +126,36 @@ def _form(v, tiefe=0):
     if isinstance(v, list):
         return len(v) <= 336 and all(_form(x, tiefe+1) for x in v)
     return v is None or type(v) is bool or zahl(v) or type(v) is str and len(v) <= 10000
+
+
+def _wirkungsmatrix(werte):
+    """Nur erhobene, positive Zähler übernehmen. Fehler im Zusatz berühren den Altbestand nicht."""
+    if not isinstance(werte, dict) or not all(
+            klasse in KLASSEN and isinstance(zeile, dict) and zeile and all(
+                name in WIRKUNGEN and type(n) is int and n > 0 for name, n in zeile.items())
+            for klasse, zeile in werte.items()):
+        return {}
+    return deepcopy(werte)
+
+
+def _stundenwirkungen(bloecke, stunden):
+    # Die Formprüfung erlaubt 336 Listeneinträge, aber nur 180 Schlüssel je Objekt.
+    beginn = {row[0] for row in stunden}
+    werte = {}
+    rest = 336
+    for block in bloecke if isinstance(bloecke, list) else ():
+        if not isinstance(block, list) or len(block) != 3:
+            continue
+        start, abstaende, matrix = block
+        if type(start) is not int or not isinstance(abstaende, list) or len(abstaende) >= rest:
+            continue
+        rest -= 1 + len(abstaende)
+        matrix = _wirkungsmatrix(matrix)
+        if matrix:
+            for delta in [0, *abstaende]:
+                if type(delta) is int and start + delta in beginn:
+                    werte[start + delta] = matrix
+    return werte
 
 
 def zustand_laden(daten, aggregate=None, *, jetzt, boot_id):
@@ -156,6 +190,8 @@ def zustand_laden(daten, aggregate=None, *, jetzt, boot_id):
                 return Schatten()
             z.gedaechtnis = {"stunde": h}
             z.heute = day
+            z.wirkung_stunde = _wirkungsmatrix(daten.get("wirkung_stunde"))
+            z.wirkung_heute = _wirkungsmatrix(daten.get("wirkung_heute"))
         if isinstance(daten.get("budget_zustand"), dict):
             z.gedaechtnis["vergleich"] = {"nach_neustart": False, "budget": deepcopy(daten["budget_zustand"])}
         if isinstance(daten.get("ausfall_zustand"), dict):
@@ -172,6 +208,7 @@ def zustand_laden(daten, aggregate=None, *, jetzt, boot_id):
                     and len(row) == len(STUNDEN_SPALTEN) and _statistik_gueltig(dict(zip(STUNDEN_SPALTEN, row)), zeile=True)
                     for row in rows):
                 z.stunden = [row for row in rows if jetzt-14*86400 <= row[0] < (h or {}).get("beginn", jetzt)]
+                z.wirkung_stunden = _stundenwirkungen(aggregate.get("wirkung_stunden"), z.stunden)
         return z
     except (ValueError, TypeError, KeyError, IndexError):
         return Schatten()
@@ -258,6 +295,52 @@ def _abweichung(a, b, *, budget=False):
     return d if d > grenze else 0
 
 
+def _akkuleistung(e, seite):
+    """Sofortwert mit der gemessenen Bilanz, Laden positiv. Kein weiterer Verbraucherabzug."""
+    modus = seite["modus"]
+    fest = {"ENTLADEN": "entlade_soll_w", "LADEN": "lade_soll_w", "NETZLADEN": "grid_soll_w"}
+    if modus in fest:
+        soll = seite[fest[modus]]
+        maximum = e.max_entladen if modus == "ENTLADEN" else e.max_laden
+        grenze = maximum.zahl(e.jetzt_s, 0, k.LEISTUNG_MAX_W, k.GERAETE_FRIST_S)
+        if not zahl(soll) or soll < 0 or grenze is None:
+            return None
+        watt = min(soll, grenze) * (-1 if modus == "ENTLADEN" else 1)
+    elif modus in ("FREI", "KURVE", "HALTEN"):
+        laden, entladen = seite["ladegrenze_w"], seite["entladegrenze_w"]
+        akku = e.akku.zahl(e.jetzt_s, -k.LEISTUNG_MAX_W, k.LEISTUNG_MAX_W)
+        netz = e.netz.zahl(e.jetzt_s, -k.LEISTUNG_MAX_W, k.LEISTUNG_MAX_W)
+        if (not zahl(laden) or not zahl(entladen) or min(laden, entladen) < 0
+                or akku is None or netz is None):
+            return None
+        watt = min(laden, max(-entladen, akku - netz))
+    else:
+        return None
+    if watt > 0:
+        soc = e.soc.zahl(e.jetzt_s, 0, 100)
+        if soc is None:
+            return None
+        if soc >= 100:
+            return 0
+    return watt
+
+
+def _wirkung(e, produkt, vorschlag, d, modusdiff):
+    # Nur die aktiven Vorgaben sind nötig. Ein Festbefehl hat keine AUTO-Grenzen.
+    delta = _abweichung(_akkuleistung(e, produkt), _akkuleistung(e, vorschlag))
+    if delta is None:
+        return "unbekannt"
+    if delta:
+        return "leistung"
+    if modusdiff:
+        return "modus"
+    if any(wert for key, wert in d.items() if not key.startswith("budget")):
+        return "grenze"
+    if d["budget_pv_w"] is None or d["budget_battery_w"] is None:
+        return "unbekannt"
+    return "budget" if d["budget_pv_w"] or d["budget_battery_w"] else "keine"
+
+
 def umkehrung(vorher, werte, gesendet):
     """Zählt Richtungswechsel und A→B→A nur an tatsächlich betrachteten Ausgängen."""
     neu = deepcopy(vorher or {})
@@ -312,8 +395,31 @@ def a0_regel(u, e, r, produkt, differenzen, g):
     if (backup.get("locked") is True and not r.folgezustand.reserve_aktiv
             and (soll.entladegrenze_w or 0) > 0 and not backup.get("takeover_pending")):
         return "A0_VORHALT_HYSTERESE"
+    # Der Laderahmen „Speicherladung auf E3DC-DC begrenzen“ gilt im Kern für jede Ladung außer Netzladen, im alten
+    # Regler nur für Kurvenladung und DV-PV-Speichern. Behandelt der alte Regler ihn in diesem Zyklus nicht (weder
+    # Grenze noch Halten noch Freigabe), ist die kleinere Ladegrenze des Kerns gewollt, solange sie genau die
+    # Quellenkappe ist (ungültige Kappe gilt als 0 W).
+    kappe = e.quellen_ladekappe
+    if (kappe is not None and d == {"ladegrenze_w"} and soll.modus != "NETZLADEN"
+            and (not modusdiff or {mode, kern_modus(soll)} <= {"FREI", "KURVE"})
+            and raw.get("storage_dc_first_charge_limit_enabled") is not True
+            and zahl(soll.ladegrenze_w) and zahl(produkt.get("ladegrenze_w"))
+            and soll.ladegrenze_w < produkt["ladegrenze_w"]
+            and abs(soll.ladegrenze_w - (kappe.zahl(e.jetzt_s, 0, k.LEISTUNG_MAX_W) or 0.0)) <= 1):
+        return "A0_DC_FIRST_GELTUNG"
     if soll.modus == "HALTEN" and any(v.netzladen_gewollt for v in e.verbraucher) and mode in ("SONDER", "FREI", "KURVE"):
         return "A0_NETZFENSTER_HALTEN"
+    if r.grundcode == "PLAN_PV_LADEN" and "budget_battery_w" not in d and (
+            mode == "LADEN" or mode in ("SONDER", "FREI", "KURVE") and d <= {"ladegrenze_w", "budget_pv_w"}):
+        # PV speichern der Direktvermarktung: Der Kern öffnet die Ladegrenze im Automodus; der alte Regler lädt mit
+        # festem Ladebefehl aus seinem Angebotsrahmen oder regelt ohne Angebot mit seiner normalen Ladegrenze. Ein
+        # anderer Akkuanteil der Verbraucher gehört nicht dazu.
+        return "A0_DV_PV_SPEICHERN_AUTOMODUS"
+    if (soll.modus == "LADEN" and r.grundcode == "NETZBOX_KURVENLADEN"
+            and mode in ("SONDER", "FREI", "KURVE", "HALTEN", "LADEN")):
+        # Bei gewolltem Netzladen einer Wallbox lädt der Kern den Kurvenbedarf aus der PV mit festem Ladewert je
+        # Kerntakt; der alte Regler hält oder führt seinen Ladebefehl der Bilanz nach.
+        return "A0_NETZFENSTER_KURVENLADEN"
     box = [v for v in e.verbraucher if v.art.startswith("wallbox_")]
     kleine_box = sum(v.leistung.wert for v in box if zahl(v.leistung.wert) and 0 < v.leistung.wert <= 500)
     if not modusdiff and d and d <= {"ladegrenze_w", "entladegrenze_w", "budget_pv_w", "budget_battery_w"} and kleine_box > 0 and max(
@@ -630,6 +736,7 @@ def vergleichen(u, e, r, projektion, gedaechtnis, funktionsstatus, *, neustart=F
     neben, g["budget"] = nebenprojektionen(u, e, r, g.get("budget"), jetzt=e.jetzt_s, vorab_budget=vorab_budget)
     revision = u.eingaenge.plan_revision
     return dict(klasse=klasse, code=code, moduspaar=paar,
+        wirkung=_wirkung(e, produkt, hypothetisch, d, modusdiff),
         dauer_s=dauer, anschluss_wirkzeit="UNGEMESSEN",
         # Ein Schrankenbefund bleibt sichtbar, auch wenn U oder A4 die Klasse bestimmen.
         verdeckt=schranke if schranke and klasse != "A3" else None,
@@ -746,6 +853,8 @@ def fortschreiben(z, vergleich, *, jetzt, stunde, tag, laufzeit_ms, e=None, r=No
                   projektionszustand=None, quellen=None, gedaechtnis=None, funktionsstatus=None):
     # Abgeschlossene Stunden bleiben unverändert und werden nur am Wechsel rotiert.
     neu = replace(z, gedaechtnis=deepcopy(z.gedaechtnis), heute=deepcopy(z.heute))
+    neu.wirkung_stunde = deepcopy(z.wirkung_stunde)
+    neu.wirkung_heute = deepcopy(z.wirkung_heute)
     neu.ts = jetzt
     neu.gedaechtnis.setdefault("vergleich", {"nach_neustart": neu.neustart})
     h = neu.gedaechtnis.get("stunde")
@@ -753,10 +862,16 @@ def fortschreiben(z, vergleich, *, jetzt, stunde, tag, laufzeit_ms, e=None, r=No
         neu.stunden = list(z.stunden)
         if h:
             neu.stunden.append(_zeile(h))
+        abgeschlossen = dict(z.wirkung_stunden)
+        if h and z.wirkung_stunde:
+            abgeschlossen[h["beginn"]] = z.wirkung_stunde
+        neu.wirkung_stunde = {}
         h = _neu_stunde(stunde, tag)
         neu.gedaechtnis["stunde"] = h
         neu.stunden = [row for row in neu.stunden[-336:] if row[0] >= jetzt-14*86400]
+        neu.wirkung_stunden = {row[0]: abgeschlossen[row[0]] for row in neu.stunden if row[0] in abgeschlossen}
     if neu.heute is None or neu.heute["tag"] != tag:
+        neu.wirkung_heute = {}
         neu.heute = _neu_stunde(stunde, tag)
     if gedaechtnis is not None:
         neu.gedaechtnis["vergleich"] = gedaechtnis
@@ -764,6 +879,11 @@ def fortschreiben(z, vergleich, *, jetzt, stunde, tag, laufzeit_ms, e=None, r=No
     code = vergleich["code"]
     code = code if code in CODES else "A0" if klasse == "A0" else "U"
     status = funktionsstatus or neu.funktionsstatus
+    wirkung = vergleich.get("wirkung")
+    if wirkung in WIRKUNGEN:
+        for matrix in (neu.wirkung_stunde, neu.wirkung_heute):
+            zeile = matrix.setdefault(klasse, {})
+            zeile[wirkung] = zeile.get(wirkung, 0) + 1
     for counter in (h, neu.heute):
         counter["zyklen"] += 1
         counter["vergleichbar"] += klasse != "U"
@@ -816,9 +936,28 @@ def ausgelassen(z, grund, *, jetzt, stunde, tag, laufzeit_ms=0, diagnose=(), feh
     return neu
 
 
+def _wirkungsbloecke(rows, werte):
+    # Je gleicher Matrix den ersten Stundenbeginn und die Abstände weiterer Stunden in Sekunden speichern.
+    bloecke = {}
+    for row in rows:
+        beginn = row[0]
+        matrix = werte.get(beginn)
+        if not matrix:
+            continue
+        key = tuple(sorted((k, w, n) for k, zeile in matrix.items() for w, n in zeile.items()))
+        if key in bloecke:
+            start, abstaende, _ = bloecke[key]
+            abstaende.append(beginn - start)
+        else:
+            bloecke[key] = [beginn, [], matrix]
+    return list(bloecke.values())
+
+
 def aggregat_projektion(z):
     rows = list(z.stunden)
+    werte = dict(z.wirkung_stunden)
     if z.gedaechtnis.get("stunde"):
+        werte[z.gedaechtnis["stunde"]["beginn"]] = z.wirkung_stunde
         rows.append(_zeile(z.gedaechtnis["stunde"]))
     rows = [row for row in rows[-336:] if row[0] >= z.ts-14*86400]
     # Die tatsächliche Schreiberkodierung bestimmt das Budget vor dem Schreiben.
@@ -833,6 +972,7 @@ def aggregat_projektion(z):
             codes_spalten=list(CODES), abdeckung_spalten=list(FUNKTIONEN),
             verdeckt_spalten=list(SCHRANKEN), fehlstellen_spalten=list(FEHLSTELLEN),
             diagnose_spalten=list(DIAGNOSEN), stunden=rows,
+            wirkung_stunden=_wirkungsbloecke(rows, werte),
             zeitraum=[rows[0][0], rows[-1][0]+3600] if rows else None,
             betriebsfaelle={pair: dict(a2_anteil_pct=round(100*v[1]/v[0], 5) if v[0] else None,
                 a2_laengste_s=round(v[2], 3), a3_a4=v[3]) for pair, v in faelle.items()})
@@ -861,6 +1001,7 @@ def ramdisk_projektion(z, *, boot_id):
         quellen_vorzustand={key: z.quellen_vorzustand.get(key)
             for key in ("previous_parallel_state", "previous_parallel_val", "zeit_s")},
         stunde=z.gedaechtnis.get("stunde"), heute_intern=z.heute,
+        wirkung_stunde=z.wirkung_stunde or None, wirkung_heute=z.wirkung_heute or None,
         budget_zustand=(z.gedaechtnis.get("vergleich") or {}).get("budget"),
         ausfall_zustand=(z.gedaechtnis.get("vergleich") or {}).get("ausfall"),
         spitze_zustand=(z.gedaechtnis.get("vergleich") or {}).get("spitze"),

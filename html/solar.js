@@ -2664,7 +2664,13 @@ function marketSocHint(data = {}) {
         if (hold && hold.start_ts_ms > data.market_soc_trajectory.integration_start_ts_ms) {
             const start = new Date(hold.start_ts_ms).toLocaleTimeString('de-DE',
                 {timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit'});
-            hint = `Speicher halten ab etwa ${start} für teurere Stunden`;
+            // Liegt der Beginn nicht heute, steht der Tag dabei; sonst liest sich die Uhrzeit wie eine vergangene.
+            const dayKey = ms => new Date(ms).toLocaleDateString('de-DE', {timeZone: 'Europe/Berlin'});
+            const day = dayKey(hold.start_ts_ms) === dayKey(Date.now()) ? ''
+                : dayKey(hold.start_ts_ms) === dayKey(Date.now() + 86400000) ? 'morgen '
+                : new Date(hold.start_ts_ms).toLocaleDateString('de-DE',
+                    {timeZone: 'Europe/Berlin', weekday: 'short', day: '2-digit', month: '2-digit'}) + ' ';
+            hint = `Speicher halten ab ${day}etwa ${start} für teurere Stunden`;
         } else if (view.windows.some(a => a.origin === 'grid_done_hold')
             && !view.windows.some(a => a.end_ts_ms > Date.now())) {
             hint = 'Keine Marktaktionen festgelegt';

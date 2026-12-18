@@ -1,4 +1,5 @@
 """Grundadapter G2: dieselben Quellenleser, keine zweite Datei- oder Preiswahl."""
+from datetime import datetime
 from math import floor, isfinite
 from dataclasses import replace
 import json
@@ -68,11 +69,23 @@ def _leistungsgrenze(cfg, live, richtung, jetzt):
 def _kurve(plan, cfg, live, jetzt):
     raster = floor(jetzt / k.OPTIMIERUNGSTAKT_S) * k.OPTIMIERUNGSTAKT_S
     # A0: Raster ersetzt Interpolation je kurzem Dienstzyklus.
-    context = adaptive_curve_context(plan, 0.0, raster,
-        max(0.25, safe_float(cfg.get("tl_lookahead_h"), 1.0)),
-        safe_float(live.get("PV_Power"), 0.0) > 250.0)
+    vorschau_h = max(0.25, safe_float(cfg.get("tl_lookahead_h"), 1.0))
+    vorstart = safe_float(live.get("PV_Power"), 0.0) > 250.0
+    context = adaptive_curve_context(plan, 0.0, raster, vorschau_h, vorstart)
     boden, deckel = context["floor_soc"], context["ceiling_soc"]
     ziel, ende = context["target_soc"], context["target_ts"]
+    frist = max(3600.0, safe_float(cfg.get("storage_parallel_pre_curve_hold_max_lead_s"), 8 * 3600.0))
+    # Nur jenseits der Vorschau ist das Ziel sicher der erste Kurvenpunkt.
+    # Bei langer Vorschau den gleichen Leser mit der Mindestfrist befragen.
+    start = ende
+    if vorstart and vorschau_h * 3600.0 > frist:
+        start = adaptive_curve_context(plan, 0.0, raster, 1.0, True)["target_ts"]
+    if vorstart and _zahl(start) and start - jetzt > frist:
+        try:
+            if datetime.fromtimestamp(start).date() > datetime.fromtimestamp(jetzt).date():
+                return None
+        except (OSError, OverflowError, ValueError):
+            return None
     kapazitaet, quelle = effective_capacity_kwh(cfg, live)
     if not all(_zahl(v) for v in (boden, ziel, ende)) or kapazitaet <= 0:
         return None
@@ -84,6 +97,11 @@ def _kurve(plan, cfg, live, jetzt):
     gueltig = _sekunden(plan.get("valid_until_ts_ms"))
     if gueltig is None:
         gueltig = ende
+    else:
+        # Planwechsel zur Viertelstunde: Der Folgeplan steht erst nach dem Simulatorlauf in der Datei. Die
+        # Kurve gilt deshalb wie der Marktplan noch die Karenz PLAN_STALE_GRACE_MS über die Planfrist;
+        # danach ist sie ohne Folgeplan ungültig.
+        gueltig += PLAN_STALE_GRACE_MS / 1000.0
     return k.Kurve(boden, deckel, ziel, ende, gueltig, kapazitaet * 1000.0,
                    "plan, Raster; Kapazität " + quelle)
 
@@ -369,7 +387,7 @@ def _dv_auftrag(dv, cfg, jetzt):
     ein fester Hinweis. Rückgabe: (Auftrag oder None, Hinweis oder None, Hinweis gilt nur ohne DV-Aktion).
 
     Der Phase-5-Feldmodus ändert den Auftrag nicht: Der Vergleich zeigt so, wo Phase 5 anders handelt als der
-    Richtungspfad. Die Führung schließt der Führungsschalter auf solchen Anlagen aus (``speicherkern_fuehrung``)."""
+    Richtungspfad. Führt der Kern mit dem Testschalter (``speicherkern_fuehrung``), gilt dieser Auftrag auch dort."""
     if not cfg_bool(cfg, "direct_marketing_enable", False):
         return None, None, False
     if not dv or dv.get("aufnahmefehler") is True or dv.get("aktiv") not in (True, False):
@@ -380,6 +398,15 @@ def _dv_auftrag(dv, cfg, jetzt):
     formung = dv.get("kurvenformung")
     passiv = None if formung is None or isinstance(formung, dict) else "Direktvermarktung: Kurvenformung unbekannt"
     if not (dv.get("befehle") is True and not dv.get("fehler") and dv.get("gate") is True):
+        # Grundregel: Gibt der Marktplan eine aktive Vorgabe, die nicht ausgeführt werden darf, bleibt im laufenden
+        # Planabschnitt das Laden gesperrt (Laden 0 W, Hausversorgung frei). Ohne Vorgabe oder mit Fehler gilt sie nicht.
+        beginn, ende = _sekunden(dv.get("sperre_beginn_ms")), _sekunden(dv.get("sperre_ende_ms"))
+        # Ausnahme: Scheitert ein Verkauf nur am zu kleinen Verkaufsbudget (unter 300 W, etwa Einspeisegrenze
+        # erreicht), bleibt das Laden frei; sonst würde PV abgeregelt statt gespeichert.
+        budget_fehlt = dv.get("ziel") == "FORCE_EXPORT" and _zahl(dv.get("export_w")) and dv["export_w"] < 300
+        if (dv.get("befehle") is True and not dv.get("fehler") and _zahl(beginn) and _zahl(ende)
+                and beginn <= jetzt < ende and not budget_fehlt):
+            return k.Auftrag("LADEBLOCK", beginn, ende, "Direktvermarktung; Vorgabe ohne Freigabe"), None, False
         return None, passiv, True
     ziel = dv.get("ziel")
     # Headroom-Halten vor einem Exportfenster sperrt wie der Ladeblock nur das Laden (D04).
@@ -398,8 +425,9 @@ def _dv_auftrag(dv, cfg, jetzt):
         if not (_zahl(beginn) and _zahl(ende) and beginn <= jetzt < ende and _zahl(rate) and _zahl(boden)
                 and all(_zahl(netzpunkt.get(key)) for key in NETZPUNKT_FELDER)):
             return None, "Direktvermarktung: Export ohne Fenster, Budget oder Boden", False
-        if dv.get("wallbox_laedt") is True:
-            return None, None, False      # Wie im Produkt: keine Batterieeinspeisung, solange die E3DC-Box lädt.
+        if dv.get("wallbox_laedt") is not False:
+            # Wie im Produkt: keine Batterieeinspeisung, solange eine Wallbox lädt oder ein Wert fehlt.
+            return None, None, False
         if _zahl(grenze):
             rate = min(rate, grenze)
         if rate < k.ENTLADE_MINDEST_W:
@@ -408,24 +436,20 @@ def _dv_auftrag(dv, cfg, jetzt):
             rate, boden, energiebezug="akku", netzpunkt=k.Netzpunkt(**{key: float(netzpunkt[key])
                 for key in NETZPUNKT_FELDER})), None, False
     if ziel == "FORCE_CHARGE_PV":
-        # D03: quellengebundenes PV-Laden am gebundenen Planslot; das Angebot rechnet der Kern aus eigenen Messwerten.
+        # D03: PV speichern am gebundenen Planslot. Der Auftrag öffnet die Ladegrenze im Automodus bis zum Ziel; mit
+        # „Speicherladung auf E3DC-DC begrenzen“ gilt dabei die Quellenkappe wie bei jeder Ladung.
         pv = dv.get("pv_laden") if isinstance(dv.get("pv_laden"), dict) else {}
-        if pv.get("dc_first") is True:
-            return None, "Direktvermarktung: PV-Speicher mit DC-first", False
         beginn, ende = _sekunden(dv.get("beginn_ms")), _sekunden(dv.get("ende_ms"))
-        zahlen = ("ziel_pct", "hysterese_pct", "importwaechter_w", "mindest_w", "export_waechter_w")
         if not (_zahl(beginn) and _zahl(ende) and beginn <= jetzt < ende and _zahl(dv.get("lade_w"))
-                and all(_zahl(pv.get(key)) for key in zahlen) and type(pv.get("nur_dc")) is bool):
+                and all(_zahl(pv.get(key)) for key in ("ziel_pct", "hysterese_pct")) and type(pv.get("nur_dc")) is bool):
             return None, "Direktvermarktung: PV-Speicher ohne Fenster, Ziel oder Grenzen", False
         if pv.get("messung_vollstaendig") is not True:
             return None, None, False      # Wie im Produkt: ohne vollständige PV-/Hausmessung kein PV-Speichern.
         rate = min(dv["lade_w"], pv["max_w"]) if _zahl(pv.get("max_w")) else dv["lade_w"]
         if rate < k.ENTLADE_MINDEST_W:
             return None, None, False      # Kein Ladebudget: das Produkt speichert ebenfalls nicht.
-        recht = k.PvLaderecht(float(pv["importwaechter_w"]), float(pv["mindest_w"]), float(pv["hysterese_pct"]),
-            pv["nur_dc"], float(pv["export_grenze_w"]) if _zahl(pv.get("export_grenze_w")) else None,
-            float(pv["export_waechter_w"]), float(pv["dc_ueberschuss_w"]) if _zahl(pv.get("dc_ueberschuss_w")) else None,
-            **{key: float(pv[key]) for key in ("rampe_w", "halte_s", "schritt_w") if _zahl(pv.get(key))})
+        recht = k.PvLaderecht(float(pv["hysterese_pct"]), pv["nur_dc"],
+            float(pv["dc_ueberschuss_w"]) if _zahl(pv.get("dc_ueberschuss_w")) else None, pv.get("export_hart") is True)
         return k.Auftrag("PVLADEN", beginn, ende, "Direktvermarktung; " + str(dv.get("aktion_id") or ""),
             float(rate), float(pv["ziel_pct"]), energiebezug="akku", pv_laderecht=recht), None, False
     return None, "Direktvermarktung: " + str(ziel)[:40], False
@@ -780,8 +804,10 @@ def eingang_und_quellen_bauen(uebergabe, quellen_vorzustand=None, kern_vorzustan
             sonder.append(hinweis)
         if rueckfall is not None:
             auftrag = replace(auftrag, netzrueckfall=rueckfall)
-    if auftrag is None and spitzen_auftrag is not None:
-        auftrag = spitzen_auftrag          # L03: Nachladen des Puffers nur ohne anderen Auftrag (nachrangig).
+    if auftrag is None and spitzen_auftrag is not None and quelle.get("hard_owner") is False:
+        # L03: Nachladen des Puffers nur ohne anderen Auftrag (nachrangig) und wie Markt, Unwetter und Vorhaltung
+        # nicht, solange ein externer Besitzer die harte Einspeisegrenze hält oder der Besitzer unbekannt ist.
+        auftrag = spitzen_auftrag
     if auftrag and auftrag.modus == "VORAB":
         verbraucher = tuple(replace(v, vorab_angemeldet=bool(not v.gesperrt and cfg_bool(cfg,
             "predump_" + ("wallbox" if v.art.startswith("wallbox_") else

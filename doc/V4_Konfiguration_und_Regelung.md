@@ -1914,9 +1914,20 @@ bestehenden Regelung. Sie berechnet selbst:
 - **Direktvermarktung:** Ladesperre und Platzhalten bis zu einem Exportfenster,
   Batterieeinspeisung mit dem Exportbudget als Obergrenze und derselben
   Mindesteinspeisung am Netzpunkt (deckt das Budget den Hausbedarf nicht, endet
-  die Einspeisung), PV-Speichern aus dem eigenen PV-Überschuss mit Rampe und
-  Haltezeit über kleine Einbrüche, Preisformung der Kurvenladung. Ohne
-  vollständige Lage gibt sie nichts frei.
+  die Einspeisung), PV-Speichern ohne festen Ladebefehl, Preisformung der
+  Kurvenladung. Ohne vollständige Lage gibt sie nichts frei.
+- **PV speichern der Direktvermarktung:** Bis zum Ziel öffnet die neue Regelung
+  die Ladegrenze mindestens bis zur Ladeleistung des Fensters, und der E3DC lädt
+  selbst aus dem Überschuss, nie aus dem Netz. Eine höhere Ladegrenze der
+  normalen Regelung bleibt bestehen. Bei einer harten Exportgrenze öffnet sie
+  bis zur Gerätegrenze. Ist für das PV-Speichern nur die E3/DC-PV zugelassen,
+  öffnet sie höchstens bis zum Überschuss der E3/DC-PV; „Speicherladung auf
+  E3DC-DC begrenzen“ gilt zusätzlich wie bei jeder Ladung. Der Speicher geht in
+  dieser Zeit mit der Ladeleistung des Fensters den Verbrauchern vor. Eine
+  Akkufreigabe für Wallbox oder Wärmepumpe und die Haltezone der Wallbox an
+  ihrer Untergrenze ruhen so lange; eine Wärmepumpe ohne eigene Akkufreigabe
+  zählt weiter zum Haus. Nimmt ein nicht geregelter Verbraucher den Überschuss,
+  lädt der Speicher in dieser Zeit nicht.
 - **Pre-Dump-Netzrückfall:** Wartezeit des Verbraucherpfads, späteste Startzeit
   des Fahrzeugs, Exportgrenze, Komfortgrenze und Anhebung in Schritten; an der
   Notstromreserve und ohne gültige Netzmessung beginnt kein Rückfall. Ein
@@ -1997,8 +2008,46 @@ ist der Rückweg; je Zyklus gibt es einen Entscheider und einen Ausgang.
   entlädt im Erholungsband nicht. Das Verbraucherbudget zählt im Übergang genau
   einmal: Im Rückwegzyklus gilt das Budget der bestehenden Regelung.
 - **Direktvermarktung:** Bei eingeschalteter Direktvermarktung führt die neue
-  Regelung nicht, auch nicht nach einem Neustart; sie rechnet dann nur im
-  Vergleich mit. Die Lastspitzenkappung schließt die Führung nicht aus.
+  Regelung ohne den Testschalter nicht, auch nicht nach einem Neustart; sie
+  rechnet dann nur im Vergleich mit. Die Lastspitzenkappung schließt die
+  Führung nicht aus.
+- **Direktvermarktung im Testbetrieb:** Mit dem zusätzlichen Schalter „Neue
+  Speicherregelung auch bei Direktvermarktung (Test)“
+  (`speicherkern_fuehrung_dv_test_enable`, Standard aus, an derselben Stelle im
+  Config-Editor) führt die neue Regelung auch bei eingeschalteter
+  Direktvermarktung. Der Schalter wirkt nur zusammen mit dem Schalter der neuen
+  Speicherregelung und erst nach einem Neustart des Speicherdienstes;
+  Ausschalten wirkt sofort über den Rückweg. Die neue Regelung führt aus, was
+  der Marktplan freigibt: PV speichern, Ladesperre und Einspeisen aus dem
+  Speicher. Eine Vorgabe des Marktplans ohne Freigabe sperrt im laufenden
+  Planabschnitt nur das Laden; die Hausversorgung aus dem Speicher bleibt frei.
+  Notstromreserve, Einspeisegrenze und Hausanschluss gelten unverändert. Die
+  Funktion ist für Feldtests gedacht und im Feld noch nicht belegt; Ablauf und
+  Rückweg des Tests stehen in `EMS_DIREKTVERMARKTUNG_DOKUMENTATION.md`,
+  Abschnitt „Testbetrieb mit der neuen Speicherregelung“.
+- **Speicherladung auf E3DC-DC begrenzen:** Mit dieser Einstellung begrenzt die
+  neue Regelung jede Speicherladung außer Netzladen auf die E3/DC-PV-Leistung,
+  nicht nur Kurvenladung und DV-PV-Speichern; Einzelheiten in
+  `Speicher_Ladesteuerung_Ablauf.md`, Abschnitt 3.1.
+- **Auto lädt gewollt aus dem Netz:** Lädt eine Wallbox im freigegebenen
+  Netzfenster aus dem Netz, entlädt der Speicher nicht ins Auto. Liegt er dabei
+  hinter seiner Ladekurve und liefert die PV mehr, als das Haus braucht, lädt die
+  neue Regelung den Kurvenbedarf mit einem festen Ladebefehl weiter: höchstens
+  die normale Ladegrenze der Kurve, höchstens die PV-Leistung nach dem
+  Hausverbrauch ohne Wallbox und höchstens der freie Rahmen des Hausanschlusses
+  je Phase. Die Wallbox zählt dabei genau einmal. Ist eine Netzphase knapp,
+  geht die Speicherladung wie beim Netzladen des Speichers dem Auto vor; die
+  Wallbox senkt dann den Ladestrom des Autos. Der Wert wird alle 30 Sekunden
+  aus eingeschwungenen Messwerten neu bestimmt und bleibt dazwischen stehen;
+  bricht die PV in dieser Zeit ein, lädt der Speicher bis zum nächsten Wert aus
+  dem Netz weiter. Geladen wird ab 500 W und bis hinunter zu 300 W. Hat der
+  Speicher sein Kurvenziel erreicht oder liegt er am oberen Rand des Korridors,
+  lädt er nur noch, was sonst abgeregelt würde. Ohne PV nach Haus, ohne gültige
+  Ladekurve, ohne gültige Messung der Wallbox oder der Netzphasen, ohne
+  hinterlegte oder ausgelesene Hausabsicherung und bei aktiver
+  Lastspitzenkappung hält der Speicher ohne Ladebefehl. Eine eigene Einstellung
+  gibt es dafür
+  nicht.
 - **Anzeige und Diagnose:** Die Installationszentrale zeigt unter „Neue
   Speicherregelung“, welche Regelung führt, Code und Satz des letzten Schritts,
   nach einem Rückweg den Grund im Klartext mit Zeitpunkt und festem Code (etwa

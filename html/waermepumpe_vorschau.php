@@ -131,7 +131,7 @@ function wpv_buffer_sensor($raw): string
 function wpv_page_allowed(array $conf): array
 {
     if (!cfgBool($conf['wp_page_preview_enable'] ?? false, false)) {
-        return ['ok' => false, 'why' => 'Die neue Wärmepumpen-Ansicht ist ausgeschaltet (Konfiguration, Wärmepumpe › Anbindung: „Neue Ansichten mit Anlagenbild (Vorschau)“).'];
+        return ['ok' => false, 'why' => 'Die neue Wärmepumpen-Ansicht ist ausgeschaltet (Konfiguration, System › Oberfläche: „Neue Ansichten mit Anlagenbild (Vorschau)“).'];
     }
     if ((int)($conf['wp_type'] ?? -1) === 2 || !isHeatpumpEnabledConfig($conf)) {
         return ['ok' => false, 'why' => 'Die neue Ansicht gibt es nur für eine aktive Wärmepumpe.'];

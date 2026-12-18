@@ -2478,6 +2478,223 @@ def _hold_horizon_allocation(annotated, current_idx, reserve, efficiency, now_ms
             "baseline_uncovered_wh": round(baseline_missing, 3), "schedule": schedule, **diagnostics}
 
 
+HOLD_PREVIEW_SCHEMA = "market_hold_preview_v1"
+
+
+def _hold_preview(annotated, current_idx, reserve, efficiency, now_ms, *, first_flow, need_pass, economics,
+                  planning_charge_power_w, charge_limit_w, discharge_limit_w, comfort_profile, need_buffer_wh,
+                  credit_cfg, required_end_ts_ms, active_job, active_target_soc_pct, contract_action,
+                  hold_released, capacity_wh):
+    """Gemeinsamer Ablauf aus Haltefahrplan und Nachladeplan, nur für die Anzeige.
+
+    Liest die bereits getroffene Entscheidung und rechnet abschnittsweise weiter: Haltefahrplan bis zum
+    nächsten belegten Nachladefenster, dort den Fensterauftrag mit dem dann erreichten Bestand neu
+    nachgewiesen, ab dem Fensterende ein neuer Flusslauf mit dem Bestand nach dem Laden und der
+    Ersatzprüfung zum Preis der Startviertelstunde des Abschnitts. Bestände in Wh relativ zum
+    EP-Reserveboden. Fehlende Eingaben beenden den Ablauf als unbekannt; kein Ersatzwert.
+    """
+    preview = {"schema_version": HOLD_PREVIEW_SCHEMA, "complete": False, "reason": None,
+               "start_ts": int(now_ms), "end_ts": int(now_ms), "hold_released": bool(hold_released),
+               "slots": [], "windows": [], "sections": []}
+    try:
+        return _hold_preview_build(preview, annotated, current_idx, reserve, efficiency, now_ms,
+            first_flow, need_pass, economics, planning_charge_power_w, charge_limit_w, discharge_limit_w,
+            comfort_profile, need_buffer_wh, credit_cfg, required_end_ts_ms, active_job,
+            active_target_soc_pct, contract_action, hold_released, capacity_wh)
+    except (ValueError, TypeError, LookupError, AttributeError, ArithmeticError) as exc:
+        # Die Vorschau ist nur Anzeige: Ein Fehler hier darf den Planlauf und seine Entscheidung nie abbrechen.
+        preview.update(complete=False, reason="hold_preview_failed", error=type(exc).__name__, slots=[], windows=[],
+                       sections=[], end_ts=int(now_ms))
+        return preview
+
+
+def _hold_preview_build(preview, annotated, current_idx, reserve, efficiency, now_ms, first_flow, need_pass,
+                        economics, planning_charge_power_w, charge_limit_w, discharge_limit_w, comfort_profile,
+                        need_buffer_wh, credit_cfg, required_end_ts_ms, active_job, active_target_soc_pct,
+                        contract_action, hold_released, capacity_wh):
+    eps = 1e-6
+    usable = max(0.0, safe_float(reserve.get("hard_usable_capacity_wh"), 0.0))
+    floor_pct = safe_float(reserve.get("configured_reserve_floor_soc_pct"), 0.0)
+    stock = (max(0.0, safe_float(reserve.get("hard_available_discharge_wh"), 0.0))
+             - max(0.0, safe_float(reserve.get("hard_reserve_gap_wh"), 0.0)))
+    by_ts = {int(row["ts"]): i for i, row in enumerate(annotated)}
+    evidence = [proof for proof in need_pass.get("future_grid_window_evidence") or []
+                if isinstance(proof, dict) and proof.get("active") is True
+                and proof.get("basis") == "projected_executable"]
+    # Belegte Fenster in zeitlicher Folge: der laufende Netzladeauftrag des Vertrags, danach die belegten späteren.
+    windows = []
+    taken_end = 0
+    if active_job:
+        windows.append(("active", active_job))
+        taken_end = int(active_job["window_end_ts"])
+    for proof in sorted(evidence, key=lambda item: int(item["window_start_ts"])):
+        if int(proof["window_start_ts"]) >= taken_end:
+            windows.append(("future", proof))
+            taken_end = int(proof["window_end_ts"])
+    price_prefix, price_quality = _future_price_prefix(annotated, current_idx)
+    price_timestamps = {int(safe_float(slot.get("ts"), 0.0)) for slot in price_prefix}
+    billing_cap_ct = safe_float(credit_cfg.get("reference_billing_ct", credit_cfg.get("current_billing_ct")), 0.0) * (
+        1.0 + max(0.0, safe_float(credit_cfg.get("tolerance_pct"), 0.0)) / 100.0)
+    required_end = max(int(annotated[current_idx]["end_ts"]), int(safe_float(required_end_ts_ms, 0.0)))
+    consumed = set()
+
+    def flow_from(idx, start_ms):
+        # Ersatzquellen mit dem Preis der Startviertelstunde dieses Abschnitts, ohne verbrauchte Fenster.
+        sources = _hold_replacement_sources(
+            annotated, idx, dict(need_pass, future_grid_window_evidence=[
+                proof for proof in evidence if int(proof["window_end_ts"]) not in consumed]),
+            economics, efficiency, planning_charge_power_w, charge_limit_w,
+            comfort_profile=comfort_profile, need_buffer_wh=need_buffer_wh)
+        return _hold_horizon_allocation(
+            annotated, idx, dict(reserve, hard_available_discharge_wh=max(0.0, stock)), efficiency, start_ms,
+            charge_limit_w=charge_limit_w, discharge_limit_w=discharge_limit_w, replacement_sources=sources)
+
+    def add_slot(item, action, supply, stock_start, stock_end, section):
+        load = round(float(item["load_wh"]), 3)
+        supply = round(min(load, max(0.0, supply)), 3)
+        preview["slots"].append({
+            "start_ts": int(item["start_ts"]), "end_ts": int(item["end_ts"]), "action": action,
+            "billing_ct": item["billing_ct"], "load_wh": load, "battery_pv_supply_wh": supply,
+            "grid_wh": round(max(0.0, load - supply), 3),
+            "stock_start_wh": None if stock_start is None else round(stock_start, 3),
+            "stock_end_wh": None if stock_end is None else round(stock_end, 3), "section": section})
+
+    def run_flow(flow, until_ts, section, reject_current):
+        """Übernimmt den Flusslauf bis until_ts; Rückgabe Neustart-Index oder None."""
+        nonlocal stock
+        rows = flow["schedule"]
+        restart = None
+        if reject_current:
+            # Die Entscheidung hält jetzt nicht: führender Halteblock wie Normalbetrieb, danach ein neuer
+            # Flusslauf ab der ersten Viertelstunde mit Akkuversorgung (Bestand dann bekannt).
+            first_supply = next((i for i, item in enumerate(rows) if item["battery_pv_supply_wh"] > eps), len(rows))
+            restart = max(1, first_supply)
+        for i, item in enumerate(rows):
+            if int(item["start_ts"]) >= until_ts or (restart is not None and i >= restart):
+                break
+            row_idx = by_ts[int(item["start_ts"])]
+            row = annotated[row_idx]
+            left = max(int(item["start_ts"]), int(now_ms)) if row_idx == current_idx else int(item["start_ts"])
+            hours = (int(item["end_ts"]) - left) / 3600000.0
+            load = float(item["load_wh"])
+            pv_in = float(row["surplus_wh"]) * efficiency * (load <= eps) * hours / max(eps, _duration_h(row))
+            if charge_limit_w is not None:
+                pv_in = min(pv_in, charge_limit_w * hours * efficiency)
+            cap = load if discharge_limit_w is None else min(load, discharge_limit_w * hours)
+            supply = float(item["battery_pv_supply_wh"])
+            if reject_current and restart is not None or not hold_released:
+                supply = min(cap, max(0.0, stock))
+            stock_start = stock
+            if load > eps:
+                supply = min(supply, max(0.0, stock))
+                stock = stock - supply
+            else:
+                supply = 0.0
+                stock = min(usable, stock + pv_in)
+            hold = bool(round(load, 3) > 0 and supply <= eps and stock_start > 0.5)
+            add_slot(item, "hold" if hold else "supply", supply, stock_start, stock, section)
+        if restart is not None and restart < len(rows) and int(rows[restart]["start_ts"]) < until_ts:
+            return by_ts[int(rows[restart]["start_ts"])]
+        return None
+
+    pos_idx, pos_ms, flow, section, w = current_idx, int(now_ms), first_flow, 0, 0
+    # Verworfen ist nur ein Halten des heutigen Bestands (über der Reserve > 0,5 Wh); ohne Bestand gibt es nichts
+    # zu verwerfen, und der Fahrplan hält erst mit späterer PV-Ladung.
+    reject_current = bool(contract_action is None and first_flow.get("valid") is True
+                          and safe_float(first_flow.get("hold_wh"), 0.0) > eps and stock > 0.5)
+    for _guard in range(2 * len(windows) + 4):
+        window = windows[w] if w < len(windows) else None
+        start_w = int(window[1]["window_start_ts"]) if window else None
+        if window is None or start_w > int(annotated[pos_idx]["ts"]):
+            if flow is None:
+                flow = flow_from(pos_idx, pos_ms)
+            preview["sections"].append({"kind": "flow", "start_ts": int(pos_ms), "reason": flow.get("reason"),
+                "billing_ct": annotated[pos_idx]["billing_ct"], "hold_wh": flow.get("hold_wh")})
+            if flow.get("valid") is not True:
+                preview.update(reason=str(flow.get("reason") or "hold_horizon_invalid"))
+                break
+            flow_end = int(flow["schedule"][-1]["end_ts"])
+            until = start_w if window else flow_end + 1
+            restart = run_flow(flow, until, section, reject_current)
+            reject_current = False
+            section += 1
+            flow = None
+            if restart is not None:
+                pos_idx, pos_ms = restart, int(annotated[restart]["ts"])
+                continue
+            if window is None or flow_end < start_w:
+                # Der Preishorizont endet (oder vor dem nächsten Fenster): die Vorschau endet dort. Fehlen Preise
+                # mitten im Horizont, gilt der Rest als unbekannt; kein Ersatzwert.
+                known = price_quality.get("price_horizon_complete") is True
+                preview.update(complete=known, reason="price_horizon_end" if known else str(
+                    (price_quality.get("price_horizon_reasons") or ["price_inputs_missing"])[0]))
+                break
+            if start_w not in by_ts:
+                preview.update(reason="window_outside_timeline")
+                break
+            pos_idx, pos_ms = by_ts[start_w], start_w
+        kind, source = window
+        end_w = int(source["window_end_ts"])
+        w += 1
+        consumed.add(end_w)
+        stock_start = stock
+        if kind == "active":
+            job = source
+            target = safe_float(active_target_soc_pct, None)
+            if target is None:
+                preview.update(reason="active_job_target_missing")
+                break
+            stock_end = min(usable, (target - floor_pct) / 100.0 * capacity_wh)
+            # Wie bei späteren Fenstern: höchstens der Bestand plus die noch geplante Netzmenge nach Ladeverlust.
+            remaining = safe_float(job.get("remaining_job_grid_wh"), None)
+            if remaining is None:
+                remaining = safe_float(job.get("job_grid_wh"), None)
+            if remaining is not None:
+                stock_end = max(stock_start, min(stock_end, stock_start + max(0.0, remaining) * efficiency))
+        else:
+            # Neuer Nachweis mit dem dann erreichten Bestand; Preise und Energie nur aus dem heute bekannten Horizont.
+            job = _executable_future_window(annotated, by_ts[start_w], reserve, efficiency, required_end,
+                credit_cfg, billing_cap_ct, price_timestamps, stock, need_buffer_wh)
+            stock_end = None
+            if job.get("active"):
+                stock_end = min(usable, safe_float(job.get("stock_end_rel_floor_wh"), 0.0)
+                    + safe_float(job.get("job_grid_wh"), 0.0) * efficiency,
+                    (safe_float(job.get("target_end_soc_pct"), 100.0) - floor_pct) / 100.0 * capacity_wh)
+        executable = bool(kind == "active" or job.get("active"))
+        preview["windows"].append({
+            "source": kind, "executable": executable, "window_start_ts": int(source["window_start_ts"]),
+            "window_end_ts": end_w, "stock_start_wh": round(stock_start, 3),
+            "stock_end_wh": round(stock_end, 3) if executable else None,
+            "blocked_reason": None if executable else job.get("blocked_reason"),
+            "job": job if (executable and kind == "future") else None})
+        if not executable:
+            # Mit dem gehaltenen Bestand kein Auftrag: der Ablauf rechnet durch das Fenster weiter.
+            flow = None
+            continue
+        preview["sections"].append({"kind": "window", "start_ts": int(pos_ms), "end_ts": end_w, "source": kind})
+        idx = pos_idx
+        while idx < len(annotated) and int(annotated[idx]["ts"]) < end_w:
+            row = annotated[idx]
+            left = max(int(row["ts"]), int(pos_ms))
+            fraction = (int(row["end_ts"]) - left) / max(1.0, float(row["end_ts"] - row["ts"]))
+            last = bool(int(row["end_ts"]) >= end_w)
+            add_slot({"start_ts": row["ts"], "end_ts": row["end_ts"], "billing_ct": row["billing_ct"],
+                      "load_wh": float(row["deficit_wh"]) * fraction}, "grid_charge", 0.0,
+                     stock_start if idx == pos_idx else None, stock_end if last else None, section)
+            idx += 1
+        section += 1
+        stock = stock_end
+        if idx >= len(annotated) or end_w not in by_ts:
+            preview.update(complete=True, reason="timeline_end")
+            break
+        pos_idx, pos_ms, flow = by_ts[end_w], end_w, None
+    else:
+        preview.update(reason="hold_preview_section_limit")
+    if preview["slots"]:
+        preview["end_ts"] = int(preview["slots"][-1]["end_ts"])
+    return preview
+
+
 def _economic_state(
     config,
     annotated,
@@ -3376,6 +3593,22 @@ def build_market_economics_plan(
         max(0.0, safe_float(config.get("market_autarky_horizon_buffer_wh"), DEFAULT_AUTARKY_HORIZON_BUFFER_WH))
         + late_fill_buffer_wh
     )
+    future_cheap_credit_cfg = {
+        "low_key": grid_low_key,
+        "config": config,
+        "profile": charge_profile,
+        "economics": economics,
+        "capacity_wh": capacity,
+        "commands_allowed": bool(cfg_bool(config.get("grid_friendly_mode", 1), True)
+            and _consumer_release(config, "grid_charge").get("storage")
+            and config.get("_market_live_frame_usable", True) is True),
+        "require_low_key": True,
+        "charge_power_w": credit_charge_power_w,
+        "current_billing_ct": safe_float(current.get("billing_ct"), 0.0),
+        "reference_billing_ct": safe_float(credit_reference_ct, 0.0),
+        "tolerance_pct": safe_float(economics.get("min_margin_pct"), 0.0),
+        "slot_allowed": lambda row: _grid_charge_billing_allowed(tariff, row, grid_charge_billing_limit_ct),
+    }
     need_pass = _future_need(
         annotated,
         current_idx,
@@ -3384,22 +3617,7 @@ def build_market_economics_plan(
         required_energy_horizon_end_ts_ms,
         now_ms=now_ms,
         cut_window_end_ts_ms=int(grid_charge_window["end_ts"]) if grid_charge_window else None,
-        future_cheap_credit={
-            "low_key": grid_low_key,
-            "config": config,
-            "profile": charge_profile,
-            "economics": economics,
-            "capacity_wh": capacity,
-            "commands_allowed": bool(cfg_bool(config.get("grid_friendly_mode", 1), True)
-                and _consumer_release(config, "grid_charge").get("storage")
-                and config.get("_market_live_frame_usable", True) is True),
-            "require_low_key": True,
-            "charge_power_w": credit_charge_power_w,
-            "current_billing_ct": safe_float(current.get("billing_ct"), 0.0),
-            "reference_billing_ct": safe_float(credit_reference_ct, 0.0),
-            "tolerance_pct": safe_float(economics.get("min_margin_pct"), 0.0),
-            "slot_allowed": lambda row: _grid_charge_billing_allowed(tariff, row, grid_charge_billing_limit_ct),
-        },
+        future_cheap_credit=future_cheap_credit_cfg,
         econ_cut_ct=econ_cut_reference_ct,
         need_buffer_wh=need_buffer_wh,
     )
@@ -3774,6 +3992,21 @@ def build_market_economics_plan(
         active_contract["end_ts"] = min(active_contract["end_ts"], hold_allocation["hold_end_ts"])
         active_contract["end_t"] = datetime.fromtimestamp(active_contract["end_ts"] / 1000).strftime("%H:%M")
 
+    # Zusätzliche Ausgabe nach der unveränderten Entscheidung: ein gemeinsamer Ablauf aus Haltefahrplan und
+    # Nachladeplan für die Anzeige. Kein Regler und keine Entscheidung liest dieses Feld.
+    contract_action = (active_contract or {}).get("action")
+    hold_preview = _hold_preview(
+        annotated, current_idx, reserve, _efficiency, now_ms,
+        first_flow=hold_allocation, need_pass=need_pass, economics=economics,
+        planning_charge_power_w=planning_charge_power_w, charge_limit_w=charge_limit_w,
+        discharge_limit_w=discharge_limit_w, comfort_profile=comfort_profile, need_buffer_wh=need_buffer_wh,
+        credit_cfg=future_cheap_credit_cfg, required_end_ts_ms=required_energy_horizon_end_ts_ms,
+        active_job=grid_charge_job if contract_action == "grid_charge" else None,
+        active_target_soc_pct=forecast.get("grid_charge_target_soc_pct"),
+        contract_action=contract_action, hold_released=storage_hold_released,
+        capacity_wh=capacity,
+    )
+
     contracts = []
     current_price_prefix_end_ts_ms = int(
         safe_float(
@@ -4063,6 +4296,8 @@ def build_market_economics_plan(
         "contracts": grouped_contracts,
         "blocked_reasons": blocked_reasons,
         "summary": summary,
+        # Nur Anzeige (Prognoselinie), kein Eingang einer Regelung.
+        "hold_preview": hold_preview,
     }
 
 

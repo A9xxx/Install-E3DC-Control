@@ -176,8 +176,10 @@ function e3dc_chart_normalize_price_slots(&$prices, $bucketTimestamps, $slotSeco
     }
 }
 
+// Wallbox-Spalten: je Bündel zählt nur eine Zeile mit gültigem Wert (eigener Zähler je Spalte).
+$wallboxChartKeys = ['wb', 'wb2', 'wb_p1', 'wb_p2', 'wb_p3', 'wb2_p1', 'wb2_p2', 'wb2_p3'];
 $previousHistoryTs = null;
-$previousMarkedHistory = false;
+$previousHistoryRow = null;
 foreach ($lines as $line) {
     $d = json_decode($line, true);
     if (!$d || !isset($d['ts'])) continue;
@@ -194,11 +196,12 @@ foreach ($lines as $line) {
         $pricePeriods[$pricePeriod]['count']++;
     }
     if ($ts < $cutoff) continue;
-    $markedHistory = e3dcMarkedWallboxHistory($d);
-    $missingInterval = ($markedHistory || $previousMarkedHistory) && $previousHistoryTs !== null
-        && ($ts - $previousHistoryTs >= 120 || $ts <= $previousHistoryTs);
+    // Messlücke wie in der Tagesstatistik: Erst eine Unterbrechung über 5 Minuten leert das Bündel.
+    $missingInterval = $previousHistoryTs !== null
+        && (e3dcMarkedWallboxHistory($d) || e3dcMarkedWallboxHistory($previousHistoryRow))
+        && ($ts - $previousHistoryTs >= e3dcHistoryIntervalLimit($previousHistoryRow, $d) || $ts <= $previousHistoryTs);
     $previousHistoryTs = $ts;
-    $previousMarkedHistory = $markedHistory;
+    $previousHistoryRow = $d;
     
     // Finde den passenden Luxtronik-Eintrag (nächstgelegener Zeitstempel)
     while ($luxIndex < $luxCount && $luxTimestamps[$luxIndex] <= $ts + 60) {
@@ -238,6 +241,7 @@ foreach ($lines as $line) {
             'pv_cnt' => 0, 'home_cnt' => 0, 'bat_cnt' => 0, 'grid_cnt' => 0, 'soc_cnt' => 0
         ];
         foreach ($extInverterChartColumns as $extCol => $_extKey) { $buckets[$tsRounded][$extCol] = 0; $buckets[$tsRounded][$extCol . '_cnt'] = 0; }
+        foreach ($wallboxChartKeys as $key) $buckets[$tsRounded][$key . '_cnt'] = 0;
     }
 
     $b = &$buckets[$tsRounded];
@@ -292,17 +296,18 @@ foreach ($lines as $line) {
                 if (($d[$prefix . '_measurement']['known']['phase_power_l' . $phase . '_w'] ?? null) !== true) $d[$prefix . '_p' . $phase] = null;
             }
         }
-        foreach (['wb', 'wb2', 'wb_p1', 'wb_p2', 'wb_p3', 'wb2_p1', 'wb2_p2', 'wb2_p3'] as $key) {
-            if (e3dc_chart_optional_float($d[$key] ?? null) === null) $b[$key . '_unknown'] = true;
-        }
     }
     if ($missingInterval) {
         $b['home_unknown'] = true;
-        foreach (['wb', 'wb2', 'wb_p1', 'wb_p2', 'wb_p3', 'wb2_p1', 'wb2_p2', 'wb2_p3'] as $key) $b[$key . '_unknown'] = true;
+        foreach ($wallboxChartKeys as $key) $b[$key . '_unknown'] = true;
     }
-    foreach (['wb', 'wb2'] as $prefix) {
-        if (array_key_exists($prefix, $d) && $d[$prefix] === null
-            && !empty($d[$prefix . '_measure_only_reason'])) $b[$prefix . '_unknown'] = true;
+    // Eine Zeile ohne gültigen Wallbox-Wert zählt für diese Spalte nicht mit (unbekannt ist nie 0);
+    // die gültigen Zeilen desselben Bündels bleiben sichtbar.
+    foreach ($wallboxChartKeys as $key) {
+        $wallboxValue = $markedWallbox ? e3dc_chart_optional_float($d[$key] ?? null) : ($d[$key] ?? 0);
+        if (in_array($key, ['wb', 'wb2'], true) && array_key_exists($key, $d) && $d[$key] === null
+            && !empty($d[$key . '_measure_only_reason'])) $wallboxValue = null;
+        if ($wallboxValue !== null) { $b[$key] += $wallboxValue; $b[$key . '_cnt']++; }
     }
     $wb = $markedWallbox ? e3dc_chart_optional_float($d['wb'] ?? null) : ($d['wb'] ?? 0);
     $wb2 = $markedWallbox ? e3dc_chart_optional_float($d['wb2'] ?? null) : ($d['wb2'] ?? 0);
@@ -321,8 +326,7 @@ foreach ($lines as $line) {
     if ($markedWallbox) {
         // Der Erzeuger hat die Rollen bereits berücksichtigt. Kein zweiter Abzug.
         $pure = e3dcCleanHistoryHomePower($d);
-        if ($pure === null) $b['home_unknown'] = true;
-        else { $b['home'] += $pure; $b['home_cnt']++; }
+        if ($pure !== null) { $b['home'] += $pure; $b['home_cnt']++; }
         if (!empty($d['house_includes_unknown_wallbox']) && isset($d['home'])) {
             $b['home_including_wallbox'] = ($b['home_including_wallbox'] ?? 0) + $d['home'];
             $b['home_including_wallbox_cnt'] = ($b['home_including_wallbox_cnt'] ?? 0) + 1;
@@ -333,8 +337,6 @@ foreach ($lines as $line) {
     if ($bat !== null) { $b['bat'] += $bat; $b['bat_cnt']++; }
     $grid = e3dc_chart_optional_float($d['grid'] ?? null);
     if ($grid !== null) { $b['grid'] += $grid; $b['grid_cnt']++; }
-    if ($wb !== null) $b['wb'] += $wb;
-    if ($wb2 !== null) $b['wb2'] += $wb2;
     if ($wp !== null) { $b['wp'] += $wp; $b['wp_power_cnt']++; }
     $b['hs'] += $hs;
     $b['climate'] += $climate;
@@ -363,12 +365,6 @@ foreach ($lines as $line) {
         $b['grid_p_cnt']++;
     }
     $b['ac_total'] += (isset($d['ac0_w']) ? $d['ac0_w'] : 0) + (isset($d['ac1_w']) ? $d['ac1_w'] : 0) + (isset($d['ac2_w']) ? $d['ac2_w'] : 0);
-    if (!$markedWallbox || isset($d['wb_p1'])) $b['wb_p1'] += $d['wb_p1'] ?? 0;
-    if (!$markedWallbox || isset($d['wb_p2'])) $b['wb_p2'] += $d['wb_p2'] ?? 0;
-    if (!$markedWallbox || isset($d['wb_p3'])) $b['wb_p3'] += $d['wb_p3'] ?? 0;
-    if (!$markedWallbox || isset($d['wb2_p1'])) $b['wb2_p1'] += $d['wb2_p1'] ?? 0;
-    if (!$markedWallbox || isset($d['wb2_p2'])) $b['wb2_p2'] += $d['wb2_p2'] ?? 0;
-    if (!$markedWallbox || isset($d['wb2_p3'])) $b['wb2_p3'] += $d['wb2_p3'] ?? 0;
     $b['bat_v'] += isset($d['bat_v']) ? $d['bat_v'] : 0;
     $b['bat_a'] += isset($d['bat_a']) ? $d['bat_a'] : 0;
     
@@ -456,8 +452,10 @@ foreach ($buckets as $ts => $b) {
         ? round($b['home_including_wallbox'] / $c) : null;
     $data['bat'][] = $b['bat_cnt'] > 0 ? round($b['bat'] / $b['bat_cnt']) : null;
     $data['grid'][] = $b['grid_cnt'] > 0 ? round($b['grid'] / $b['grid_cnt']) : null;
-    $data['wb'][] = !empty($b['wb_unknown']) ? null : round($b['wb'] / $c);
-    $data['wb2'][] = !empty($b['wb2_unknown']) ? null : round($b['wb2'] / $c);
+    // Wallbox-Spalten: leer nur bei einer Messlücke oder ganz ohne gültige Zeile im Bündel.
+    foreach ($wallboxChartKeys as $key) {
+        $data[$key][] = empty($b[$key . '_unknown']) && $b[$key . '_cnt'] > 0 ? round($b[$key] / $b[$key . '_cnt']) : null;
+    }
     $data['wp'][] = $b['wp_power_cnt'] > 0 ? round($b['wp'] / $b['wp_power_cnt']) : null;
     $data['hs'][] = round($b['hs'] / $c);
     $data['climate'][] = !empty($b['climate_unknown']) ? null : round($b['climate'] / $c);
@@ -487,12 +485,6 @@ foreach ($buckets as $ts => $b) {
     $data['grid_p2'][] = $b['grid_p_cnt'] > 0 ? round($b['grid_p2'] / $b['grid_p_cnt']) : null;
     $data['grid_p3'][] = $b['grid_p_cnt'] > 0 ? round($b['grid_p3'] / $b['grid_p_cnt']) : null;
     $data['ac_total'][] = round($b['ac_total'] / $c);
-    $data['wb_p1'][] = !empty($b['wb_p1_unknown']) ? null : round($b['wb_p1'] / $c);
-    $data['wb_p2'][] = !empty($b['wb_p2_unknown']) ? null : round($b['wb_p2'] / $c);
-    $data['wb_p3'][] = !empty($b['wb_p3_unknown']) ? null : round($b['wb_p3'] / $c);
-    $data['wb2_p1'][] = !empty($b['wb2_p1_unknown']) ? null : round($b['wb2_p1'] / $c);
-    $data['wb2_p2'][] = !empty($b['wb2_p2_unknown']) ? null : round($b['wb2_p2'] / $c);
-    $data['wb2_p3'][] = !empty($b['wb2_p3_unknown']) ? null : round($b['wb2_p3'] / $c);
     $data['bat_v'][] = round($b['bat_v'] / $c, 1);
     $data['bat_a'][] = round($b['bat_a'] / $c, 1);
     

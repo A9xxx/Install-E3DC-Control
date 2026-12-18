@@ -13981,7 +13981,8 @@ function e3dcMarketSocTrajectoryForDisplay($plan, $live, $nowMs = null) {
             if (!$finite($a[$key] ?? null)) return $fail('market_selection_invalid');
         if ($a['start_ts_ms'] < $previousEnd || $a['end_ts_ms'] <= $a['start_ts_ms']
             || $a['end_ts_ms'] > $t['horizon_end_ts_ms'] || $a['power_w'] < 0) return $fail('market_selection_invalid');
-        $policyKey = $a['action'] === 'grid_charge' || $a['origin'] === 'grid_done_hold'
+        // Das Halten nach erreichtem Ladeziel gehört wie der Regler-Halt zum Nachladen.
+        $policyKey = $a['action'] === 'grid_charge' || in_array($a['origin'], ['grid_done_hold', 'grid_target_hold'], true)
             ? 'storage_grid_charge' : 'storage_hold';
         if ($a['origin'] === 'grid_done_hold' && ($a['phase'] !== 'hold' || $a['start_ts_ms'] != $t['integration_start_ts_ms']
             || $a['power_w'] != 0 || $a['end_ts_ms'] != $doneEnd)) return $fail('market_selection_invalid');

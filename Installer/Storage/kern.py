@@ -138,17 +138,13 @@ class Netzpunkt:
 
 @dataclass(frozen=True)
 class PvLaderecht:
-    """Quellengebundenes PV-Laden (DV-PV-Speichern): Werte desselben Vertrags wie der Produktpfad."""
-    importwaechter_w: float = 80.0      # Netzbezug darüber: kein PV-Speichern (kein Netzstrom als PV)
-    mindest_ueberschuss_w: float = 300.0
+    """PV speichern der Direktvermarktung: Zielhysterese und Quellenrecht aus demselben Vertrag wie der Produktpfad.
+
+    Der Auftrag öffnet die Ladegrenze im Automodus; der E3DC lädt selbst aus dem Überschuss, nie aus dem Netz."""
     hysterese_pct: float = 0.7          # Ziel erreicht ab Ziel minus Hysterese
     nur_dc: bool = False                 # nur der E3DC-DC-Überschuss (DC-only)
-    export_grenze_w: float | None = None  # harte Exportgrenze (Fenster bzw. externe Abregelung), sonst None
-    export_waechter_w: float = 100.0
     dc_angebot_w: float | None = None    # DC-Überschuss aus dem gebundenen Quellensplit (nur für nur_dc)
-    rampe_w: float = 300.0             # D12: Anhebeschritt je Takt (direct_marketing_pv_store_ramp_step_w)
-    halte_s: float = 600.0             # D12: Mindesthaltezeit über kleine Einbrüche (direct_marketing_pv_store_min_hold_s)
-    schritt_w: float = 100.0           # Budgetschritt (aufgerundet)
+    export_hart: bool = False            # harte Exportgrenze (Fenster, externe Abregelung): öffnen bis zur Gerätegrenze
 
 
 @dataclass(frozen=True)
@@ -417,8 +413,6 @@ class Zustand:
     entlade_slot: str | None = None
     entlade_slot_wh: float = 0.0
     platz_zuletzt_s: float | None = None
-    # DV-PV-Speichern (D12): monotone Zeit, seit der laufende Ladeauftrag begann (Mindesthaltezeit).
-    pv_laden_seit_s: float | None = None
 
 
 @dataclass(frozen=True)
@@ -887,54 +881,27 @@ def _platz_leistung(a, e, z, soc, boden, entlade_max):
     return max(0.0, min(soll, rate))
 
 
-def _pv_ladeleistung(a, e, z, laden, akku):
-    """Ladeleistung des quellengebundenen PV-Ladens aus eigenen Messwerten (kein übernommener Produktrahmen).
+def _netzbox_ladewert(e, z, faellig, ladegrenze, rahmen):
+    """Fester Ladewert für den Kurvenbedarf des Speichers, während eine Wallbox gewollt aus dem Netz lädt.
 
-    Angebot ist der physische PV-Überschuss nach Haus (einschließlich der Verbraucher im Haus, genau einmal) und
-    nativer Box, bei DC-only höchstens der DC-Überschuss. Netzbezug über dem Wächter oder zu wenig Überschuss: 0 W
-    (kein Netzstrom als PV). Liegt die Einspeisung über einer harten Grenze, nimmt der Akku den Überhang bis zum
-    Angebot auf. Ohne gültige Messung: None."""
-    r = a.pv_laderecht
-    pv = e.pv.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W)
-    haus = e.haus.zahl(e.jetzt_s, HAUS_MIN_W, LEISTUNG_MAX_W)
-    netz = e.netz.zahl(e.jetzt_s, -LEISTUNG_MAX_W, LEISTUNG_MAX_W)
-    nativ = ([e.native_anlage.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W)] if e.native_anlage is not None else
-        [v.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) for v in e.verbraucher if v.art == "wallbox_nativ"])
-    if None in (pv, haus, netz, akku, laden) or None in nativ:
+    Im Automodus lädt der Speicher in dieser Lage nichts, weil das Auto den Netzpunkt in den Bezug zieht. Der Wert
+    ist die normale Ladegrenze, höchstens der Sonnenrest (PV nach dem Haus ohne Wallbox und nach einer festen
+    Anlagenlast, derselbe Wert wie im Verbraucherbudget) und höchstens der Netzladerahmen je Phase. Die Wallbox
+    zählt genau einmal: Die externe ist aus dem Hauswert herausgerechnet, die E3DC-Wallbox steckt nicht darin; hier
+    wird keine abgezogen. Gerechnet wird nur im Kerntakt aus eingeschwungenen Werten, dazwischen bleibt der letzte
+    Sollsatz stehen. Ohne gültige PV-, Haus-, Anlagen-, Phasen- oder Wallboxmessung gibt es keinen Ladewert (None:
+    Halten). Start ab Mindestleistung plus Totband, Halten bis zur Mindestleistung.
+    """
+    boxen = [v for v in e.verbraucher if v.art.startswith("wallbox_")]
+    rest = sonnenrest_w(e)
+    if (rest is None or rahmen is None or not boxen
+            or any(v.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) is None for v in boxen)):
         return None
-    angebot = max(0.0, pv - haus - sum(nativ))
-    if r.nur_dc:
-        if not _zahl(r.dc_angebot_w):
-            return None
-        angebot = min(angebot, max(0.0, r.dc_angebot_w))
-    stufe = max(1.0, r.schritt_w)
-    vorher = (z.soll.lade_soll_w if z.soll is not None and z.soll.modus == "LADEN" and _zahl(z.soll.lade_soll_w)
-              else None)
-    seit = (e.monoton_s - z.pv_laden_seit_s if vorher is not None and e.zeitbasis == z.zeitbasis
-            and _zahl(z.pv_laden_seit_s) else None)
-    boden = max(ENTLADE_MINDEST_W, r.mindest_ueberschuss_w)
-    if max(0.0, netz) > r.importwaechter_w:
-        return 0.0
-    if angebot < boden:
-        # D12: Halterahmen wie im Produkt: Ein laufendes PV-Speichern hält kleine Einbrüche bis zur Mindesthaltezeit.
-        if seit is not None and seit < r.halte_s:
-            halt = max(boden, min(vorher or boden, max(boden, angebot, max(0.0, akku))))
-            return min(laden, ceil(halt / stufe) * stufe)
-        return 0.0
-    rate = a.rate_w if _zahl(a.rate_w) and a.rate_w > 0 else laden
-    soll = min(laden, rate, angebot)
-    if _zahl(r.export_grenze_w):
-        ueber = max(0.0, -netz - r.export_grenze_w - r.export_waechter_w)
-        if ueber > 0:
-            soll = max(soll, min(laden, angebot, max(0.0, akku) + ueber))
-    # D12: Rampe wie im Produkt, ab dem eigenen letzten Satz, beim Übergang ab der gemessenen Ladung.
-    basis = vorher if vorher is not None else min(max(0.0, akku) if akku >= 250.0 else 0.0, soll)
-    if soll > basis:
-        gerampt = min(soll, basis + r.rampe_w)
-        if 0 < gerampt < ENTLADE_MINDEST_W:
-            gerampt = min(soll, ENTLADE_MINDEST_W)
-        soll = min(soll, ceil(gerampt / stufe) * stufe)
-    return soll
+    lief = z.soll is not None and z.soll.modus == "LADEN" and e.zeitbasis == z.zeitbasis
+    if not faellig:
+        return z.soll.lade_soll_w if lief else None
+    wert = min(ladegrenze, rest, rahmen)
+    return wert if wert >= ENTLADE_MINDEST_W + (0.0 if lief else ENTLADE_TOTBAND_W) else None
 
 
 HAND_STILLSTAND_PCT = 95.0
@@ -1065,8 +1032,9 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
     # Energiemenge (Markt, Preis-Boost, Unwetter, Hand, Lastspitzenpuffer) ist ebenfalls kein neuer Auftrag; die neue
     # Rate wirkt im nächsten Kerntakt. Neue Anweisung bleiben Art, Quelle, Ende und Ziel (eine Regel statt des früheren
     # Sonderfalls für das Puffer-Nachladen).
+    # Auch bei PV speichern sind Rate und DC-Überschuss, die sich je Zyklus ändern, keine neue Anweisung.
     vorgabe_auftrag = (a.modus, a.quelle, a.ende_s, a.ziel_pct) if (
-        a is not None and (a.modus == "VORAB" or a.modus == "NETZLADEN" and a.rest_wh is None)) else (
+        a is not None and (a.modus in ("VORAB", "PVLADEN") or a.modus == "NETZLADEN" and a.rest_wh is None)) else (
         a.modus, a.konto, a.ende_s, a.unabhaengig) if a is not None and a.rest_wh is not None else a
     vorgabe = (e.kurve if kurve_ok else None,
                vorgabe_auftrag if _auftrag_gueltig(a, e.jetzt_s) else None)
@@ -1159,8 +1127,9 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
             modus, code = "HALTEN", "PLAN_HALTEN"
         elif a.modus == "LADESP":
             modus, rate, code = "KURVE", 0.0, "NUTZER_LADESP"
-        elif a.modus == "LADEBLOCK":
+        elif a.modus == "LADEBLOCK" and not (aktiv or reserve is not None and soc <= reserve):
             # Planauftrag mit gleicher Wirkung wie die Ladesperre, aber Optimierung statt Nutzerwunsch.
+            # Unter der Notstromreserve weicht er: Laden bleibt dort frei.
             modus, rate, code = "KURVE", 0.0, "PLAN_LADEBLOCK"
         elif a.modus == "VORAB" and vorab and not (aktiv or nur_geraet and soc <= reserve):
             if neu.vorab_latch is not None:
@@ -1231,21 +1200,18 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
                     neu = replace(neu, platz_zuletzt_s=e.monoton_s)
         elif (a.modus == "PVLADEN" and a.energiebezug == "akku" and a.pv_laderecht is not None and _zahl(a.ziel_pct)
               and 0 <= a.ziel_pct <= 100):
-            # Ohne Auftragswirkung (Ziel erreicht, kein Angebot) bleibt die normale Regelung.
+            # PV speichern: Bis zum Ziel öffnet der Auftrag die Ladegrenze im Automodus (kein fester Ladebefehl).
+            # Ohne Auftragswirkung (Ziel erreicht, DC-only ohne gültigen DC-Wert) bleibt die normale Regelung.
             if soc >= a.ziel_pct - a.pv_laderecht.hysterese_pct:
                 code = "PV_LADEZIEL_ERREICHT"
+            elif a.pv_laderecht.nur_dc and not _zahl(a.pv_laderecht.dc_angebot_w):
+                code = "PV_LADEN_OHNE_ANGEBOT"
             else:
-                lade_soll = _pv_ladeleistung(a, e, z, laden, akku)
-                if lade_soll is None or lade_soll < ENTLADE_MINDEST_W:
-                    code = "PV_LADEN_OHNE_ANGEBOT"
-                else:
-                    modus, code = "LADEN", "PLAN_PV_LADEN"
-                    lief = z.soll is not None and z.soll.modus == "LADEN" and e.zeitbasis == z.zeitbasis
-                    neu = replace(neu, pv_laden_seit_s=z.pv_laden_seit_s if lief and _zahl(z.pv_laden_seit_s)
-                        else e.monoton_s)
+                code = "PLAN_PV_LADEN"
 
     # Halten und Begrenzen nutzen dieselbe Vorrangregel. Handaufträge und aktives Laden gehen vor.
     # Beim Pufferhalten bleibt die Ladeseite erhalten, und das Budget sagt keinen Akkuanteil zu.
+    pv_speichern = code == "PLAN_PV_LADEN"
     ladesperre = code in ("NUTZER_LADESP", "PLAN_LADEBLOCK", "PLAN_VORAB", "PLAN_ENTLADEN", "PLAN_VORAB_NETZ")
     kurvenladung = modus == "KURVE"
     hand = a is not None and a.quelle == "manual" and _auftrag_gueltig(a, e.jetzt_s)
@@ -1280,6 +1246,15 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
             netz_jetzt = e.netz.zahl(e.jetzt_s, -LEISTUNG_MAX_W, LEISTUNG_MAX_W)
             ladegrenze = (0.0 if netz_jetzt is None or netz_jetzt > formung.importwaechter_w
                           else min(ladegrenze, max(0.0, formung.reservierung_w)))
+    if pv_speichern:
+        # PV speichern öffnet die Ladegrenze bis zur Rate des Auftrags, bei harter Exportgrenze bis zur Gerätegrenze,
+        # mit DC-only höchstens bis zum E3DC-DC-Überschuss. Die normale Ladegrenze senkt der Auftrag nie.
+        recht = a.pv_laderecht
+        pv_rate = min(laden, a.rate_w) if _zahl(a.rate_w) and a.rate_w > 0 else laden
+        offen = laden if recht.export_hart else pv_rate
+        if recht.nur_dc:
+            offen = min(offen, max(0.0, recht.dc_angebot_w))
+        ladegrenze = max(ladegrenze, offen)
     if ladesperre:
         ladegrenze = 0.0
     # Einspeisedruck öffnet nur innerhalb des erlaubten Quellenrahmens; nur
@@ -1287,14 +1262,27 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
     if e.quellen_ladekappe is not None and modus != "NETZLADEN":
         quellenkappe = e.quellen_ladekappe.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W)
         ladegrenze = min(ladegrenze, quellenkappe if quellenkappe is not None else 0.0)
+        if pv_speichern:
+            pv_rate = min(pv_rate, quellenkappe if quellenkappe is not None else 0.0)
+    if (code == "PLAN_HALTEN" and a.quelle.startswith(WALLBOX_QUELLENPRAEFIX) and kurve_ok
+            and spitze is None):
+        # Gewolltes Netzladen einer Wallbox ändert die Akkuregelung nicht: Der Kurvenbedarf lädt aus der PV weiter.
+        lade_soll = _netzbox_ladewert(e, z, faellig, ladegrenze, rahmen)
+        if lade_soll is not None:
+            modus, code = "LADEN", "NETZBOX_KURVENLADEN"
     if modus == "LADEN":
-        # Quellengebundenes PV-Laden: der eigene Angebotsrahmen ist die Ladeleistung (SET_POWER CHRG).
+        # Fester Ladewert bei gewolltem Netzladen einer Wallbox: Der Wert ist die Ladeleistung (SET_POWER CHRG).
         ladegrenze = lade_soll
     # Genau ein Anspruch; niemals Akku-Istleistung oder Wallboxlast als Rate.
     anspruch = (grid if modus == "NETZLADEN" else lade_soll if modus == "LADEN" else rate if kurve_ok else 0.0)
     if aktiv and modus in ("FREI", "KURVE", "HALTEN"):
         # Die normale Ladeseite kann den PV-Überschuss bis zur Ladegrenze aufnehmen.
         anspruch = ladegrenze
+    if pv_speichern:
+        # Der Speicher geht mit der Rate des Auftrags den Verbrauchern vor (ein Anspruch, kein Abzug je Verbraucher).
+        # Der Anspruch folgt nicht dem DC-Überschuss: Der sinkt mit jedem Watt eines Verbrauchers, und das Budget
+        # gäbe dem Verbraucher dieses Watt zurück.
+        anspruch = max(anspruch, pv_rate)
     if ladesperre:
         anspruch = 0.0
     nativ = e.native_anlage.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) if e.native_anlage is not None else None
@@ -1316,7 +1304,8 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
         if code == "PLAN_VORAB" and v.vorab_angemeldet else v.boden_pct) for v in boxen]
     boeden = [b for b in boeden if _zahl(b)]
     h = e.haltezone
-    zone = wbminsoc_hold_zone_contract(eligible=h.eligible and not aktiv and not nur_geraet
+    # Im Fenster PV speichern ruht die Haltezone: Der Speicher geht der Box vor.
+    zone = wbminsoc_hold_zone_contract(eligible=h.eligible and not aktiv and not nur_geraet and not pv_speichern
         and modus not in ("HALTEN", "NETZLADEN", "ENTLADEN", "LADEN") and haus is not None and pv is not None
         and not any(v.gesperrt for v in boxen), mode=h.mode, soc=soc,
         floor_soc=(None if code == "PLAN_VORAB" and reserve is None else
@@ -1356,6 +1345,11 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
         modus, kurve_ok, entlade_max, hausbedarf, zone, code == "PLAN_VORAB", rate,
         neu.vorab_latch if code == "ZIEL_ERREICHT" and a is not None and a.modus == "VORAB" else None)
         for v in e.verbraucher)
+    if pv_speichern:
+        # Im Fenster PV speichern gibt keine Akkufreigabe Akkustrom: Der Speicher speichert und entlädt nicht in einen
+        # Verbraucher. Hauslast (Wärmepumpe ohne eigenen Vertrag) und der Mindesthalt einer Box bleiben wie sonst.
+        anteile = tuple(replace(x, battery_w=Anteil(0.0, True, "AKKU_NICHT_FREIGEGEBEN:auftrag"))
+            if x.battery_w.grund == "AKKU_FREIGEGEBEN" else x for x in anteile)
     gruppen, normalgruppen = {}, {}
     for anteil in anteile:
         art = "wallbox" if anteil.verbraucher.art.startswith("wallbox_") else anteil.verbraucher.art

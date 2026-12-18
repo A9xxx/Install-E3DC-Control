@@ -535,7 +535,7 @@ $defaults = [
     "direct_marketing_min_grid_export_w" => "100", "direct_marketing_max_grid_charge_w" => "0", "direct_marketing_max_cycles_per_day" => "1.0",
     "direct_marketing_home_reserve_soc_pct" => "", "direct_marketing_night_reserve_soc_pct" => "",
     "direct_marketing_morning_export_target_soc_pct" => "", "direct_marketing_negative_price_no_export" => "1",
-    "direct_marketing_negative_headroom_enable" => "1", "direct_marketing_negative_headroom_lookahead_min" => "240",
+    "direct_marketing_negative_headroom_enable" => "1", "direct_marketing_negative_headroom_lookahead_min" => "720",
     "direct_marketing_negative_headroom_min_window_min" => "30", "direct_marketing_negative_headroom_min_surplus_wh" => "1000",
     "direct_marketing_negative_headroom_buffer_pct" => "3.0",
     "direct_marketing_low_price_headroom_enable" => "1",
@@ -643,6 +643,7 @@ $defaults = [
     "storage_central_pv_split_enable" => "0",
     "storage_central_pv_split_gate_hold_s" => "60",
     "speicherkern_fuehrung_enable" => "0",
+    "speicherkern_fuehrung_dv_test_enable" => "0",
     "storage_home_wp_split" => "include", // Feste Einbindung der Wärmepumpe im Hausverbrauch
     "wb_restart_delay_s" => "60", "wb_min_charge_time_s" => "300", "wb_cloud_stop_delay_s" => "180",
     "wb_pv_only_release_hold_s" => "120", "wb_pv_only_hold_stale_guard_s" => "45",
@@ -782,7 +783,7 @@ $tooltips = [
     "storage_forecast100_late_full_guard_enable" => "Nur im Zielkurven-Modus 'Prognose auf 100%'. An (Standard): 100 % werden erst kurz vor dem PV-Ende geplant, aber nur mit Grund – Einspeiselimit unter der erwarteten PV-Spitze, Abregeldruck in der Prognose, Direktvermarktung aktiv oder Pre-Dump geplant. So bleibt Platz für Spitzen, die sonst abgeregelt würden. Ein einmal eingetretener Grund gilt bis zum Ende des Tages. Ohne Grund endet die Kurve am letzten nutzbaren Überschuss minus Kurvenende-Puffer: Überschuss geht mittags in den Speicher statt ins Netz, und Wolken am Nachmittag gefährden das Ziel weniger. Aus: nie spätes Kurvenende.",
     "storage_curve_end_guard_min" => "Puffer in Minuten zwischen Kurvenende und dem letzten nutzbaren PV-Überschuss (Prognose auf 100% mit Grund: vor dem PV-Ende). Größer = Speicher früher voll und mehr Reserve gegen Wolken und Prognosefehler, kleiner = später voll. Bereich 30–120, Standard 45.",
     "storage_forecast_shortfall_aux_ac_charge_enable" => "Nicht wählbar und ohne Wirkung. Beim Speichern steht der Wert immer auf Aus.",
-    "storage_dc_first_charge_limit_enable" => "Begrenzt Kurvenladung und DV-PV-Speichern auf die aktuell am E3DC gemessene DC-gekoppelte PV-Leistung. Der E3DC bleibt dabei in AUTO und darf jederzeit entladen; PV-Leistung eines Zusatzwechselrichters wird standardmäßig nicht als Laderahmen verwendet. Fehlt ein frischer, gültiger PV-Split, werden diese PV-basierten Ladepfade sicher auf 0 W begrenzt. Preis- und ausdrücklich freigegebenes Netzladen bleiben eigenständig.",
+    "storage_dc_first_charge_limit_enable" => "Begrenzt Kurvenladung und DV-PV-Speichern auf die aktuell am E3DC gemessene DC-gekoppelte PV-Leistung. Der E3DC bleibt dabei in AUTO und darf jederzeit entladen; PV-Leistung eines Zusatzwechselrichters wird standardmäßig nicht als Laderahmen verwendet. Fehlt ein frischer, gültiger PV-Split, werden diese PV-basierten Ladepfade sicher auf 0 W begrenzt. Preis- und ausdrücklich freigegebenes Netzladen bleiben eigenständig. Führt die experimentelle neue Speicherregelung den Speicher, gilt die Begrenzung für jede Speicherladung außer Netzladen; Halten, Freigabe und der Vorrang eines gefährdeten Ladeziels entfallen dort.",
     "storage_curve_charge_servo_mode" => "Ladeführung für laufende Kurvenladung. Dynamisch reagiert wie bisher direkt auf die aktuelle Zielkurve. Ruhig / Kurven-Servo hält eine bereits aktive Kurvenladung mit gedämpften Schritten, solange PV und Netzpunkt sicher sind; Schutzpfade bleiben vorrangig.",
     "storage_target_soc"     => "Tagesziel in %. Das ist der gewünschte Speicherstand zum Freilauf/Sonnenuntergang. Wenn das Ziel laut Prognose nicht mehr erreichbar ist, gibt V4 den E3DC autonom frei, statt die Kurve zu jagen.",
     "storage_morning_soc"    => "Morgen-Puffer in %. Das ist die Startreserve, die morgens vorhanden sein soll. Liegt der Speicher darunter, darf der E3DC autonom laden. Der Wert ist kein Pre-Dump-Ziel und kein Netzladeauftrag.",
@@ -1235,7 +1236,8 @@ $tooltips = [
     "storage_backup_grid_charge_enable" => "Eigener Schalter, Standard aus. Bei Beobachten nur Rechnung, bei Halten begrenzter Netzladeauftrag zum Bezugspreis. Gilt auch für feste und gleichpreisige Tarife. Preis- oder Tarifausfall verhindert Netzladen; der SoC muss frisch sein.",
     "storage_backup_grid_price_limit_ct" => "Explizite Obergrenze des vollständigen Bezugspreises in ct/kWh. Nur Preise streng unter der Grenze sind Kandidaten; bei Gleichstand zuerst die frühere Zeit. Feste Tarife sind zulässig. Keine behauptete Arbitrageersparnis; nur verbleibendes Defizit nach einmaligen Ladebeiträgen, ohne Mindestmenge.",
     "storage_central_pv_split_enable" => "Experimentell, Standard aus: Bereits bei gestecktem Fahrzeug berechnet der Speicher für eine geregelte Wallbox den PV-Rest nach seinem Kurvenbedarf als absoluten Wallboxrahmen. Reicht der Kandidat nicht für die Mindestleistung, bleibt die Box ohne zusätzliche Akkugrenze stehen. Ein ausreichender Kandidat kann den Akku für die Bestätigung des Startangebots begrenzen; im Zentralmodus endet ein erfolgloses Startangebot nicht von selbst. Der Experten-Schalter ist standardmäßig aus. Grundladung, Preis-/Slot-/Boostfenster, Pre-Dump und die Haltezone bleiben unverändert. Bei zu kleinem Rahmen bleibt die laufende Mindestladung zeitlich durch das Konto Kurvenrückstand begrenzt. An dessen Grenze folgt ein gedeckter Abstieg auf eine Phase oder Stop. Der Wiederanlauf verlangt einen stabil ausreichenden Rahmen mit Hysterese; Schutzregeln bleiben vorrangig. Zum Rückfall ausschalten.",
-    "speicherkern_fuehrung_enable" => "Experimentell, Standard aus: Die neue Speicherregelung steuert Akku und Verbraucherbudget; die bestehende Regelung rechnet weiter mit. Das Einschalten wirkt erst nach einem Neustart des Speicherdienstes (der Einrichtungsplan bietet ihn nach dem Speichern an, unter Docker den Containerneustart). Ausschalten wirkt sofort: Die bestehende Regelung führt dann bis zum nächsten Neustart. Bei eingeschalteter Direktvermarktung führt die neue Regelung nicht. Verlangt eine Funktion, die die neue Regelung nicht abdeckt, führt ebenfalls bis zum nächsten Neustart die bestehende Regelung. Den Stand zeigt die Installationszentrale unter „Neue Speicherregelung“.",
+    "speicherkern_fuehrung_enable" => "Experimentell, Standard aus: Die neue Speicherregelung steuert Akku und Verbraucherbudget; die bestehende Regelung rechnet weiter mit. Das Einschalten wirkt erst nach einem Neustart des Speicherdienstes (der Einrichtungsplan bietet ihn nach dem Speichern an, unter Docker den Containerneustart). Ausschalten wirkt sofort: Die bestehende Regelung führt dann bis zum nächsten Neustart. Bei eingeschalteter Direktvermarktung führt die neue Regelung nur mit dem Testschalter „Neue Speicherregelung auch bei Direktvermarktung (Test)“. Verlangt eine Funktion, die die neue Regelung nicht abdeckt, führt ebenfalls bis zum nächsten Neustart die bestehende Regelung. Den Stand zeigt die Installationszentrale unter „Neue Speicherregelung“.",
+    "speicherkern_fuehrung_dv_test_enable" => "Test, Standard aus: Mit diesem Schalter führt die neue Speicherregelung den Speicher auch bei eingeschalteter Direktvermarktung. Wirkt nur zusammen mit „Neue Speicherregelung führt den Speicher (experimentell)“ und erst nach einem Neustart des Speicherdienstes; Ausschalten wirkt sofort, dann führt die bestehende Regelung bis zum nächsten Neustart. Die neue Regelung führt aus, was der Marktplan freigibt; eine Vorgabe ohne Freigabe sperrt im laufenden Planabschnitt nur das Laden. Notstromreserve, Einspeisegrenze und Hausanschluss gelten unverändert. Für Feldtests gedacht; Hinweise zum Test stehen in der Dokumentation der Direktvermarktung.",
     "storage_home_wp_split" => "Feste Einbindung der Wärmepumpe wählen: Im Hausverbrauch bedeutet, dass das E3DC die Wärmepumpe bereits mitmisst. Getrennt gemessen bedeutet, dass ihre Leistung außerhalb des E3DC-Hausverbrauchs liegt. Der bisherige automatische Wert gilt beim Lesen als im Hausverbrauch; die Auswahl beim nächsten Speichern bestätigen.",
     "grid_max_amps" => "Hausabsicherung/SLS in Ampere je Phase. Leer verwendet den Systemwert aus dem E3DC. Ein niedrigerer Nutzerwert gilt unmittelbar; ein höherer Wert erst nach Bestätigung. Ohne beide Werte ist Netzladen nicht möglich, PV-Laden bleibt mit Ersatzrahmen möglich. Zusatzsicherung je Phase und Reserve für übrige Hausverbraucher bleiben eigene Felder.",
     "grid_max_amps_confirmed" => "Bestätigung für genau den Nutzerwert der Hausabsicherung; Standard: leer. Leer oder 0 bestätigt keinen höheren Wert. Nach einer Änderung erneut bestätigen, damit ein höherer Nutzerwert statt des Systemwerts gilt.",
@@ -1648,7 +1650,7 @@ function e3dc_config_auto_install_rules() {
         'storage_manager' => [
             'label' => 'Storage Manager',
             'service' => 'e3dc-storage-manager',
-            'config_keys' => ['speicherkern_fuehrung_enable'],
+            'config_keys' => ['speicherkern_fuehrung_enable', 'speicherkern_fuehrung_dv_test_enable'],
             'when' => ['all' => [['type' => 'address', 'key' => 'server_ip']]],
         ],
         'wallbox' => [
@@ -1929,7 +1931,7 @@ function e3dc_config_auto_install_config_changed($data, $oldData, $keys) {
         $newVal = e3dc_config_auto_install_comparable_value(array_key_exists($key, $data) ? $data[$key] : '');
         if ($key === 'wp_type' && in_array($oldVal, ['-1', '7'], true) && in_array($newVal, ['-1', '7'], true)) continue;
         // Schalter mit Standard „aus“: Ein fehlender Eintrag und „0“ sind derselbe Zustand; nur Aus ↔ Ein zählt.
-        if ($key === 'speicherkern_fuehrung_enable') {
+        if ($key === 'speicherkern_fuehrung_enable' || $key === 'speicherkern_fuehrung_dv_test_enable') {
             if (e3dc_cfg_enabled($oldData, $key) !== e3dc_cfg_enabled($data, $key)) return true;
             continue;
         }
@@ -4872,7 +4874,7 @@ if ($configEditorRequestMethod === 'POST') {
 $groups = [
     "V4 Smart Home (Regelung & KI)" => [
         "heat_tariff_shift_mode", "heat_tariff_shift_windows", "heat_tariff_shift_ww_lead_min", "heat_grid_boost_max_outdoor_c", "cheap_grid_heatpump_enable", "price_boost_enable", "heat_price_boost_scope", "heat_price_boost_windows", "price_limit", "price_hard_limit", "price_pause_limit", "price_min_duration", "price_max_daily",
-        "luxtronik", "wp_type", "wp_source_type", "wp_page_preview_enable", "wp_buffer_sensor", "wp_heating_circuit_pump", "idm_ip", "idm_port", "idm_e_total", "luxtronik_ip",
+        "luxtronik", "wp_type", "wp_source_type", "wp_buffer_sensor", "wp_heating_circuit_pump", "idm_ip", "idm_port", "idm_e_total", "luxtronik_ip",
         "heizstab", "heizstab_type", "heizstab_ip", "heizstab_port", "heizstab_max_w", "shelly_heiz_ip", "shelly_heiz_w", "hs_min_surplus_w", "hs_min_soc", "hs_auto_mode",
         "climate_enable", "climate_name", "climate_meter_ip", "climate_meter_type", "climate_meter_phase", "climate_meter2_name", "climate_meter2_ip", "climate_meter2_type", "climate_meter2_phase", "climate_min_power_w", "climate_poll_s", "climate_history_enable", "climate_history_interval_s", "climate_forecast_enable",
         "climate_control_enable", "climate_control_provider", "climate_control_mode", "climate_control_poll_s", "climate_toshiba_cloud_enable", "climate_toshiba_username", "climate_toshiba_password", "climate_toshiba_device_ids", "climate_day_temp_c", "climate_night_temp_c", "climate_night_start", "climate_night_end", "climate_night_eco_enable", "climate_night_quiet_enable", "climate_high_power_enable",
@@ -5060,7 +5062,7 @@ $groups = [
         "ext_inverter_type", "ext_inverter_ip", "ext_inverter_port", "ext_inverter_unit_id", "ext_inverter_poll_s"
     ],
     "Sicherheit, Webansicht & Updates" => [
-        "frontend_variant", "frontend_detail_mode", "show_forecast", "darkmode", "web_pin", "web_remote_pin_optout", "config_secret_protection_mode", "check_updates", "auto_update_enable", "auto_update_time"
+        "frontend_variant", "frontend_detail_mode", "show_forecast", "darkmode", "wp_page_preview_enable", "web_pin", "web_remote_pin_optout", "config_secret_protection_mode", "check_updates", "auto_update_enable", "auto_update_time"
     ],
     "Sonstiges" => []
 ];
@@ -5102,7 +5104,7 @@ $frontendHiddenKeys = [
     "storage_live_stale_guard_s", "storage_auto_limit_heartbeat_enable", "storage_auto_limit_heartbeat_s",
     "storage_curve_frame_write_brake_enable",
     "storage_backup_hold_enable", "storage_backup_energy_kwh", "storage_backup_reference_time", "storage_backup_until_time", "storage_backup_grid_charge_enable", "storage_backup_grid_price_limit_ct",
-    "storage_central_pv_split_enable", "storage_central_pv_split_gate_hold_s", "speicherkern_fuehrung_enable",
+    "storage_central_pv_split_enable", "storage_central_pv_split_gate_hold_s", "speicherkern_fuehrung_enable", "speicherkern_fuehrung_dv_test_enable",
     "storage_decision_history_enable", "storage_decision_history_max_bytes", "storage_decision_history_retention_days", "storage_decision_history_interval_s",
     "wallbox_decision_history_enable", "wallbox_decision_history_max_bytes", "wallbox_decision_history_retention_days", "wallbox_decision_history_interval_s",
     "energy_decision_history_enable", "energy_decision_history_max_bytes", "energy_decision_history_retention_days", "energy_decision_history_interval_s",
@@ -5547,7 +5549,7 @@ function e3dc_config_gliederung(): array {
                 ]],
                 ['id' => 'waermepumpe', 'titel' => 'Wärmepumpe', 'text' => 'Grundschalter, Anbindung, PV-Überschuss, Warmwasser, Preissteuerung und Schutz der Wärmepumpe.', 'kapitel' => [
                     $k('wp-grund', 'Wärmepumpe: Grundschalter und Automatik', 'Wärmepumpe und Verbrauchsaufzeichnung ein, Automatik.', [$smartHome], ['woerter' => 'logging luxtronik']),
-                    $k('wp-anbindung', 'Wärmepumpe: Anbindung', 'Gerätetyp, Adresse, Wärmequelle, Pufferfühler, SG-Ready.', [$smartHome], ['leer' => 'Erscheint, sobald unter „Grundschalter und Automatik“ das WP-/Verbrauchslogging eingeschaltet ist.', 'woerter' => 'luxtronik idm stiebel dimplex shelly']),
+                    $k('wp-anbindung', 'Wärmepumpe: Anbindung', 'Gerätetyp, Adresse, Wärmequelle, Pufferfühler, SG-Ready.', [$smartHome], ['leer' => 'Erscheint, sobald unter „Grundschalter und Automatik“ das WP-/Verbrauchslogging eingeschaltet ist.', 'verweise' => [['Neue Ansichten mit Anlagenbild einschalten', 'oberflaeche']], 'woerter' => 'luxtronik idm stiebel dimplex shelly']),
                     $k('wp-pv', 'Wärmepumpe: PV-Überschuss', 'Zieltemperaturen, Freigabe, Saison, PV-Automatik.', [$smartHome], ['leer' => $wpLeer, 'verweise' => [['Reihenfolge Wärmepumpe, Wallbox und Heizstab', 'zusammenspiel']], 'woerter' => 'boost']),
                     $k('wp-ww', 'Wärmepumpe: Warmwasser und Zirkulation', 'Zeitprogramm für Warmwasser und Zirkulation.', [$smartHome], ['leer' => $wpLeer, 'woerter' => 'zeitprogramm']),
                     $k('wp-tarif', 'Wärmepumpe: Preis und Netzstrom', 'Tariffenster-Heizen, Wärmeziel, Negativpreis-Netzboost.', [$smartHome], ['verweise' => [['Tarif selbst einstellen', 'tarif'], ['Negative Preise für Akku und Wallbox', 'negativpreis']], 'woerter' => 'tarifheizen']),
@@ -5589,7 +5591,7 @@ function e3dc_config_gliederung(): array {
             'seiten' => [
                 ['id' => 'system', 'titel' => 'System', 'kapitel' => [
                     $k('sicherheit', 'Sicherheit und Zugang', 'Web-PIN und Schutz von Zugangsdaten.', ['Sicherheit, Webansicht & Updates'], ['woerter' => 'pin passwort']),
-                    $k('oberflaeche', 'Oberfläche', 'Darstellung, Detailgrad, hell oder dunkel.', ['Sicherheit, Webansicht & Updates'], ['woerter' => 'webansicht frontend dunkel']),
+                    $k('oberflaeche', 'Oberfläche', 'Darstellung, Detailgrad, hell oder dunkel, Ansichten mit Anlagenbild.', ['Sicherheit, Webansicht & Updates'], ['woerter' => 'webansicht frontend dunkel anlagenbild vorschau']),
                     $k('updates', 'Updates', 'Updateprüfung und automatische Updates.', ['Sicherheit, Webansicht & Updates']),
                     $k('benachrichtigungen', 'Benachrichtigungen', 'Telegram und Web-Push.', ['Benachrichtigungen'], ['woerter' => 'telegram push']),
                     $k('schnittstellen', 'Schnittstellen (MQTT, Home Assistant, Matter)', 'Broker, Leistungswerte per MQTT, Home Assistant, Matter.', ['Schnittstellen & MQTT', $smartHome], ['woerter' => 'mqtt home assistant matter']),
@@ -7498,14 +7500,6 @@ async function readConfirmedConfigJson(response) {
                                 </div>
                             </div>
                             <?php endif; ?>
-                            <div class="col-12 mt-2">
-                                <div class="form-check form-switch m-0">
-                                    <input type="hidden" name="values[wp_page_preview_enable]" value="0">
-                                    <input class="form-check-input" type="checkbox" name="values[wp_page_preview_enable]" value="1" id="conf_wp_page_preview_enable" <?= $isTrue('wp_page_preview_enable') ? 'checked' : '' ?>>
-                                    <label class="form-check-label ms-2 config-label" for="conf_wp_page_preview_enable" data-tooltip="<?= htmlspecialchars($tooltipMap['wp_page_preview_enable'] ?? '') ?>">Neue Ansichten mit Anlagenbild (Vorschau) <span class="badge text-bg-warning ms-1">Experimentell</span></label>
-                                    <?= $configValidationMarker('wp_page_preview_enable') ?>
-                                </div>
-                            </div>
                             <div class="col-12 mt-2">
                                 <?php $wpBufferSensor = strtolower((string)($val('wp_buffer_sensor') ?: 'none')); ?>
                                 <label class="config-label text-info" for="conf_wp_buffer_sensor" data-tooltip="<?= htmlspecialchars($tooltipMap['wp_buffer_sensor'] ?? '') ?>">Pufferfühler (neue Ansicht)</label>
@@ -12262,6 +12256,15 @@ async function readConfirmedConfigJson(response) {
                                             <option value="0" <?= !$webDarkmode ? 'selected' : '' ?>>Hell</option>
                                         </select>
                                     </div>
+                                    <?php /* Der Schalter gilt für beide Ansichten mit Anlagenbild; das Anlagenbild des Energieflusses braucht keine Wärmepumpe. */ ?>
+                                    <div class="col-12 mt-2">
+                                        <div class="form-check form-switch m-0">
+                                            <input type="hidden" name="values[wp_page_preview_enable]" value="0">
+                                            <input class="form-check-input" type="checkbox" name="values[wp_page_preview_enable]" value="1" id="conf_wp_page_preview_enable" <?= $webBool('wp_page_preview_enable') ? 'checked' : '' ?>>
+                                            <label class="form-check-label ms-2 config-label" for="conf_wp_page_preview_enable" data-tooltip="<?= htmlspecialchars($tooltipMap['wp_page_preview_enable'] ?? '') ?>">Neue Ansichten mit Anlagenbild (Vorschau) <span class="badge text-bg-warning ms-1">Experimentell</span></label>
+                                            <?= $configValidationMarker('wp_page_preview_enable') ?>
+                                        </div>
+                                    </div>
 	                                </div>
 	                            </div>
 	                        </div>
@@ -12714,7 +12717,7 @@ async function readConfirmedConfigJson(response) {
                                     </label>
                                 </div>
                                 <div class="text-muted" style="font-size:0.72rem;">
-                                    Geplante Kurvenladung und DV-PV-Speichern erhalten nur einen sanften Laderahmen aus der aktuellen E3DC-DC-PV. Entladen bleibt offen; Strom aus einem AC-Zusatzwechselrichter zählt nicht dazu.
+                                    Geplante Kurvenladung und DV-PV-Speichern erhalten nur einen sanften Laderahmen aus der aktuellen E3DC-DC-PV. Entladen bleibt offen; Strom aus einem AC-Zusatzwechselrichter zählt nicht dazu. Führt die experimentelle neue Speicherregelung, gilt der Laderahmen für jede Speicherladung außer Netzladen.
                                 </div>
                             </div>
                         </div>
@@ -12731,7 +12734,14 @@ async function readConfirmedConfigJson(response) {
                                 <option value="1" <?= $sbool('speicherkern_fuehrung_enable') ? 'selected' : '' ?>>Ein</option>
                             </select>
                             <?= $configValidationMarker('speicherkern_fuehrung_enable') ?>
-                            <p class="small text-muted mb-3">Wirkt erst nach einem Neustart des Speicherdienstes; Ausschalten wirkt sofort. Bei eingeschalteter Direktvermarktung oder einer nicht abgedeckten Funktion führt die bestehende Regelung. Stand in der Installationszentrale unter „Neue Speicherregelung“.</p>
+                            <p class="small text-muted mb-3">Wirkt erst nach einem Neustart des Speicherdienstes; Ausschalten wirkt sofort. Bei eingeschalteter Direktvermarktung ohne Testschalter oder einer nicht abgedeckten Funktion führt die bestehende Regelung. Stand in der Installationszentrale unter „Neue Speicherregelung“.</p>
+                            <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['speicherkern_fuehrung_dv_test_enable'] ?? '') ?>">Neue Speicherregelung auch bei Direktvermarktung (Test)</label>
+                            <select class="form-select config-input" name="values[speicherkern_fuehrung_dv_test_enable]">
+                                <option value="0" <?= !$sbool('speicherkern_fuehrung_dv_test_enable') ? 'selected' : '' ?>>Aus (Standard)</option>
+                                <option value="1" <?= $sbool('speicherkern_fuehrung_dv_test_enable') ? 'selected' : '' ?>>Ein</option>
+                            </select>
+                            <?= $configValidationMarker('speicherkern_fuehrung_dv_test_enable') ?>
+                            <p class="small text-muted mb-3">Nur für Feldtests: wirkt zusammen mit dem Schalter darüber und erst nach einem Neustart des Speicherdienstes; Ausschalten wirkt sofort.</p>
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['storage_central_pv_split_enable'] ?? '') ?>">Zentrale PV-Aufteilung Akku/Wallbox (experimentell)</label>
                             <select class="form-select config-input" name="values[storage_central_pv_split_enable]">
                                 <option value="0" <?= !$sbool('storage_central_pv_split_enable') ? 'selected' : '' ?>>Aus (Standard)</option>
@@ -15254,7 +15264,7 @@ function configAutoInstallModuleChanged(form, meta) {
         const current = configAutoInstallComparableValue(configAutoInstallFieldValue(form, key));
         if (key === 'wp_type' && ['-1', '7'].includes(baseline) && ['-1', '7'].includes(current)) return false;
         // Schalter mit Standard „aus“: Ein fehlender Eintrag und „0“ sind derselbe Zustand; nur Aus ↔ Ein zählt.
-        if (key === 'speicherkern_fuehrung_enable') return configAutoInstallEnabledValue(baseline) !== configAutoInstallEnabledValue(current);
+        if (key === 'speicherkern_fuehrung_enable' || key === 'speicherkern_fuehrung_dv_test_enable') return configAutoInstallEnabledValue(baseline) !== configAutoInstallEnabledValue(current);
         return baseline !== current;
     });
 }
@@ -18253,7 +18263,7 @@ function directMarketingPreviewReadConfig() {
         v2xDischargeEnable: storageCurvePreviewBool('direct_marketing_v2x_discharge_enable', false),
         noExportNegative: storageCurvePreviewBool('direct_marketing_negative_price_no_export', true),
         negativeHeadroomEnable: storageCurvePreviewBool('direct_marketing_negative_headroom_enable', true),
-        negativeHeadroomLookaheadMin: Math.max(0, storageCurvePreviewNumber('direct_marketing_negative_headroom_lookahead_min', 240)),
+        negativeHeadroomLookaheadMin: Math.max(0, storageCurvePreviewNumber('direct_marketing_negative_headroom_lookahead_min', 720)),
         negativeHeadroomMinWindowMin: Math.max(0, storageCurvePreviewNumber('direct_marketing_negative_headroom_min_window_min', 30)),
         negativeHeadroomMinSurplusWh: Math.max(0, storageCurvePreviewNumber('direct_marketing_negative_headroom_min_surplus_wh', 1000)),
         negativeHeadroomBufferPct: Math.max(0, storageCurvePreviewNumber('direct_marketing_negative_headroom_buffer_pct', 3)),

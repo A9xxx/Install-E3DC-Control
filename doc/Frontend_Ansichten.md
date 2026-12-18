@@ -216,9 +216,10 @@ Config-Editor. Das gewählte Register bleibt beim Aktualisieren der Seite stehen
 
 ### Kurze Testanleitung
 
-1. Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“
+1. Im Config-Editor unter „System › Oberfläche“
    **Neue Ansichten mit Anlagenbild (Vorschau)**
-   einschalten (`wp_page_preview_enable = 1`) und speichern. Auf der
+   einschalten (`wp_page_preview_enable = 1`) und speichern. Der Schalter ist
+   auch ohne eingerichtete Wärmepumpe erreichbar. Auf der
    Wärmepumpenseite **Neue Ansicht (Vorschau)** öffnen.
 2. Temperaturen, Leistungswerte und Verdichterstatus mit der bisherigen
    Ansicht vergleichen. Fehlende Messwerte müssen als unbekannt erscheinen;

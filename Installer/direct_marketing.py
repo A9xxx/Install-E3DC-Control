@@ -6761,6 +6761,108 @@ def _negative_headroom_slot_wh(entry, flags):
     return max(0.0, max_power_w * duration_h)
 
 
+def _sonnenzyklus_preisstufen(annotated, config, flags, reserve, capacity_wh, now_ms, high_score_max):
+    """Teilt den Preiszeitraum an den Tagen, an denen die Prognose den Akku wieder füllt (Sonnenzyklus).
+
+    Vor einer solchen Grenze gilt eine Viertelstunde als teuer, wenn sie zu den teuersten ihres Abschnitts gehört
+    und der Verkauf aus dem Akku nach Verlust und Verschleiß mehr bringt als die Einspeisung zur Nachladezeit.
+    Der letzte Abschnitt behält die Einstufung über den ganzen Zeitraum. Rückgabe: die Grenzzeitpunkte."""
+    cap_wh = max(0.0, safe_float(capacity_wh, 0.0))
+    untergrenze = _clamp(safe_float(reserve.get("effective_min_soc_pct"), 0.0), 0.0, 100.0)
+    bedarf_wh = cap_wh * (100.0 - untergrenze) / 100.0 * 1.3
+    if bedarf_wh <= 0.0:
+        return []
+    lade_w = max(0.0, safe_float(flags.get("pv_store_max_w"), 0.0))
+    je_tag = {}
+    for slot in annotated:
+        ende = safe_float(slot.get("end_ts"), safe_float(slot.get("ts"), 0.0) + SLOT_MS)
+        ueberschuss_w = max(0.0, safe_float(slot.get("forecast_surplus_w"), 0.0))
+        if ende <= now_ms or not slot.get("has_power_forecast") or ueberschuss_w <= 0.0:
+            continue
+        je_tag.setdefault(_market_day_key(slot.get("ts")), []).append(
+            (slot, min(ueberschuss_w, lade_w) if lade_w > 0.0 else ueberschuss_w)
+        )
+    grenzen = []
+    for _tag, slots in sorted(je_tag.items(), key=lambda item: safe_float(item[1][0][0].get("ts"), 0.0)):
+        if sum(w for _slot, w in slots) * (SLOT_MS / 3_600_000.0) + 1.0 < bedarf_wh:
+            continue
+        billigster = min(slots, key=lambda item: (safe_float(item[0].get("net_sell_ct"), 0.0), safe_float(item[0].get("ts"), 0.0)))[0]
+        if safe_float(billigster.get("ts"), 0.0) > now_ms:
+            grenzen.append((safe_float(billigster.get("ts"), 0.0), safe_float(billigster.get("net_sell_ct"), 0.0)))
+    if not grenzen:
+        return []
+    wirkungsgrad = _clamp(safe_float(config.get("direct_marketing_roundtrip_efficiency_pct"), 85.0) / 100.0, 0.01, 1.0)
+    verschleiss_ct = _policy_lcos_ct(
+        config, _normalize_profit_profile(config.get("direct_marketing_profit_profile", "standard"))
+    )
+    beginn = float("-inf")
+    for grenze_ts, nachlade_ct in grenzen:
+        abschnitt = [slot for slot in annotated if beginn <= safe_float(slot.get("ts"), 0.0) < grenze_ts]
+        beginn = grenze_ts
+        if not abschnitt:
+            continue
+        tief = min(safe_float(slot.get("market_ct"), 0.0) for slot in abschnitt)
+        spanne = max(safe_float(slot.get("market_ct"), 0.0) for slot in abschnitt) - tief
+        for slot in abschnitt:
+            rang = 50.0 if spanne <= 0.001 else 100.0 - (safe_float(slot.get("market_ct"), 0.0) - tief) / spanne * 100.0
+            slot["is_high"] = bool(
+                rang <= high_score_max
+                and safe_float(slot.get("net_sell_ct"), 0.0) * wirkungsgrad - verschleiss_ct > nachlade_ct
+            )
+            slot["sonnenzyklus_nachlade_ct"] = round(nachlade_ct, 3)
+    return [grenze_ts for grenze_ts, _ct in grenzen]
+
+
+def _billigste_ladefenster(kandidaten, vorhandene, reserve, capacity_wh, flags, now_ms, soc_ceiling):
+    """Wählt aus den günstigen Abschnitten mit PV-Überschuss die billigsten, die den Akku füllen.
+
+    Nur das Verschieben des Ladezeitpunkts: Der Akku wird ohnehin voll, also zählt allein die Preisreihenfolge.
+    Deckt der prognostizierte Überschuss dieser Abschnitte den Füllbedarf bis zum Ladeziel nicht, bleibt die
+    Liste leer und es wird nicht freigehalten."""
+    belegt = {
+        int(safe_float(entry.get("start_ts"), 0.0))
+        for entry in vorhandene
+        if entry.get("action") == "eco_plus_store_pv_candidate"
+    }
+    lade_w = max(0.0, safe_float(flags.get("pv_store_max_w"), 0.0))
+    offen = [
+        _new_slot_action(slot, "eco_plus_store_pv_candidate", "low_price", {"max_power_w": int(lade_w)} if lade_w > 0.0 else None)
+        for slot in kandidaten or []
+        if safe_float(slot.get("end_ts"), 0.0) > now_ms
+        and not slot.get("is_negative")
+        and slot.get("has_power_forecast")
+        and safe_float(slot.get("forecast_surplus_w"), 0.0) > 0.0
+    ]
+    if not offen:
+        return []
+    erster_tag = min(_market_day_key(safe_float(entry.get("start_ts"), 0.0)) for entry in offen)
+    offen = [entry for entry in offen if _market_day_key(safe_float(entry.get("start_ts"), 0.0)) == erster_tag]
+    akkustand = _clamp(safe_float(reserve.get("current_soc_pct"), 0.0), 0.0, 100.0)
+    if akkustand < _clamp(safe_float(reserve.get("effective_min_soc_pct"), 0.0), 0.0, 100.0):
+        # Unter der Untergrenze geht die Hausversorgung vor: kein Freihalten.
+        return []
+    # Füllbedarf bis zum Ladeziel (nicht bis zur Freihaltegrenze): Nur wenn die Prognose den Akku wirklich füllt,
+    # darf das Laden auf die billigsten Stunden warten.
+    ladeziel = _clamp(safe_float(reserve.get("target_soc_pct"), 100.0), 0.0, 100.0)
+    bedarf_wh = max(0.0, (max(ladeziel, soc_ceiling) - akkustand) / 100.0 * max(0.0, safe_float(capacity_wh, 0.0)))
+    if bedarf_wh <= 0.0 or sum(_negative_headroom_slot_wh(entry, flags) for entry in offen) + 1.0 < bedarf_wh:
+        return []
+    gewaehlt, summe_wh = [], 0.0
+    for entry in sorted(
+        offen,
+        key=lambda item: (
+            safe_float(item.get("net_sell_ct"), safe_float(item.get("market_ct"), 0.0)),
+            safe_float(item.get("start_ts"), 0.0),
+        ),
+    ):
+        if summe_wh >= bedarf_wh:
+            break
+        gewaehlt.append(entry)
+        summe_wh += _negative_headroom_slot_wh(entry, flags)
+    # Bereits geplante Speicherfenster stehen schon im Plan und zählen nicht doppelt.
+    return [entry for entry in gewaehlt if int(safe_float(entry.get("start_ts"), 0.0)) not in belegt]
+
+
 def _apply_negative_headroom_holds(entries, annotated, reserve, capacity_wh, flags, config, now_ms, soc_ceiling):
     if not (
         flags.get("negative_headroom_enable")
@@ -6769,7 +6871,7 @@ def _apply_negative_headroom_holds(entries, annotated, reserve, capacity_wh, fla
     ):
         return entries, 0
 
-    lookahead_ms = max(0.0, safe_float(flags.get("negative_headroom_lookahead_min"), 240.0)) * 60.0 * 1000.0
+    lookahead_ms = max(0.0, safe_float(flags.get("negative_headroom_lookahead_min"), 720.0)) * 60.0 * 1000.0
     min_window_ms = max(0.0, safe_float(flags.get("negative_headroom_min_window_min"), 30.0)) * 60.0 * 1000.0
     min_surplus_wh = max(0.0, safe_float(flags.get("negative_headroom_min_surplus_wh"), 1000.0))
     buffer_pct = max(0.0, safe_float(flags.get("negative_headroom_buffer_pct"), 3.0))
@@ -6777,9 +6879,14 @@ def _apply_negative_headroom_holds(entries, annotated, reserve, capacity_wh, fla
         return entries, 0
 
     sorted_entries = sorted((dict(entry) for entry in entries), key=lambda item: safe_float(item.get("start_ts"), 0.0))
+    ladefenster = (
+        _billigste_ladefenster(annotated, sorted_entries, reserve, capacity_wh, flags, now_ms, soc_ceiling)
+        if flags.get("low_price_headroom_enable")
+        else []
+    )
     groups = []
     current = None
-    for entry in sorted_entries:
+    for entry in sorted(sorted_entries + ladefenster, key=lambda item: safe_float(item.get("start_ts"), 0.0)):
         if entry.get("action") != "eco_plus_store_pv_candidate":
             continue
         reason = str(entry.get("reason") or "")
@@ -6791,12 +6898,14 @@ def _apply_negative_headroom_holds(entries, annotated, reserve, capacity_wh, fla
         start_ts = safe_float(entry.get("start_ts"), 0.0)
         end_ts = safe_float(entry.get("end_ts"), start_ts + SLOT_MS)
         slot_wh = _negative_headroom_slot_wh(entry, flags)
+        slot_ct = safe_float(entry.get("net_sell_ct"), safe_float(entry.get("market_ct"), 0.0))
         group_kind = "negative_price" if is_negative_group else "low_price"
         if (
             current
             and current.get("kind") == group_kind
             and start_ts <= safe_float(current.get("end_ts"), 0.0) + 1000.0
         ):
+            current["max_ct"] = max(safe_float(current.get("max_ct"), slot_ct), slot_ct)
             current["end_ts"] = max(safe_float(current.get("end_ts"), 0.0), end_ts)
             current["forecast_surplus_wh"] = safe_float(current.get("forecast_surplus_wh"), 0.0) + slot_wh
             current["slot_count"] = safe_int(current.get("slot_count"), 0) + 1
@@ -6807,6 +6916,7 @@ def _apply_negative_headroom_holds(entries, annotated, reserve, capacity_wh, fla
             "end_ts": end_ts,
             "forecast_surplus_wh": slot_wh,
             "slot_count": 1,
+            "max_ct": slot_ct,
         }
         groups.append(current)
 
@@ -6824,7 +6934,21 @@ def _apply_negative_headroom_holds(entries, annotated, reserve, capacity_wh, fla
     # Headroom ist die hoehere DV-Prioritaet. Bereits erkannte Verkaufsfenster
     # werden deshalb in denselben Headroom-Bedarf aufgenommen und danach nach
     # Nettoerloes priorisiert. Netzladefenster bleiben unantastbar.
+    # Geplante Verkaufsstunden bleiben Verkauf: Der Verkauf sperrt das Laden ohnehin und leert den Akku vor dem Ladefenster.
+    # Ein Verkaufsfenster unter der Mindestverkaufsmenge wird nicht ausgeführt und bleibt deshalb ladegesperrt.
     protected_actions = {"arbitrage_grid_charge_candidate"}
+    mindest_wh = max(0.0, safe_float(config.get("direct_marketing_min_export_energy_kwh"), 1.5)) * 1000.0
+    fenster = []
+    for entry in sorted_entries:
+        if entry.get("action") != "eco_plus_export_candidate":
+            continue
+        start = safe_float(entry.get("start_ts"), 0.0)
+        if not fenster or start > fenster[-1][1]:
+            fenster.append([[], 0.0, 0.0])
+        fenster[-1][0].append(int(start))
+        fenster[-1][1] = safe_float(entry.get("end_ts"), start + SLOT_MS)
+        fenster[-1][2] += max(0.0, safe_float(entry.get("max_power_w"), 0.0)) * (fenster[-1][1] - start) / 3_600_000.0
+    verkauf_fest = {start for starts, _ende, wh in fenster if wh + 1.0 >= mindest_wh for start in starts}
     reserve_floor = _clamp(safe_float(reserve.get("effective_min_soc_pct"), 0.0), 0.0, 100.0)
     cap_wh = max(0.0, safe_float(capacity_wh, 0.0))
     changed = 0
@@ -6846,10 +6970,19 @@ def _apply_negative_headroom_holds(entries, annotated, reserve, capacity_wh, fla
 
         idx = entry_by_start.get(int(start_ts))
         existing = sorted_entries[idx] if idx is not None else None
+        group_kind = str(next_group.get("kind") or "negative_price")
         if existing and existing.get("action") in protected_actions:
             continue
+        if group_kind != "negative_price":
+            # Vor einem günstigen Ladefenster: Verkaufsstunden bleiben Verkauf, und gesperrt wird nur,
+            # was teurer ist als das Ladefenster selbst (bei gleichem Preis bringt das Warten nichts).
+            if existing and int(start_ts) in verkauf_fest:
+                continue
+            if safe_float(slot.get("net_sell_ct"), safe_float(slot.get("market_ct"), 0.0)) <= safe_float(
+                next_group.get("max_ct"), 0.0
+            ):
+                continue
         surplus_wh = safe_float(next_group.get("forecast_surplus_wh"), 0.0)
-        group_kind = str(next_group.get("kind") or "negative_price")
         if existing and existing.get("action") == "eco_plus_store_pv_candidate":
             existing_reason = str(existing.get("reason") or "")
             if group_kind != "negative_price" or existing_reason == "negative_price":
@@ -8511,9 +8644,22 @@ def _prioritize_export_entries(entries, reserve, capacity_wh, flags, efficiency,
         limited += segment_limited
         return max(0.0, raw_budget_wh - load_reserve_wh - selected_wh)
 
+    # Sonnenzyklus: Füllt die Prognose den Akku an einem Tag wieder, endet dort das Budget des laufenden Abschnitts.
+    # Verkauf davor konkurriert nicht mit teureren Stunden danach; danach gilt wieder der volle Akku.
+    zyklus_grenzen = sorted(safe_float(value, 0.0) for value in (flags.get("export_zyklus_grenzen") or []))
     for idx in ordered_indices:
         entry = entries[idx]
         action = entry.get("action")
+        while zyklus_grenzen and safe_float(entry.get("start_ts"), 0.0) >= zyklus_grenzen[0]:
+            grenze_ts = zyklus_grenzen.pop(0)
+            if grenze_ts <= segment_start_ts:
+                continue
+            apply_segment(pending_exports, grenze_ts, None)
+            pending_exports = []
+            segment_budget_wh = export_capacity_wh
+            budget_source = "pv_refill_forecast"
+            segment_start_ts = grenze_ts
+            segment_id += 1
         if action in recharge_actions:
             segment_budget_wh = apply_segment(pending_exports, safe_float(entry.get("start_ts"), segment_start_ts), entry)
             pending_exports = []
@@ -10445,7 +10591,7 @@ def build_direct_marketing_shadow_plan(
             config.get("direct_marketing_e3dc_export_execution_owner")
         ),
         "negative_headroom_enable": cfg_bool(config.get("direct_marketing_negative_headroom_enable"), True),
-        "negative_headroom_lookahead_min": max(0.0, safe_float(config.get("direct_marketing_negative_headroom_lookahead_min"), 240.0)),
+        "negative_headroom_lookahead_min": max(0.0, safe_float(config.get("direct_marketing_negative_headroom_lookahead_min"), 720.0)),
         "negative_headroom_min_window_min": max(0.0, safe_float(config.get("direct_marketing_negative_headroom_min_window_min"), 30.0)),
         "negative_headroom_min_surplus_wh": max(0.0, safe_float(config.get("direct_marketing_negative_headroom_min_surplus_wh"), 1000.0)),
         "negative_headroom_buffer_pct": max(0.0, safe_float(config.get("direct_marketing_negative_headroom_buffer_pct"), 3.0)),
@@ -10646,6 +10792,9 @@ def build_direct_marketing_shadow_plan(
             **forecast_power,
         })
 
+    flags["export_zyklus_grenzen"] = _sonnenzyklus_preisstufen(
+        annotated, config, flags, reserve, capacity_wh, now_ms, profile["high_score_max"],
+    )
     annotated = _annotate_export_price_plateaus(annotated, config)
     flags["pv_store_reservation_protected_wh"] = _policy_reserve_state(
         config, reserve, annotated, now_ms, current_soc, capacity_wh,
@@ -10926,6 +11075,13 @@ def build_direct_marketing_shadow_plan(
         efficiency,
         annotated=annotated,
     )
+    if negative_headroom_count > 0 and any(
+        entry.get("action") == "eco_plus_house_supply" for entry in entries
+    ):
+        # Verkaufsstunden ohne Budget sind jetzt Hausversorgung; vor dem Ladefenster bleiben auch sie ladegesperrt.
+        entries, _nachgezogen = _apply_negative_headroom_holds(
+            entries, annotated, reserve, capacity_wh, flags, config, now_ms, soc_ceiling,
+        )
     pv_store_reallocation_candidates = [
         dict(item) for item in entries if item.get("action") == "eco_plus_store_pv_candidate"
     ]

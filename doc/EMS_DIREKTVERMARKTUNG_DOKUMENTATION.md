@@ -632,7 +632,7 @@ Architekturregel für E3DC-Control:
 | `direct_marketing_morning_export_target_soc_pct` | % SoC | Tiefster gewünschter Morgen-SoC für geplanten Eco+-Export. Leer bedeutet: kein aktiver Morgenexport. |
 | `direct_marketing_negative_price_no_export` | 0/1 | Sperrt Verkauf bei negativem Marktpreis. |
 | `direct_marketing_negative_headroom_enable` | 0/1 | Erlaubt vorgelagerten Headroom-Hold vor langen Negativpreisfenstern. |
-| `direct_marketing_negative_headroom_lookahead_min` | min | Maximaler Vorlauf, in dem ein kommendes Negativpreisfenster vorherige PV-Speicherladung blockieren darf. |
+| `direct_marketing_negative_headroom_lookahead_min` | min | Maximaler Vorlauf, in dem ein kommendes Negativpreis- oder günstiges Ladefenster die PV-Speicherladung vorher blockieren darf. Standard `720`. |
 | `direct_marketing_negative_headroom_min_window_min` | min | Mindestdauer des Negativpreisfensters für vorgelagerten Headroom. |
 | `direct_marketing_negative_headroom_min_surplus_wh` | Wh | Mindest-PV-Überschuss im Negativpreisfenster. |
 | `direct_marketing_negative_headroom_buffer_pct` | % SoC | Zusatzpuffer auf den berechneten Speicherplatzbedarf. |
@@ -830,6 +830,100 @@ in das spätere Exportbudget eingehen. Danach werden alle Verkaufs-Slots nach
 `net_sell_ct` sortiert. Teurere Slots gewinnen, auch wenn sie später liegen.
 Nicht mehr bedienbare Slots werden in der Vorschau als Hausversorgung bzw.
 reservebegrenzt markiert.
+
+### Ladezeitpunkt nach Preis und Sonnenzyklus
+
+Wird der Akku laut Prognose ohnehin voll, entscheidet allein der Preis, wann
+er lädt: Jede Kilowattstunde, die in einer teureren Stunde eingespeist statt
+gespeichert wird, bringt die Preisdifferenz zur billigeren Ladestunde.
+
+```text
+fill_need_kwh = max(0, target_soc_pct - current_soc_pct) / 100 * speichergroesse_kwh
+charge_window = billigste Abschnitte mit PV-Überschuss im Vorlauf,
+                deren Überschuss fill_need_kwh deckt
+```
+
+- Abschnitte vor dem Ladefenster, deren Verkaufspreis über dem höchsten Preis
+  im Ladefenster liegt, werden freigehalten: Das Laden ist gesperrt, die PV
+  wird eingespeist, die Hausversorgung aus dem Akku bleibt möglich.
+- Im Ladefenster selbst gibt es keine eigene Vorgabe; dort lädt der
+  Normalbetrieb. Ein ausdrückliches Fenster „PV speichern“ entsteht weiterhin
+  bei negativen Preisen.
+- Deckt die Prognose den Füllbedarf nicht, wird nicht freigehalten. Ohne
+  Prognose und unter der wirksamen Untergrenze wird ebenfalls nicht
+  freigehalten.
+- Der Vorlauf ist `direct_marketing_negative_headroom_lookahead_min`
+  (Standard `720`). Ein gespeicherter früherer Standard `240` wird beim
+  Update auf `720` gesetzt; andere Werte bleiben unverändert.
+
+Füllt die Prognose den Akku an einem kommenden Tag wieder ganz, endet der
+Preisvergleich für den Akkuinhalt an der billigsten Überschussstunde dieses
+Tages (Sonnenzyklus). Als sicher gilt das nur, wenn der prognostizierte
+Überschuss den Bereich von der Untergrenze bis voll mit 30 % Aufschlag deckt.
+Die teuersten Abschnitte davor dürfen den Inhalt über der Untergrenze
+verkaufen, auch wenn nach dem Auffüllen noch höhere Preise folgen. Verkauft
+wird nur, wenn es sich gegenüber dem Nachladen lohnt:
+
+```text
+net_sell_ct * efficiency - direct_marketing_degradation_ct_per_kwh
+    > net_sell_ct der billigsten Überschussstunde des Ladetags
+```
+
+Ohne Prognose oder ohne ausreichenden Überschuss gibt es keinen Sonnenzyklus;
+dann gilt die Fensterpriorität über den ganzen Planhorizont.
+Trifft die Prognose nicht ein, bleibt der Akku an diesem Tag unter dem
+Ladeziel. Die Untergrenzen (Notstrom-, Haus- und Nachtreserve) gelten
+unverändert.
+
+## Testbetrieb mit der neuen Speicherregelung
+
+Standardmäßig führt bei eingeschalteter Direktvermarktung die bestehende
+Speicherregelung; die neue Speicherregelung rechnet nur im Vergleich mit. Für
+Feldtests gibt es den Schalter „Neue Speicherregelung auch bei
+Direktvermarktung (Test)“ (`speicherkern_fuehrung_dv_test_enable`, Standard
+aus) im Config-Editor unter „E3DC-Heimspeicher › Experimentelle
+Speicherregelung“. Die Funktion ist experimentell und im Feld noch nicht
+belegt.
+
+Was die neue Regelung dann tut:
+
+- Sie führt aus, was der Marktplan freigibt: PV speichern, Ladesperre und
+  Einspeisen aus dem Speicher im laufenden Planabschnitt.
+- Gibt der Marktplan eine Vorgabe, deren Ausführung nicht freigegeben ist,
+  sperrt sie im laufenden Planabschnitt nur das Laden. Die Hausversorgung aus
+  dem Speicher bleibt frei. Scheitert ein Verkauf allein am zu kleinen
+  Verkaufsbudget, bleibt das Laden frei.
+- Sie speist nicht aus dem Speicher ein, solange ein Auto an einer Wallbox
+  lädt oder dafür ein Messwert fehlt, und nicht unter 300 W.
+- Notstromreserve, Einspeisegrenze und Hausanschluss gelten unverändert und
+  vor jedem Marktauftrag.
+- Verlangt der Marktplan etwas, das die neue Regelung nicht abdeckt, oder
+  fehlt ihr ein Wert, übernimmt bis zum nächsten Neustart des Speicherdienstes
+  wieder die bestehende Regelung.
+
+Ablauf des Tests:
+
+1. „Neue Speicherregelung führt den Speicher (experimentell)“ und den
+   Testschalter einschalten und speichern.
+2. Den angebotenen Neustart des Speicherdienstes bestätigen (Docker: Container
+   neu starten). Erst danach führt die neue Regelung.
+3. In der Installationszentrale die Karte „Neue Speicherregelung“ beobachten:
+   Sie nennt, wer führt, und bei einem Rückweg Grund und Zeitpunkt.
+4. Für Rückmeldungen das Diagnosepaket mit dem Preset „Direktvermarktung“
+   verwenden; es enthält keine Zugangsdaten.
+
+Rückweg: Den Testschalter ausschalten und speichern. Die bestehende Regelung
+übernimmt sofort und führt bis zum nächsten Neustart.
+
+Bekannte Eigenheiten im Testbetrieb:
+
+- Der Marktplan kann an einzelnen Tagen viertelstundenweise zwischen
+  „Laden gesperrt“ und „Laden“ wechseln. Das ändert nur die Ladegrenze des
+  Speichers.
+- Unter einer Ladesperre kann PV-Leistung abgeregelt werden, wenn die
+  Einspeisegrenze erreicht ist.
+- Lädt am Vormittag ein Auto, während das Laden des Speichers gesperrt ist,
+  kann Netzbezug für das Auto entstehen.
 
 ## Beobachtung im Shadow-Test
 

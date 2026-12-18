@@ -830,14 +830,13 @@ def build_market_soc_trajectory(plan, live=None):
     def future_projection_jobs(active_job=None):
         if (market.get("consumer_policy") or {}).get("storage_grid_charge") is not True:
             return []
-        # Nur belegte spätere Aufträge anzeigen; ein defekter Nachweis
-        # entwertet weder den aktiven Auftrag noch die übrige Linie.
+        # Nur belegte spätere Aufträge anzeigen, wie sie der gemeinsame Ablauf mit dem dann erreichten Bestand
+        # neu nachgewiesen hat; ein defekter Nachweis entwertet weder den aktiven Auftrag noch die übrige Linie.
         future_jobs = []
         selected_jobs = []
         active_end = number(active_job["window_end_ts"]) if active_job else None
         seen_ends = {active_end} if active_end is not None else set()
-        evidence = (market.get("forecast") or {}).get("future_grid_window_evidence") or []
-        for item in evidence:
+        for item in preview_jobs:
             try:
                 if not isinstance(item, dict) or item.get("active") is not True or item.get("basis") != "projected_executable":
                     continue
@@ -891,35 +890,35 @@ def build_market_soc_trajectory(plan, live=None):
         authority_error = _market_plan_contract_error(market, generated)
         if authority_error:
             return unavailable("contract_version_mismatch" if authority_error == "owner_contract_mismatch" else authority_error)
-        # Lokale Anzeigeauswahl: keine Änderung am Marktplan oder Vertrag.
-        horizon = (market.get("forecast") or {}).get("hold_horizon") or {}
+        # Lokale Anzeigeauswahl: keine Änderung am Marktplan oder Vertrag. Die Linie zeichnet den
+        # gemeinsamen Ablauf des Planers (Halten, Akkuversorgung, belegte Nachladefenster) ab.
+        preview = market.get("hold_preview")
         schedule = []
-        hold_end = generated
-        if horizon.get("valid") is True and (market.get("consumer_policy") or {}).get("storage_hold") is True:
-            validated = []
-            for item in horizon.get("schedule") or []:
-                left = int(number(item.get("start_ts")))
+        preview_jobs = []
+        hold_released = (market.get("consumer_policy") or {}).get("storage_hold") is True
+        if isinstance(preview, dict) and preview.get("schema_version") == "market_hold_preview_v1":
+            expected = generated
+            for item in preview.get("slots") or []:
+                left = max(generated, int(number(item.get("start_ts"))))
                 right = int(number(item.get("end_ts")))
+                if right <= generated:
+                    continue
+                if left != expected or right <= left or item.get("action") not in ("supply", "hold", "grid_charge"):
+                    return unavailable("market_hold_horizon_invalid")
+                expected = right
+                if item["action"] == "grid_charge":
+                    continue
                 load = number(item.get("load_wh"))
                 supply = number(item.get("battery_pv_supply_wh"))
                 grid = number(item.get("grid_wh"))
                 number(item.get("billing_ct"))
-                if right <= left or min(load, supply, grid) < 0 or supply > load + 0.002 or abs(load - supply - grid) > 0.002:
-                    return unavailable("market_hold_horizon_invalid")
-                validated.append(item)
-            hold_end = next((int(item["end_ts"]) for item in reversed(validated) if item["battery_pv_supply_wh"] > 0), generated)
-            expected = generated
-            for item in validated:
-                left = max(generated, int(item["start_ts"]))
-                right = min(int(item["end_ts"]), hold_end)
-                if right <= generated or left >= hold_end:
-                    continue
-                if left != expected or right <= left:
+                if (min(load, supply, grid) < 0 or supply > load + 0.002 or abs(load - supply - grid) > 0.002
+                        or (item["action"] == "hold" and (load <= 0 or supply > 0))):
                     return unavailable("market_hold_horizon_invalid")
                 schedule.append(dict(item, start_ts=left, end_ts=right))
-                expected = right
-            if schedule and expected != hold_end:
-                return unavailable("market_hold_horizon_invalid")
+            preview_jobs = [window.get("job") for window in preview.get("windows") or []
+                if isinstance(window, dict) and window.get("source") == "future" and window.get("executable") is True]
+        hold_ends = [int(item["end_ts"]) for item in schedule if item["action"] == "hold"]
         contract = market.get("active_contract")
         if contract is not None and (not isinstance(contract, dict) or not isinstance(contract.get("action"), str)):
             return unavailable("market_contract_invalid")
@@ -931,28 +930,11 @@ def build_market_soc_trajectory(plan, live=None):
             done_end = read_market_grid_done_hold_end_ts(now_s=generated / 1000.0)
             if done_end is not None and done_end > number(plan.get("horizon_end_ts_ms")):
                 done_end = None
-        hold_wh = horizon.get("hold_wh")
-        hold_readable = isinstance(hold_wh, (int, float)) and not isinstance(hold_wh, bool) and math.isfinite(hold_wh)
-        # Ein verworfenes aktuelles Halten ist kein Beleg für einen späteren
-        # Beginn desselben Halteblocks. Nur eine nachweislich folgende
-        # Akkuversorgung im Fahrplan trennt ihn von einem späteren Haltefenster.
-        current_hold_rejected = contract is None and hold_readable and hold_wh > 0.001
-        if current_hold_rejected:
-            economics = market.get("economics")
-            if (market.get("active") is False and market.get("reason") == "normal_forecast_control"
-                    and isinstance(economics, dict) and economics.get("hold_profit_ok") is False
-                    and horizon.get("replacement_total_wh") == 0):
-                # Im verworfenen Abschnitt gilt der Standardverlauf. Zuteilungen
-                # aus Nachladebelegen bleiben im bisherigen Nachladepfad.
-                first_supply = next((i for i, item in enumerate(schedule)
-                    if item["battery_pv_supply_wh"] > 0), len(schedule))
-                schedule = schedule[max(1, first_supply):]
-            else:
-                schedule = []
-        horizon_only = (bool(schedule) and hold_readable
+        # Ohne Vertrag oder mit Haltevertrag bindet die Anzeige an den Haltefahrplan, wenn der Ablauf ein Halten
+        # enthält; ohne Vertrag sonst an den Regler-Halt oder an belegte spätere Aufträge.
+        horizon_valid = ((market.get("forecast") or {}).get("hold_horizon") or {}).get("valid") is True
+        horizon_only = bool(hold_released and hold_ends and horizon_valid
             and (contract is None or contract.get("action") == "hold_discharge"))
-        if not horizon_only:
-            schedule = []
         done_only = done_end is not None and not horizon_only and contract is None
         future_only = not horizon_only and contract is None and not done_only
         if done_only:
@@ -965,9 +947,15 @@ def build_market_soc_trajectory(plan, live=None):
             forecast = {}
             action = "future_grid_charge"
         elif horizon_only:
+            horizon = (market.get("forecast") or {}).get("hold_horizon") or {}
+            # Kennung der Bindung wie bisher: Ende der letzten Akkuversorgung im Haltefahrplan des Planers.
+            hold_end = next((int(number(item.get("end_ts"))) for item in reversed(horizon.get("schedule") or [])
+                if number(item.get("battery_pv_supply_wh")) > 0 and number(item.get("end_ts")) > generated),
+                max(hold_ends))
+            if hold_end not in {int(number(item.get("end_ts"))) for item in horizon.get("schedule") or []}:
+                return unavailable("market_hold_horizon_invalid")
             contract = {"start_ts": generated, "end_ts": hold_end}
             forecast = {}
-            policy = market.get("consumer_policy") or {}
             action = "hold_horizon"
         else:
             contract = market.get("active_contract")
@@ -1074,13 +1062,6 @@ def build_market_soc_trajectory(plan, live=None):
             jobs.extend(future_projection_jobs(jobs[0] if jobs else None))
         if done_end is not None:
             jobs = [job for job in jobs if job["window_start_ts"] >= done_end]
-        if horizon_only and jobs and (market.get("active_contract") or {}).get("action") == "hold_discharge":
-            # Die Haltevorschau verteilt nur den heutigen Akkuinhalt und kennt kein Nachladen. Ist ein späteres
-            # Nachladen belegt, gilt der Haltevertrag bis zu seinem Ende, danach dieselbe Rechnung wie ohne
-            # Vertrag (Grundlinie und Fenster). Ohne belegtes Nachladen bleibt die Haltevorschau.
-            fallback = dict(plan, market_plan=dict(market, forecast=dict(market.get("forecast") or {},
-                hold_horizon=dict(horizon, valid=False))))
-            return build_market_soc_trajectory(fallback, live)
         if future_only:
             jobs = [job for job in jobs
                 if generated < job["window_start_ts"] < plan["horizon_end_ts_ms"]]
@@ -1123,14 +1104,22 @@ def build_market_soc_trajectory(plan, live=None):
                 # Der Wirkungsgrad gehört zum Kandidaten dieses Segments.
                 segments = [dict(segment, charge_efficiency=number(candidate["charge_efficiency"])) for segment in segments]
                 projected.extend(segments)
+                stand = soc
                 for segment in segments:
                     phase = segment["phase"]
-                    origin = ("selected_grid_wait" if phase == "wait" else
+                    # Ist das Ladeziel erreicht, lädt der Auftrag nicht mehr. Der Rest des Fensters
+                    # erscheint als Halten, nicht als Nachladen; die Linie selbst bleibt unverändert.
+                    erreicht = phase != "wait" and stand >= number(candidate["target_end_soc_pct"]) - 0.01
+                    stand += segment["storage_wh"] / number(candidate["capacity_wh"]) * 100.0
+                    if erreicht:
+                        phase = "hold"
+                    origin = ("grid_target_hold" if erreicht else
+                        "selected_grid_wait" if phase == "wait" else
                         "hold_replacement" if candidate.get("binding_basis") == "forecast" else
                         "selected_grid_buffer" if phase == "buffer" else "grid_charge")
                     entry = dict(action=catalog[phase]["action"], phase=phase,
                         origin=origin, start_ts_ms=segment["start_ts_ms"], end_ts_ms=segment["end_ts_ms"],
-                        power_w=segment["power_w"], contract_id=contract_id,
+                        power_w=0.0 if erreicht else segment["power_w"], contract_id=contract_id,
                         window_start_ts=candidate["window_start_ts"], window_end_ts=candidate["window_end_ts"],
                         target_ts_ms=candidate["target_ts"], target_soc_pct=candidate["target_end_soc_pct"])
                     if (selected and selected[-1]["end_ts_ms"] == entry["start_ts_ms"]
@@ -1142,8 +1131,9 @@ def build_market_soc_trajectory(plan, live=None):
             for seg_start, seg_end in zip(cuts, cuts[1:]):
                 chosen = next((a for a in selected if a["start_ts_ms"] <= seg_start < a["end_ts_ms"]), None)
                 allocation = next((item for item in schedule if item["start_ts"] <= seg_start < item["end_ts"]), None)
-                if (chosen is None and horizon_only and allocation and allocation["load_wh"] > 0
-                        and allocation["battery_pv_supply_wh"] == 0 and (soc - reserve) / 100.0 * capacity > 0.5):
+                # Halten nur, wo der gemeinsame Ablauf hält und die Linie Bestand über der Reserve hat (> 0,5 Wh).
+                if (chosen is None and hold_released and allocation and allocation["action"] == "hold"
+                        and (soc - reserve) / 100.0 * capacity > 0.5):
                     chosen = {"action": "hold_economic", "phase": "hold", "origin": "hold_horizon",
                         "start_ts_ms": seg_start, "end_ts_ms": seg_end,
                         "contract_id": contract_id, "power_w": 0.0}
@@ -1165,8 +1155,8 @@ def build_market_soc_trajectory(plan, live=None):
                         grid_power = segment["grid_wh"] / segment_hours
                         segment_efficiency = segment["charge_efficiency"]
                 # Schedule enthält bereits den Restanteil der ersten Viertelstunde.
-                if allocation and (chosen is None or (horizon_only and chosen["phase"] == "hold" and chosen["origin"] != "grid_done_hold")):
-                    if chosen and horizon_only and chosen["phase"] == "hold":
+                if allocation and (chosen is None or chosen["origin"] in ("hold_horizon", "hold_discharge")):
+                    if chosen:
                         power = 0.0
                     elif base_power < 0:
                         allocation_hours = (allocation["end_ts"] - allocation["start_ts"]) / 3600000.0
@@ -1190,13 +1180,8 @@ def build_market_soc_trajectory(plan, live=None):
             expected = base_end
         if not slots or expected != plan.get("horizon_end_ts_ms"):
             return unavailable("market_projection_endpoint_missing")
-        if horizon_only and (not any(item["origin"] != "grid_done_hold" for item in selected)
-                or (current_hold_rejected and not any(item["origin"] == "hold_horizon" for item in selected))):
-            # Ohne späteres Halten bleibt bei verworfenem aktuellem Halten
-            # der bestehende Vertragspfad (auch für belegte Ladefenster und den Regler-Halt).
-            fallback = dict(plan, market_plan=dict(market, forecast=dict(market.get("forecast") or {},
-                hold_horizon=dict(horizon, valid=False))))
-            return build_market_soc_trajectory(fallback, live)
+        if not selected:
+            return unavailable("no_market_actions")
         result.update({"complete": True, "reason_code": None,
             "selection_binding": dict(action=action, created_ts=market["created_ts"],
                 start_ts=contract["start_ts"], end_ts=contract["end_ts"]),

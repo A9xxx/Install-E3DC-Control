@@ -17,6 +17,14 @@ bleiben im Leistungsverlauf unbekannt; gültige Nullwerte bleiben erhalten.
 Die Diagramme stellen fehlende Werte als Lücken dar. E3DC-Control speichert
 eine Probe mit unveränderter Messzeit nicht erneut.
 
+Jeder Punkt eines Diagramms fasst die Proben eines Zeitabschnitts zusammen
+(2 bis 15 Minuten, je nach gewähltem Zeitraum). Für Wallbox und Hausverbrauch
+zählen dabei nur Proben mit gültigem Messwert: Eine einzelne Probe ohne
+Messung unterbricht die Linie nicht, solange der Abschnitt mindestens eine
+gültige Probe enthält; enthält er keine, bleibt der Punkt leer und wird nie
+als 0 W gezeichnet. Eine Unterbrechung der Aufzeichnung bis 5 Minuten erscheint
+wie in den Tageswerten nicht als Lücke, erst eine längere Unterbrechung.
+
 ## Daten und Datenschutz
 
 Die Diagramme werden im Browser aus den lokalen Systemdaten aufgebaut. Die dafür benötigten JavaScript- und CSS-Bibliotheken werden mit E3DC-Control ausgeliefert; die Historienansicht lädt keine Assets von externen CDNs.

@@ -2394,7 +2394,19 @@ def validate_storage_config(
     )
 
     kern_ein = _is_enabled(cfg, "speicherkern_fuehrung_enable")
-    kern_dv = _is_enabled(cfg, "direct_marketing_enable")
+    kern_dv_test = _is_enabled(cfg, "speicherkern_fuehrung_dv_test_enable")
+    storage["speicherkern_fuehrung_dv_test_enable"] = _entry(
+        key="speicherkern_fuehrung_dv_test_enable",
+        label="Neue Speicherregelung auch bei Direktvermarktung (Test)", unit="-",
+        configured=cfg.get("speicherkern_fuehrung_dv_test_enable"), live_value=None, live_key=None,
+        effective=kern_dv_test and kern_ein and _is_enabled(cfg, "direct_marketing_enable"),
+        source="user" if _has_user_value(cfg, "speicherkern_fuehrung_dv_test_enable") else "default",
+        severity="info",
+        message=("Aus (Standard): Bei eingeschalteter Direktvermarktung führt die bestehende Speicherregelung." if not kern_dv_test
+                 else "Testbetrieb: Die neue Speicherregelung führt den Speicher auch bei eingeschalteter Direktvermarktung. Wirkt ab dem nächsten Neustart des Speicherdienstes; Ausschalten wirkt sofort." if kern_ein and _is_enabled(cfg, "direct_marketing_enable")
+                 else "Ohne Wirkung: Der Testschalter wirkt nur zusammen mit „Neue Speicherregelung führt den Speicher“ und eingeschalteter Direktvermarktung."),
+    )
+    kern_dv = _is_enabled(cfg, "direct_marketing_enable") and not kern_dv_test
     storage["speicherkern_fuehrung_enable"] = _entry(
         key="speicherkern_fuehrung_enable",
         label="Neue Speicherregelung führt den Speicher (experimentell)", unit="-",
@@ -3607,7 +3619,7 @@ def validate_storage_config(
     dm_cycles = safe_float(cfg.get("direct_marketing_max_cycles_per_day"), 1.0)
     dm_headroom = safe_float(cfg.get("direct_marketing_keep_headroom_pct"), 20.0)
     dm_negative_headroom_enabled = _is_enabled(cfg, "direct_marketing_negative_headroom_enable")
-    dm_negative_headroom_lookahead_min = safe_float(cfg.get("direct_marketing_negative_headroom_lookahead_min"), 240.0)
+    dm_negative_headroom_lookahead_min = safe_float(cfg.get("direct_marketing_negative_headroom_lookahead_min"), 720.0)
     dm_negative_headroom_min_window_min = safe_float(cfg.get("direct_marketing_negative_headroom_min_window_min"), 30.0)
     dm_negative_headroom_min_surplus_wh = safe_float(cfg.get("direct_marketing_negative_headroom_min_surplus_wh"), 1000.0)
     dm_negative_headroom_buffer_pct = safe_float(cfg.get("direct_marketing_negative_headroom_buffer_pct"), 3.0)

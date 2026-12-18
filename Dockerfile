@@ -121,6 +121,7 @@ RUN find -P /app/pi/Install -xdev -type d -exec chmod 0755 -- {} + && \
     test -f /app/pi/Install/Installer/Storage/kern_projektion.py && \
     test -f /app/pi/Install/Installer/Storage/schatten.py && \
     test -f /app/pi/Install/Installer/Storage/kern_uebergabe.py && \
+    test -f /app/pi/Install/Installer/Storage/kern_wiedergabe.py && \
     test -f /app/pi/Install/Installer/Storage/kurvenleser.py && \
     test -f /app/pi/Install/Installer/Storage/ladepunkt_leser.py && \
     test -f /app/pi/Install/Installer/Storage/leistungsleser.py && \

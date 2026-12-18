@@ -122,7 +122,8 @@ def projizieren(stellgroesse, vorherige_projektion, jetzt):
         neu = replace(z, modus=MODE_DISCH, letzte_grid_zeit_s=None, letzter_grid_wert_w=None)
         return Projektion(3, "mode:DISCH", MODE_DISCH, wert, None,
             (Teilvorgabe("set_power", (MODE_DISCH, wert), True),), "DISCH, Auffrischung je aktivem Zyklus"), neu
-    # Quellengebundenes PV-Laden: derselbe SET_POWER-Vertrag mit CHRG, aufgefrischt je aktivem Zyklus.
+    # Fester Ladewert (gewolltes Netzladen einer Wallbox): derselbe SET_POWER-Vertrag mit CHRG, aufgefrischt je
+    # aktivem Zyklus.
     if stellgroesse.modus == "LADEN" and getattr(stellgroesse, "lade_soll_w", None) is not None:
         wert = _watt(stellgroesse.lade_soll_w)
         if wert is None:

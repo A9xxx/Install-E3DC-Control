@@ -12,7 +12,7 @@ CONFIG_FELDER = (
     "maximumladeleistung", "maximaleentladeleistung", "storage_live_stale_guard_s",
     "ep_reserve_pct", "speichergroesse", "grid_max_amps", "grid_max_reserve_amp",
     "storage_manual_override_max_age_h", "storage_regulation_changed_ts",
-    "tl_lookahead_h",
+    "tl_lookahead_h", "storage_parallel_pre_curve_hold_max_lead_s",
     "storage_parallel_curve_tolerance_pct", "storage_curve_target_mode",
     "wb_native_enable", "wb_native_type", "wb_native_type2", "wb1_mode", "wb2_mode",
     "wb1_rscp_index", "wb1_multi_index", "wb_native_rscp_index",
@@ -195,7 +195,8 @@ class Uebergabe:
 
 DV_FELDER = ("aktiv", "aufnahmefehler", "ziel", "befehle", "fehler", "gate", "beginn_ms", "ende_ms",
     "aktion_id", "slot_id", "export_w", "lade_w", "headroom_halten", "phase5_feld", "kurvenformung",
-    "reserve_boden_pct", "export_grenze_w", "netzpunkt", "wallbox_laedt", "pv_laden")
+    "reserve_boden_pct", "export_grenze_w", "netzpunkt", "wallbox_laedt", "pv_laden", "sperre_beginn_ms",
+    "sperre_ende_ms")
 VORAB_NETZ_FELDER = ("aktiv", "aufnahmefehler", "erlaubt", "faellig", "frist_nah", "rate_w", "verfuegbar", "last_w",
     "schwelle_w", "warte_s", "export_grenze_w", "hard_grenze_w", "schritt_w", "bev_fenster", "bev_faellig", "waechter",
     "rampe_w")

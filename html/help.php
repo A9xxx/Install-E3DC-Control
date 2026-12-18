@@ -125,7 +125,7 @@ $paths = getInstallPaths();
     <div class="container">
         <div class="d-flex justify-content-between align-items-center mb-4">
             <a href="index.php" class="nav-link-back"><i class="fas fa-arrow-left me-2"></i>Dashboard</a>
-            <span class="badge bg-success text-light">v5.6.3 Stable</span>
+            <span class="badge bg-success text-light">v5.6.4 Stable</span>
         </div>
         <h1 class="display-4 fw-bold">Hilfe & Support</h1>
         <p class="lead opacity-75">Häufige Fragen und Lösungen rund um E3DC-Control.</p>
@@ -145,7 +145,7 @@ $paths = getInstallPaths();
         <div class="col-12 faq-item" data-tags="docker image stable rollback update">
             <div class="card bg-card border-0 shadow-sm"><div class="card-body">
                 <h5 class="card-title"><span class="tag">Docker</span> Wie prüfe ich Image und Update?</h5>
-                <p>Die mitgelieferte Compose-Datei verwendet standardmäßig <code>image: "ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}"</code>. Ohne Pin folgt sie dem Stable-Tag <code>latest</code>. Ein fester Tag bleibt bei <code>pull</code> absichtlich fest; für einen bewussten Pin wird zum Beispiel <code>E3DC_IMAGE_TAG=v5.6.3</code> in <code>.env</code> gesetzt.</p>
+                <p>Die mitgelieferte Compose-Datei verwendet standardmäßig <code>image: "ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}"</code>. Ohne Pin folgt sie dem Stable-Tag <code>latest</code>. Ein fester Tag bleibt bei <code>pull</code> absichtlich fest; für einen bewussten Pin wird zum Beispiel <code>E3DC_IMAGE_TAG=v5.6.4</code> in <code>.env</code> gesetzt.</p>
                 <p><strong>Update-Knopf und Auto-Update:</strong> Der Container tauscht sein Image nicht selbst. Läuft das Compose-Profil <code>auto-update</code> (Watchtower-Fork <code>ghcr.io/nicholas-fedor/watchtower</code>), gibt der Knopf <strong>System Update</strong> Watchtower über dessen lokale HTTP-API das Signal: Watchtower lädt das Image, erstellt den Container neu, und die Oberfläche lädt nach dem Start neu. Mit <strong>Auto-Update</strong> im Config-Editor passiert dasselbe täglich zur eingestellten Uhrzeit; Watchtower selbst pollt nicht. Gibt es kein neues Image, passiert nichts.</p>
                 <p>Einmalige Freischaltung auf dem Docker-Host im Compose-Ordner (Token für beide Dienste in <code>.env</code>, Container mit Token neu erstellen, Watchtower starten):</p>
                 <pre>cd "${E3DC_DOCKER_PATH:-$HOME/e3dc-docker}"
@@ -262,7 +262,7 @@ sudo docker compose logs --tail=80 e3dc-control</pre>
                         <li>Für Rückmeldungen das Diagnosepaket „Forum kompakt“ senden; es enthält Führungsstunden und Rückweggründe als feste Codes.</li>
                     </ol>
                     <p><strong>Rückweg:</strong> Den Schalter ausschalten; die bestehende Regelung führt sofort bis zum nächsten Neustart des Speicherdienstes. Dasselbe geschieht von selbst, wenn die Direktvermarktung eingeschaltet wird, eine angeforderte Funktion nicht abgedeckt ist oder die Rechnung der neuen Regelung scheitert; die Karte nennt den Grund.</p>
-                    <p><strong>Grenzen:</strong> Bei eingeschalteter Direktvermarktung führt die neue Regelung nicht. <?= e3dcDocLink('V4_Konfiguration_und_Regelung.md', 'Neue Speicherregelung') ?></p>
+                    <p><strong>Grenzen:</strong> Bei eingeschalteter Direktvermarktung führt die neue Regelung nur mit dem zusätzlichen Schalter <em>Neue Speicherregelung auch bei Direktvermarktung (Test)</em> an derselben Stelle; er ist für Feldtests gedacht und standardmäßig aus.<?= e3dcDocLink('V4_Konfiguration_und_Regelung.md', 'Neue Speicherregelung') ?></p>
                 </div>
             </div>
         </div>
@@ -281,6 +281,17 @@ sudo docker compose logs --tail=80 e3dc-control</pre>
         Ohne getrennte Nachricht unter <code>in/heatpump/electric_w</code> bleiben elektrische Einzelleistung und COP unbekannt.
         Ein getrenntes frisches <code>electric_w</code> ermöglicht den COP bei ebenfalls frischer Heizleistung.
         <?= e3dcDocLink('Smart_Home_Mqtt_Websockets.md', 'MQTT-Topics und Einheiten') ?></div>
+        <h4 class="mb-4 text-accent">Stable 5.6.4: Marktplanung der Direktvermarktung, SoC-Prognose und Verlaufsdiagramme</h4>
+        <div class="col-12 faq-item" data-tags="5.6.4 stable direktvermarktung marktplanung ladezeitpunkt preis preisfenster vorlauf pv speichern negative preise einspeisen speicher soc prognose halten nachladen verlaufsdiagramm wallbox lücke leistungsverlauf anlagenbild schalter oberfläche neue speicherregelung experimentell test update">
+            <div class="card bg-card border-0 shadow-sm"><div class="card-body">
+                <h5 class="card-title">Was bringt Stable-Release 5.6.4?</h5>
+                <p><strong>Direktvermarktung:</strong> Füllt die Prognose den Speicher ohnehin bis zum Ladeziel, lädt er jetzt in den billigsten Viertelstunden mit PV-Überschuss; teurere Stunden davor bleiben für die Einspeisung frei. Der Standard von „Preisfenster-Vorlauf“ beträgt jetzt 720 Minuten. Ein Fenster „PV speichern“ entsteht nur noch bei negativen Preisen. Trifft die Prognose nicht ein, wird der Speicher an diesem Tag nicht ganz voll.</p>
+                <p><strong>SoC-Prognose:</strong> Halten für teurere Stunden und späteres Nachladen erscheinen in einem gemeinsamen Ablauf. Das Feld „Nachladen bei günstigem Preis“ endet dort, wo die Linie das Ladeziel erreicht.</p>
+                <p><strong>Verlaufsdiagramme:</strong> Eine einzelne Probe ohne Messwert erzeugt keine Lücke mehr im Diagramm von Wallbox und Hausverbrauch; E3DC-Control schreibt wieder zuverlässig eine Verlaufszeile je Minute.</p>
+                <p><strong>Neue Speicherregelung (experimentell):</strong> Mit einem zusätzlichen Testschalter im Config-Editor führt sie den Speicher auch bei eingeschalteter Direktvermarktung (Standard aus, für Feldtests). Die Ladekurve gilt jetzt über den Planwechsel zur Viertelstunde.</p>
+                <p><strong>Update:</strong> Wie gewohnt über <strong>System Update</strong> beziehungsweise das Docker-Update; während des Updates kein Fahrzeug anstecken.</p>
+            </div></div>
+        </div>
         <h4 class="mb-4 text-accent">Stable 5.6.3: Installer, Lastspitzenkappung und Heizstab bei Wolken</h4>
         <div class="col-12 faq-item" data-tags="5.6.3 stable installer konsole local.user verbindungsprüfung einfache ansicht lastspitzenkappung viertelstunde wallbox heizstab wolkenpuffer akku elwa shelly wärmeplanung tariffenster pro3em inselbetrieb neue speicherregelung experimentell anlagenbild außentemperatur update">
             <div class="card bg-card border-0 shadow-sm"><div class="card-body">
@@ -2319,6 +2330,7 @@ journalctl -u e3dc-live -n 80 --no-pager</pre>
                         <li>E3/DC bleibt in <strong>AUTO</strong>; Entladen für wechselnden Hausverbrauch bleibt jederzeit möglich.</li>
                         <li>Sinkt die E3/DC-PV-Leistung, wird die Ladegrenze nachgeführt.</li>
                         <li>Fehlt ein frischer, gültiger PV-Split, werden diese PV-basierten Ladepfade sicher auf 0 W begrenzt.</li>
+                        <li>Führt die experimentelle neue Speicherregelung den Speicher, gilt die Begrenzung für jede Speicherladung außer Netzladen, auch ohne laufende Kurvenladung. Soll der Speicher auch Leistung eines Zusatz-Wechselrichters aufnehmen, ist die Option auszuschalten.</li>
                         <li>Die Funktion setzt ausschließlich flüchtige EMS-Grenzen und verändert keine dauerhaften Geräteeinstellungen.</li>
                     </ul>
                     <p>Das ist ein DC-first-Rahmen, aber keine physikalische Garantie, dass im E3/DC zu jedem Zeitpunkt ausschließlich DC-Leistung in die Batterie fließt. Preis- und ausdrücklich freigegebenes Netzladen bleiben eigenständige Verträge.</p>

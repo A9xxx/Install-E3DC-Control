@@ -267,6 +267,9 @@ V4_BLOCK_STORAGE = {
     'storage_central_pv_split_enable', 'storage_central_pv_split_gate_hold_s',
     # Neue Speicherregelung führt den Speicher (experimentell, Standard aus); wirkt ab dem nächsten Dienststart.
     'speicherkern_fuehrung_enable',
+    # Testschalter: Führung auch bei Direktvermarktung (experimentell, Standard aus, Prüftermin 30.09.2027).
+    'speicherkern_fuehrung_dv_test_enable',
+    'speicherkern_wiedergabe_enable',  # Vergleich auf Ramdisk, experimentell bis 31.03.2027, Standard aus
     # Akkustützung nach Korridorlage: Mindest-
     # Hausgrundlast der Vor-Klemme und Messreserve der PV-only-Entladeklemme.
     # Beide liest storage_manager.py; ohne Inventar-Eintrag entfernte
@@ -944,6 +947,27 @@ def market_charge_profile_migration_message(status: dict) -> str:
     return 'Ladeprofil gesetzt: Wirtschaftlich (Standardwerte)'
 
 
+DV_LOOKAHEAD_KEY = 'direct_marketing_negative_headroom_lookahead_min'
+
+
+def resolve_dv_lookahead_default_migration(data: dict) -> tuple[dict, bool]:
+    """Hebt den früheren Standard-Vorlauf der Direktvermarktung (240 Minuten) auf den neuen Standard (720 Minuten).
+
+    Nur der exakt gespeicherte frühere Standardwert wird ersetzt; jeder andere Wert und ein fehlender Schlüssel
+    bleiben unverändert. Ergebnis: (Konfiguration, geändert).
+    """
+    result = dict(data or {})
+    value = result.get(DV_LOOKAHEAD_KEY)
+    try:
+        alt = not isinstance(value, bool) and float(str(value).strip().replace(',', '.')) == 240.0
+    except (TypeError, ValueError):
+        alt = False
+    if not alt:
+        return result, False
+    result[DV_LOOKAHEAD_KEY] = '720'
+    return result, True
+
+
 def migrate_legacy_e3dc_auto_wbchar6_config(path: str, dry_run: bool = False) -> dict:
     """Sichert und migriert ausschließlich eine belegte aktive Altkonfiguration atomar."""
     log = logging.getLogger('config_manager')
@@ -1179,6 +1203,12 @@ def cleanup_v4_config(dry_run: bool = False) -> bool:
         print(f"  [OK] {message}" + ('; Dry-run, kein Write' if dry_run else ''))
         log.info('Marktpfad-Migration: %s', message)
 
+    data, lookahead_changed = resolve_dv_lookahead_default_migration(data)
+    if lookahead_changed:
+        message = 'Direktvermarktung: Vorlauf vor Preisfenstern vom früheren Standard 240 auf 720 Minuten gesetzt'
+        print(f"  [OK] {message}" + ('; Dry-run, kein Write' if dry_run else ''))
+        log.info(message)
+
     before_defaults = dict(data)
     data = apply_web_config_start_defaults(data)
     filled_defaults = [
@@ -1187,6 +1217,8 @@ def cleanup_v4_config(dry_run: bool = False) -> bool:
     ]
     if profile_migration.get('changed'):
         filled_defaults.append('market_charge_profile')
+    if lookahead_changed:
+        filled_defaults.append(DV_LOOKAHEAD_KEY)
 
     removed_blacklist = []
     removed_unknown  = []

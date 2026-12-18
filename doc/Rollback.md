@@ -16,6 +16,41 @@ export E3DC_INSTALL_PATH="/absoluter/pfad/zur/installation"
 test -f "$E3DC_INSTALL_PATH/e3dc-setup"
 ```
 
+## Rückfall von 5.6.4 auf 5.6.3
+
+**Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.3` setzen und
+`sudo docker compose up -d` ausführen; die vorhandenen Daten-Volumes bleiben
+erhalten.
+
+**Bare Metal:** Der Rückweg ist das beim Update angelegte verifizierte Backup
+(siehe „Betriebsdaten wiederherstellen“). Nach dem Update geänderte
+Einstellungen und hinzugekommene Statistik- und Diagnosedaten sind darin nicht
+enthalten und vorher gesondert zu sichern.
+
+**Direktvermarktung:** Unter 5.6.3 sieht die Marktplanung für das Freihalten
+vor einem günstigen Fenster wieder nur den eingestellten Vorlauf voraus und
+bildet wieder Fenster „PV speichern“ auch bei günstigen positiven Preisen; der
+Verkauf aus dem Speicher vor einem sonnigen Tag entfällt. Hat das Update den
+„Preisfenster-Vorlauf“ von 240 auf 720 Minuten angehoben, bleibt bei einem
+Rückfall ohne Backup der Wert 720 gespeichert; den Wert im Config-Editor
+prüfen.
+
+**Speicher:** Unter 5.6.3 führt bei eingeschalteter Direktvermarktung die
+bestehende Speicherregelung; der Schalter „Neue Speicherregelung auch bei
+Direktvermarktung (Test)“ bleibt dort ohne Wirkung. Die neue Speicherregelung
+gibt zur Viertelstunde wieder kurz die Leistungsgrenzen frei und richtet sich
+am Nachmittag wieder nach der Ladekurve des Folgetags.
+
+**Oberfläche:** Die SoC-Prognose zeigt bei Halten mit späterem Nachladen
+wieder eine Entladung bis zum Nachladen, und das Feld „Nachladen bei günstigem
+Preis“ reicht wieder über das ganze Fenster. Das Wallbox-Diagramm kann während
+einer Ladung wieder Lücken zeigen. Der Schalter „Neue Ansichten mit
+Anlagenbild (Vorschau)“ steht wieder im Abschnitt der Wärmepumpe.
+
+**Daten und Dienste:** 5.6.4 ändert keine Datenbankstruktur und führt keine
+neuen Dienste ein. Zusätzliche Felder in Status- und Zustandsdateien und neue
+Einstellungen wertet 5.6.3 nicht aus.
+
 ## Rückfall von 5.6.3 auf 5.6.2
 
 **Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.2` setzen und
@@ -766,7 +801,7 @@ oder einen Prozessabbruch außerhalb des erkannten Fehlerpfads.
 
 ## Programmstand zurücksetzen
 
-Der aktuelle Stable-Stand ist `v5.6.3`.
+Der aktuelle Stable-Stand ist `v5.6.4`.
 
 Beim Rücklauf wird der tatsächliche Dateisystemzustand einer Unit weiterhin
 streng gegen reguläre Unit-Datei, kanonische `/dev/null`-Maske, unerwarteten

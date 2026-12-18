@@ -276,7 +276,7 @@ Sperre besteht. Rückweg: Ursache beheben und die Sperre als Root zurücksetzen
 neu starten. Ein Neustart des E3DC setzt die Akkugrenzen auf die
 Grundeinstellung.
 
-> **Stand:** v5.6.3
+> **Stand:** v5.6.4
 >
 > **Dateien:** `Installer/storage_simulator.py`,
 > `Installer/storage_manager.py`, `Installer/storage_parallel_regulator.py`
@@ -343,6 +343,9 @@ Rest-PV autonom nutzen; kurzfristige Schwankungen von PV und Netzexport
 wechseln diese Freigabe nicht. Die bestehende SoC-Obergrenze sowie Preis-,
 Reserve-, Netz- und Abregelschutz gelten weiter. Innerhalb des
 Vorhaltefensters übernimmt wieder die reguläre Vorstartentscheidung.
+Auch bei der neuen Speicherregelung lädt der Speicher den heutigen
+PV-Überschuss, solange die nächste Ladekurve erst an einem späteren
+Kalendertag beginnt und ihr Start noch außerhalb des Vorhaltefensters liegt.
 Die Anzeige nennt beim Startanker Datum und Uhrzeit.
 
 ### Effektive Direktvermarktungsprojektion
@@ -625,6 +628,18 @@ Zeit auch Zusatz-AC-PV aufnehmen. Oberhalb der Schwelle bleibt der Rahmen
 auch bei gefährdetem Ladeziel auf die E3/DC-PV-Leistung begrenzt; nur der
 unterhalb der Schwelle gehaltene oder freigegebene Rahmen nimmt dann auch
 Zusatz-AC-PV auf.
+
+Führt die experimentelle neue Speicherregelung den Speicher (Abschnitt „Neue
+Speicherregelung führt den Speicher (experimentell)“ in
+`V4_Konfiguration_und_Regelung.md`), gilt die Begrenzung für jede
+Speicherladung außer Netzladen, also auch im Freilauf ohne Kurvenladung. Der
+Laderahmen ist dort höchstens die frisch gemessene E3/DC-PV-Leistung, ohne
+gültigen PV-Split 0 W. Halten bei kurzen Einbrüchen, Freigabe und den Vorrang
+eines gefährdeten Ladeziels gibt es dort nicht. Soll der Speicher auch Leistung
+eines Zusatz-Wechselrichters aufnehmen, ist die Begrenzung auszuschalten. Im
+Vergleichsbetrieb zählt dieser Unterschied als gewollte Abweichung (Klasse A0),
+solange die bestehende Regelung den Laderahmen im selben Zyklus nicht
+behandelt.
 
 ### 3.2 Ladefreigabe bei Kurvenrückstand
 

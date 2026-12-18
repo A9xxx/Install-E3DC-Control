@@ -46582,7 +46582,7 @@ def schatten_funktionsstatus_werte(cfg, live, plan, energy, jetzt):
             for name, configured, requested in statuses}
 
 
-def schatten_dv_aufnahme(cfg, live, plan, jetzt):
+def schatten_dv_aufnahme(cfg, live, plan, jetzt, wb_intent=None, wb_native=None):
     """Direktvermarktung vor der Entscheidung, als feste Werte für den Speicherkern.
 
     Dieselben gemeinsamen Verträge wie der Ausführungspfad (Policy, Vertragsfehler, Bindung an den kanonischen
@@ -46599,6 +46599,10 @@ def schatten_dv_aufnahme(cfg, live, plan, jetzt):
         and direct_marketing_policy_state(ziel, mode))
     gate = direct_marketing_policy_executor_gate(direct, policy, jetzt, plan) if befehle and not fehler else {}
     export = predump_grid_export_headroom(cfg, live) if befehle and gate.get("allowed") is True else {}
+    # Grundregel: Eine aktive Planvorgabe ohne Ausführungsfreigabe sperrt im laufenden Planabschnitt das Laden.
+    abschnitt = (validate_canonical_plan(plan, int(float(jetzt) * 1000.0))
+        if befehle and not fehler and gate.get("allowed") is not True else {})
+    abschnitt = abschnitt.get("slot") if abschnitt.get("valid") is True and isinstance(abschnitt.get("slot"), dict) else {}
     pv_laden = (schatten_dv_pv_laden(cfg, live, direct, gate, jetzt)
         if befehle and gate.get("allowed") is True and ziel == "FORCE_CHARGE_PV" else None)
     flags = direct.get("flags") if isinstance(direct.get("flags"), dict) else {}
@@ -46609,14 +46613,25 @@ def schatten_dv_aufnahme(cfg, live, plan, jetzt):
     formung = dict(preis_w=rahmen.get("requested_w") if rahmen.get("active") is True else None,
         reservierung_w=reservierung.get("max_curve_charge_w") if reservierung.get("valid") is True else None,
         importwaechter_w=max(0, safe_int(cfg.get("direct_marketing_pv_store_import_guard_w"), 80)))
+    # Ohne gültigen Wert der E3DC-Wallbox ist „lädt nicht“ nicht belegt: None sperrt den Export wie im Exportpfad.
+    # Externe Ladepunkte zählen wie dort in der Summe mit; ohne ihren vollständigen Messbeleg bleibt die Lage
+    # unbekannt. Die Summe dient nur dieser Sperre, nicht Budget oder Bilanz.
+    box = live.get("Wallbox_Power")
+    boden = (direct.get("reserve") if isinstance(direct.get("reserve"), dict) else {}).get("effective_min_soc_pct")
+    extern = wallbox_actual_power_snapshot(live, wb_native, cfg=cfg, now_s=jetzt,
+        external_types=_wallbox_slot_types(cfg, frische_absicht(wb_intent, jetzt))).get("external_w")
+    box_laedt = (abs(box) + extern > 250.0 if type(box) in (int, float) and math.isfinite(box)
+        and live.get("Wallbox_Power_Valid", True) is True and extern is not None else None)
     return dict(aktiv=True, ziel=ziel, befehle=befehle, fehler=sorted(set(fehler))[:8],
         gate=gate.get("allowed") is True,
         beginn_ms=gate.get("effective_start_ts"), ende_ms=gate.get("effective_end_ts"),
         aktion_id=gate.get("canonical_action_id"), slot_id=gate.get("slot_id"),
+        sperre_beginn_ms=abschnitt.get("start_ts_ms"), sperre_ende_ms=abschnitt.get("end_ts_ms"),
         export_w=policy.get("export_budget_w"), lade_w=policy.get("charge_budget_w"),
         headroom_halten=policy.get("headroom_hold_active") is True,
         # Exportwerte aus denselben Lesern wie der Exportpfad (Rahmen, Boden, Netzpunkt), ohne dessen Rampe.
-        reserve_boden_pct=safe_float((direct.get("reserve") or {}).get("effective_min_soc_pct"), 0.0),
+        # Fehlt der Boden im Plan, bleibt er unbekannt (kein Ersatzwert 0): ohne Boden kein Exportauftrag.
+        reserve_boden_pct=(boden if type(boden) in (int, float) and math.isfinite(boden) else None),
         export_grenze_w=(export.get("discharge_limit_w") if export.get("limited") else None),
         netzpunkt=dict(mindest_w=max(0, safe_int(cfg.get("direct_marketing_min_grid_export_w"), 100)),
             totband_w=max(0, safe_int(cfg.get("direct_marketing_netpoint_deadband_w"), 30)),
@@ -46627,7 +46642,7 @@ def schatten_dv_aufnahme(cfg, live, plan, jetzt):
             marge_w=max(max(0, safe_int(cfg.get("direct_marketing_netpoint_deadband_w"), 30)),
                 safe_int(cfg.get("direct_marketing_netpoint_release_margin_w"), 80)),
             schritt_w=predump_budget_step_w(cfg)),
-        wallbox_laedt=abs(safe_float(live.get("Wallbox_Power"), 0.0)) > 250.0, pv_laden=pv_laden,
+        wallbox_laedt=box_laedt, pv_laden=pv_laden,
         phase5_feld=phase5_activation_contract(cfg).get("field_active") is True, kurvenformung=formung)
 
 
@@ -46678,7 +46693,7 @@ def schatten_vorab_aufnahme(cfg, live, plan, wb_intent, wb_native, jetzt):
 
 
 def schatten_dv_pv_laden(cfg, live, direct, gate, jetzt):
-    """DV-PV-Speichern (D03): Ziel, Quellenrecht und Exportgrenze aus denselben Lesern wie der Produktpfad.
+    """DV-PV-Speichern (D03): Ziel, Quellenrecht und harte Exportgrenze aus denselben Lesern wie der Produktpfad.
 
     Externe Abregelung (D10) geht nur als Grenze ein; Besitzer und Wirkung bleiben Diagnose des Produkts."""
     window = gate.get("plan_window") if isinstance(gate.get("plan_window"), dict) else {}
@@ -46698,18 +46713,11 @@ def schatten_dv_pv_laden(cfg, live, direct, gate, jetzt):
         extern_w = max(0, safe_int(extern.get("limit_w"), 0))
         export_grenze = min(export_grenze, extern_w) if export_grenze is not None else extern_w
     obergrenzen = [w for w in (safe_int(flags.get("pv_store_max_w"), 0), safe_int(window.get("max_power_w"), 0)) if w > 0]
-    wert = lambda key, std: safe_int(flags.get("pv_store_" + key), safe_int(cfg.get("direct_marketing_pv_store_" + key), std))
     return dict(ziel_pct=max(0.0, min(100.0, ziel)),
         hysterese_pct=max(0.2, safe_float(cfg.get("direct_marketing_target_hysteresis_pct"), 0.7)),
-        max_w=min(obergrenzen) if obergrenzen else None, importwaechter_w=max(0, wert("import_guard_w", 80)),
-        mindest_w=max(0, wert("min_surplus_w", 300)), export_grenze_w=export_grenze,
-        export_waechter_w=max(0, wert("export_limit_guard_w", 100)), nur_dc=bool(vertrag.get("dc_only")),
-        dc_ueberschuss_w=quellen.get("e3dc_dc_surplus_w"), messung_vollstaendig=bool(quellen.get("measurement_complete")),
-        dc_first=cfg_bool(cfg, "storage_dc_first_charge_limit_enable", False),
-        rampe_w=max(100, safe_int(cfg.get("direct_marketing_pv_store_ramp_step_w"), safe_int(
-            cfg.get("direct_marketing_ramp_step_w"), safe_int(cfg.get("predump_grid_ramp_up_w"), 300)))),
-        halte_s=max(0.0, safe_float(cfg.get("direct_marketing_pv_store_min_hold_s"), 600.0)),
-        schritt_w=predump_budget_step_w(cfg))
+        max_w=min(obergrenzen) if obergrenzen else None, export_hart=export_grenze is not None,
+        nur_dc=bool(vertrag.get("dc_only")), dc_ueberschuss_w=quellen.get("e3dc_dc_surplus_w"),
+        messung_vollstaendig=bool(quellen.get("measurement_complete")))
 
 
 def schatten_platz_aufnahme(cfg, live, plan, jetzt):
@@ -46946,10 +46954,10 @@ def schatten_vorab_aufnahme_sicher(cfg, live, plan, wb_intent, wb_native, jetzt)
         return dict(aktiv=True, aufnahmefehler=True)
 
 
-def schatten_dv_aufnahme_sicher(cfg, live, plan, jetzt):
+def schatten_dv_aufnahme_sicher(cfg, live, plan, jetzt, wb_intent=None, wb_native=None):
     # Die Aufnahme stört den Dienst nie; ein Fehler lässt die Direktvermarktung im Vergleich unbekannt.
     try:
-        return schatten_dv_aufnahme(cfg, live, plan, jetzt)
+        return schatten_dv_aufnahme(cfg, live, plan, jetzt, wb_intent, wb_native)
     except Exception:
         return dict(aktiv=True, aufnahmefehler=True)
 
@@ -46979,12 +46987,13 @@ def schatten_datei_schreiben(path, data, maximum):
 
 
 def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=None,
-                    uebergabe=None, bindefehler=None, grund=None, ende=False, vorab=None, kennzahlen=None):
+                    uebergabe=None, bindefehler=None, grund=None, ende=False, vorab=None, kennzahlen=None, aufnahme=None):
     """Abgeschlossener Diagnoseblock hinter sämtlichen produktiven Schreibern. ``kennzahlen``: feste Zusatzzähler der
     Führung (Diagnose, Fehlstellen) für diesen Zyklus, auch wenn er nicht vergleichbar ist."""
     t0 = time.monotonic()
     zusatz = dict(diagnose=tuple((kennzahlen or {}).get("diagnose") or ()),
                   fehlstellen=tuple((kennzahlen or {}).get("fehlstellen") or ()))
+    schritt = None
     neu = zustand
     stunde, tag, boot_id = int(start // 3600 * 3600), 0, None
     before_payload = None
@@ -47079,6 +47088,8 @@ def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=
                     quellen=(vorab["quellen_neu"] if vorab is not None
                         else schatten_quellen_fortschreiben(quellen, ergebnis, start)),
                     gedaechtnis=memory, funktionsstatus=status)
+                if aufnahme is not None and vorab is None:
+                    schritt = (eingang, ergebnis, zustand)
         schreiben(neu, aggregate=old_hour != stunde)
         fault_state.clear()
         if old_hour is not None and old_hour != stunde:
@@ -47116,6 +47127,8 @@ def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=
                 schatten.laufzeit_ergaenzen(neu, (time.monotonic() - t0)*1000)
             except Exception:
                 pass
+    if schritt is not None and neu.kern_zustand is ergebnis.folgezustand:
+        aufnahme.append(schritt)
     return neu
 
 
@@ -47124,6 +47137,9 @@ def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=
 # Direktvermarktung ein, nicht abgedeckte Funktion, Kernfehler). Der alte Entscheider rechnet jeden Zyklus mit und ist
 # der Rückweg. Eine Stufe auf Zeit: entfällt mit dem Rückbau der alten Entscheidungskette.
 KERN_FUEHRUNG_SCHLUESSEL = "speicherkern_fuehrung_enable"
+# Testschalter: Führung auch bei eingeschalteter Direktvermarktung (experimentell, Standard aus, Prüftermin für
+# Standardwechsel oder Rückbau 30.09.2027). Ersetzt für Testanlagen den festen Ausschluss der Direktvermarktung.
+KERN_FUEHRUNG_DV_SCHLUESSEL = "speicherkern_fuehrung_dv_test_enable"
 # Rückweggrund → fester Diagnosezähler (Stundentabelle des Vergleichs); ``nicht_abgedeckt:<Fehlstelle>`` zählt unter
 # seinem Präfix, die Fehlstelle im Fehlstellenzähler desselben Zyklus.
 KERN_RUECKWEG_DIAGNOSE = {"aus": "RUECKWEG_AUS", "direktvermarktung": "RUECKWEG_DIREKTVERMARKTUNG",
@@ -47143,11 +47159,15 @@ KERN_AUSGANGSFELDER = (
 
 
 def speicherkern_fuehrung(cfg, jetzt=None):
-    """Schalterstand je Zyklus: wirksam nur mit eingeschaltetem Schalter und ohne Direktvermarktung (die rechnet der
-    Kern nur im Vergleich mit); jeder andere Stand lässt den alten Regler führen."""
-    if not cfg_bool(cfg or {}, KERN_FUEHRUNG_SCHLUESSEL, False):
+    """Schalterstand je Zyklus: wirksam nur mit eingeschaltetem Schalter. Bei Direktvermarktung führt der Kern nur
+    mit dem zusätzlichen Testschalter (experimentell, Standard aus, Prüftermin 30.09.2027); sonst rechnet er sie nur
+    im Vergleich mit. Der Testschalter gilt unabhängig vom Betriebsmodus der Direktvermarktung: Führt der Kern, geht
+    allein sein Befehl durch den einen Ausgang; der bisherige Regler rechnet samt Feldmodus weiter und bleibt der
+    Rückweg. Jeder andere Stand lässt den alten Regler führen."""
+    cfg = cfg or {}
+    if not cfg_bool(cfg, KERN_FUEHRUNG_SCHLUESSEL, False):
         return dict(aktiv=False, grund="aus")
-    if cfg_bool(cfg or {}, "direct_marketing_enable", False):
+    if cfg_bool(cfg, "direct_marketing_enable", False) and not cfg_bool(cfg, KERN_FUEHRUNG_DV_SCHLUESSEL, False):
         return dict(aktiv=False, grund="direktvermarktung")
     return dict(aktiv=True, grund="aktiv")
 
@@ -47157,7 +47177,8 @@ def schatten_uebergabe_binden(eingaenge, payload, power_settings):
     uebergabe = kern_uebergabe.ergebnisse_binden(eingaenge, payload, power_settings)
     ergebnis = kern_uebergabe.auftauen(uebergabe.ergebnis)
     ergebnis.update({key: payload.get(key) for key in (
-        "peak_shaving_candidate_action_class", "peak_shaving_active")})
+        "peak_shaving_candidate_action_class", "peak_shaving_active",
+        "storage_dc_first_charge_limit_enabled")})
     ergebnis["budget"] = {key: (payload.get("budget") or {}).get(key) for key in (
         "budget_pv_w", "budget_battery_w", "battery_support_authorized",
         "priority_running_reclaimable_w", "start_requested", "consumer_allocations")}
@@ -47434,6 +47455,7 @@ def main() -> None:
     last_ha_admission_sig: Optional[Tuple[Any, ...]] = None
     cycle_fault_state: Dict[str, Any] = {}
     schatten_fault_state: Dict[str, Any] = {}
+    ring = letzte_warnung = erneut_ab = None
     vorhalt_fault_state: Dict[str, Any] = {}
     try:
         schatten_zustand = schatten.zustand_laden(schatten_datei_lesen(SCHATTEN_F, schatten.ZUSTAND_BYTES),
@@ -47750,6 +47772,12 @@ def main() -> None:
             owner_binding=direct_marketing_hard_export_owner_binding, markt_leser=vorhalte_markt_aufnahme,
             vorhalt_fehler_zustand=vorhalt_fault_state, fehler_notiz=storage_cycle_fault_note,
         )
+        # Experimentell bis 31.03.2027, Standard aus. Der Ausfallleser ersetzt seinen Zustand beim Binden.
+        aufnahme = [] if cfg_bool(cfg, "speicherkern_wiedergabe_enable", False) and not kern_fuehrt else None
+        if aufnahme is None:
+            ring = None
+        else:
+            ausfall_alt = (schatten_zustand.gedaechtnis.get("vergleich") or {}).get("ausfall")
         # Eingänge vor jeder produktiven Entscheidung tief einfrieren.
         schatten_eingaenge = schatten_uebergabe = schatten_bindefehler = None
         try:
@@ -47760,7 +47788,7 @@ def main() -> None:
                 rscp_fehler=not live["RSCP_Sample_Valid"] if type(live.get("RSCP_Sample_Valid")) is bool else None,
                 funktionsstatus=schatten_funktionsstatus_werte(cycle_cfg, live, plan, energy_decision, start),
                 house_fuse=cycle_cfg.get("_house_fuse"), energy_decision=energy_decision,
-                dv=schatten_dv_aufnahme_sicher(cycle_cfg, live, plan, start),
+                dv=schatten_dv_aufnahme_sicher(cycle_cfg, live, plan, start, wb_intent, wb_native),
                 vorab_netz=schatten_vorab_aufnahme_sicher(cycle_cfg, live, plan, wb_intent, wb_native, start),
                 platz=schatten_platz_aufnahme_sicher(cycle_cfg, live, plan, start),
                 ausfall=schatten_ausfall_aufnahme_sicher(cycle_cfg, wb_intent, wb_native,
@@ -48077,7 +48105,27 @@ def main() -> None:
             bindefehler=schatten_bindefehler, grund=("produktpfad_ohne_vergleich:fallback"
                 if payload.get("storage_cycle_fault") else "produktpfad_ohne_vergleich:ausgang"
                 if payload.get("suppress_rscp_output") or payload.get("speicherkern_rueckweg") else None),
-            vorab=kern_vorab, kennzahlen=kern_kennzahlen)
+            vorab=kern_vorab, kennzahlen=kern_kennzahlen, aufnahme=aufnahme)
+        if aufnahme and (erneut_ab is None or start >= erneut_ab):
+            try:
+                if ring is None:
+                    from importlib import import_module
+                    ring = import_module(".kern_wiedergabe", kern.__package__).Ring()
+                ring.schreiben(RAMDISK, schatten_eingaenge, *aufnahme[0], ausfall_alt)
+                erneut_ab = None
+            except Exception:
+                erneut_ab = start + 60
+                if ring is not None:
+                    try:
+                        ring.schliessen()
+                    except Exception:
+                        pass
+                if letzte_warnung is None or start - letzte_warnung >= 3600:
+                    letzte_warnung = start
+                    try:
+                        log.warning("Speichervergleich kann den Wiedergabesatz nicht speichern.")
+                    except Exception:
+                        pass
         kern_kennzahlen = dict(diagnose=[], fehlstellen=[])
         previous_state = payload
         decision_log_sig = (

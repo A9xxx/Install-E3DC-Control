@@ -2500,7 +2500,7 @@ function installCenterStorageComparisonCard() {
             return 'Funktion nicht abgedeckt: ' . ($missing[substr($code, 16)] ?? substr($code, 16));
         }
         return ['erst_nach_neustart' => 'Eingeschaltet; wirkt erst nach einem Neustart des Speicherdienstes',
-            'direktvermarktung' => 'Direktvermarktung eingeschaltet; die neue Regelung führt dann nicht',
+            'direktvermarktung' => 'Direktvermarktung eingeschaltet; die neue Regelung führt dann nur mit dem Testschalter',
             'aus' => 'Schalter ausgeschaltet', 'vergleich_gesperrt' => 'Vergleich stillgelegt',
             'aufnahme' => 'Eingangsdaten nicht verfügbar', 'soll_ungueltig' => 'Ungültige Vorgabe der neuen Regelung',
             'budget' => 'Fehler im Verbraucherbudget', 'ausnahme' => 'Rechenfehler der neuen Regelung'][$code] ?? $code;
@@ -3754,7 +3754,7 @@ function installCenterStorageComparisonExport($data) {
     $columns = installCenterStorageComparisonColumns();
     $codeNames = $columns['codes'];
     $extra = $columns['extra'];
-    $out = ['stunden_spalten'=>['beginn','tag','zyklen','vergleichbar','klassen','codes','abweichung_laengste_s','a3_a4','abdeckung','laufzeit_ms','betriebsfaelle','verdeckt','fehlstellen','diagnose'],
+    $out = ['stunden_spalten'=>['beginn','tag','zyklen','vergleichbar','klassen','codes','abweichung_laengste_s','a3_a4','abdeckung','laufzeit_ms','betriebsfaelle','verdeckt','fehlstellen','diagnose','wirkung'],
         'klassen_spalten'=>['gleich','A0','A1','A2','A3','A4','U'],
         'codes_spalten'=>$codeNames,
         'abdeckung_spalten'=>['Pre-Dump','Unwetter','Wärme-Tarif','Lastspitzen','Direktvermarktung','Preis-Boost','Vorhaltung'],
@@ -3762,9 +3762,23 @@ function installCenterStorageComparisonExport($data) {
     $number = static fn($v) => is_int($v) || is_float($v) ? (is_finite((float)$v) ? $v : null) : null;
     foreach (['ts', 'version'] as $key) $out[$key] = $number($data[$key] ?? null);
     $out['gesperrt'] = ($data['gesperrt'] ?? null) === 'SCHREIBWEG';
+    $wirkungen = ['keine','budget','grenze','modus','leistung','unbekannt'];
+    $klassen = $out['klassen_spalten'];
+    $matrix = static function ($werte) use ($klassen, $wirkungen) {
+        if (!is_array($werte)) return null;
+        $result = [];
+        foreach ($klassen as $klasse) {
+            foreach ($wirkungen as $wirkung) {
+                $n = $werte[$klasse][$wirkung] ?? null;
+                if (is_int($n) && $n > 0) $result[$klasse][$wirkung] = $n;
+            }
+        }
+        return $result ?: null;
+    };
     $last = $data['vergleich_letzter_zyklus'] ?? [];
     $out['vergleich_letzter_zyklus'] = [
-        'klasse' => in_array($last['klasse'] ?? null, ['gleich','A0','A1','A2','A3','A4','U'], true) ? $last['klasse'] : null,
+        'klasse' => in_array($last['klasse'] ?? null, $klassen, true) ? $last['klasse'] : null,
+        'wirkung' => in_array($last['wirkung'] ?? null, $wirkungen, true) ? $last['wirkung'] : null,
         'code' => in_array($last['code'] ?? null, array_diff($codeNames, ['A0','U']), true) ? $last['code'] : null,
         'verdeckt' => in_array($last['verdeckt'] ?? null, $extra['verdeckt'], true) ? $last['verdeckt'] : null,
         'fehlstellen' => array_values(array_intersect($extra['fehlstellen'], is_array($last['fehlstellen'] ?? null) ? $last['fehlstellen'] : [])),
@@ -3777,7 +3791,7 @@ function installCenterStorageComparisonExport($data) {
         $v = is_array($v) && array_is_list($v) ? $v : [];
         return array_map($number, array_slice(array_pad($v, $n, null), 0, $n));
     };
-    $out['heute'] = [];
+    $out['heute'] = ['wirkung' => $matrix($data['wirkung_heute'] ?? null)];
     foreach (['tag','zyklen','vergleichbar','abweichung_laengste_s','a3_a4'] as $key) $out['heute'][$key] = $number($data['heute'][$key] ?? null);
     foreach (['klassen'=>7, 'laufzeit_ms'=>4] as $key=>$n) $out['heute'][$key] = $vector($data['heute'][$key] ?? [], $n);
     $out['heute']['abdeckung'] = [];
@@ -3788,6 +3802,18 @@ function installCenterStorageComparisonExport($data) {
         return $result;
     };
     $out['stunden'] = [];
+    // Gleiche Matrizen teilen sich den ersten Stundenbeginn und die Abstände zu den weiteren Stunden.
+    $proStunde = [];
+    $rest = 336;
+    foreach (is_array($data['wirkung_stunden'] ?? null) ? $data['wirkung_stunden'] : [] as $block) {
+        if (!is_array($block) || !array_is_list($block) || count($block) !== 3) continue;
+        [$start, $abstaende, $werte] = $block;
+        if (!is_int($start) || !is_array($abstaende) || !array_is_list($abstaende) || count($abstaende) >= $rest) continue;
+        $rest -= 1 + count($abstaende);
+        $gefiltert = $matrix($werte);
+        $proStunde[$start] = $gefiltert;
+        foreach ($abstaende as $delta) if (is_int($delta)) $proStunde[$start + $delta] = $gefiltert;
+    }
     // Format 1 wird nicht weitergegeben; Format 2 hat feste Spalten, ältere Zeilen ohne die drei hinteren.
     if (($data['version'] ?? null) === 2) foreach (array_slice($data['stunden'] ?? [], -336) as $row) {
         if (!is_array($row) || !array_is_list($row) || !in_array(count($row), [11, 14], true)) continue;
@@ -3800,6 +3826,7 @@ function installCenterStorageComparisonExport($data) {
         $cases = []; foreach (($row[10] ?? []) as $key => $value) if ($pair($key)) $cases[$key] = $vector($value, 4);
         $r[] = $cases;
         $i = 11; foreach ($extra as $names) { $r[] = $sparse($row[$i] ?? [], count($names)); $i++; }
+        $r[] = is_int($r[0]) ? ($proStunde[$r[0]] ?? null) : null;
         $out['stunden'][] = $r;
     }
     $out['zeitraum'] = $vector($data['zeitraum'] ?? [], 2);

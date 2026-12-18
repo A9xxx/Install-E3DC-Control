@@ -473,6 +473,7 @@
 !/Installer/Storage/kern_projektion.py
 !/Installer/Storage/schatten.py
 !/Installer/Storage/kern_uebergabe.py
+!/Installer/Storage/kern_wiedergabe.py
 !/Installer/Storage/kurvenleser.py
 !/Installer/Storage/ladepunkt_leser.py
 !/Installer/Storage/leistungsleser.py

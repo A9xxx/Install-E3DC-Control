@@ -24,7 +24,7 @@ function efv_h($value): string
 function efv_page_allowed(array $conf): array
 {
     if (!cfgBool($conf['wp_page_preview_enable'] ?? false, false)) {
-        return ['ok' => false, 'why' => 'Die Ansichten mit Anlagenbild sind ausgeschaltet (Konfiguration, Wärmepumpe › Anbindung: „Neue Ansichten mit Anlagenbild (Vorschau)“).'];
+        return ['ok' => false, 'why' => 'Die Ansichten mit Anlagenbild sind ausgeschaltet (Konfiguration, System › Oberfläche: „Neue Ansichten mit Anlagenbild (Vorschau)“).'];
     }
     return ['ok' => true, 'why' => ''];
 }

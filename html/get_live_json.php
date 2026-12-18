@@ -273,6 +273,10 @@ $liveJsonCliHistoryRequested = false;
 $liveJsonCliHistoryLockHandle = null;
 $liveJsonCliHistoryLockOwned = false;
 $liveJsonCliThrottleFile = '/var/www/html/ramdisk/get_live_json_history_sample.ts';
+// Mindestabstand zweier Verlaufszeilen in Sekunden. Der Minutenanstoß kommt einmal je Uhrminute aus einer
+// 10-Sekunden-Schleife und kann deshalb schon nach rund 50 Sekunden folgen; 45 Sekunden lassen ihn durch und
+// sperren weiter einen doppelten Anstoß derselben Minute.
+$liveHistoryMinGapS = 45;
 
 if ($liveJsonIsCli) {
     $cliArgs = isset($argv) && is_array($argv) ? array_slice($argv, 1) : [];
@@ -306,7 +310,7 @@ if ($liveJsonIsCli) {
     if (
         $lastHistorySample > 0.0
         && $lastHistorySampleAge >= 0.0
-        && $lastHistorySampleAge < 58.0
+        && $lastHistorySampleAge < $liveHistoryMinGapS
     ) {
         liveJsonReleaseLock($liveJsonCliHistoryLockHandle, true);
         exit(0);
@@ -8473,7 +8477,7 @@ $historyFrame = is_array($marketSocLiveRaw ?? null) ? $marketSocLiveRaw : [];
 $historyFrameValid = liveBoolValue($historyFrame['RSCP_Sample_Valid'] ?? true, true);
 $historySample = liveHistorySampleValues($historyFrame);
 $historyTs = liveHistorySampleTs($historyFrame, $mtime ?? 0);
-if ($validData && $historyFrameValid && (time() - $lastWrite) >= 60 && !$isStandby) {
+if ($validData && $historyFrameValid && (time() - $lastWrite) >= $liveHistoryMinGapS && !$isStandby) {
     $historyLockFile = '/var/www/html/tmp/history_write.lock';
     // Gemeinsamer Sperrhelfer: öffnet auch eine fremd angelegte Datei (lesend) und setzt 0664,
     // damit Webserver und Zeitplandienst dieselbe Sperre nutzen; Symlinks bleiben ausgeschlossen.
@@ -8482,7 +8486,7 @@ if ($validData && $historyFrameValid && (time() - $lastWrite) >= 60 && !$isStand
         $lastWriteCheck = file_exists($liveHistoryFile) ? filemtime($liveHistoryFile) : 0;
         // Dieselbe Probe (unveränderte Messzeit) wird nicht ein zweites Mal geschrieben.
         $lastHistorySampleTs = liveHistoryLastSampleTs($liveHistoryFile);
-        if ((time() - $lastWriteCheck) >= 60 && ($lastHistorySampleTs === null || $historyTs > $lastHistorySampleTs)) {
+        if ((time() - $lastWriteCheck) >= $liveHistoryMinGapS && ($lastHistorySampleTs === null || $historyTs > $lastHistorySampleTs)) {
 // Für Statistik/Langzeit gibt es aktuell keinen eigenen Heizstab-Bucket.
         // Deshalb wird Heizstab/myPV-Verbrauch wie WP-Verbrauch behandelt und
         // aus dem reinen Hausverbrauch herausgerechnet.

@@ -1,3 +1,34 @@
+# E3DC-Control v5.6.4a
+
+E3DC-Control 5.6.4a ist ein Korrekturupdate zu 5.6.4. Es behebt, dass „Alle Änderungen speichern“ im Config-Editor ohne Reaktion bleiben konnte. An der Regelung ändert sich nichts.
+
+## Vor dem Update und geändertes Verhalten
+
+- **Während des Updates kein Fahrzeug anstecken.** Solange die Dienste neu starten, regelt E3DC-Control keine Wallbox.
+- **Config-Editor:** Liegt beim Speichern der Wert eines Feldes außerhalb des erlaubten Bereichs, öffnet der Config-Editor dessen Bereich und nennt Feld und Grund neben dem Speichern-Knopf. Nach der Korrektur des Werts lässt sich wie gewohnt speichern.
+
+## Änderungen
+
+- **Speichern im Config-Editor:** Bisher blieb „Alle Änderungen speichern“ ohne Reaktion, wenn ein Feld in einem zugeklappten Bereich einen unzulässigen Wert enthielt, auch wenn dieser Wert schon länger gespeichert war. Ein Beispiel ist „Max SoC (%)“ des Unwetterwächters mit einem Wert unter 50.
+- **PV-Aufteilung:** Das Feld „kWp“ einer Fläche nimmt beliebige Nachkommastellen an (bisher zwei).
+
+## Bekannte Grenzen
+
+- Der Config-Editor nennt je Speicherversuch das erste unzulässige Feld; weitere folgen nach dessen Korrektur.
+- Die in den Release Notes zu 5.6.4 genannten Grenzen gelten weiter.
+
+## Updatehinweise
+
+- **Bare Metal:** Über „System Update“ aktualisieren und anschließend die Seite neu laden.
+- **Docker:** Den bestehenden Updateweg verwenden. Einen festen Versionsstand bei Veröffentlichung bewusst auf 5.6.4a ändern; eine reine Image-Aktualisierung ohne Neuerstellen des Containers aktiviert die neue Version nicht.
+- **Von älteren Versionen:** Die Updatehinweise der übersprungenen Versionen gelten weiter.
+
+## Rückfall
+
+Auf Bare Metal das beim Update angelegte verifizierte Backup verwenden. Bei Docker den bestehenden Updateweg mit der vorherigen Version 5.6.4 nutzen und den Container neu erstellen.
+
+---
+
 # E3DC-Control v5.6.4
 
 E3DC-Control 5.6.4 ist ein Funktions- und Korrekturupdate zu 5.6.3. Die wichtigsten Änderungen betreffen die Marktplanung der Direktvermarktung, die SoC-Prognose bei Halten und Nachladen, die Verlaufsdiagramme und die neue Speicherregelung, die sich jetzt testweise auch bei eingeschalteter Direktvermarktung einschalten lässt.

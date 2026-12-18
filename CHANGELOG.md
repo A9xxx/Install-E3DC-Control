@@ -6,6 +6,15 @@ Dieser Changelog dokumentiert die nutzerrelevante Produktgeschichte aller veröf
 
 Danke an die Community für Rückmeldungen, Praxiserfahrungen und die gemeinsame Weiterentwicklung. Historische Einzelzuordnungen werden in diesem bereinigten Changelog nicht geführt.
 
+## [5.6.4a] – 2026-12-18
+
+Korrekturupdate zu 5.6.4 für das Speichern im Config-Editor. An der Regelung ändert sich nichts.
+
+### Behoben
+
+- Config-Editor, „Alle Änderungen speichern“ ohne Reaktion: Lag der Wert eines Feldes außerhalb des erlaubten Bereichs und war dessen Bereich zugeklappt, sendete der Browser die Seite nicht ab und zeigte keinen Hinweis. Betroffen waren auch Werte, die schon länger gespeichert waren. Der Config-Editor öffnet jetzt den Bereich, zeigt das Feld und nennt Feld und Grund neben dem Speichern-Knopf, etwa „Nicht gespeichert: ‚Max SoC (%)‘ – Wert muss größer als oder gleich 50 sein.“
+- PV-Aufteilung, kWp einer Fläche: Das Feld nimmt jetzt beliebige Nachkommastellen an. Bisher waren nur zwei erlaubt; ein gespeicherter Wert wie 7,565 kWp verhinderte das Speichern der ganzen Seite.
+
 ## [5.6.4] – 2026-12-18
 
 Funktions- und Korrekturupdate zu 5.6.3. Die Marktplanung der Direktvermarktung lädt den Speicher in den billigsten Stunden mit PV-Überschuss und sieht dafür 12 Stunden voraus. Die SoC-Prognose zeichnet Halten und Nachladen in einem gemeinsamen Ablauf. Die Verlaufsdiagramme zeigen keine Scheinlücken mehr. Die neue Speicherregelung lässt sich testweise auch bei eingeschalteter Direktvermarktung einschalten.

@@ -14186,7 +14186,7 @@ async function readConfirmedConfigJson(response) {
                             <div class="col-12 col-md-3"><label class="small text-muted">Flächen-ID</label><input class="form-control form-control-sm" data-pv-surface-id value="${pvTopologyEscape(surface.id || 'surface-' + (surfaceIndex + 1))}" readonly></div>
                             <div class="col-4 col-md-2"><label class="small text-muted">Neigung °</label><input type="number" min="0" max="90" step="0.1" class="form-control form-control-sm" data-pv-tilt value="${pvTopologyEscape(surface.tilt ?? 35)}"></div>
                             <div class="col-4 col-md-2"><label class="small text-muted">Ausrichtung °</label><input type="number" min="-180" max="180" step="0.1" class="form-control form-control-sm" data-pv-azimuth value="${pvTopologyEscape(surface.azimuth ?? 0)}"></div>
-                            <div class="col-4 col-md-2"><label class="small text-muted">kWp</label><input type="number" min="0.01" step="0.01" class="form-control form-control-sm" data-pv-kwp value="${pvTopologyEscape(surface.kwp ?? 1)}"></div>
+                            <div class="col-4 col-md-2"><label class="small text-muted">kWp</label><input type="number" min="0.01" step="any" class="form-control form-control-sm" data-pv-kwp value="${pvTopologyEscape(surface.kwp ?? 1)}"></div>
                             <div class="col-12 col-md-3"><label class="small text-muted d-block" data-tooltip="<?= htmlspecialchars($tooltipMap['pv_forecast_topology_strings'] ?? '') ?>">Strings für Schnee (optional)<select class="form-select form-select-sm" data-pv-surface-strings>${pvTopologyStringOptions(group.coupling, surface.strings ?? (surfaces.length === 1 ? group.strings : ''))}</select></label></div>
                             <div class="col-12 d-flex gap-2"><button type="button" class="btn btn-sm btn-outline-danger" data-pv-remove-surface>Fläche entfernen</button></div>
                         </div>`).join('');
@@ -14805,6 +14805,7 @@ async function readConfirmedConfigJson(response) {
 
         <div class="cfg-speicherleiste" id="cfgSpeicherleiste">
             <span class="small text-body-secondary me-auto" id="cfgAenderungen" aria-live="polite">Keine ungespeicherten Änderungen</span>
+            <span class="small text-danger fw-bold d-none" id="cfgUngueltig" role="alert"></span>
             <button type="submit" name="save_all" value="1" class="btn btn-info rounded-pill px-4 fw-bold text-dark shadow-sm"><i class="fas fa-floppy-disk me-1"></i>Alle Änderungen speichern</button>
         </div>
     </form>
@@ -16459,6 +16460,28 @@ function initPlannedLoadWindowUi() {
         clearSubmitterProxy();
         submitConfigEditorForm(form, nativeSubmit);
     };
+    // Ungültiges Feld: Der Browser sendet dann nicht ab. Liegt das Feld in einem zugeklappten Bereich, kann er seinen
+    // Hinweis nicht zeigen; deshalb Bereich öffnen, Feld zeigen und den Grund in der Speicherleiste nennen.
+    const ungueltigHinweis = document.getElementById('cfgUngueltig');
+    let ungueltigGemeldet = false;
+    form.addEventListener('invalid', (event) => {
+        const feld = event.target;
+        if (ungueltigGemeldet || !feld || typeof feld.matches !== 'function' || !feld.matches('input, select, textarea')) return;
+        ungueltigGemeldet = true;
+        window.setTimeout(() => { ungueltigGemeldet = false; }, 400);
+        const beschriftung = (typeof configSearchFieldLabel === 'function' ? configSearchFieldLabel(feld) : null)
+            || (feld.parentElement ? feld.parentElement.querySelector('label') : null);
+        const name = beschriftung && beschriftung.textContent ? beschriftung.textContent.replace(/\s+/g, ' ').trim() : '';
+        if (ungueltigHinweis) {
+            ungueltigHinweis.textContent = 'Nicht gespeichert: ' + (name ? '„' + name + '“ – ' : '')
+                + (feld.validationMessage || 'Der Wert ist ungültig.');
+            ungueltigHinweis.classList.remove('d-none');
+        }
+        if (typeof cfgZuElement === 'function') cfgZuElement(feld);
+    }, true);
+    form.addEventListener('input', () => {
+        if (ungueltigHinweis) ungueltigHinweis.classList.add('d-none');
+    });
     form.addEventListener('submit', (event) => {
         event.preventDefault();
         event.stopPropagation();

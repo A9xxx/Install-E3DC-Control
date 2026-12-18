@@ -1,9 +1,9 @@
 {
-  "version": "5.6.4",
+  "version": "5.6.4a",
   "min_version": "4.0.0",
-  "stable_release": "v5.6.4",
+  "stable_release": "v5.6.4a",
   "release_date": "2026-12-18",
-  "description": "v5.6.4 - Marktplanung der Direktvermarktung lädt zum billigsten Zeitpunkt, SoC-Prognose mit einem Ablauf für Halten und Nachladen, Verlaufsdiagramme ohne Scheinlücken, neue Speicherregelung testweise auch bei Direktvermarktung",
+  "description": "v5.6.4a - Config-Editor nennt beim Speichern das Feld mit unzulässigem Wert, statt ohne Reaktion zu bleiben; kWp-Werte der PV-Aufteilung mit beliebigen Nachkommastellen",
   "update_strategy": "backup_replace_restart_v1",
   "installer_requires": "python3",
   "sanitized_republication": false,

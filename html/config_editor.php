@@ -13355,6 +13355,12 @@ async function readConfirmedConfigJson(response) {
                                 ];
                             }
                         }
+                        // Mit eingerichteter Flächentabelle wirken Dachflächen- und FC-Zeilen nicht (Prognose, Schneeschalter,
+                        // Anlagenbild und Auswertungen lesen die Tabelle); die Zeilen bleiben im Formular, aber ausgeblendet.
+                        // Die Seite gleicht das beim Bearbeiten der Tabelle nach (pvTopologySyncLegacyRows).
+                        $pvTableActiveUi = $pv_topology_has_explicit_ui && $pv_topology_stored_valid_ui
+                            && is_array($pv_topology_raw_ui) && !empty($pv_topology_raw_ui['generator_groups']);
+                        $pvTableSurfacesUi = $pvTableActiveUi ? (e3dcPvTableSurfaces(['pv_forecast_topology_config' => $pv_topology_raw_ui]) ?? []) : [];
                         // FC1 immer anzeigen, FC2/3 nur bei Konfiguration (schrittweise Offenlegung).
                         $show_fc2 = !empty($cur_fc2);
                         $show_fc3 = !empty($cur_fc3);
@@ -13369,6 +13375,13 @@ async function readConfirmedConfigJson(response) {
                             <i class="fas fa-solar-panel me-1"></i>Dachflächen &amp; PV-Ausrichtungen
                         </label>
                     </div>
+                    <div class="rounded-3 p-2 mb-3 small<?= $pvTableActiveUi ? '' : ' d-none' ?>" data-pv-table-hint style="background:rgba(14,165,233,0.08); border:1px solid rgba(14,165,233,0.3);">
+                        <i class="fas fa-info-circle me-1 text-info"></i>Die Dachflächen stehen in der Tabelle „PV-Flächen und Wechselrichtergruppen“
+                        (<span id="pv-table-hint-count"><?= count($pvTableSurfacesUi) ?> Flächen, zusammen <?= htmlspecialchars(str_replace('.', ',', (string)round(array_sum(array_column($pvTableSurfacesUi, 'kwp')), 2))) ?> kWp</span>).
+                        Prognose, Schneeschalter, Anlagenbild und Auswertungen rechnen mit dieser Tabelle; die Zeilen forecast1 bis forecast3 wirken dann nicht und sind ausgeblendet.
+                        <a href="#pv-topology-editor" onclick="openAdvancedConfigGroup('', 'pv-topology-editor'); return false;">Zur Tabelle</a>
+                    </div>
+                    <div data-pv-legacy-roofs<?= $pvTableActiveUi ? ' class="d-none"' : '' ?>>
 
                     <?php foreach ($fc_panels as $fp):
                         if (!$fp['always']) continue;
@@ -13477,6 +13490,7 @@ async function readConfirmedConfigJson(response) {
                     <!-- Versteckte Felder für nicht angezeigte FCs, damit das Formular keine leeren Werte sendet. -->
                     <?php if (!$show_fc2): ?><input type="hidden" name="values[forecast2]" value=""><?php endif; ?>
                     <?php if (!$show_fc3): ?><input type="hidden" name="values[forecast3]" value=""><?php endif; ?>
+                    </div>
 
                     <div id="wizard-result" class="small mt-1 mb-3" style="min-height:1.2em;"></div>
                 </div>
@@ -13568,104 +13582,24 @@ async function readConfirmedConfigJson(response) {
                             <label class="config-label fw-bold mb-0" style="color:#f59e0b; font-size:0.82rem;">
                                 <i class="fas fa-satellite me-1"></i>M3 &mdash; Solcast (Satellit, optional)
                             </label>
-                            <a href="https://toolkit.solcast.com.au/register" target="_blank" rel="noopener"
-                                class="btn btn-outline-warning btn-sm shadow-sm" style="border-radius:8px; font-size:0.72rem;">
-                                <i class="fas fa-external-link-alt me-1"></i>Solcast Account erstellen
-                            </a>
+                            <span class="d-flex flex-wrap gap-2">
+                                <a href="help.php#faq-solcast" target="_blank" rel="noopener" id="solcast-help-link"
+                                    class="btn btn-outline-info btn-sm shadow-sm" style="border-radius:8px; font-size:0.72rem;">
+                                    <i class="fas fa-circle-question me-1"></i>Anleitung: Solcast-Konto anlegen
+                                </a>
+                                <a href="https://toolkit.solcast.com.au/register" target="_blank" rel="noopener"
+                                    class="btn btn-outline-warning btn-sm shadow-sm" style="border-radius:8px; font-size:0.72rem;">
+                                    <i class="fas fa-external-link-alt me-1"></i>Solcast-Konto erstellen
+                                </a>
+                            </span>
                         </div>
-
-                        <!-- Solcast Anleitung - zwei Pfade -->
-                        <div class="mb-3">
-                            <!-- Tab-Buttons -->
-                            <div class="d-flex gap-2 mb-2">
-                                <button type="button" class="btn btn-sm btn-outline-secondary active" id="sc-tab-free"
-                                    style="border-radius:8px; font-size:0.75rem; flex:1;"
-                                    onclick="switchScTab('free')">
-                                    <i class="fas fa-star me-1 text-warning"></i>Kostenlos (Home PV)
-                                </button>
-                                <button type="button" class="btn btn-sm btn-outline-warning" id="sc-tab-paid"
-                                    style="border-radius:8px; font-size:0.75rem; flex:1;"
-                                    onclick="switchScTab('paid')">
-                                    <i class="fas fa-crown me-1"></i>Mehr Requests / Abo
-                                </button>
-                            </div>
-
-                            <!-- Kostenlos-Pfad -->
-                            <div id="sc-panel-free" class="rounded-3 p-3" style="background:rgba(245,158,11,0.06); border:1px solid rgba(245,158,11,0.2); font-size:0.78rem; line-height:1.7;">
-                                <div class="fw-bold text-warning mb-2"><i class="fas fa-list-ol me-1"></i>Schritt-für-Schritt: Solcast Konto anlegen (kostenlos)</div>
-                                <ol class="mb-2 ps-3" style="color:var(--bs-body-color);">
-                                    <li>Auf
-                                        <a href="https://toolkit.solcast.com.au/register" target="_blank" class="text-warning fw-bold">toolkit.solcast.com.au/register</a>
-                                        &rarr; E-Mail &amp; Passwort eingeben &rarr; <strong>Register</strong> klicken.</li>
-                                    <li>Best&auml;tigungs-E-Mail &ouml;ffnen &rarr; Konto aktivieren.</li>
-                                    <li>Einloggen &rarr; oben links: <strong>&bdquo;Rooftop Sites&ldquo;</strong> klicken
-                                        oder direkt: <a href="https://toolkit.solcast.com.au/rooftop-sites" target="_blank" class="text-warning">toolkit.solcast.com.au/rooftop-sites</a>.</li>
-                                    <li><strong>&bdquo;New Rooftop Site&ldquo;</strong> klicken &rarr; Name, Koordinaten, Neigung (<em>Tilt</em>), Ausrichtung (<em>Azimuth</em>) eingeben &rarr; Speichern.</li>
-                                    <li>Die neue Site erscheint in der &Uuml;bersicht. Auf die Site klicken &rarr;
-                                        <strong>Resource ID</strong> kopieren (Format: <code style="font-size:0.72rem;">xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx</code>).</li>
-                                    <li>Oben rechts auf den <strong>Kontonamen</strong> klicken &rarr; im Dropdown:
-                                        <strong>&bdquo;Your API Key&ldquo;</strong> &rarr; Key kopieren und unten eintragen.</li>
-                                </ol>
-                                <div class="rounded-3 p-2 mb-2" style="background:rgba(99,102,241,0.1); border:1px solid rgba(99,102,241,0.3); font-size:0.72rem;">
-                                    <i class="fas fa-exclamation-triangle text-warning me-1"></i>
-                                    <strong>Azimuth-Achtung:</strong> Solcast nutzt 0&deg;=Nord, &minus;90&deg;=Ost, +90&deg;=West und &plusmn;180&deg;=S&uuml;d.
-                                    Unser Wizard nutzt 0&deg;=S&uuml;d. Am einfachsten: <strong>schau auf die Text-Bezeichnung</strong>,
-                                    die Solcast neben dem Schieberegler anzeigt (z.B. &bdquo;South-East&ldquo;) und w&auml;hle den
-                                    passenden Eintrag im Ausrichtungs-Dropdown.<br>
-                                    Wichtig: Die Solcast-Rooftop-Site selbst bleibt in Solcast korrekt nach Solcast-Text stehen.
-                                    Nur im E3DC-Wizard wird auf die S&uuml;d-Konvention umgerechnet.<br>
-                                    Formel falls n&ouml;tig: <code style="font-size:0.72rem;">Wizard = &minus;Solcast-Wert &minus; 180&deg;</code>
-                                    (Ergebnis &lt; &minus;180: +360 addieren, Ergebnis &gt; 180: &minus;360).<br>
-                                    Beispiel: Solcast <strong>&minus;135&deg; &bdquo;South-East&ldquo;</strong>
-                                    &rarr; +135 &minus; 180 = <strong>&minus;45&deg; = S&uuml;dost (SO)</strong> &mdash; passt! ✓
-                                </div>
-                                <div class="text-muted" style="font-size:0.72rem;">
-                                    <i class="fas fa-info-circle me-1 text-info"></i>
-                                    <strong>Ein API-Key reicht für mehrere Dachflächen:</strong> FC1 bis FC4 können denselben
-                                    Solcast-API-Key nutzen. Für jede weitere Dachfläche die zugehörige
-                                    <strong>Resource ID</strong> eintragen. <strong>API Key Konto 2</strong> leer lassen,
-                                    wenn beide Standorte im selben Solcast-Konto liegen.<br>
-                                    <strong>Limit:</strong> Solcast Home PV erlaubt nach offizieller Solcast-Angabe eine Wohnadresse mit bis zu
-                                    <strong>zwei Tilt/Azimuth-Kombinationen</strong> und <strong>10 API-Abrufen/Tag</strong>.
-                                    E3DC-Control zählt die Dachflächen je API-Key und berechnet daraus das Abrufintervall
-                                    für das eingestellte Tageslimit. Wenn auch FHEM, Home Assistant oder andere Programme
-                                    denselben API-Key verwenden, nur das für E3DC-Control verbleibende Tagesbudget eintragen.
-                                </div>
-                            </div>
-
-                            <!-- Mehr-Requests-Pfad (versteckt) -->
-                            <div id="sc-panel-paid" class="rounded-3 p-3" style="background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.35); font-size:0.78rem; line-height:1.7; display:none;">
-                                <div class="fw-bold text-warning mb-2"><i class="fas fa-crown me-1"></i>Mehr API-Requests &mdash; Kontingent sauber eintragen</div>
-                                <ol class="mb-2 ps-3" style="color:var(--bs-body-color);">
-                                    <li>Solcast nennt &ouml;ffentlich den kostenlosen <strong>Home PV</strong>-Zugang mit <strong>10 Requests/Tag</strong>.</li>
-                                    <li>Ein klar benannter bezahlter Hobbyist-Plan ist auf der &ouml;ffentlichen Solcast-Seite derzeit nicht eindeutig sichtbar.</li>
-                                    <li>H&ouml;here Limits h&auml;ngen vom Konto, einer Subscription oder einem individuellen Angebot ab. Auskunft geben
-                                        <a href="https://solcast.com/pricing" target="_blank" class="text-warning fw-bold">solcast.com/pricing</a>
-                                        und das eigene Solcast-Konto.</li>
-                                    <li>Pro API-Key die Zahl der täglichen Abrufe eintragen, die <strong>E3DC-Control</strong> nutzen darf.
-                                        Bei mehreren Resource IDs mit demselben Key wird dieses Budget automatisch auf die Dachfl&auml;chen verteilt.</li>
-                                </ol>
-                                <div class="d-flex gap-2 mt-2 flex-wrap">
-                                    <a href="https://solcast.com/pricing" target="_blank" rel="noopener"
-                                        class="btn btn-sm btn-warning fw-bold shadow-sm" style="border-radius:8px; font-size:0.75rem;">
-                                        <i class="fas fa-crown me-1"></i>Solcast Pricing ansehen
-                                    </a>
-                                    <div class="text-muted align-self-center" style="font-size:0.7rem;">
-                                        <i class="fas fa-info-circle me-1"></i>Das Tagesbudget gilt je API-Key und wird vor jedem Abrufintervall neu ber&uuml;cksichtigt.
-                                    </div>
-                                </div>
-                            </div>
+                        <!-- Schritt-für-Schritt-Anleitung, Ausrichtungsumrechnung und Abo-Hinweise stehen in der Hilfe (help.php#faq-solcast) -->
+                        <div class="text-muted mb-3" style="font-size:0.72rem; line-height:1.5;">
+                            <i class="fas fa-info-circle me-1 text-info"></i>
+                            <strong>Ein API-Key reicht für mehrere Dachflächen.</strong> Solcast Home PV erlaubt nach offizieller Solcast-Angabe eine Wohnadresse mit bis zu
+                            <strong>zwei Tilt/Azimuth-Kombinationen</strong> und <strong>10 API-Abrufen/Tag</strong>. Nutzen auch FHEM, Home Assistant oder andere
+                            Programme denselben Schlüssel, nur das für E3DC-Control verbleibende Tagesbudget eintragen.
                         </div>
-                        <script>
-                        function switchScTab(tab) {
-                            document.getElementById('sc-panel-free').style.display = tab === 'free' ? '' : 'none';
-                            document.getElementById('sc-panel-paid').style.display = tab === 'paid' ? '' : 'none';
-                            document.getElementById('sc-tab-free').classList.toggle('active', tab === 'free');
-                            document.getElementById('sc-tab-paid').classList.toggle('active', tab === 'paid');
-                        }
-                        </script>
-
-
 
                         <!-- Solcast-Felder mit echtem name="values[...]" -> direkt beim Absenden des Formulars -->
                         <?php
@@ -13687,6 +13621,10 @@ async function readConfirmedConfigJson(response) {
                                     <input type="password" name="values[solcast_api_key]" class="form-control form-control-sm config-input"
                                         value="<?= htmlspecialchars($config['solcast_api_key']['value'] ?? '') ?>"
                                         placeholder="Solcast API Key" style="font-size:0.8rem; font-family:monospace;" <?= e3dc_config_editor_secret_attributes('solcast_api_key') ?>><?= e3dc_config_editor_secret_notice('solcast_api_key', $configSecretStates) ?>
+                                    <label class="config-label mt-2" data-tooltip="<?= htmlspecialchars($tooltipMap['solcast_calls_per_day'] ?? '') ?>" style="font-size:0.72rem; color:#f59e0b; font-weight:600;">API-Abrufe/Tag Konto 1</label>
+                                    <input type="number" min="1" max="500" step="1" name="values[solcast_calls_per_day]" class="form-control form-control-sm config-input"
+                                        value="<?= htmlspecialchars($config['solcast_calls_per_day']['value'] ?? ($defaults['solcast_calls_per_day'] ?? '10')) ?>">
+                                    <div class="text-muted" style="font-size:0.68rem;">Home-PV-Standard: 10. Bei geteiltem Key nur das freie E3DC-Control-Budget eintragen.</div>
                                 </div>
                                 <div>
                                     <label style="font-size:0.72rem; color:#9ca3af; font-weight:600;" data-tooltip="<?= htmlspecialchars($tooltipMap['solcast_api_key_2'] ?? '') ?>">
@@ -13695,9 +13633,19 @@ async function readConfirmedConfigJson(response) {
                                     <input type="password" name="values[solcast_api_key_2]" class="form-control form-control-sm config-input"
                                         value="<?= htmlspecialchars($config['solcast_api_key_2']['value'] ?? '') ?>"
                                         placeholder="Zweiter API Key" style="font-size:0.8rem; font-family:monospace;" <?= e3dc_config_editor_secret_attributes('solcast_api_key_2') ?>><?= e3dc_config_editor_secret_notice('solcast_api_key_2', $configSecretStates) ?>
+                                    <label class="config-label mt-2" data-tooltip="<?= htmlspecialchars($tooltipMap['solcast_calls_per_day_2'] ?? '') ?>" style="font-size:0.72rem; color:#9ca3af; font-weight:600;">API-Abrufe/Tag Konto 2</label>
+                                    <input type="number" min="1" max="500" step="1" name="values[solcast_calls_per_day_2]" class="form-control form-control-sm config-input"
+                                        value="<?= htmlspecialchars($config['solcast_calls_per_day_2']['value'] ?? ($defaults['solcast_calls_per_day_2'] ?? '10')) ?>">
+                                    <div class="text-muted" style="font-size:0.68rem;">Nur relevant, wenn <code>API Key Konto 2</code> gesetzt ist.</div>
                                 </div>
                             </div>
-                            <div class="col-12 col-lg-7">
+                            <div class="col-12 col-lg-7<?= $pvTableActiveUi ? '' : ' d-none' ?>" data-pv-table-hint>
+                                <div class="rounded-3 p-2 small" style="background:rgba(14,165,233,0.08); border:1px solid rgba(14,165,233,0.3);">
+                                    <i class="fas fa-info-circle me-1 text-info"></i>Die Solcast-Sites stehen in der Tabelle „PV-Flächen und Wechselrichtergruppen“ direkt bei ihrer Gruppe oder Fläche.
+                                    Die Zeilen FC1 bis FC4 wirken bei eingerichteter Tabelle nicht und sind deshalb ausgeblendet.
+                                </div>
+                            </div>
+                            <div class="col-12 col-lg-7<?= $pvTableActiveUi ? ' d-none' : '' ?>" data-pv-legacy-roofs>
                                 <label style="font-size:0.72rem; color:#f59e0b; font-weight:600;" data-tooltip="<?= htmlspecialchars($tooltipMap['solcast_resource_id'] ?? '') ?>">
                                     Resource IDs FC1 bis FC4 <span class="badge bg-secondary ms-1" style="font-size:0.58em;">Konto je Site</span>
                                 </label>
@@ -13820,18 +13768,6 @@ async function readConfirmedConfigJson(response) {
                                 </select>
                                 <div class="text-muted" style="font-size:0.75rem;">Nur bestätigen, wenn der Zähler ausschließlich die Erzeugung dieses Wechselrichters erfasst. Die letzte Option bestätigt zusätzlich, dass keine externe Leistungssteuerung oder Schützabschaltung vorhanden ist. Die Angabe gilt für künftig erfasste Messungen. AC-Nennleistung des E3DC wird separat aus RSCP gelesen; das DC-Limit bleibt davon unabhängig.</div>
                             </div>
-                            <div class="col-12 col-md-6">
-                                <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['solcast_calls_per_day'] ?? '') ?>" style="font-size:0.72rem; color:#f59e0b; font-weight:600;">API-Abrufe/Tag Konto 1</label>
-                                <input type="number" min="1" max="500" step="1" name="values[solcast_calls_per_day]" class="form-control form-control-sm config-input"
-                                    value="<?= htmlspecialchars($config['solcast_calls_per_day']['value'] ?? ($defaults['solcast_calls_per_day'] ?? '10')) ?>">
-                                <div class="text-muted" style="font-size:0.68rem;">Home-PV-Standard: 10. Bei geteiltem Key nur das freie E3DC-Control-Budget eintragen.</div>
-                            </div>
-                            <div class="col-12 col-md-6">
-                                <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['solcast_calls_per_day_2'] ?? '') ?>" style="font-size:0.72rem; color:#9ca3af; font-weight:600;">API-Abrufe/Tag Konto 2</label>
-                                <input type="number" min="1" max="500" step="1" name="values[solcast_calls_per_day_2]" class="form-control form-control-sm config-input"
-                                    value="<?= htmlspecialchars($config['solcast_calls_per_day_2']['value'] ?? ($defaults['solcast_calls_per_day_2'] ?? '10')) ?>">
-                                <div class="text-muted" style="font-size:0.68rem;">Nur relevant, wenn <code>API Key Konto 2</code> gesetzt ist.</div>
-                            </div>
                         </div>
                         <div class="mt-4 p-3 rounded-3 border border-info-subtle" id="pv-topology-editor" style="background:rgba(14,165,233,0.06);">
                             <input type="hidden" name="pv_topology_ui_dirty" id="pv-topology-ui-dirty" value="0" data-config-always-submit>
@@ -13839,26 +13775,26 @@ async function readConfirmedConfigJson(response) {
                             <div class="d-flex flex-wrap align-items-start justify-content-between gap-2 mb-2">
                                 <div>
                                     <div class="fw-bold text-info"><i class="fas fa-diagram-project me-2"></i>PV-Flächen und Wechselrichtergruppen</div>
-                                    <div class="small text-muted mt-1">Eine vierte oder weitere Dachfläche anlegen und eindeutig E3DC-DC oder einem externen AC-Wechselrichter zuordnen. Bestehende IDs bleiben unverändert.</div>
-                                    <div class="small text-muted mt-1">Strings an der jeweiligen Dachfläche auswählen. E3DC-Control zeigt für Flächen mit Zuordnung einen eigenen Schneeschalter mit Bezeichnung und kWp an. Flächen ohne Zuordnung teilen sich je Wechselrichter einen gemeinsamen Schalter. Bei alten Dachkonfigurationen die Strings in der jeweiligen FC-Zeile auswählen. Beim Umstellen auf Gruppen übernimmt E3DC-Control die Zuordnung aus den FC-Zeilen.</div>
+                                    <div class="small text-muted mt-1">Jede Gruppe ist ein Wechselrichter (E3DC-DC oder externer AC-Wechselrichter); darunter stehen die Dachflächen, die an ihm hängen. Hier lassen sich auch eine vierte und weitere Dachflächen anlegen.</div>
+                                    <div class="small text-muted mt-1">Die Solcast-Site steht direkt bei der Gruppe oder Fläche. Strings an der jeweiligen Dachfläche auswählen: Flächen mit Zuordnung erhalten einen eigenen Schneeschalter, Flächen ohne Zuordnung teilen sich je Wechselrichter einen gemeinsamen Schalter.</div>
                                 </div>
-                                <span class="badge rounded-pill bg-secondary-subtle text-secondary-emphasis">Topologie v1</span>
                             </div>
                             <div class="d-flex flex-wrap gap-2 mb-2">
                                 <button type="button" class="btn btn-sm btn-outline-info" id="pv-topology-add-group"><i class="fas fa-plus me-1"></i>Wechselrichtergruppe</button>
-                                <button type="button" class="btn btn-sm btn-outline-warning" id="pv-topology-add-binding"><i class="fas fa-link me-1"></i>Solcast-Zuordnung</button>
                                 <button type="button" class="btn btn-sm btn-outline-secondary" id="pv-topology-legacy-proposal"><i class="fas fa-wand-magic-sparkles me-1"></i>Bestehende Flächen übernehmen</button>
-                                <button type="button" class="btn btn-sm btn-outline-danger" id="pv-topology-clear"><i class="fas fa-trash me-1"></i>Topologie leeren</button>
+                                <button type="button" class="btn btn-sm btn-outline-danger" id="pv-topology-clear"><i class="fas fa-trash me-1"></i>Tabelle leeren</button>
                             </div>
                             <div id="pv-topology-status" class="small mb-2" aria-live="polite"></div>
                             <div id="pv-topology-groups" class="d-grid gap-2"></div>
-                            <div class="mt-3">
-                                <div class="fw-bold small text-warning mb-2">Solcast-Zuordnungen</div>
+                            <details class="mt-3" id="pv-topology-advanced">
+                                <summary class="small text-muted">Erweitert: Kennungen, Aufteilung einer Solcast-Site auf mehrere Flächen (JSON)</summary>
+                                <div class="small text-muted mt-2">Kennungen vergibt E3DC-Control; sie bleiben beim Bearbeiten erhalten.</div>
+                                <div id="pv-topology-ids" class="small text-muted mb-2"></div>
+                                <div class="fw-bold small text-warning mb-2">Weitere Solcast-Zuordnungen (Aufteilung mit Anteilen oder ganze Gruppe)</div>
                                 <div id="pv-topology-bindings" class="d-grid gap-2"></div>
-                            </div>
-                            <details class="mt-3">
-                                <summary class="small text-muted">Technische Vertragsvorschau</summary>
-                                <pre id="pv-topology-summary" class="small mt-2 mb-0 p-2 rounded bg-body-tertiary" style="white-space:pre-wrap;"></pre>
+                                <button type="button" class="btn btn-sm btn-outline-warning mt-2" id="pv-topology-add-binding"><i class="fas fa-link me-1"></i>Solcast-Zuordnung</button>
+                                <div class="small text-muted mt-3">Technische Vertragsvorschau</div>
+                                <pre id="pv-topology-summary" class="small mt-1 mb-0 p-2 rounded bg-body-tertiary" style="white-space:pre-wrap;"></pre>
                             </details>
                         </div>
                         <script>
@@ -14080,19 +14016,34 @@ async function readConfirmedConfigJson(response) {
                         if (!group.inverter_group) delete group.inverter_group;
                         model.generator_groups.push(group);
                     });
-                    document.querySelectorAll('[data-pv-binding]').forEach(bindingEl => {
+                    // Solcast-Sites stehen direkt bei Gruppe oder Fläche (data-pv-binding-inline, leeres Feld = keine Site)
+                    // oder unter „Erweitert“; die gespeicherte Reihenfolge bleibt erhalten (data-pv-binding-order).
+                    const bindingEntries = [];
+                    document.querySelectorAll('[data-pv-binding]').forEach((bindingEl, position) => {
+                        const inline = typeof bindingEl.hasAttribute === 'function' && bindingEl.hasAttribute('data-pv-binding-inline');
                         const binding = {
                             id: bindingEl.querySelector('[data-pv-binding-id]')?.value.trim() || '',
                             provider: 'solcast',
                             resource_id: bindingEl.querySelector('[data-pv-resource]')?.value.trim() || '',
                             account_slot: bindingEl.querySelector('[data-pv-account]')?.value || '1'
                         };
+                        if (inline && !binding.resource_id) return;
                         const target = bindingEl.querySelector('[data-pv-binding-target]')?.value || '';
                         const allocationsRaw = bindingEl.querySelector('[data-pv-allocations]')?.value.trim() || '';
                         if (target.startsWith('surface:')) binding.surface_id = target.slice('surface:'.length);
                         if (target.startsWith('group:')) binding.generator_group_id = target.slice('group:'.length);
                         if (allocationsRaw) {
                             try { binding.allocations = JSON.parse(allocationsRaw); } catch (_) { binding.allocations = allocationsRaw; }
+                        }
+                        const orderRaw = bindingEl.querySelector('[data-pv-binding-order]')?.value;
+                        const order = orderRaw === undefined || orderRaw === '' ? NaN : Number(orderRaw);
+                        bindingEntries.push({binding, order: Number.isFinite(order) ? order : 1000000 + position});
+                    });
+                    const bindingIds = new Set(bindingEntries.map(entry => entry.binding.id).filter(Boolean));
+                    bindingEntries.sort((left, right) => left.order - right.order).forEach(({binding}) => {
+                        if (!binding.id) {
+                            binding.id = pvTopologyNewId('binding', bindingIds);
+                            bindingIds.add(binding.id);
                         }
                         model.provider_resources.push(binding);
                     });
@@ -14176,28 +14127,143 @@ async function readConfirmedConfigJson(response) {
                     }).join('');
                 }
 
-                function pvTopologyGroupHtml(group, groupIndex) {
+                const PV_TOPOLOGY_DIRECTIONS = [['-135', 'Nordost'], ['-90', 'Ost'], ['-45', 'Südost'], ['0', 'Süd'],
+                    ['45', 'Südwest'], ['90', 'West'], ['135', 'Nordwest'], ['180', 'Nord']];
+
+                // Himmelsrichtung zum Winkel (Süd = 0°); freie Winkel wie −50° bleiben „freier Winkel“
+                function pvTopologyDirectionValue(azimuth) {
+                    const value = Number(azimuth);
+                    if (value === -180) return '180';
+                    return PV_TOPOLOGY_DIRECTIONS.find(([degrees]) => Number(degrees) === value)?.[0] ?? '';
+                }
+
+                function pvTopologyAzimuthOptions(azimuth) {
+                    const match = pvTopologyDirectionValue(azimuth);
+                    return `<option value="" ${match === '' ? 'selected' : ''}>freier Winkel</option>`
+                        + PV_TOPOLOGY_DIRECTIONS.map(([degrees, label]) => `<option value="${degrees}" ${degrees === match ? 'selected' : ''}>${label}</option>`).join('');
+                }
+
+                // Solcast-Site direkt an Gruppe oder Fläche; Ziel und gespeicherte Reihenfolge stehen verdeckt daneben
+                function pvTopologyInlineSiteHtml(site, label) {
+                    const binding = site.binding || {};
+                    const account = String(binding.account_slot) === '2' ? '2' : '1';
+                    return `<div class="col-12 col-md-5" data-pv-binding data-pv-binding-inline>
+                                <input type="hidden" data-pv-binding-id value="${pvTopologyEscape(binding.id || '')}">
+                                <input type="hidden" data-pv-binding-target value="${pvTopologyEscape(site.target)}">
+                                <input type="hidden" data-pv-binding-order value="${pvTopologyEscape(site.order ?? '')}">
+                                <label class="small text-muted">${label}</label>
+                                <div class="input-group input-group-sm"><input class="form-control" data-pv-resource value="${pvTopologyEscape(binding.resource_id || '')}" placeholder="Resource ID" style="font-family:monospace;"><select class="form-select" data-pv-account style="max-width:110px;" aria-label="Solcast-Konto"><option value="1" ${account === '1' ? 'selected' : ''}>Konto 1</option><option value="2" ${account === '2' ? 'selected' : ''}>Konto 2</option></select></div>
+                            </div>`;
+                }
+
+                function pvTopologyGroupHtml(group, groupIndex, slots) {
                     const groupId = group.id || 'group-' + (groupIndex + 1);
                     const surfaces = Array.isArray(group.surfaces) ? group.surfaces : [];
+                    // Ohne Platzierung (Aufruf über map) gilt: eine Fläche → Site an der Gruppe, mehrere → je Fläche
+                    const place = slots && typeof slots === 'object' && !Array.isArray(slots) ? slots
+                        : {group: surfaces.length === 1 ? {binding: null, target: 'group:' + groupId} : null, surfaces: {}};
                     const chooseStrings = group.strings && surfaces.length > 1
                         ? '<div class="col-12 small text-warning">Strings bitte je Fläche wählen.</div>' : '';
-                    const surfaceHtml = surfaces.map((surface, surfaceIndex) => `
+                    const surfaceHtml = surfaces.map((surface, surfaceIndex) => {
+                        const surfaceId = surface.id || 'surface-' + (surfaceIndex + 1);
+                        const site = surfaces.length > 1
+                            ? (place.surfaces?.[surfaceId] || {binding: null, target: 'surface:' + surfaceId}) : null;
+                        return `
                         <div class="row g-2 align-items-end border-top pt-2 mt-2" data-pv-surface>
-                            <div class="col-12 col-md-3"><label class="small text-muted">Flächen-ID</label><input class="form-control form-control-sm" data-pv-surface-id value="${pvTopologyEscape(surface.id || 'surface-' + (surfaceIndex + 1))}" readonly></div>
+                            <input type="hidden" data-pv-surface-id value="${pvTopologyEscape(surfaceId)}">
                             <div class="col-4 col-md-2"><label class="small text-muted">Neigung °</label><input type="number" min="0" max="90" step="0.1" class="form-control form-control-sm" data-pv-tilt value="${pvTopologyEscape(surface.tilt ?? 35)}"></div>
-                            <div class="col-4 col-md-2"><label class="small text-muted">Ausrichtung °</label><input type="number" min="-180" max="180" step="0.1" class="form-control form-control-sm" data-pv-azimuth value="${pvTopologyEscape(surface.azimuth ?? 0)}"></div>
+                            <div class="col-8 col-md-3"><label class="small text-muted">Ausrichtung ° (Süd = 0)</label><div class="input-group input-group-sm"><input type="number" min="-180" max="180" step="0.1" class="form-control form-control-sm" data-pv-azimuth value="${pvTopologyEscape(surface.azimuth ?? 0)}"><select class="form-select form-select-sm" data-pv-azimuth-preset aria-label="Himmelsrichtung" style="max-width:130px;">${pvTopologyAzimuthOptions(surface.azimuth ?? 0)}</select></div></div>
                             <div class="col-4 col-md-2"><label class="small text-muted">kWp</label><input type="number" min="0.01" step="any" class="form-control form-control-sm" data-pv-kwp value="${pvTopologyEscape(surface.kwp ?? 1)}"></div>
-                            <div class="col-12 col-md-3"><label class="small text-muted d-block" data-tooltip="<?= htmlspecialchars($tooltipMap['pv_forecast_topology_strings'] ?? '') ?>">Strings für Schnee (optional)<select class="form-select form-select-sm" data-pv-surface-strings>${pvTopologyStringOptions(group.coupling, surface.strings ?? (surfaces.length === 1 ? group.strings : ''))}</select></label></div>
+                            <div class="col-8 col-md-3"><label class="small text-muted d-block" data-tooltip="<?= htmlspecialchars($tooltipMap['pv_forecast_topology_strings'] ?? '') ?>">Strings für Schnee (optional)<select class="form-select form-select-sm" data-pv-surface-strings>${pvTopologyStringOptions(group.coupling, surface.strings ?? (surfaces.length === 1 ? group.strings : ''))}</select></label></div>
+                            ${site ? pvTopologyInlineSiteHtml(site, 'Solcast-Site dieser Fläche (optional)') : ''}
                             <div class="col-12 d-flex gap-2"><button type="button" class="btn btn-sm btn-outline-danger" data-pv-remove-surface>Fläche entfernen</button></div>
-                        </div>`).join('');
+                        </div>`;
+                    }).join('');
                     return `<section class="p-2 rounded border border-info-subtle" data-pv-group>
+                        <input type="hidden" data-pv-group-id value="${pvTopologyEscape(groupId)}">
                         <div class="row g-2 align-items-end">
-                            <div class="col-12 col-md-3"><label class="small text-muted">Stabile Gruppen-ID</label><input class="form-control form-control-sm" data-pv-group-id value="${pvTopologyEscape(groupId)}" readonly></div>
-                            <div class="col-12 col-md-3"><label class="small text-muted">Kopplung</label><select class="form-select form-select-sm" data-pv-coupling><option value="E3DC_DC" ${group.coupling === 'E3DC_DC' ? 'selected' : ''}>E3DC-DC</option><option value="EXTERNAL_AC" ${group.coupling === 'EXTERNAL_AC' ? 'selected' : ''}>Externer AC-WR</option></select></div>
                             <div class="col-12 col-md-3"><label class="small text-muted">Bezeichnung (optional)</label><input class="form-control form-control-sm" data-pv-inverter value="${pvTopologyEscape(group.inverter_group || '')}" placeholder="z. B. Hausdach"></div>
+                            <div class="col-12 col-md-3"><label class="small text-muted">Kopplung</label><select class="form-select form-select-sm" data-pv-coupling><option value="E3DC_DC" ${group.coupling === 'E3DC_DC' ? 'selected' : ''}>E3DC-DC</option><option value="EXTERNAL_AC" ${group.coupling === 'EXTERNAL_AC' ? 'selected' : ''}>Externer AC-WR</option></select></div>
+                            ${place.group ? pvTopologyInlineSiteHtml(place.group, surfaces.length > 1 ? 'Solcast-Site der ganzen Gruppe' : 'Solcast-Site (optional)') : ''}
                             ${chooseStrings}
                             <div class="col-12 d-flex gap-2"><button type="button" class="btn btn-sm btn-outline-info" data-pv-add-surface>Fläche hinzufügen</button><button type="button" class="btn btn-sm btn-outline-danger" data-pv-remove-group>Gruppe entfernen</button></div>
                         </div>${surfaceHtml}</section>`;
+                }
+
+                // Winkel und Himmelsrichtung einer Fläche gleichlaufend halten
+                function pvTopologySyncAzimuth(target) {
+                    const surface = target?.closest?.('[data-pv-surface]');
+                    if (!surface) return;
+                    const azimuth = surface.querySelector('[data-pv-azimuth]');
+                    const preset = surface.querySelector('[data-pv-azimuth-preset]');
+                    if (!azimuth || !preset) return;
+                    if (target.closest('[data-pv-azimuth-preset]')) {
+                        if (preset.value !== '') azimuth.value = preset.value;
+                    } else if (target.closest('[data-pv-azimuth]')) {
+                        preset.value = pvTopologyDirectionValue(azimuth.value);
+                    }
+                }
+
+                // Entfernt Solcast-Sites ohne Anteile, die direkt an einer entfernten Gruppe oder Fläche standen
+                function pvTopologyDropDirectSites(model, groupIds, surfaceIds) {
+                    model.provider_resources = (model.provider_resources || []).filter(binding => {
+                        const allocations = binding.surface_allocations ?? binding.allocations;
+                        if (Array.isArray(allocations) ? allocations.length > 0 : Boolean(allocations)) return true;
+                        return !(surfaceIds.has(String(binding.surface_id || '')) || (!binding.surface_id && groupIds.has(String(binding.generator_group_id || ''))));
+                    });
+                }
+
+                // Verteilt die Solcast-Zuordnungen: einfache Ziele (eine Gruppe oder eine Fläche, keine Anteile) direkt an
+                // Gruppe oder Fläche, alles andere (Anteile, fehlendes Ziel, zweite Site am selben Ziel) unter „Erweitert“.
+                function pvTopologyPlaceBindings(model) {
+                    const groups = Array.isArray(model.generator_groups) ? model.generator_groups : [];
+                    const bindings = Array.isArray(model.provider_resources) ? model.provider_resources : [];
+                    const groupIds = new Set(groups.map(group => String(group.id || '')));
+                    const surfaceIds = new Set(groups.flatMap(group => (group.surfaces || []).map(surface => String(surface.id || ''))));
+                    const inline = new Map();
+                    const advanced = [];
+                    bindings.forEach((binding, order) => {
+                        const entry = {...binding, _order: order};
+                        const allocations = binding.surface_allocations ?? binding.allocations;
+                        const hasAllocations = Array.isArray(allocations) ? allocations.length > 0
+                            : (typeof allocations === 'string' ? allocations.trim() !== '' : allocations != null);
+                        const surface = String(binding.surface_id || '');
+                        const group = String(binding.generator_group_id || '');
+                        let key = '';
+                        if (!hasAllocations && String(binding.provider || 'solcast') === 'solcast') {
+                            if (surface && !group && surfaceIds.has(surface)) key = 'surface:' + surface;
+                            else if (!surface && group && groupIds.has(group)) key = 'group:' + group;
+                        }
+                        if (key && !inline.has(key)) inline.set(key, entry); else advanced.push(entry);
+                    });
+                    const used = new Set();
+                    const take = key => {
+                        if (!inline.has(key) || used.has(key)) return null;
+                        used.add(key);
+                        return inline.get(key);
+                    };
+                    const site = (binding, target) => ({binding, target, order: binding ? binding._order : ''});
+                    const slots = groups.map(group => {
+                        const groupId = String(group.id || '');
+                        const surfaces = Array.isArray(group.surfaces) ? group.surfaces : [];
+                        if (surfaces.length === 1) {
+                            const surfaceId = String(surfaces[0].id || '');
+                            const byGroup = take('group:' + groupId);
+                            const bySurface = byGroup ? null : take('surface:' + surfaceId);
+                            return {group: bySurface ? site(bySurface, 'surface:' + surfaceId) : site(byGroup, 'group:' + groupId), surfaces: {}};
+                        }
+                        const byGroup = take('group:' + groupId);
+                        return {
+                            group: byGroup ? site(byGroup, 'group:' + groupId) : null,
+                            surfaces: Object.fromEntries(surfaces.map(surface => {
+                                const surfaceId = String(surface.id || '');
+                                return [surfaceId, site(take('surface:' + surfaceId), 'surface:' + surfaceId)];
+                            }))
+                        };
+                    });
+                    inline.forEach((entry, key) => { if (!used.has(key)) advanced.push(entry); });
+                    advanced.sort((left, right) => left._order - right._order);
+                    return {slots, advanced};
                 }
 
                 function pvTopologyTargetOptions(groups, selected) {
@@ -14229,7 +14295,8 @@ async function readConfirmedConfigJson(response) {
                         ? {surface_id:firstSurface, share:1.0} : {generator_group_id:groups[0]?.id || '', share:1.0};
                     return `<section class="p-2 rounded border border-warning-subtle" data-pv-binding>
                         <div class="row g-2 align-items-end">
-                            <div class="col-12 col-md-2"><label class="small text-muted">Binding-ID</label><input class="form-control form-control-sm" data-pv-binding-id value="${pvTopologyEscape(binding.id || 'binding-' + (bindingIndex + 1))}" readonly></div>
+                            <input type="hidden" data-pv-binding-order value="${pvTopologyEscape(binding._order ?? '')}">
+                            <div class="col-12 col-md-2"><label class="small text-muted">Kennung</label><input class="form-control form-control-sm" data-pv-binding-id value="${pvTopologyEscape(binding.id || 'binding-' + (bindingIndex + 1))}" readonly></div>
                             <div class="col-12 col-md-3"><label class="small text-muted">Solcast Resource ID</label><input class="form-control form-control-sm" data-pv-resource value="${pvTopologyEscape(binding.resource_id || '')}"></div>
                             <div class="col-6 col-md-2"><label class="small text-muted">Konto</label><select class="form-select form-select-sm" data-pv-account><option value="1" ${String(binding.account_slot) !== '2' ? 'selected' : ''}>Konto 1</option><option value="2" ${String(binding.account_slot) === '2' ? 'selected' : ''}>Konto 2</option></select></div>
                             <div class="col-6 col-md-3"><label class="small text-muted">Zielgruppe oder Fläche wählen</label><select class="form-select form-select-sm" data-pv-binding-target>${options}</select></div>
@@ -14244,10 +14311,33 @@ async function readConfirmedConfigJson(response) {
                     const bindings = Array.isArray(model.provider_resources) ? model.provider_resources : [];
                     const groupsEl = document.getElementById('pv-topology-groups');
                     const bindingsEl = document.getElementById('pv-topology-bindings');
-                    if (groupsEl) groupsEl.innerHTML = groups.length ? groups.map(pvTopologyGroupHtml).join('') : '<div class="small text-muted">Noch keine Wechselrichtergruppe angelegt.</div>';
-                    if (bindingsEl) bindingsEl.innerHTML = bindings.length ? bindings.map((binding, index) => pvTopologyBindingHtml(binding, groups, index)).join('') : '<div class="small text-muted">Noch keine Solcast-Zuordnung angelegt.</div>';
+                    const {slots, advanced} = pvTopologyPlaceBindings({generator_groups: groups, provider_resources: bindings});
+                    if (groupsEl) groupsEl.innerHTML = groups.length ? groups.map((group, index) => pvTopologyGroupHtml(group, index, slots[index])).join('') : '<div class="small text-muted">Noch keine Wechselrichtergruppe angelegt.</div>';
+                    if (bindingsEl) bindingsEl.innerHTML = advanced.length ? advanced.map((binding, index) => pvTopologyBindingHtml(binding, groups, index)).join('') : '<div class="small text-muted">Keine weiteren Solcast-Zuordnungen.</div>';
+                    const advancedEl = document.getElementById('pv-topology-advanced');
+                    if (advancedEl && advanced.length) advancedEl.open = true;
                     if (dirty) pvTopologyMarkDirty();
                     pvTopologyRenderSummary(model);
+                }
+
+                // Mit eingerichteter Tabelle wirken Dachflächen- und FC-Zeilen nicht: ausblenden (sie bleiben im Formular)
+                // und den Hinweis mit Flächenzahl und kWp zeigen; während der Übernahme aus den Zeilen bleiben sie sichtbar.
+                function pvTopologySyncLegacyRows(model) {
+                    if (typeof document.querySelectorAll !== 'function') return;
+                    const groups = Array.isArray(model.generator_groups) ? model.generator_groups : [];
+                    const autofill = typeof pvTopologyLegacyAutofillActive !== 'undefined' && pvTopologyLegacyAutofillActive === true;
+                    const active = groups.length > 0 && !autofill;
+                    document.querySelectorAll('[data-pv-legacy-roofs]').forEach(element => element.classList?.toggle('d-none', active));
+                    document.querySelectorAll('[data-pv-table-hint]').forEach(element => element.classList?.toggle('d-none', !active));
+                    const surfaces = groups.flatMap(group => Array.isArray(group.surfaces) ? group.surfaces : []);
+                    const kwp = surfaces.reduce((sum, surface) => sum + (Number(surface.kwp) > 0 ? Number(surface.kwp) : 0), 0);
+                    const count = document.getElementById('pv-table-hint-count');
+                    if (count) count.textContent = (surfaces.length === 1 ? '1 Fläche' : surfaces.length + ' Flächen') + ', zusammen '
+                        + String(Math.round(kwp * 100) / 100).replace('.', ',') + ' kWp';
+                    const ids = document.getElementById('pv-topology-ids');
+                    if (ids) ids.innerHTML = groups.map((group, index) => pvTopologyEscape(group.inverter_group || 'Gruppe ' + (index + 1))
+                        + ': <code>' + pvTopologyEscape(group.id) + '</code>'
+                        + (group.surfaces || []).map((surface, surfaceIndex) => ' · Fläche ' + (surfaceIndex + 1) + ': <code>' + pvTopologyEscape(surface.id) + '</code>').join('')).join('<br>');
                 }
 
                 function pvTopologyRenderSummary(model) {
@@ -14259,8 +14349,9 @@ async function readConfirmedConfigJson(response) {
                     if (summary) summary.textContent = 'Gruppen: ' + groups.length + ' | Flächen: ' + surfaces + ' | Solcast-Zuordnungen: ' + (model.provider_resources || []).length + (errors.length ? '\nNicht speicherbar: ' + errors.join(' ') : '\nVertrag vollständig.');
                     if (status) {
                         status.className = errors.length ? 'small mb-2 text-warning' : 'small mb-2 text-success';
-                        status.textContent = errors.length ? errors.join(' ') : 'Topologie ist vollständig und kann gespeichert werden.';
+                        status.textContent = errors.length ? errors.join(' ') : 'Tabelle ist vollständig und kann gespeichert werden.';
                     }
+                    pvTopologySyncLegacyRows(model);
                 }
 
                 function pvTopologyPrepareForSubmit() {
@@ -14448,10 +14539,11 @@ async function readConfirmedConfigJson(response) {
                             const target = allocations.closest('[data-pv-binding]')?.querySelector('[data-pv-binding-target]');
                             if (target) target.value = '';
                         }
+                        pvTopologySyncAzimuth(event.target);
                         pvTopologyMarkDirty();
                         const model = pvTopologyModelFromDom();
                         if (event.target.closest('[data-pv-group]')) {
-                            editor.querySelectorAll('[data-pv-binding-target]').forEach(target => {
+                            editor.querySelectorAll('select[data-pv-binding-target]').forEach(target => {
                                 target.innerHTML = pvTopologyTargetOptions(model.generator_groups, target.value);
                             });
                         }
@@ -14459,6 +14551,7 @@ async function readConfirmedConfigJson(response) {
                     });
                     editor.addEventListener('change', event => {
                         pvTopologyLegacyAutofillActive = false;
+                        pvTopologySyncAzimuth(event.target);
                         const coupling = event.target.closest('[data-pv-coupling]');
                         coupling?.closest('[data-pv-group]')?.querySelectorAll('[data-pv-surface-strings]').forEach(strings => {
                             strings.innerHTML = pvTopologyStringOptions(coupling.value, strings.value);
@@ -14482,7 +14575,8 @@ async function readConfirmedConfigJson(response) {
                         } else if (event.target.closest('#pv-topology-add-binding')) {
                             pvTopologyLegacyAutofillActive = false;
                             const ids = new Set(model.provider_resources.map(binding => binding.id));
-                            model.provider_resources.push({id:pvTopologyNewId('binding', ids), provider:'solcast', resource_id:'', account_slot:'1', generator_group_id:model.generator_groups[0]?.id || ''});
+                            // Ohne Ziel, damit die neue Zuordnung unter „Erweitert“ erscheint (Ziel oder Anteile dort wählen)
+                            model.provider_resources.push({id:pvTopologyNewId('binding', ids), provider:'solcast', resource_id:'', account_slot:'1'});
                         } else if (event.target.closest('#pv-topology-legacy-proposal')) {
                             const proposal = pvTopologyLegacyProposal();
                             const proposalErrors = [
@@ -14515,14 +14609,24 @@ async function readConfirmedConfigJson(response) {
                             const surfaceEl = event.target.closest('[data-pv-surface]');
                             const groupIndex = [...document.querySelectorAll('[data-pv-group]')].indexOf(groupEl);
                             const surfaceIndex = [...groupEl.querySelectorAll('[data-pv-surface]')].indexOf(surfaceEl);
-                            if (groupIndex >= 0 && surfaceIndex >= 0) model.generator_groups[groupIndex].surfaces.splice(surfaceIndex, 1);
+                            if (groupIndex >= 0 && surfaceIndex >= 0) {
+                                const [removed] = model.generator_groups[groupIndex].surfaces.splice(surfaceIndex, 1);
+                                // Die Solcast-Site direkt an dieser Fläche geht mit ihr
+                                pvTopologyDropDirectSites(model, new Set(), new Set([String(removed?.id || '')]));
+                            }
                         } else if (event.target.closest('[data-pv-remove-group]')) {
                             pvTopologyLegacyAutofillActive = false;
                             const groupIndex = [...document.querySelectorAll('[data-pv-group]')].indexOf(event.target.closest('[data-pv-group]'));
-                            if (groupIndex >= 0) model.generator_groups.splice(groupIndex, 1);
+                            if (groupIndex >= 0) {
+                                const [removed] = model.generator_groups.splice(groupIndex, 1);
+                                pvTopologyDropDirectSites(model, new Set([String(removed?.id || '')]),
+                                    new Set((removed?.surfaces || []).map(surface => String(surface.id || ''))));
+                            }
                         } else if (event.target.closest('[data-pv-remove-binding]')) {
                             pvTopologyLegacyAutofillActive = false;
-                            const bindingIndex = [...document.querySelectorAll('[data-pv-binding]')].indexOf(event.target.closest('[data-pv-binding]'));
+                            // Nach Kennung entfernen: die Reihenfolge im Formular weicht durch die Sites an Gruppe und Fläche ab
+                            const bindingId = event.target.closest('[data-pv-binding]')?.querySelector('[data-pv-binding-id]')?.value.trim() || '';
+                            const bindingIndex = model.provider_resources.findIndex(binding => binding.id === bindingId);
                             if (bindingIndex >= 0) model.provider_resources.splice(bindingIndex, 1);
                         } else {
                             return;

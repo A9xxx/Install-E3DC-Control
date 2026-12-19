@@ -272,6 +272,15 @@ Ansicht hat keine Bedienung.
   nennen Kachel und Tooltip. Der Zusatzwechselrichter erscheint mit seiner
   Gesamtleistung. Neigung und Nennleistung der Dachflächen zeigt das Bild
   nicht.
+- Die Dachflächen kommen aus derselben Einstellung wie Prognose und
+  Schneeschalter: Ist die Tabelle „PV-Flächen und Wechselrichtergruppen“
+  eingerichtet, gilt sie (Kopplung der Gruppe, Strings je Fläche, Bezeichnung
+  der Gruppe als Name, etwa „Hausdach · Ost“), sonst gelten die Zeilen der
+  Dachflächen. Sind die beiden E3DC-Flächen je einem eigenen String
+  zugeordnet, zeigt das Bild ihre Leistung einzeln.
+- Die Netzkarte nennt die Netzfrequenz, etwa „Netz · 50,01 Hz“, aus derselben
+  Quelle wie die Netzanzeige des Dashboards (Messwert des Netzes, sonst des
+  Wechselrichters). Ohne gültigen Wert zwischen 45 und 55 Hz steht keine Zahl.
 - Die Taste **Vollbild** zeigt nur das Bild über den ganzen Bildschirm; Esc
   oder dieselbe Taste beendet es. Sie erscheint nur, wo der Browser Vollbild
   für Webseiten erlaubt (auf dem iPhone nicht).

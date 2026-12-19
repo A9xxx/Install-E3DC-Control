@@ -125,7 +125,7 @@ $paths = getInstallPaths();
     <div class="container">
         <div class="d-flex justify-content-between align-items-center mb-4">
             <a href="index.php" class="nav-link-back"><i class="fas fa-arrow-left me-2"></i>Dashboard</a>
-            <span class="badge bg-success text-light">v5.6.4a Stable</span>
+            <span class="badge bg-success text-light">v5.6.5 Stable</span>
         </div>
         <h1 class="display-4 fw-bold">Hilfe & Support</h1>
         <p class="lead opacity-75">Häufige Fragen und Lösungen rund um E3DC-Control.</p>
@@ -145,7 +145,7 @@ $paths = getInstallPaths();
         <div class="col-12 faq-item" data-tags="docker image stable rollback update">
             <div class="card bg-card border-0 shadow-sm"><div class="card-body">
                 <h5 class="card-title"><span class="tag">Docker</span> Wie prüfe ich Image und Update?</h5>
-                <p>Die mitgelieferte Compose-Datei verwendet standardmäßig <code>image: "ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}"</code>. Ohne Pin folgt sie dem Stable-Tag <code>latest</code>. Ein fester Tag bleibt bei <code>pull</code> absichtlich fest; für einen bewussten Pin wird zum Beispiel <code>E3DC_IMAGE_TAG=v5.6.4a</code> in <code>.env</code> gesetzt.</p>
+                <p>Die mitgelieferte Compose-Datei verwendet standardmäßig <code>image: "ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}"</code>. Ohne Pin folgt sie dem Stable-Tag <code>latest</code>. Ein fester Tag bleibt bei <code>pull</code> absichtlich fest; für einen bewussten Pin wird zum Beispiel <code>E3DC_IMAGE_TAG=v5.6.5</code> in <code>.env</code> gesetzt.</p>
                 <p><strong>Update-Knopf und Auto-Update:</strong> Der Container tauscht sein Image nicht selbst. Läuft das Compose-Profil <code>auto-update</code> (Watchtower-Fork <code>ghcr.io/nicholas-fedor/watchtower</code>), gibt der Knopf <strong>System Update</strong> Watchtower über dessen lokale HTTP-API das Signal: Watchtower lädt das Image, erstellt den Container neu, und die Oberfläche lädt nach dem Start neu. Mit <strong>Auto-Update</strong> im Config-Editor passiert dasselbe täglich zur eingestellten Uhrzeit; Watchtower selbst pollt nicht. Gibt es kein neues Image, passiert nichts.</p>
                 <p>Einmalige Freischaltung auf dem Docker-Host im Compose-Ordner (Token für beide Dienste in <code>.env</code>, Container mit Token neu erstellen, Watchtower starten):</p>
                 <pre>cd "${E3DC_DOCKER_PATH:-$HOME/e3dc-docker}"
@@ -190,14 +190,39 @@ sudo docker compose logs --tail=80 e3dc-control</pre>
                         <li>Die Wallbox-Seite trennt einfache Bedienung nach Energiequelle, Ladeabsicht und Ziel; Phasen, Treiber und Schutzzeiten bleiben in der erweiterten Ansicht.</li>
                     </ul>
                     <h6 class="mt-3">PV-Flächen und Wechselrichtergruppen</h6>
-                    <p>Im Config-Editor „Erweiterte Ansicht“ → „Peripherie › Erzeuger › PV-Anlage“ → „Wechselrichter, Strings und Solcast“ → „M3 — Solcast (Satellit, optional)“ liegt der Kasten „PV-Flächen und Wechselrichtergruppen“. Er ist auch ohne Solcast nutzbar. Die vierte und jede weitere physische Fläche lässt sich nur über diesen Kasten anlegen; „Dachflächen &amp; PV-Ausrichtungen“ bietet drei Flächen.</p>
-                    <p>Mit „Wechselrichtergruppe“ eine Gruppe anlegen und unter „Kopplung“ „E3DC-DC“ oder „Externer AC-WR“ wählen. Jede Fläche übernimmt die Kopplung ihrer Gruppe. Mit „Fläche hinzufügen“ ergänzen und „Neigung °“, „Ausrichtung °“ und „kWp“ eintragen. Ausrichtung: Süd = 0°, Ost = −90°, West = +90°, Nord = ±180°. Bestehende IDs bleiben erhalten. „Bestehende Flächen übernehmen“ bietet die Übernahme vorhandener Angaben an; die Zuordnung vor dem Speichern prüfen.</p>
+                    <p>Im Config-Editor „Erweiterte Ansicht“ → „Peripherie › Erzeuger › PV-Anlage“ → „Wechselrichter, Strings und Solcast“ → „M3 — Solcast (Satellit, optional)“ liegt der Kasten „PV-Flächen und Wechselrichtergruppen“. Er ist auch ohne Solcast nutzbar. Die vierte und jede weitere physische Fläche lässt sich nur über diesen Kasten anlegen; „Dachflächen &amp; PV-Ausrichtungen“ bietet drei Flächen. Ist der Kasten eingerichtet, rechnen Prognose, Schneeschalter, Anlagenbild und die Auswertungen (Langzeit, EEG, Direktvermarktung) nur mit ihm; die Zeilen „forecast1“ bis „forecast3“ und FC1 bis FC4 wirken dann nicht und sind ausgeblendet. Nach „Tabelle leeren“ und Speichern gelten sie wieder.</p>
+                    <p>Mit „Wechselrichtergruppe“ eine Gruppe anlegen, eine Bezeichnung vergeben und unter „Kopplung“ „E3DC-DC“ oder „Externer AC-WR“ wählen. Jede Fläche übernimmt die Kopplung ihrer Gruppe. Mit „Fläche hinzufügen“ ergänzen und „Neigung °“, „Ausrichtung °“ und „kWp“ eintragen. Ausrichtung: Süd = 0°, Ost = −90°, West = +90°, Nord = ±180°; die Auswahl neben dem Winkel setzt die Himmelsrichtung, freie Winkel wie −50° bleiben möglich. Kennungen vergibt E3DC-Control; sie stehen unter „Erweitert“ und bleiben beim Bearbeiten erhalten. „Bestehende Flächen übernehmen“ bietet die Übernahme vorhandener Angaben an; die Zuordnung vor dem Speichern prüfen.</p>
+                    <p>Die Solcast-Site steht direkt im Kasten: bei einer Gruppe mit einer Fläche neben der Kopplung, bei mehreren Flächen an jeder Fläche, jeweils mit dem Konto. Ein leeres Feld heißt: keine Solcast-Site für diese Fläche. Eine Site für eine ganze Gruppe mit mehreren Flächen oder eine Aufteilung mit Anteilen liegt unter „Erweitert“ („Solcast-Zuordnung“). Jede Resource nur einmal eintragen.</p>
                     <p>Bei „Externer AC-WR“ im Feld „Externe AC-WR-Leistung (W)“ oberhalb des Kastens die positive AC-Nennleistung bzw. das wirksame Ausgangslimit aller externen AC-Wechselrichter zusammen eintragen. Der Wert gilt gemeinsam für deren Flächen, nicht je Fläche. W bezeichnet die AC-Leistungsgrenze, kWp die Modulleistung. Ein leeres Pflichtfeld führt beim Speichern zu einer Meldung mit Sprung zum Feld; beim Tippen wird die Statuszeile erneuert.</p>
-                    <p><strong>Beispiel: zwei Gruppen, vier Flächen.</strong> „Hauptdach“ mit „E3DC-DC“: Süd (30°, 0°, 6 kWp) und Nord (30°, 180°, 6 kWp). „Nebendach“ mit „Externer AC-WR“: Ost (20°, −90°, 2 kWp) und West (20°, +90°, 2 kWp). Bei einem externen Wechselrichter mit 4 000 W einmal „4000“ in „Externe AC-WR-Leistung (W)“ eintragen. Die vierte Fläche mit „Fläche hinzufügen“ in „Nebendach“ ergänzen. Ohne Solcast bleiben die Solcast-Zuordnungen leer; bei Solcast-Nutzung die Resource IDs den passenden Gruppen oder Flächen zuordnen, jede Resource nur einmal. Statuszeile und „Technische Vertragsvorschau“ prüfen und „Speichern“ wählen.</p>
+                    <p><strong>Beispiel: zwei Gruppen, vier Flächen.</strong> „Hauptdach“ mit „E3DC-DC“: Süd (30°, 0°, 6 kWp) und Nord (30°, 180°, 6 kWp). „Nebendach“ mit „Externer AC-WR“: Ost (20°, −90°, 2 kWp) und West (20°, +90°, 2 kWp). Bei einem externen Wechselrichter mit 4 000 W einmal „4000“ in „Externe AC-WR-Leistung (W)“ eintragen. Die vierte Fläche mit „Fläche hinzufügen“ in „Nebendach“ ergänzen. Ohne Solcast bleiben die Felder „Solcast-Site“ leer; bei Solcast-Nutzung die Resource ID der passenden Fläche eintragen. Statuszeile prüfen und „Speichern“ wählen.</p>
                     <p>Unter „Strings für Schnee (optional)“ die Strings der jeweiligen Dachfläche zuordnen. Beim Zusatzwechselrichter entspricht die Stringnummer dem Eingang (MPPT) laut Typenschild. In der Desktop- und Mobilansicht die Meldung mit „Schnee melden“ starten und mit „Schneemeldung beenden“ von Hand beenden. Zum Verlängern die Meldung beenden und gleich neu melden; die 72 Stunden zählen dann ab der neuen Meldung. Bis die Prognose die Änderung übernommen hat (etwa eine Minute), zeigt die Karte „wird übernommen“.</p>
                     <p>Weitere Angaben stehen in <?= e3dcDocLink('PV_Prognose_Berechnung.md') ?>, in den Abschnitten „PV-Flächen und Wechselrichtergruppen“ und „Schneeschalter“.</p>
                     <?php /* Doku-Link */ ?>
                     <p class="mb-0">Die ausführliche Projekt-Dokumentation liegt in <?= e3dcDocLink('Frontend_Ansichten.md') ?>.</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 faq-item" id="faq-solcast" data-tags="solcast konto anlegen api key resource id rooftop site azimuth ausrichtung abrufe prognose satellit">
+            <div class="card bg-card border-0 shadow-sm">
+                <div class="card-body">
+                    <h5 class="card-title">
+                        <span class="tag">Prognose</span>
+                        Solcast einrichten: Konto anlegen, Site und API-Schlüssel eintragen
+                    </h5>
+                    <p>Solcast ist eine optionale Satellitenprognose. Der kostenlose Zugang „Home PV“ erlaubt nach Solcast-Angabe eine Wohnadresse mit bis zu zwei Dachausrichtungen (Tilt/Azimuth) und 10 Abrufe am Tag.</p>
+                    <ol>
+                        <li>Auf <a href="https://toolkit.solcast.com.au/register" target="_blank" rel="noopener">toolkit.solcast.com.au/register</a> E-Mail und Passwort eingeben und „Register“ wählen.</li>
+                        <li>Die Bestätigungs-E-Mail öffnen und das Konto aktivieren.</li>
+                        <li>Anmelden und „Rooftop Sites“ öffnen (direkt: <a href="https://toolkit.solcast.com.au/rooftop-sites" target="_blank" rel="noopener">toolkit.solcast.com.au/rooftop-sites</a>).</li>
+                        <li>„New Rooftop Site“ wählen, Name, Koordinaten, Neigung (Tilt) und Ausrichtung (Azimuth) eingeben und speichern.</li>
+                        <li>Die neue Site anklicken und die <strong>Resource ID</strong> kopieren (Form <code>xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx</code>).</li>
+                        <li>Oben rechts den Kontonamen anklicken, „Your API Key“ wählen und den Schlüssel kopieren.</li>
+                        <li>Im Config-Editor unter „Peripherie › Erzeuger › PV-Anlage“ → „Wechselrichter, Strings und Solcast“ den Schlüssel bei „API Key Konto 1“ eintragen und die Resource ID im Feld „Solcast-Site“ der passenden Dachfläche (ohne Flächentabelle in der passenden Zeile FC1 bis FC4).</li>
+                    </ol>
+                    <p><strong>Ausrichtung umrechnen:</strong> Solcast zählt 0° = Nord, −90° = Ost, +90° = West und ±180° = Süd; E3DC-Control zählt Süd = 0°. Am einfachsten auf die Textangabe achten, die Solcast neben dem Schieberegler zeigt (etwa „South-East“), und im Config-Editor dieselbe Himmelsrichtung wählen. Die Site in Solcast bleibt nach Solcast-Zählung stehen. Formel: E3DC-Control-Winkel = −Solcast-Wert − 180° (unter −180° 360° addieren, über 180° 360° abziehen). Beispiel: Solcast −135° „South-East“ ergibt +135 − 180 = −45° = Südost.</p>
+                    <p><strong>Mehrere Dachflächen und Konten:</strong> Ein API-Key reicht für mehrere Dachflächen; für jede weitere Fläche die zugehörige Resource ID eintragen. „API Key Konto 2“ nur für ein zweites Solcast-Konto füllen; liegt alles im selben Konto, bleibt es leer. E3DC-Control zählt die Sites je Schlüssel und verteilt die eingetragenen Abrufe am Tag darauf. Nutzen auch FHEM, Home Assistant oder andere Programme denselben Schlüssel, nur das für E3DC-Control verbleibende Tagesbudget eintragen.</p>
+                    <p class="mb-0"><strong>Mehr Abrufe:</strong> Solcast nennt öffentlich den kostenlosen Home-PV-Zugang mit 10 Abrufen am Tag. Ein klar benannter bezahlter Hobbyist-Plan ist auf der öffentlichen Solcast-Seite derzeit nicht eindeutig sichtbar; höhere Limits hängen vom Konto, einem Abonnement oder einem Angebot ab (<a href="https://solcast.com/pricing" target="_blank" rel="noopener">solcast.com/pricing</a>). Das Tagesbudget gilt je API-Key.</p>
                 </div>
             </div>
         </div>
@@ -234,7 +259,7 @@ sudo docker compose logs --tail=80 e3dc-control</pre>
                         <span class="tag">Tarif</span>
                         Wie nutze ich ENTSO-E als SMARD-Fallback?
                     </h5>
-                    <p><strong>SMARD bleibt die Standardquelle für Börsenstrompreise.</strong> Wenn SMARD keine ausreichenden Zukunftsslots liefert, kann E3DC-Control mit einem ENTSO-E-Token dieselben DE-LU-Day-Ahead-Preise viertelstündlich direkt über die Transparency Platform laden. Erst danach folgt aWATTar als Stundenfallback.</p>
+                    <p><strong>SMARD bleibt die Standardquelle für Börsenstrompreise.</strong> Wenn SMARD keine ausreichenden Zukunftsslots liefert, kann E3DC-Control mit einem ENTSO-E-Token dieselben DE-LU-Day-Ahead-Preise viertelstündlich direkt über die Transparency Platform laden. Erst danach folgt aWATTar als Stundenfallback. Fehlen ab 14 Uhr nur die Preise für den nächsten Tag, ergänzt E3DC-Control diese Viertelstunden ohne Token aus Energy-Charts (DE-LU) und vermerkt das als Warnung im Log; die SMARD-Werte bleiben unverändert.</p>
                     <ol>
                         <li>Auf der ENTSO-E Transparency Platform einen Account erstellen und die E-Mail-Adresse bestätigen.</li>
                         <li>Eine E-Mail an <code>transparency@entsoe.eu</code> senden: Betreff <code>RESTful API access</code>, im Text die registrierte E-Mail-Adresse nennen.</li>
@@ -281,6 +306,16 @@ sudo docker compose logs --tail=80 e3dc-control</pre>
         Ohne getrennte Nachricht unter <code>in/heatpump/electric_w</code> bleiben elektrische Einzelleistung und COP unbekannt.
         Ein getrenntes frisches <code>electric_w</code> ermöglicht den COP bei ebenfalls frischer Heizleistung.
         <?= e3dcDocLink('Smart_Home_Mqtt_Websockets.md', 'MQTT-Topics und Einheiten') ?></div>
+        <h4 class="mb-4 text-accent">Stable 5.6.5: Börsenpreise des Folgetags, PV-Einstellungen und neue Speicherregelung</h4>
+        <div class="col-12 faq-item" data-tags="5.6.5 stable börsenpreise folgetag smard energy-charts preise morgen fehlen pv-einstellungen config-editor flächentabelle pv-flächen wechselrichtergruppen solcast anleitung himmelsrichtung kwp gesamtleistung langzeit eeg speicherplan anlagenbild netzfrequenz neue speicherregelung markthalten netzladen notstromreserve tageszähler">
+            <div class="card bg-card border-0 shadow-sm"><div class="card-body">
+                <h5 class="card-title">Was bringt Stable-Release 5.6.5?</h5>
+                <p><strong>Börsenpreise des Folgetags:</strong> Fehlen bei SMARD ab 14 Uhr die Preise des nächsten Tages, ergänzt E3DC-Control die fehlenden Viertelstunden aus Energy-Charts. Vorhandene SMARD-Werte bleiben unverändert; andere Preisquellen sind nicht betroffen.</p>
+                <p><strong>PV-Einstellungen:</strong> Der Kasten „PV-Flächen und Wechselrichtergruppen“ ist übersichtlicher, die Solcast-Site steht direkt bei der Gruppe bzw. Fläche, und die Anleitung für das Solcast-Konto steht in der Hilfe. Auswertungen, Speicherplan und Anlagenbild lesen die Gesamtleistung aus derselben Einstellung wie die Prognose.</p>
+                <p><strong>Neue Speicherregelung (experimentell):</strong> Im Halten rund ums Netzladen nach Börsenpreis lädt die PV weiter. Die Karte in der Installationszentrale nennt „Notstromreserve hält“, den Zeitpunkt des jüngsten Schrankenbefunds und nach einem Update den Beginn des Tageszählers.</p>
+                <p><strong>Update:</strong> Wie gewohnt über <strong>System Update</strong> beziehungsweise das Docker-Update; während des Updates kein Fahrzeug anstecken.</p>
+            </div></div>
+        </div>
         <h4 class="mb-4 text-accent">Stable 5.6.4a: Speichern im Config-Editor</h4>
         <div class="col-12 faq-item" data-tags="5.6.4a stable config-editor konfiguration speichern alle änderungen speichern knopf ohne reaktion feld wert bereich unzulässig ungültig unwetterwächter max soc pv-aufteilung kwp nachkommastellen">
             <div class="card bg-card border-0 shadow-sm"><div class="card-body">

@@ -6,6 +6,27 @@ Dieser Changelog dokumentiert die nutzerrelevante Produktgeschichte aller veröf
 
 Danke an die Community für Rückmeldungen, Praxiserfahrungen und die gemeinsame Weiterentwicklung. Historische Einzelzuordnungen werden in diesem bereinigten Changelog nicht geführt.
 
+## [5.6.5] – 2026-12-19
+
+Funktions- und Korrekturupdate zu 5.6.4a. Fehlen bei SMARD die Börsenpreise des Folgetags, ergänzt E3DC-Control sie aus Energy-Charts. Die PV-Einstellungen im Config-Editor sind übersichtlicher; Auswertungen, Speicherplan und Anlagenbild lesen die Dachflächen aus derselben Einstellung wie die Prognose. Die neue Speicherregelung lässt die PV im Halten rund ums Netzladen weiterladen.
+
+### Behoben
+
+- Börsenpreise für den nächsten Tag fehlten, wenn SMARD sie verspätet veröffentlichte: Planung und Preisanzeige sahen abends nur bis Mitternacht. Fehlen ab 14 Uhr die Preise des Folgetags, ergänzt E3DC-Control die fehlenden Viertelstunden jetzt aus Energy-Charts (DE-LU, ohne Token) und vermerkt das als Warnung im Log. Vorhandene SMARD-Werte bleiben unverändert; Tibber, aWATTar und ENTSO-E als gewählte Quelle sind nicht betroffen.
+
+### Geändert
+
+- Neue Speicherregelung (experimentell), Halten rund ums Netzladen nach Börsenpreis: Nach erreichtem Netzladeziel, beim Warten auf das Netzladen und im Negativpreis-Halten lässt die neue Regelung die Ladegrenze offen wie die bestehende Regelung; die PV lädt weiter. Bisher galt dort die Ladegrenze der Ladekurve, über dem Ladeziel 0 W, und überschüssige PV ging ins Netz. Die Markt-Entladesperre für ein späteres teureres Preisfenster lädt weiter nur innerhalb der Ladekurve.
+
+### Anzeige
+
+- Config-Editor, PV-Anlage übersichtlicher: Der Kasten „PV-Flächen und Wechselrichtergruppen“ zeigt keine Kennungen mehr (sie stehen unter „Erweitert“). Die Solcast-Site steht mit ihrem Konto direkt bei der Gruppe bzw. bei jeder Fläche; eine Site für eine ganze Gruppe mit mehreren Flächen oder eine Aufteilung mit Anteilen liegt unter „Erweitert“. Neben dem Winkel der Ausrichtung gibt es eine Auswahl der Himmelsrichtung, freie Winkel bleiben möglich. Ist der Kasten eingerichtet, sind die Zeilen „forecast1“ bis „forecast3“ und FC1 bis FC4 ausgeblendet, weil sie dann nicht wirken; ihre Werte bleiben erhalten. Die Abrufe am Tag stehen direkt beim jeweiligen API-Schlüssel, die Schritt-für-Schritt-Anleitung für das Solcast-Konto steht in der Hilfe („Solcast einrichten“).
+- Gesamtleistung der PV-Anlage: Langzeit- und EEG-Auswertung, die theoretische PV-Leistung nach Sonnenstand im Dashboard sowie der Speicherplan nehmen die kWp bei eingerichteter Tabelle „PV-Flächen und Wechselrichtergruppen“ aus der Tabelle, sonst aus den Dachflächen-Zeilen, wie Prognose und Direktvermarktung. Bisher lasen sie nur die Zeilen. Der Speicherplan fand die kWp der Zeilen zudem nie, wenn die Anlage keine Spitzenleistung meldete, und schätzte die Leistung aus der Ladeleistung.
+- Anlagenbild (experimentell): Die Dachflächen kommen jetzt aus derselben Einstellung wie Prognose und Schneeschalter. Mit eingerichteter Tabelle „PV-Flächen und Wechselrichtergruppen“ zeigt das Bild die Flächen mit der Bezeichnung der Gruppe und, wenn die E3DC-Flächen je einem String zugeordnet sind, ihre Leistung einzeln. Bisher las das Bild nur die alten Dachflächen-Zeilen und meldete trotz Zuordnung in der Tabelle „Aufteilung je Fläche nicht zugeordnet“.
+- Anlagenbild (experimentell): Die Netzkarte nennt die Netzfrequenz, etwa „Netz · 50,01 Hz“, aus derselben Quelle wie die Netzanzeige des Dashboards. Ohne gültigen Wert steht keine Zahl.
+- Installationszentrale, Karte der neuen Speicherregelung: Führt die neue Regelung bei aktiver Notstromreserve, beginnt die Zeile „Führung“ mit „Notstromreserve hält“. Die Zeile der Schrankenbefunde nennt, wann der jüngste Befund war („zuletzt heute“ oder Tag und Stunde); sie zählt weiterhin die letzten 14 Tage. Nach einem Update beginnt der Tageszähler „Heute“ neu und nennt seinen Beginn, etwa „(seit 07:45)“; bisher zählte er am Updatetag die Zyklen der vorigen Version mit.
+- Vergleichsbetrieb der neuen Speicherregelung: Gibt die neue Regelung bei fehlenden Messdaten (etwa einem kurzen Verbindungsausfall zum E3DC) die Grenzen an das Gerät zurück oder hält sie eine aktive Entladesperre, zählt das nicht mehr als Schrankenbefund „DATEN“ (A3). Das ist der vorgesehene Rückfall; bisher erschien dafür eine rote Zeile. Ein Lade-, Entlade- oder Netzbefehl bei fehlenden Messdaten zählt weiter als Befund. Am Verhalten beider Regelungen ändert sich nichts.
+
 ## [5.6.4a] – 2026-12-18
 
 Korrekturupdate zu 5.6.4 für das Speichern im Config-Editor. An der Regelung ändert sich nichts.

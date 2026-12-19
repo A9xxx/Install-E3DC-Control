@@ -892,7 +892,8 @@ def fetch_energy_charts_day_ahead_prices():
     """Public Fraunhofer ISE Energy-Charts.info fallback, no API key required.
 
     Source attribution: Energy-Charts.info; data license supplied by /price.
-    Called only on missing primary DV data, at the regular 30-minute cadence.
+    Called on missing primary DV data and on a missing next day (folgetag_aus_energy_charts),
+    at the regular 30-minute cadence.
     """
     now = datetime.now(timezone.utc)
     params = urllib.parse.urlencode({
@@ -908,8 +909,46 @@ def fetch_energy_charts_day_ahead_prices():
         slots = _parse_energy_charts_prices(json.loads(response.read().decode("utf-8")))
     if not price_data_has_future_slots(slots, min_horizon_s=900):
         raise ValueError("Energy-Charts: kein ausreichender Zukunftshorizont")
-    logger.info("DV-Day-Ahead-Preise von Energy-Charts.info geladen (%d Viertelstunden).", len(slots))
+    logger.info("Day-Ahead-Preise von Energy-Charts.info geladen (%d Viertelstunden).", len(slots))
     return slots
+
+
+# Ab dieser Ortszeit sind die Day-Ahead-Preise des Folgetags normalerweise veröffentlicht (Auktion gegen 12:45).
+FOLGETAG_PREISE_AB_STUNDE = 14
+
+
+def folgetag_aus_energy_charts(data, now=None):
+    """Fehlt nach der Day-Ahead-Veröffentlichung der Folgetag, hängt Energy-Charts nur die fehlenden
+    Viertelstunden lückenlos hinten an; vorhandene Slots der Hauptquelle bleiben unverändert."""
+    jetzt = now or datetime.now()
+    if not data or jetzt.hour < FOLGETAG_PREISE_AB_STUNDE:
+        return data
+    soll_ende_ms = datetime.combine(jetzt.date() + timedelta(days=2), datetime.min.time()).timestamp() * 1000
+    ende_ms = price_data_latest_end_ts(data)
+    if ende_ms + 1000 >= soll_ende_ms:
+        return data
+    try:
+        extra = fetch_energy_charts_day_ahead_prices()
+    except Exception as exc:
+        logger.warning("Preise für morgen fehlen (%s); Energy-Charts nicht verfügbar: %s",
+                       price_data_window_text(data), exc)
+        return data
+    anhang = []
+    naechster = ende_ms
+    for slot in sorted(extra, key=lambda s: s["start_timestamp"]):
+        if slot["start_timestamp"] < naechster - 1000:
+            continue
+        if abs(slot["start_timestamp"] - naechster) > 1000:
+            break
+        anhang.append(slot)
+        naechster = slot["end_timestamp"]
+    if not anhang:
+        logger.warning("Preise für morgen fehlen (%s); Energy-Charts liefert keine anschließenden Viertelstunden.",
+                       price_data_window_text(data))
+        return data
+    logger.warning("Preise für morgen fehlen bei der Hauptquelle (%s); %d Viertelstunden aus Energy-Charts ergänzt.",
+                   price_data_window_text(data), len(anhang))
+    return list(data) + anhang
 
 
 def _fetch_direct_marketing_market_data(config, entsoe_data=None, smard_data=None):
@@ -1452,6 +1491,10 @@ def run():
                     price_data_window_text(data),
                 )
                 data = None
+
+            if data and data is smard_data:
+                # Nur an SMARD (Gebotszone DE-LU) anhängen; Tibber, aWATTar und ENTSO-E bleiben unverändert.
+                data = folgetag_aus_energy_charts(data)
 
             if data:
                 direct_market_data = _fetch_direct_marketing_market_data(

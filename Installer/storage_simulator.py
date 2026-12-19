@@ -62,12 +62,14 @@ except Exception:
 try:
     from .pv_forecast_topology import (
         build_pv_forecast_topology,
+        configured_surface_kwp,
         resolve_buffered_pcc_limit,
         slot_headroom_pressure,
     )
 except Exception:
     from pv_forecast_topology import (
         build_pv_forecast_topology,
+        configured_surface_kwp,
         resolve_buffered_pcc_limit,
         slot_headroom_pressure,
     )
@@ -4364,15 +4366,9 @@ class StorageSimulator:
             if value > 0:
                 return value
 
-        roof_kwp = 0.0
-        for key in ("forecast1", "forecast2", "forecast3"):
-            raw = str(self.v4_config.get(key, "") or "").strip()
-            if not raw:
-                continue
-            try:
-                roof_kwp += max(0.0, float(raw.split(",")[2].strip()))
-            except Exception:
-                continue
+        # Dachflächen aus derselben Quelle wie die Prognose (Flächentabelle, sonst Zeilen „Neigung/Ausrichtung/kWp“);
+        # bis 5.6.4 trennte diese Stelle mit „,“ und fand in den Zeilen nie einen Wert
+        roof_kwp = configured_surface_kwp(self.v4_config)
         if roof_kwp > 0:
             return roof_kwp
 

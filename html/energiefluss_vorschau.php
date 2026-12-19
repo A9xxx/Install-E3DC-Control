@@ -40,6 +40,31 @@ function efv_num($value): ?float
 }
 
 /**
+ * Dachflächen für das Bild, aus derselben Quelle wie Prognose und Schneeschalter: Ist die Flächentabelle
+ * (pv_forecast_topology_config) mit Gruppen eingerichtet, gilt sie (Kopplung je Gruppe, Strings je Fläche,
+ * Bezeichnung der Gruppe); ungültige Gruppen und Flächen fehlen wie dort. Sonst gelten die Dachflächen-Zeilen
+ * forecast1–4 mit Kopplung und Strings der FC-Zeilen. Je Fläche: nr, name, neig, azi, kwp, kopplung, strings.
+ */
+function efv_flaechen(array $conf): array
+{
+    $text = fn($v, int $max) => is_scalar($v) ? substr(trim((string)$v), 0, $max) : '';
+    $tabelle = e3dcPvTableSurfaces($conf);
+    if ($tabelle !== null) {
+        return array_map(fn($f, $i) => ['nr' => $i + 1] + $f, $tabelle, array_keys($tabelle));
+    }
+    $flaechen = [];
+    for ($i = 1; $i <= 4; $i++) {
+        $roh = $text($conf['forecast' . $i] ?? '', 80);
+        if ($roh === '') continue;
+        $t = array_map('efv_num', array_pad(explode('/', $roh), 3, null));
+        $flaechen[] = ['nr' => $i, 'name' => '', 'neig' => $t[0], 'azi' => $t[1], 'kwp' => $t[2],
+            'kopplung' => strtoupper(str_replace('-', '_', $text($conf['pv_forecast_coupling_fc' . $i] ?? '', 20))),
+            'strings' => $text($conf['pv_forecast_strings_fc' . $i] ?? '', 20)];
+    }
+    return $flaechen;
+}
+
+/**
  * Konfiguration für das Bild. Sichtbarkeit wie das Dashboard (renderEnergyFlow): Wärmepumpe über
  * isHeatpumpEnabledConfig() bzw. frische MQTT-Wärmepumpe, Heizstab über isHeaterEnabledConfig(),
  * Klima über climate_enable. Keine Adressen, keine Zugangsdaten.
@@ -62,12 +87,7 @@ function efv_client_config(array $conf, ?int $now = null, ?array $weatherAlerts 
         'climate_enable' => cfgBool($conf['climate_enable'] ?? '0', false),
         'grid_max_amps' => efv_num($conf['grid_max_amps'] ?? null),
     ];
-    for ($i = 1; $i <= 4; $i++) {
-        foreach (['forecast' . $i, 'pv_forecast_coupling_fc' . $i, 'pv_forecast_strings_fc' . $i] as $key) {
-            $value = $conf[$key] ?? '';
-            if (is_scalar($value) && trim((string)$value) !== '') $client[$key] = substr(trim((string)$value), 0, 80);
-        }
-    }
+    $client['flaechen'] = efv_flaechen($conf);
     $client['wetter'] = e3dcSceneWeather($weatherAlerts, $now);
     $flowUi = is_array($flowUi) ? $flowUi : [];
     $colors = is_array($flowUi['colors'] ?? null) ? $flowUi['colors'] : energyFlowDefaultColors();

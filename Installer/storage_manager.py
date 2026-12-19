@@ -557,6 +557,18 @@ DISPATCH_RUNTIME_F = os.path.join(RAMDISK, "storage_dispatch_runtime.json")
 STATE_F = os.path.join(RAMDISK, "storage_manager_state.json")
 SCHATTEN_F = os.path.join(RAMDISK, "speicherkern_schatten.json")
 SCHATTEN_AGGREGAT_F = os.path.join(RAMDISK, "speicherkern_schatten_aggregate.json")
+
+
+def schatten_programmstand():
+    """Installierte Version für den Tageszähler des Vergleichs; unlesbar heißt None (Zähler läuft weiter)."""
+    try:
+        import release_version
+        return release_version.read_installed_version(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    except Exception:
+        return None
+
+
+SCHATTEN_STAND = schatten_programmstand()
 STORAGE_OWNER_LOCK_F = STORAGE_MANAGER_LOCK_PATH
 PEAK_SHAVING_STATE_F = os.path.join(RAMDISK, "peak_shaving_interval_state.json")
 WB_F = os.path.join(RAMDISK, "wb_pv_budget.json")
@@ -47005,7 +47017,8 @@ def schatten_zyklus(zustand, fault_state, *, start, cycle_s, ctrl=None, payload=
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     def schreiben(z, aggregate=False):
         if aggregate or ende or z.gespeichert_s is None or start-z.gespeichert_s >= 30:
-            schatten_datei_schreiben(SCHATTEN_F, schatten.ramdisk_projektion(z, boot_id=boot_id), schatten.ZUSTAND_BYTES)
+            schatten_datei_schreiben(SCHATTEN_F, schatten.ramdisk_projektion(z, boot_id=boot_id, stand=SCHATTEN_STAND),
+                                     schatten.ZUSTAND_BYTES)
             z.gespeichert_s = start
         if aggregate:
             schatten_datei_schreiben(SCHATTEN_AGGREGAT_F, schatten.aggregat_projektion(z), schatten.AGGREGAT_BYTES)
@@ -47459,7 +47472,8 @@ def main() -> None:
     vorhalt_fault_state: Dict[str, Any] = {}
     try:
         schatten_zustand = schatten.zustand_laden(schatten_datei_lesen(SCHATTEN_F, schatten.ZUSTAND_BYTES),
-            schatten_datei_lesen(SCHATTEN_AGGREGAT_F, schatten.AGGREGAT_BYTES), jetzt=time.time(), boot_id=control_time.sample().get("boot_id"))
+            schatten_datei_lesen(SCHATTEN_AGGREGAT_F, schatten.AGGREGAT_BYTES), jetzt=time.time(), boot_id=control_time.sample().get("boot_id"),
+            stand=SCHATTEN_STAND)
     except Exception:
         schatten_zustand = schatten.Schatten()
     live: Dict[str, Any] = {}

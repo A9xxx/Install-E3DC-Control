@@ -16,6 +16,33 @@ export E3DC_INSTALL_PATH="/absoluter/pfad/zur/installation"
 test -f "$E3DC_INSTALL_PATH/e3dc-setup"
 ```
 
+## Rückfall von 5.6.5 auf 5.6.4a
+
+**Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.4a` setzen und `sudo
+docker compose up -d` ausführen; die vorhandenen Daten-Volumes bleiben erhalten.
+
+**Bare Metal:** Der Rückweg ist das beim Update angelegte verifizierte Backup
+(siehe „Betriebsdaten wiederherstellen“). Nach dem Update geänderte
+Einstellungen und hinzugekommene Statistik- und Diagnosedaten sind darin nicht
+enthalten und vorher gesondert zu sichern.
+
+**Preise und Auswertungen:** Unter 5.6.4a fehlen verspätet veröffentlichte
+SMARD-Preise des Folgetags wieder bis zu ihrer Veröffentlichung. Langzeit- und
+EEG-Auswertung, Sonnenstandkurve und Speicherplan lesen die kWp wieder nur aus
+den Dachflächen-Zeilen.
+
+**Speicher:** Die neue Speicherregelung begrenzt im Halten rund ums Netzladen
+wieder auf die Ladekurve.
+
+**Oberfläche:** Der Config-Editor zeigt die PV-Einstellungen wieder in der
+bisherigen Form; Einträge im Kasten „PV-Flächen und Wechselrichtergruppen“
+bleiben gespeichert. Das Anlagenbild liest die Dachflächen wieder nur aus den
+Zeilen.
+
+**Daten und Dienste:** 5.6.5 ändert keine Datenbankstruktur und führt keine
+neuen Dienste ein. Zusätzliche Felder in Zustandsdateien wertet 5.6.4a nicht
+aus.
+
 ## Rückfall von 5.6.4a auf 5.6.4
 
 **Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.4` setzen und `sudo
@@ -818,7 +845,7 @@ oder einen Prozessabbruch außerhalb des erkannten Fehlerpfads.
 
 ## Programmstand zurücksetzen
 
-Der aktuelle Stable-Stand ist `v5.6.4a`.
+Der aktuelle Stable-Stand ist `v5.6.5`.
 
 Beim Rücklauf wird der tatsächliche Dateisystemzustand einer Unit weiterhin
 streng gegen reguläre Unit-Datei, kanonische `/dev/null`-Maske, unerwarteten

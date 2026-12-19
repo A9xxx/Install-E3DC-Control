@@ -1898,7 +1898,9 @@ Die Klassen bedeuten:
 - **A0:** Eine vorab benannte gewollte Abweichung trifft zu, etwa das gröbere Zeitraster.
 - **A1:** Eine geringe Abweichung oder ein strengerer Vorschlag liegt vor.
 - **A2:** Eine funktionale oder länger andauernde Abweichung liegt vor.
-- **A3:** Der Vorschlag enthält einen Schrankenkonflikt.
+- **A3:** Der Vorschlag enthält einen Schrankenkonflikt. Bei fehlenden Messdaten
+  zählt nur ein Lade-, Entlade- oder Netzbefehl; die Rückgabe der Grenzen an das
+  Gerät und eine gehaltene Entladesperre sind der vorgesehene Rückfall.
 - **A4:** Der Vergleich erkennt einen tatsächlichen Schreibweg und legt sich bis
   zum Dienstneustart still.
 
@@ -2048,6 +2050,15 @@ ist der Rückweg; je Zyklus gibt es einen Entscheider und einen Ausgang.
   Lastspitzenkappung hält der Speicher ohne Ladebefehl. Eine eigene Einstellung
   gibt es dafür
   nicht.
+- **Halten rund ums Netzladen nach Börsenpreis:** Wartet der Speicher im
+  Preisfenster auf das Netzladen, hat er das Netzladeziel erreicht oder hält er
+  im Negativpreis, ist die Entladung gesperrt und die Ladegrenze bis zur
+  Gerätegrenze offen, wie bei der bestehenden Regelung („PV lädt weiter“).
+  Netzladen heißt, dass die PV laut Plan nicht reicht; die PV lädt dann auch über
+  das Ladeziel und den Korridor der Ladekurve hinaus. Hält der Speicher Energie
+  für ein späteres teureres Preisfenster zurück (Markt-Entladesperre), lädt die
+  PV nur innerhalb der Ladekurve. „Speicherladung auf E3DC-DC begrenzen“ gilt in
+  beiden Fällen.
 - **Anzeige und Diagnose:** Die Installationszentrale zeigt unter „Neue
   Speicherregelung“, welche Regelung führt, Code und Satz des letzten Schritts,
   nach einem Rückweg den Grund im Klartext mit Zeitpunkt und festem Code (etwa

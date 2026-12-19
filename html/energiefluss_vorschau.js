@@ -93,14 +93,11 @@
     const total = totalRaw !== null ? Math.max(0, totalRaw) : null;
     const extern = (extGueltig && extRaw !== null && total !== null) ? Math.max(0, Math.min(extRaw, total)) : 0;
     const e3dc = total !== null ? Math.max(0, total - extern) : null;
-    const flaechen = [];
-    for (let i = 1; i <= 4; i++) {
-      const roh = K['forecast' + i]; if (!roh) continue;
-      const t = String(roh).split('/').map(s => zahl(String(s).replace(',', '.')));
-      const kopplung = String(K['pv_forecast_coupling_fc' + i] || '').trim().toUpperCase().replace(/-/g, '_');
-      const strings = String(K['pv_forecast_strings_fc' + i] || '').split(/[\s,;]+/).map(s => parseInt(s, 10)).filter(n => n >= 1);
-      flaechen.push({ nr: i, neig: t[0] ?? null, azi: t[1] ?? null, kwp: t[2] ?? null, kopplung, strings });
-    }
+    // Dachflächen liefert der Server (efv_flaechen: Flächentabelle, sonst Dachflächen-Zeilen)
+    const flaechen = (Array.isArray(K.flaechen) ? K.flaechen : []).map(f => ({
+      nr: zahl(f.nr), name: String(f.name || ''), neig: zahl(f.neig), azi: zahl(f.azi), kwp: zahl(f.kwp),
+      kopplung: String(f.kopplung || ''),
+      strings: String(f.strings || '').split(/[\s,;]+/).map(s => parseInt(s, 10)).filter(n => n >= 1) }));
     const dcFl = flaechen.filter(f => f.kopplung !== 'EXTERNAL_AC');
     const acFl = flaechen.filter(f => f.kopplung === 'EXTERNAL_AC');
     const extSichtbar = L.pv_external_topology_present === true || L.pv_external_capable === true || acFl.length > 0;
@@ -114,7 +111,7 @@
     const pvGrund = 'PV-Leistung vom E3DC fehlt oder ist ungültig';
     dach.forEach((f, i) => {
       // Nur Fläche und Richtung; Neigung und kWp zeigt das Bild nicht
-      f.titel = 'Fläche ' + f.nr + (richtung(f.azi) ? ' · ' + richtung(f.azi) : '');
+      f.titel = (f.name || 'Fläche ' + f.nr) + (richtung(f.azi) ? ' · ' + richtung(f.azi) : '');
       if (total === null) f.w = wert(null, pvGrund);
       else if (dach.length === 1) f.w = wert(mainPv, '');
       else if (zugeordnet && f.strings.every(n => stringW(n) !== null)) f.w = wert(f.strings.reduce((s, n) => s + stringW(n), 0), '');
@@ -141,7 +138,12 @@
     const ph = [zahl(L.grid_p1), zahl(L.grid_p2), zahl(L.grid_p3)];
     const phOk = ph.every(x => x !== null);
     const sicherung = zahl(K.grid_max_amps);
+    // Netzfrequenz mit derselben Auswahl wie der Dialog „Grid Health“ (solar.js); ohne gültigen Wert keine Zahl
+    const fq = typeof resolveGridFrequencyDisplay === 'function' ? resolveGridFrequencyDisplay(L) : null;
     M.netz = {
+      frequenz: fq && fq.valid ? fq.frequencyHz : null,
+      frequenzText: fq && fq.valid ? fmtZ(fq.frequencyHz, 2) + ' Hz' : '',
+      frequenzHinweis: fq && fq.valid ? fq.message : '',
       w: wert(netz, 'Kein gültiger Netzwert vom E3DC-Leistungsmesser'),
       text: netz === null ? 'Netz' : (netz > SCHWELLE_W ? 'Bezug' : (netz < -SCHWELLE_W ? 'Einspeisung' : 'Netz')),
       farbe: netz === null ? FARBE.unbekannt : (netz < -15 ? FARBE.grid_export : (netz > 15 ? FARBE.grid_import : FARBE.grid)),
@@ -1025,7 +1027,7 @@
     // Wertekarten
     const C = Lt.chips, cs = [];
     if (zwei && M.pv.zugeordnet) {
-      M.pv.dach.forEach((fl, i) => cs.push(chip(C['pv' + (i + 1)], Lt, { label: Lt.m ? 'Fläche ' + fl.nr + (richtung(fl.azi) ? ' ' + richtung(fl.azi) : '') : fl.titel, v: fl.w.v, text: fmtW(fl.w.v), why: fl.w.why, farbe: FARBE.pv, tip: fl.titel })));
+      M.pv.dach.forEach((fl, i) => cs.push(chip(C['pv' + (i + 1)], Lt, { label: Lt.m ? (fl.name || 'Fläche ' + fl.nr) + (richtung(fl.azi) ? ' ' + richtung(fl.azi) : '') : fl.titel, v: fl.w.v, text: fmtW(fl.w.v), why: fl.w.why, farbe: FARBE.pv, tip: fl.titel })));
     } else {
       cs.push(chip(C.pvEinzel, Lt, { label: Lt.m ? (M.pv.inklExt ? 'PV inkl. Zusatz' : (M.ext.sichtbar ? 'E3DC-PV' : 'PV')) : M.pv.hauptTitel, v: M.pv.haupt.v, text: fmtW(M.pv.haupt.v), why: M.pv.haupt.why,
         sub: zwei ? 'Aufteilung je Fläche nicht zugeordnet' : '', farbe: FARBE.pv,
@@ -1033,10 +1035,11 @@
     }
     const nz = M.netz;
     cs.push(chip(C.netz, Lt, {
-      label: Lt.m ? nz.text : 'Netz' + (nz.preis !== null ? ' · ' + fmtZ(nz.preis, 1) + ' ct/kWh' : ''),
+      label: Lt.m ? nz.text : 'Netz' + (nz.frequenzText ? ' · ' + nz.frequenzText : '') + (nz.preis !== null ? ' · ' + fmtZ(nz.preis, 1) + ' ct/kWh' : ''),
       v: nz.w.v, text: nz.w.v === null ? '--' : (Lt.m ? fmtW(Math.abs(nz.w.v)) : nz.text + ' ' + fmtW(Math.abs(nz.w.v))), why: nz.w.why, farbe: nz.farbe,
       phasen: Lt.m ? '' : phasenBalken(M, C.netz[2]),
       tip: 'Netz: positiv Bezug, negativ Einspeisung · Hausanschluss je Phase' + (nz.sicherung ? ' ' + fmtZ(nz.sicherung, 0) + ' A' : '')
+        + (nz.frequenzText ? ' · Netzfrequenz ' + nz.frequenzText + ': ' + nz.frequenzHinweis : '')
         + (nz.preisStufe ? ' · Preisstufe ' + ({ cheap: 'günstig', average: 'mittel', expensive: 'teuer' }[nz.preisStufe] || nz.preisStufe) : ''),
     }));
     const ak = M.akku;
@@ -1203,7 +1206,7 @@
     t.push(kachel(M.pv.hauptTitel, fmtW(M.pv.haupt.v), M.pv.haupt.why, FARBE.pv, M.pv.dach.length > 1 && !M.pv.zugeordnet ? 'Aufteilung je Fläche nicht zugeordnet' : ''));
     if (M.ext.sichtbar) t.push(kachel(M.ext.titel, fmtW(M.ext.w.v), M.ext.w.why, FARBE.external_pv, 'eigener Wechselrichter'));
     t.push(kachel(M.netz.text === 'Netz' ? 'Netz' : 'Netz · ' + M.netz.text, M.netz.w.v === null ? '--' : fmtW(Math.abs(M.netz.w.v)), M.netz.w.why, M.netz.farbe,
-      M.netz.phasenText ? M.netz.phasenText.join(' · ') : 'Phasen --'));
+      (M.netz.phasenText ? M.netz.phasenText.join(' · ') : 'Phasen --') + (M.netz.frequenzText ? ' · ' + M.netz.frequenzText : '')));
     t.push(kachel(M.akku.text, M.akku.w.v === null ? '--' : fmtW(Math.abs(M.akku.w.v)), M.akku.w.why, M.akku.farbe, 'Ladestand ' + (M.akku.soc.v === null ? '--' : Math.round(M.akku.soc.v) + ' %')));
     t.push(kachel(M.haus.titel, fmtW(M.haus.w.v), M.haus.w.why || M.haus.grund, FARBE.home, M.haus.inkl.length ? 'Einzelmessung fehlt' : ''));
     if (v.sichtbar) t.push(kachel('Verbrauch gesamt', (v.untergrenze ? '≥ ' : '') + fmtW(v.w.v), v.w.why || v.grund, FARBE.consumption, v.untergrenze ? 'unvollständig' : ''));

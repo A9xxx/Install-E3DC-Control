@@ -1,9 +1,9 @@
 {
-  "version": "5.6.4a",
+  "version": "5.6.5",
   "min_version": "4.0.0",
-  "stable_release": "v5.6.4a",
-  "release_date": "2026-12-18",
-  "description": "v5.6.4a - Config-Editor nennt beim Speichern das Feld mit unzulässigem Wert, statt ohne Reaktion zu bleiben; kWp-Werte der PV-Aufteilung mit beliebigen Nachkommastellen",
+  "stable_release": "v5.6.5",
+  "release_date": "2026-12-19",
+  "description": "v5.6.5 - Börsenpreise des Folgetags aus Energy-Charts, wenn SMARD sie verspätet veröffentlicht, übersichtlichere PV-Einstellungen, Gesamtleistung der PV-Anlage aus der Flächentabelle, neue Speicherregelung lädt im Markthalten aus PV weiter",
   "update_strategy": "backup_replace_restart_v1",
   "installer_requires": "python3",
   "sanitized_republication": false,

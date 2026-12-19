@@ -1,3 +1,40 @@
+# E3DC-Control v5.6.5
+
+E3DC-Control 5.6.5 ist ein Funktions- und Korrekturupdate zu 5.6.4a. Die wichtigsten Änderungen betreffen die Börsenpreise des Folgetags, die PV-Einstellungen im Config-Editor mit einer gemeinsamen Quelle für die Gesamtleistung der Anlage und die neue Speicherregelung.
+
+## Vor dem Update und geändertes Verhalten
+
+- **Während des Updates kein Fahrzeug anstecken.** Solange die Dienste neu starten, regelt E3DC-Control keine Wallbox.
+- **Börsenpreise des Folgetags:** Fehlen bei SMARD ab 14 Uhr die Preise des nächsten Tages, ergänzt E3DC-Control die fehlenden Viertelstunden aus Energy-Charts (Gebotszone DE-LU, ohne Token) und vermerkt das als Warnung im Log. Vorhandene SMARD-Werte bleiben unverändert. Tibber, aWATTar und ENTSO-E als gewählte Quelle sind nicht betroffen.
+- **PV-Einstellungen:** Ist die Tabelle „PV-Flächen und Wechselrichtergruppen“ eingerichtet, blendet der Config-Editor die Zeilen „forecast1“ bis „forecast3“ und FC1 bis FC4 aus, weil sie dann nicht wirken; ihre Werte bleiben gespeichert. Die Anleitung für das Solcast-Konto steht jetzt in der Hilfe unter „Solcast einrichten“.
+- **Gesamtleistung der PV-Anlage:** Langzeit- und EEG-Auswertung, die theoretische PV-Leistung nach Sonnenstand im Dashboard und der Speicherplan nehmen die kWp bei eingerichteter Tabelle aus der Tabelle, sonst aus den Dachflächen-Zeilen, wie Prognose und Direktvermarktung. Meldet die Anlage keine Spitzenleistung, rechnet der Speicherplan jetzt mit den eingetragenen kWp statt mit einer Schätzung aus der Ladeleistung. Kennzahlen, die auf der Gesamtleistung beruhen, können sich dadurch ändern.
+
+## Änderungen
+
+- **Neue Speicherregelung (experimentell):** Nach erreichtem Netzladeziel, beim Warten auf das Netzladen nach Börsenpreis und im Negativpreis-Halten lässt sie die Ladegrenze offen wie die bestehende Regelung; die PV lädt weiter. Bisher galt dort die Ladegrenze der Ladekurve, und überschüssige PV ging ins Netz. Die Markt-Entladesperre für ein späteres teureres Preisfenster lädt weiter nur innerhalb der Ladekurve.
+- **Config-Editor, PV-Anlage:** Der Kasten „PV-Flächen und Wechselrichtergruppen“ zeigt keine Kennungen mehr; sie stehen unter „Erweitert“. Die Solcast-Site steht mit ihrem Konto direkt bei der Gruppe bzw. bei jeder Fläche, neben dem Winkel der Ausrichtung gibt es eine Auswahl der Himmelsrichtung, und die Abrufe am Tag stehen beim jeweiligen API-Schlüssel.
+- **Anlagenbild (experimentell):** Die Dachflächen kommen aus derselben Einstellung wie Prognose und Schneeschalter, mit der Bezeichnung der Gruppe und, wenn die E3DC-Flächen je einem String zugeordnet sind, mit ihrer Leistung einzeln. Die Netzkarte nennt die Netzfrequenz, etwa „Netz · 50,01 Hz“.
+- **Installationszentrale, Karte der neuen Speicherregelung:** Führt die neue Regelung bei aktiver Notstromreserve, beginnt die Zeile „Führung“ mit „Notstromreserve hält“. Die Zeile der Schrankenbefunde nennt den Zeitpunkt des jüngsten Befunds. Nach einem Update beginnt der Tageszähler „Heute“ neu und nennt seinen Beginn.
+- **Vergleichsbetrieb der neuen Speicherregelung:** Gibt die neue Regelung bei fehlenden Messdaten die Grenzen an das Gerät zurück oder hält sie eine aktive Entladesperre, zählt das nicht mehr als Schrankenbefund „DATEN“. Ein Lade-, Entlade- oder Netzbefehl bei fehlenden Messdaten zählt weiter als Befund.
+
+## Bekannte Grenzen
+
+- Energy-Charts ergänzt nur einen lückenlos an die SMARD-Werte anschließenden Folgetag; sonst bleibt es bei den SMARD-Werten.
+- Neue Speicherregelung und Anlagenbild bleiben experimentell und standardmäßig ausgeschaltet.
+- Die in den Release Notes zu 5.6.4 genannten Grenzen gelten weiter.
+
+## Updatehinweise
+
+- **Bare Metal:** Über „System Update“ aktualisieren und anschließend die Seite neu laden.
+- **Docker:** Den bestehenden Updateweg verwenden. Einen festen Versionsstand bei Veröffentlichung bewusst auf 5.6.5 ändern; eine reine Image-Aktualisierung ohne Neuerstellen des Containers aktiviert die neue Version nicht.
+- **Von älteren Versionen:** Die Updatehinweise der übersprungenen Versionen gelten weiter.
+
+## Rückfall
+
+Auf Bare Metal das beim Update angelegte verifizierte Backup verwenden. Bei Docker den bestehenden Updateweg mit der vorherigen Version 5.6.4a nutzen und den Container neu erstellen.
+
+---
+
 # E3DC-Control v5.6.4a
 
 E3DC-Control 5.6.4a ist ein Korrekturupdate zu 5.6.4. Es behebt, dass „Alle Änderungen speichern“ im Config-Editor ohne Reaktion bleiben konnte. An der Regelung ändert sich nichts.

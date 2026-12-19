@@ -179,6 +179,9 @@ function lzParseDecimal($value) {
 }
 
 function lzForecastCapacityKwp($config) {
+    // Flächentabelle wie Prognose und Schneeschalter, sonst die Dachflächen-Zeilen
+    $tabelle = e3dcPvTableKwp($config);
+    if ($tabelle !== null) return $tabelle;
     $total = 0.0;
     foreach (['forecast1', 'forecast2', 'forecast3'] as $key) {
         $raw = lzConfigString($config, $key, '');

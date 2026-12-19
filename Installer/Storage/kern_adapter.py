@@ -163,8 +163,11 @@ def _bestand_auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_da
             # Planübergangs-Karenz des Produkts: Es hält den Vertrag an der Slotgrenze bis zum Folgeplan,
             # höchstens PLAN_STALE_GRACE_MS über das Vertragsende; der Kern hält im selben Fenster.
             ende = max(ende, vertrag_ende + PLAN_STALE_GRACE_MS / 1000.0)
+        # Rund ums Netzladen und im Negativpreis lässt das Produkt die Ladegrenze offen („PV lädt weiter“); nur die
+        # Markt-Entladesperre lädt innerhalb der Kurve.
+        weiter = state != "market_discharge_hold"
         if ende is not None and beginn is not None:
-            return k.Auftrag("HALTEN", beginn, ende, "produkt, Marktvertrag"), None
+            return k.Auftrag("HALTEN", beginn, ende, "produkt, Marktvertrag", pv_laedt_weiter=weiter), None
         if state == "market_grid_done_hold" and ende is not None:
             # Fertig-Latch ohne Planvertrag: Der Erzeuger hält nach erreichtem Netzladeziel bis zum Fensterende und
             # prüft Plan, Freigabe und Ladestand wie der Latch; der Kern hält bis zu diesem Ende. Einen Beginn nennt
@@ -174,7 +177,7 @@ def _bestand_auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_da
             beginn = (vorher.beginn_s if isinstance(vorher, k.Auftrag) and vorher.modus == "HALTEN"
                 and vorher.quelle == "produkt, Marktvertrag" and vorher.ende_s == ende and vorher.beginn_s <= jetzt
                 else jetzt)
-            return k.Auftrag("HALTEN", beginn, ende, "produkt, Marktvertrag"), None
+            return k.Auftrag("HALTEN", beginn, ende, "produkt, Marktvertrag", pv_laedt_weiter=True), None
         return None, "Markthalten ohne Vertragsfenster"
     if state in ("market_grid_charge", "market_negative_absorb_grid"):
         ziel = quelle.get("market_economics_target_soc_pct", forecast.get("grid_charge_target_soc_pct"))

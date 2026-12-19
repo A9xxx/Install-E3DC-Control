@@ -67,14 +67,22 @@ Im Config-Editor „Erweiterte Ansicht“ → „Peripherie › Erzeuger › PV-
 nicht erforderlich. Die vierte und jede weitere physische PV-Fläche wird nur
 über diesen Kasten angelegt; „Dachflächen & PV-Ausrichtungen“ bietet drei Flächen.
 
-Mit „Wechselrichtergruppe“ eine Gruppe anlegen und unter „Kopplung“ „E3DC-DC“
-oder „Externer AC-WR“ wählen. Die Kopplung gilt für jede Fläche der Gruppe.
-Flächen unterschiedlicher Kopplung benötigen getrennte Gruppen. Mit „Fläche hinzufügen“
-weitere Flächen ergänzen und jeweils „Neigung °“, „Ausrichtung °“ und „kWp“
-eintragen. Für die Ausrichtung gilt: Süd = 0°, Ost = −90°, West = +90°,
-Nord = ±180°. Bestehende Gruppen- und Flächen-IDs bleiben erhalten.
+Mit „Wechselrichtergruppe“ eine Gruppe anlegen, optional eine Bezeichnung vergeben
+und unter „Kopplung“ „E3DC-DC“ oder „Externer AC-WR“ wählen. Die Kopplung gilt für
+jede Fläche der Gruppe. Flächen unterschiedlicher Kopplung benötigen getrennte
+Gruppen. Mit „Fläche hinzufügen“ weitere Flächen ergänzen und jeweils „Neigung °“,
+„Ausrichtung °“ und „kWp“ eintragen. Für die Ausrichtung gilt: Süd = 0°, Ost = −90°,
+West = +90°, Nord = ±180°; die Auswahl neben dem Winkel setzt die Himmelsrichtung,
+freie Winkel bleiben möglich. Gruppen- und Flächenkennungen vergibt E3DC-Control;
+sie stehen unter „Erweitert“ und bleiben beim Bearbeiten erhalten.
 „Bestehende Flächen übernehmen“ bietet die Übernahme vorhandener Angaben an;
 vor dem Speichern die Zuordnung kontrollieren.
+
+Ist der Kasten mit mindestens einer Gruppe eingerichtet, rechnen Prognose,
+Schneeschalter, Anlagenbild sowie Langzeit-, EEG- und Direktvermarktungsauswertung
+nur mit ihm. Die Zeilen „forecast1“ bis „forecast3“ und FC1 bis FC4 wirken dann
+nicht; der Config-Editor blendet sie aus und behält ihre Werte. Nach „Tabelle leeren“
+und Speichern gelten sie wieder.
 
 Eine leer gespeicherte Liste ohne Gruppe und ohne Solcast-Zuordnung gilt wie
 keine Liste: Die Prognose rechnet dann mit den Flächen aus „Dachflächen &
@@ -102,11 +110,14 @@ Beispiel mit zwei Gruppen und vier Flächen (frei gewählte Werte):
 Bei einem externen Wechselrichter mit 4 000 W AC-Nennleistung einmal „4000“
 in „Externe AC-WR-Leistung (W)“ eintragen, gemeinsam für Ost und West.
 Die vierte Fläche mit „Fläche hinzufügen“ in der Gruppe „Nebendach“ ergänzen.
-Bei Solcast-Nutzung die Resource IDs unter „Solcast-Zuordnungen“ den passenden
-Gruppen oder Flächen zuordnen. Eine Resource darf nur einmal vorkommen. Für
-mehrere Ziele die Allokationen als JSON angeben. Die Anteile müssen zusammen
-1,0 ergeben. Abschließend Statuszeile und „Technische Vertragsvorschau“
-prüfen und „Speichern“ wählen.
+Bei Solcast-Nutzung die Resource ID mit Konto direkt im Feld „Solcast-Site“
+eintragen: bei einer Gruppe mit einer Fläche neben der Kopplung, bei mehreren
+Flächen an jeder Fläche. Ein leeres Feld heißt: keine Solcast-Site. Eine Resource
+darf nur einmal vorkommen. Eine Site für eine ganze Gruppe mit mehreren Flächen
+oder für mehrere Ziele mit Anteilen liegt unter „Erweitert“ („Solcast-Zuordnung“,
+Allokationen als JSON, Anteile zusammen 1,0). Abschließend die Statuszeile prüfen
+und „Speichern“ wählen. Die Schritt-für-Schritt-Anleitung für das Solcast-Konto
+steht in der Hilfe unter „Solcast einrichten“.
 
 E3DC-Control speichert zu jedem Flächenziel auch dessen Wechselrichtergruppe.
 Bei Allokationen fasst es die Anteile für frühere Dienstversionen je Gruppe

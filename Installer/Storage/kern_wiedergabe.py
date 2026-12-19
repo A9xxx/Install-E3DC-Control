@@ -12,7 +12,7 @@ from .kern_uebergabe import auftauen
 
 NAME = "speicherkern.wds"
 SCHEMA = "speicherkern.vergleich"
-VERSION = 1
+VERSION = 2  # 2: Auftrag.pv_laedt_weiter (Halten rund ums Markt-Netzladen)
 GRENZE = 8 * 1024 * 1024
 # Feste Typen und Reihenfolge des Drahtformats. Keine Klassen aus der Datei laden.
 TYPEN = (k.Eingang, k.Messwert, k.Verbraucher, k.HaltezonenEingang, k.Kurve, k.Netzpunkt,
@@ -22,7 +22,7 @@ TYPEN = (k.Eingang, k.Messwert, k.Verbraucher, k.HaltezonenEingang, k.Kurve, k.N
 FELDER = {typ: tuple(f.name for f in fields(typ)) for typ in TYPEN}
 # Versionsbindung der Positivliste. Neue Felder (auch numerische Kennungen) brauchen eine eigene Prüfung.
 SIGNATUR = "|".join(typ.__name__ + ":" + ",".join(namen) for typ, namen in FELDER.items())
-if hashlib.sha256(SIGNATUR.encode()).hexdigest() != "9f5b29bd0751855d20409066f6e068c109a3dd2542b4f310f8ffcfdd9a7804dd":
+if hashlib.sha256(SIGNATUR.encode()).hexdigest() != "2ded3405f6f3118e997372e6aca0030802673592673092d72e35da4b4c9590a3":
     raise ValueError("Geänderte Kernfelder benötigen eine neue Satzversion")
 WORTE = frozenset((*k.AUFTRAGSMODI, *k.GANZ_GETRAGEN, "", "FREI", "KURVE", "LADEN",
     "manual", "wallbox, gewolltes Netzladen", "akku", "netz", "eigene", "geraet", "vorhalt",

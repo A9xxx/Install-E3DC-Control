@@ -268,7 +268,10 @@ Schrankenkonflikte (auch verdeckte) und Schreibwege, die Funktionsabdeckung sowi
 die Laufzeit p95. Im Vergleichsbetrieb steuert die neue Regelung keine Geräte.
 Führt sie den Speicher (experimenteller Schalter „Neue Speicherregelung führt den
 Speicher“), heißt die Karte „Neue Speicherregelung führt“ und nennt Code und Satz
-ihres letzten Schritts. Nach einem Rückweg zum bisherigen Regler nennt sie die
+ihres letzten Schritts; bei aktiver Notstromreserve steht „Notstromreserve hält“
+davor. Die Zeile der Schrankenkonflikte zählt die letzten 14 Tage und nennt, wann
+der jüngste Befund war („zuletzt heute“ oder Tag und Stunde). Nach einem Update
+beginnt der Tageszähler „Heute“ neu und nennt seinen Beginn, etwa „(seit 07:45)“. Nach einem Rückweg zum bisherigen Regler nennt sie die
 Rückweg-Meldung mit Zeitpunkt, Grund im Klartext und festem Code, etwa
 „Schalter ausgeschaltet“, „Direktvermarktung eingeschaltet“ oder „Funktion nicht
 abgedeckt: …“. Ist der Schalter eingeschaltet, ohne dass die neue Regelung führt,

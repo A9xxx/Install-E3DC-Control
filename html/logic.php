@@ -91,8 +91,12 @@ if ($wpType === 2) {
 if (!empty($_c['heizstab_ip']) && $_c['heizstab_ip'] !== '0.0.0.0') { $hsEnabled = true; }
 if (!empty($_c['shelly_heiz_ip']) && $_c['shelly_heiz_ip'] !== '0.0.0.0') { $hsEnabled = true; }
 
-// PV-Strings aus Config (forecast1..N)
-for ($i = 1; $i <= 5; $i++) {
+// PV-Flächen: Flächentabelle wie Prognose und Schneeschalter, sonst die Dachflächen-Zeilen (forecast1..N)
+$pvTabelle = e3dcPvTableSurfaces($_c);
+foreach ($pvTabelle ?? [] as $fl) {
+    $pvStrings[] = ['tilt' => $fl['neig'], 'azimuth' => $fl['azi'], 'power' => $fl['kwp'] * 1000];
+}
+for ($i = 1; $i <= 5 && $pvTabelle === null; $i++) {
     $fKey = 'forecast' . $i;
     if (!empty($_c[$fKey]) && preg_match('/([\d\.\-]+)\/([\d\.\-]+)\/([\d\.]+)/', $_c[$fKey], $m)) {
         $p = parseConfigFloat($m[3]) * 1000;

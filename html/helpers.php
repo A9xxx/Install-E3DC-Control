@@ -10775,7 +10775,64 @@ function e3dcEegParseDecimal($value) {
     return is_numeric($value) ? (float)$value : null;
 }
 
+/**
+ * Dachflächen aus der Flächentabelle „PV-Flächen und Wechselrichtergruppen“ (pv_forecast_topology_config), wie sie
+ * Prognose und Schneeschalter lesen: null ohne eingerichtete Gruppen (dann gelten die Dachflächen-Zeilen), sonst
+ * je Fläche name, neig, azi, kwp, kopplung, strings. Gruppen mit ungültiger Kopplung und Flächen ohne gültige
+ * Neigung, Ausrichtung und kWp fehlen. Konfigurationswerte dürfen als ['value' => …] vorliegen. loadE3dcConfig()
+ * übergeht Werte, die als Objekt gespeichert sind; fehlt der Schlüssel deshalb, gilt der gespeicherte Wert aus der
+ * Konfigurationsdatei (wie bei getEnergyFlowUiConfig()).
+ */
+function e3dcPvTableSurfaces($config): ?array
+{
+    static $ausDatei = [];
+    $tabelle = is_array($config) ? ($config['pv_forecast_topology_config'] ?? null) : null;
+    if ($tabelle === null && is_array($config) && !array_key_exists('pv_forecast_topology_config', $config)) {
+        if (!array_key_exists('wert', $ausDatei)) {
+            $ausDatei['wert'] = array_change_key_case(loadE3dcRawConfigData(), CASE_LOWER)['pv_forecast_topology_config'] ?? null;
+        }
+        $tabelle = $ausDatei['wert'];
+    }
+    if (is_array($tabelle) && array_key_exists('value', $tabelle) && !isset($tabelle['generator_groups'])) $tabelle = $tabelle['value'];
+    if (is_string($tabelle)) $tabelle = trim($tabelle) === '' ? null : json_decode($tabelle, true);
+    $gruppen = is_array($tabelle) && is_array($tabelle['generator_groups'] ?? null) ? $tabelle['generator_groups'] : [];
+    if (!$gruppen) return null;
+    $zahl = function ($v) {
+        if (is_bool($v) || $v === null || $v === '') return null;
+        if (is_string($v)) $v = str_replace(',', '.', trim($v));
+        return is_numeric($v) && is_finite((float)$v) ? (float)$v : null;
+    };
+    $text = fn($v, int $max) => is_scalar($v) ? substr(trim((string)$v), 0, $max) : '';
+    $flaechen = [];
+    foreach ($gruppen as $gruppe) {
+        if (!is_array($gruppe)) continue;
+        $kopplung = strtoupper(str_replace('-', '_', $text($gruppe['coupling'] ?? '', 20)));
+        // Eine Gruppe ohne Flächenliste, aber mit eigener Geometrie ist selbst die Fläche (wie die Prognose)
+        $roh = $gruppe['surfaces'] ?? (array_intersect_key($gruppe, ['tilt' => 1, 'azimuth' => 1, 'kwp' => 1]) ? [$gruppe] : null);
+        if (!in_array($kopplung, ['E3DC_DC', 'EXTERNAL_AC'], true) || !is_array($roh)) continue;
+        foreach ($roh as $flaeche) {
+            if (!is_array($flaeche)) continue;
+            [$neig, $azi, $kwp] = [$zahl($flaeche['tilt'] ?? null), $zahl($flaeche['azimuth'] ?? null), $zahl($flaeche['kwp'] ?? null)];
+            if ($neig === null || $azi === null || $kwp === null || $kwp <= 0) continue;
+            // Strings stehen je Fläche; bei einer Gruppe mit genau einer Fläche auch an der Gruppe
+            $strings = $flaeche['strings'] ?? (count($roh) === 1 ? ($gruppe['strings'] ?? '') : '');
+            $flaechen[] = ['name' => $text($gruppe['inverter_group'] ?? '', 40), 'neig' => $neig, 'azi' => $azi, 'kwp' => $kwp,
+                'kopplung' => $kopplung, 'strings' => $text($strings, 20)];
+        }
+    }
+    return $flaechen;
+}
+
+/** Gesamt-kWp der Flächentabelle oder null ohne eingerichtete Gruppen (dann gelten die Dachflächen-Zeilen). */
+function e3dcPvTableKwp($config): ?float
+{
+    $flaechen = e3dcPvTableSurfaces($config);
+    return $flaechen === null ? null : round(array_sum(array_column($flaechen, 'kwp')), 4);
+}
+
 function e3dcEegForecastCapacityKwp($config) {
+    $tabelle = e3dcPvTableKwp($config);
+    if ($tabelle !== null) return $tabelle;
     $total = 0.0;
     foreach (['forecast1', 'forecast2', 'forecast3', 'forecast4', 'forecast5'] as $key) {
         $raw = e3dcEegConfigString($config, $key, '');

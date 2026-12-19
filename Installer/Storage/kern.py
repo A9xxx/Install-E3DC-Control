@@ -239,6 +239,8 @@ class Auftrag:
     netzrueckfall: Netzrueckfall | None = None  # nur VORAB
     druckveto: bool = False                      # Abregeldruck sperrt die Entladung (Platzschaffen)
     pv_laderecht: PvLaderecht | None = None       # nur PVLADEN
+    # Nur HALTEN rund ums Markt-Netzladen (Warten, Ziel erreicht, Negativpreis): Ladegrenze ist die Gerätegrenze.
+    pv_laedt_weiter: bool = False
     tagesgrenze_wh: float | None = None          # Tageskonto der Entladung je Kalendertag (Platzschaffen)
     platz: Platzregel | None = None              # nur Platzschaffen
 
@@ -1246,6 +1248,10 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
             netz_jetzt = e.netz.zahl(e.jetzt_s, -LEISTUNG_MAX_W, LEISTUNG_MAX_W)
             ladegrenze = (0.0 if netz_jetzt is None or netz_jetzt > formung.importwaechter_w
                           else min(ladegrenze, max(0.0, formung.reservierung_w)))
+    if code == "PLAN_HALTEN" and a.pv_laedt_weiter:
+        # Markthalten rund ums Netzladen wie der bisherige Regler („PV lädt weiter“): Laden aus dem Netz heißt, die
+        # PV reicht laut Plan nicht; statt der Kurvenkappe gilt die Gerätegrenze. Der Anspruch bleibt die Kurvenrate.
+        ladegrenze = laden
     if pv_speichern:
         # PV speichern öffnet die Ladegrenze bis zur Rate des Auftrags, bei harter Exportgrenze bis zur Gerätegrenze,
         # mit DC-only höchstens bis zum E3DC-DC-Überschuss. Die normale Ladegrenze senkt der Auftrag nie.

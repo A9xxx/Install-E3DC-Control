@@ -158,8 +158,9 @@ def _stundenwirkungen(bloecke, stunden):
     return werte
 
 
-def zustand_laden(daten, aggregate=None, *, jetzt, boot_id):
-    """Versionierte Wiederaufnahme; Prozessproben werden immer frisch berechnet."""
+def zustand_laden(daten, aggregate=None, *, jetzt, boot_id, stand=None):
+    """Versionierte Wiederaufnahme; Prozessproben werden immer frisch berechnet. Nach einem Wechsel des Programmstands
+    (``stand``) beginnt der Tageszähler neu, damit „Heute“ keine Zyklen der vorigen Version mitzählt."""
     try:
         if (not isinstance(daten, dict) or not _form(daten)
                 or daten.get("schema") != SCHEMA or daten.get("version") != VERSION
@@ -189,9 +190,10 @@ def zustand_laden(daten, aggregate=None, *, jetzt, boot_id):
             if not _statistik_gueltig(h) or not _statistik_gueltig(day):
                 return Schatten()
             z.gedaechtnis = {"stunde": h}
-            z.heute = day
             z.wirkung_stunde = _wirkungsmatrix(daten.get("wirkung_stunde"))
-            z.wirkung_heute = _wirkungsmatrix(daten.get("wirkung_heute"))
+            if stand is None or daten.get("stand") == stand:
+                z.heute = day
+                z.wirkung_heute = _wirkungsmatrix(daten.get("wirkung_heute"))
         if isinstance(daten.get("budget_zustand"), dict):
             z.gedaechtnis["vergleich"] = {"nach_neustart": False, "budget": deepcopy(daten["budget_zustand"])}
         if isinstance(daten.get("ausfall_zustand"), dict):
@@ -678,8 +680,9 @@ def vergleichen(u, e, r, projektion, gedaechtnis, funktionsstatus, *, neustart=F
         "INSEL" if e.notstrom.wert in (1, 4) and (grid > 0 or not r.soll.grenzen_frei and (lade > 0 or entlade > 0)) else
         "LADESP" if e.auftrag and e.auftrag.modus == "LADESP" and e.auftrag.beginn_s <= e.jetzt_s < e.auftrag.ende_s and lade > 0 else
         "RESERVE_BUDGET" if zahl(akku) and akku > 0 and an_reserve else
-        "DATEN" if r.grundcode == "DATENFEHLER" and hyp_sets and not (
-            r.folgezustand.reserve_aktiv and entlade == 0 and grid == 0) else None)
+        # Wie bei AUS und INSEL zählt nur ein Lade-, Entlade- oder Netzbefehl; Rückgabe und Entladesperre sind der
+        # vereinbarte Rückfall bei fehlenden Daten.
+        "DATEN" if r.grundcode == "DATENFEHLER" and (grid > 0 or not r.soll.grenzen_frei and (lade > 0 or entlade > 0)) else None)
     # Reihenfolge ist der Vertrag: A4, U, A3, A0, A2, A1, gleich.
     if schreibweg:
         klasse, code = "A4", "SCHREIBWEG"
@@ -872,7 +875,9 @@ def fortschreiben(z, vergleich, *, jetzt, stunde, tag, laufzeit_ms, e=None, r=No
         neu.wirkung_stunden = {row[0]: abgeschlossen[row[0]] for row in neu.stunden if row[0] in abgeschlossen}
     if neu.heute is None or neu.heute["tag"] != tag:
         neu.wirkung_heute = {}
-        neu.heute = _neu_stunde(stunde, tag)
+        # Ein neu angelegter Tageszähler (Start, neuer Programmstand) beginnt mit dem ersten Zyklus, der Tageswechsel
+        # zur vollen Stunde.
+        neu.heute = _neu_stunde(jetzt if neu.heute is None else stunde, tag)
     if gedaechtnis is not None:
         neu.gedaechtnis["vergleich"] = gedaechtnis
     klasse, pair = vergleich["klasse"], vergleich.get("moduspaar")
@@ -981,7 +986,7 @@ def aggregat_projektion(z):
         rows = rows[1:]
 
 
-def ramdisk_projektion(z, *, boot_id):
+def ramdisk_projektion(z, *, boot_id, stand=None):
     # Nur explizite Felder der Version 2. Optimierungsprobe und Vergleichsuhr
     # entstehen nach einem Prozessneustart neu; Reserve und Konten bleiben erhalten.
     kern = {name: getattr(z.kern_zustand, name) for name in KERN_FELDER}
@@ -996,7 +1001,7 @@ def ramdisk_projektion(z, *, boot_id):
     day = deepcopy(z.heute)
     if day:
         day["laufzeit_ms"] = _quantile(day["laufzeit_ms"])
-    return dict(schema=SCHEMA, version=VERSION, ts=z.ts, boot_id=boot_id,
+    return dict(schema=SCHEMA, version=VERSION, ts=z.ts, boot_id=boot_id, stand=stand,
         kern_zustand=kern, projektionszustand=projection,
         quellen_vorzustand={key: z.quellen_vorzustand.get(key)
             for key in ("previous_parallel_state", "previous_parallel_val", "zeit_s")},

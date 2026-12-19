@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
 
 
@@ -463,6 +464,33 @@ def configured_provider_bindings(config: Optional[Mapping[str, Any]]) -> list:
             "invalid": invalid,
         })
     return bindings
+
+
+# Muster als Text: Die Modulinitialisierung bleibt ohne Aufrufe (reiner Baustein); re hält das übersetzte Muster vor.
+_ROOF_ROW = r"(-?\d+(?:[.,]\d+)?)\s*/\s*(-?\d+(?:[.,]\d+)?)\s*/\s*(\d+(?:[.,]\d+)?)"
+
+
+def configured_surface_kwp(config: Optional[Mapping[str, Any]]) -> float:
+    """Gesamtleistung der Dachflächen aus derselben Quelle wie die Prognose.
+
+    Mit eingerichteter Flächentabelle zählen die Flächen der gültigen Gruppen,
+    sonst die Dachflächen-Zeilen forecast1–3 („Neigung/Ausrichtung/kWp“).
+    Ohne gültige Angabe 0.0.
+    """
+
+    if has_explicit_topology_config(config):
+        return round(sum(
+            surface["kwp"]
+            for group in configured_generator_groups(config)
+            if not group.get("invalid")
+            for surface in group.get("surfaces", [])
+        ), 4)
+    cfg = {str(key).lower(): value for key, value in dict(config or {}).items()}
+    total = 0.0
+    for key in ("forecast1", "forecast2", "forecast3"):
+        for match in re.finditer(_ROOF_ROW, str(cfg.get(key) or "")):
+            total += float(match.group(3).replace(",", "."))
+    return round(total, 4)
 
 
 def legacy_provider_resource_duplicate_keys(

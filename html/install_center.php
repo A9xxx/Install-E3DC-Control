@@ -2516,9 +2516,14 @@ function installCenterStorageComparisonCard() {
     if (($leadField['aktiv'] ?? null) === true) {
         $leadCode = (string)($leadField['code'] ?? '');
         $leadText = (string)($leadField['satz'] ?? '');
+        $leadRow = $leadCode !== '' ? $leadCode . ' · ' . ($leadText !== '' ? $leadText : 'ohne Satz') : 'unbekannt';
+        if (($leadField['reserve_aktiv'] ?? null) === true) {
+            // Die aktive Notstromreserve sperrt die Entladung; sie steht vor Code und Satz des Schritts.
+            $leadRow = 'Notstromreserve hält · ' . $leadRow;
+        }
         $lead = ['title' => 'Neue Speicherregelung führt',
             'intro' => 'Die neue Regelung steuert den Speicher; der bisherige Regler rechnet als Rückweg mit.',
-            'rows' => ['Führung' => $leadCode !== '' ? $leadCode . ' · ' . ($leadText !== '' ? $leadText : 'ohne Satz') : 'unbekannt']];
+            'rows' => ['Führung' => $leadRow]];
     } elseif (($leadField['grund'] ?? '') === 'rueckweg') {
         $leadSince = is_numeric($leadField['seit_ts'] ?? null) ? date('d.m.Y H:i', (int)$leadField['seit_ts']) : 'unbekannt';
         $leadCode = (string)($leadField['code'] ?? 'unbekannt');
@@ -2545,17 +2550,24 @@ function installCenterStorageComparisonCard() {
     $shares = $rate($comparable, $cycles) . ' vergleichbar; A0 ' . $rate($counts[1] ?? 0, $comparable) . ', A1 ' . $rate($counts[2] ?? 0, $comparable) . ', A2 ' . $rate($counts[3] ?? 0, $comparable);
     $totalsKnown = is_array($state['heute'] ?? null) || is_array($aggregate['stunden'] ?? null);
     $a3 = $a4 = 0;
-    foreach (($aggregate['stunden'] ?? []) as $hour) {
-        if (($hour[1] ?? 0) == ($today['tag'] ?? -1)) continue;
-        $a3 += (int)($hour[4][4] ?? 0); $a4 += (int)($hour[4][5] ?? 0);
-    }
-    $a3 += (int)($counts[4] ?? 0); $a4 += (int)($counts[5] ?? 0);
     // Schrankenbefunde, die eine vorrangige Klasse (nicht vergleichbar, Schreibweg) verdeckt hat.
     $hidden = array_sum(array_map('intval', is_array($today['verdeckt'] ?? null) ? $today['verdeckt'] : []));
+    // Stundenbeginn des jüngsten Befunds (A3, A4 oder verdeckt) aus den abgeschlossenen Stunden.
+    $lastFinding = null;
     foreach (($aggregate['stunden'] ?? []) as $hour) {
-        if (($hour[1] ?? 0) == ($today['tag'] ?? -1) || !is_array($hour[11] ?? null)) continue;
-        $hidden += array_sum(array_map('intval', $hour[11]));
+        if (($hour[1] ?? 0) == ($today['tag'] ?? -1)) continue;
+        $found = (int)($hour[4][4] ?? 0) + (int)($hour[4][5] ?? 0)
+            + (is_array($hour[11] ?? null) ? array_sum(array_map('intval', $hour[11])) : 0);
+        $a3 += (int)($hour[4][4] ?? 0); $a4 += (int)($hour[4][5] ?? 0);
+        $hidden += is_array($hour[11] ?? null) ? array_sum(array_map('intval', $hour[11])) : 0;
+        if ($found > 0 && is_numeric($hour[0] ?? null)) $lastFinding = max((int)$lastFinding, (int)$hour[0]);
     }
+    $a3 += (int)($counts[4] ?? 0); $a4 += (int)($counts[5] ?? 0);
+    $findingToday = (int)($counts[4] ?? 0) + (int)($counts[5] ?? 0) + array_sum(array_map('intval', is_array($today['verdeckt'] ?? null) ? $today['verdeckt'] : [])) > 0;
+    $findingWhen = $findingToday ? 'zuletzt heute' : ($lastFinding !== null ? 'zuletzt ' . date('d.m.Y H', $lastFinding) . ' Uhr' : '');
+    // Der Tageszähler beginnt nach einem Versionswechsel neu; dann nennt die Zeile den Beginn.
+    $todaySince = is_numeric($today['beginn'] ?? null) && (int)$today['beginn'] >= strtotime('today', time()) + 300
+        ? ' (seit ' . date('H:i', (int)$today['beginn']) . ')' : '';
     // Häufigste Ursachen nicht vergleichbarer Zyklen heute, als feste Codes hinter den älteren 19; die Namen
     // stehen im Aggregat des Schreibers (eine Quelle).
     $codeNames = is_array($aggregate['codes_spalten'] ?? null) ? array_values(array_filter($aggregate['codes_spalten'], 'is_string')) : [];
@@ -2598,8 +2610,9 @@ function installCenterStorageComparisonCard() {
     $values = $lead['rows'] + [
         'Stand' => $status,
         'Letzter Vergleich' => $class . ' · ' . $pair,
-        'Heute' => $shares . ($causeText ? '; nicht vergleichbar: ' . implode('; ', $causeText) : ''),
-        'Schrankenkonflikte / Schreibweg' => $totalsKnown ? 'A3 ' . $a3 . ' / A4 ' . $a4 . ($hidden > 0 ? ' · verdeckt ' . $hidden : '') : 'unbekannt',
+        'Heute' => ltrim($todaySince . ' ') . $shares . ($causeText ? '; nicht vergleichbar: ' . implode('; ', $causeText) : ''),
+        'Schrankenkonflikte / Schreibweg' => $totalsKnown ? 'A3 ' . $a3 . ' / A4 ' . $a4 . ($hidden > 0 ? ' · verdeckt ' . $hidden : '')
+            . ($findingWhen !== '' && ($a3 + $a4 + $hidden) > 0 ? ' · ' . $findingWhen : '') : 'unbekannt',
         'Abdeckung / angefordert' => $coverage ? implode('; ', $coverage) : ($coverageKnown ? 'Keine Sonderfunktion konfiguriert' : 'unbekannt'),
         'Laufzeit p95' => is_numeric($p95) ? number_format($p95, 1, ',', '.') . ' ms' : 'unbekannt',
     ];

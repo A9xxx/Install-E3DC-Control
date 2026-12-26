@@ -284,8 +284,13 @@ function getEnergyFlowLabels() {
     return {...stored};
 }
 
+// Bei einer Farm heißt der Summenkreis von Haus aus „Farm“, ein Gerätekreis wie in der Einstellung.
+function flowDefaultLabel(key) {
+    return (window.E3DC_FARM_FLOW_LABELS || {})[key] || FLOW_LABEL_DEFAULTS[key];
+}
+
 function getFlowLabel(key) {
-    return normalizeFlowLabel(getEnergyFlowLabels()[key]) || FLOW_LABEL_DEFAULTS[key] || key;
+    return normalizeFlowLabel(getEnergyFlowLabels()[key]) || flowDefaultLabel(key) || key;
 }
 
 function applyEnergyFlowLabels(container = document.getElementById('flow-view')) {
@@ -404,7 +409,7 @@ function updateEnergyFlowLines(container = document.getElementById('flow-view'))
 function setEnergyFlowGenerationAggregateVisible(container, visible) {
     if (!container) return false;
     const generation = container.querySelector('[data-flow-node="generation"]');
-    const active = visible === true && !!generation;
+    const active = (visible === true || !!(container.dataset && container.dataset.flowFarm)) && !!generation;
     if (generation) generation.hidden = !active;
     container.classList.toggle('flow-has-generation-aggregate', active);
     container.querySelectorAll('[data-flow-generation-aggregate="1"]').forEach(line => {
@@ -527,6 +532,9 @@ function collectEnergyFlowNodes(container) {
 
 function setFlowEditorSelected(container, key) {
     if (!container || !flowEditorState) return;
+    // Die Gerätekreise einer Farm tragen gemeinsam die Farbe „Sonne“; der PV-Kreis selbst ist dort ausgeblendet.
+    if (key === 'pv' && container.dataset.flowFarm) key = 'farm_1';
+    const colorKey = /^farm_\d+$/.test(key) ? 'pv' : key;
     flowEditorState.selected = key;
     container.querySelectorAll('.flow-node.flow-selected').forEach(n => n.classList.remove('flow-selected'));
     const node = flowNodeByKey(container, key);
@@ -535,12 +543,12 @@ function setFlowEditorSelected(container, key) {
     const input = container.querySelector('[data-flow-color-input]');
     const labelInput = container.querySelector('[data-flow-label-input]');
     const fixedLabel = key === 'center';
-    if (select && [...select.options].some(opt => opt.value === key)) select.value = key;
-    if (input) input.value = getFlowColor(key);
+    if (select && [...select.options].some(opt => opt.value === colorKey)) select.value = colorKey;
+    if (input) input.value = getFlowColor(colorKey);
     if (labelInput) {
         labelInput.disabled = fixedLabel;
         labelInput.value = fixedLabel ? '' : normalizeFlowLabel(getEnergyFlowLabels()[key] || '');
-        labelInput.placeholder = fixedLabel ? 'Feste Beschriftung' : (FLOW_LABEL_DEFAULTS[key] || 'Anzeigename');
+        labelInput.placeholder = fixedLabel ? 'Feste Beschriftung' : (flowDefaultLabel(key) || 'Anzeigename');
     }
 }
 
@@ -562,6 +570,13 @@ function restoreEnergyFlowSnapshot(container, snapshot) {
 }
 
 function autoDistributeEnergyFlow(container) {
+    if (container.dataset.flowFarm) {
+        // Die Standardplätze einer Farm hängen von der Gerätezahl ab und kommen fertig vom Server.
+        container.querySelectorAll('[data-flow-node]').forEach(node => {
+            setFlowNodePosition(container, node.dataset.flowNode, Number(node.dataset.flowDefaultX), Number(node.dataset.flowDefaultY), {custom: true});
+        });
+        return;
+    }
     setFlowNodePosition(container, 'center', 50, 50);
     const nodes = [...container.querySelectorAll('[data-flow-node]')]
         .filter(node => !(node.hidden && node.dataset.flowOptional === '1'))
@@ -619,7 +634,7 @@ function energyFlowColorPatch(current, original) {
 
 function energyFlowLabelPatch(current, original) {
     const patch = {};
-    Object.keys(FLOW_LABEL_DEFAULTS).forEach(key => {
+    [...new Set([...Object.keys(FLOW_LABEL_DEFAULTS), ...Object.keys(window.E3DC_FARM_FLOW_LABELS || {})])].forEach(key => {
         if (key === 'center') return;
         const next = normalizeFlowLabel(current && current[key]);
         const before = normalizeFlowLabel(original && original[key]);
@@ -734,6 +749,7 @@ function initEnergyFlowLayoutEditor() {
     document.querySelectorAll('.flow-container[data-flow-layout]').forEach(container => {
         if (container.dataset.flowEditorReady === '1') return;
         container.dataset.flowEditorReady = '1';
+        initFarmFlow(container);
         applyEnergyFlowBaseColors(container);
         applyEnergyFlowLabels(container);
         initEnergyFlowHoverPanel(container);
@@ -750,6 +766,7 @@ function initEnergyFlowLayoutEditor() {
         const beginEdit = () => {
             setEnergyFlowSaveStatus(container, '');
             flowEditorState = {container, original: snapshotEnergyFlow(container), selected: 'pv', dragging: null, pendingDrag: null};
+            if (container.dataset.flowFarmOpen) toggleFarmDetails(container, '');
             container.classList.add('flow-editing');
             setFlowEditorSelected(container, 'pv');
         };
@@ -807,7 +824,7 @@ function initEnergyFlowLayoutEditor() {
             window.UI_ENERGY_FLOW = window.UI_ENERGY_FLOW || {};
             window.UI_ENERGY_FLOW.colors = {...getEnergyFlowColors(), [key]: normalizeFlowColor(colorInput.value)};
             applyEnergyFlowBaseColors(container);
-            setFlowEditorSelected(container, key);
+            setFlowEditorSelected(container, key === 'pv' && container.dataset.flowFarm && flowEditorState ? flowEditorState.selected : key);
         });
         if (labelInput) labelInput.addEventListener('input', () => {
             const key = (flowEditorState && flowEditorState.selected) || 'pv';
@@ -3925,7 +3942,7 @@ function updateMobileRingFlow(data, values) {
     // Gleiche Regel „Haus inkl. …“ wie Energiefluss und Anlagenbild (energyFlowHouseIncludes)
     const ringHouseShown = { wp: !!document.getElementById('f-node-wp'), heater: !!document.getElementById('f-node-hs') };
     setRingRow('m-ring-home-row', energyFlowHouseLabel(energyFlowHouseIncludes(data, ringHouseShown), 'Haus') + ' ' + homeDisplay, !Number.isFinite(home) || home !== 0);
-    if (String(data.wp_type) === '7') {
+    if (['7', '8'].includes(String(data.wp_type))) {
         setRingRow('m-ring-wp-row', 'WP ' + (data.wp === null || data.wp_power_valid === false ? 'unbekannt' : formatRingPower(data.wp)), true);
     } else {
         setRingRow('m-ring-wp-row', 'WP ' + formatRingPower(wpTotal), wpTotal > 20);
@@ -6972,6 +6989,7 @@ function storageBackupControlText(c) {
         backup_hard_grid_relief: 'harte Hausanschlussgrenze – Lockerung bis zur Gerätereserve angefordert',
         backup_dc_only_grid_forbidden: 'Quellenbindung verbietet Reserve-Netzladen',
         backup_forecast_change_pending: 'Reserve-Netzladen wartet auf bestätigte Prognoseänderung',
+        backup_refill_waiting: 'Reserve-Netzladen beginnt ab 3 % Fehlbetrag',
         price_gap: 'Preisquelle lückenhaft', no_price_below_limit: 'kein Preis streng unter der Grenze',
         tariff_stages_missing_or_invalid: 'Tarif fehlt oder ist ungültig', grid_charge_disabled: 'Reserve-Netzladen aus'
     };
@@ -7466,6 +7484,7 @@ function initEnergyFlowHoverPanel(container) {
     const panel = container.querySelector('[data-flow-hover-panel]');
     if (!panel) return;
     const hide = () => {
+        if (container.dataset.flowFarmOpen && showFarmDetails(container)) return;
         panel.classList.remove('is-visible');
         panel.setAttribute('aria-hidden', 'true');
     };
@@ -7473,6 +7492,7 @@ function initEnergyFlowHoverPanel(container) {
         if (node.dataset.flowNode === 'center') return;
         node.addEventListener('mouseenter', () => {
             if (container.classList.contains('flow-editing')) return;
+            if (node.dataset.flowFarmSlot && farmDetailsBelow(container)) return;
             const html = node.dataset.flowHoverHtml || '';
             if (!html) return;
             panel.innerHTML = html;
@@ -7483,6 +7503,194 @@ function initEnergyFlowHoverPanel(container) {
         node.addEventListener('mousemove', () => positionEnergyFlowHoverPanel(container, node));
         node.addEventListener('mouseleave', hide);
     });
+}
+
+// ---------------------------------------------------------------------------
+// Farm: weitere E3DC als eigene Kreise (nur Anzeige). Summen kommen immer vom Farm Controller.
+// ---------------------------------------------------------------------------
+
+const FARM_STRING_COLORS = ['#ffc107', '#fd7e14', '#e83e8c', '#8b5cf6', '#38bdf8', '#22c55e', '#94a3b8', '#f97316'];
+
+function farmNumber(value, minDigits, maxDigits = minDigits) {
+    return typeof value === 'number' && Number.isFinite(value)
+        ? value.toLocaleString('de-DE', {minimumFractionDigits: minDigits, maximumFractionDigits: maxDigits}) : null;
+}
+
+function farmWatts(value) {
+    return typeof value === 'number' && Number.isFinite(value) ? flowPlainWatts(value) : '--';
+}
+
+function farmDevice(data, slot) {
+    const devices = data && data.farm_devices && Array.isArray(data.farm_devices.devices) ? data.farm_devices.devices : [];
+    return devices.find(device => Number(device.slot) === Number(slot)) || {slot: Number(slot), valid: false, age_s: null, strings: []};
+}
+
+function farmReserve(data) {
+    const reserve = data && data.farm_devices ? data.farm_devices.reserve_pct : null;
+    return typeof reserve === 'number' && Number.isFinite(reserve) && reserve > 0 ? reserve : null;
+}
+
+function farmBelowReserve(device, data) {
+    const reserve = farmReserve(data);
+    return device.valid === true && reserve !== null && typeof device.soc_pct === 'number' && device.soc_pct < reserve;
+}
+
+function farmMissingText(device) {
+    const age = device.age_s;
+    let last = 'Noch keine Antwort.';
+    if (device.error === 'invalid_address') last = 'Keine gültige Adresse eingetragen.';
+    else if (typeof age === 'number' && Number.isFinite(age)) {
+        const span = age < 90 ? `${Math.round(age)} s` : (age < 5400 ? `${Math.round(age / 60)} min` : `${Math.round(age / 3600)} h`);
+        last = `Letzte Antwort vor ${span}.`;
+    }
+    return `${last} Regelung und Summen hängen nicht von diesem Gerät ab.`;
+}
+
+function farmRow(label, value) {
+    return `<div class="flow-hover-row"><span>${flowHoverEscape(label)}</span><strong>${flowHoverEscape(value)}</strong></div>`;
+}
+
+function farmReserveWarning(device, data) {
+    return farmBelowReserve(device, data)
+        ? `<div class="flow-farm-alert">Unter der Hausreserve von ${farmNumber(farmReserve(data), 0, 1)} %</div>` : '';
+}
+
+function farmBatteryRows(device) {
+    const amps = farmNumber(device.max_charge_a, 0, 1);
+    const kw = amps !== null && typeof device.bat_v === 'number' ? ` (${farmNumber(device.max_charge_a * device.bat_v / 1000, 1)} kW)` : '';
+    const min = farmNumber(device.cell_temp_min_c, 1);
+    const max = farmNumber(device.cell_temp_max_c, 1);
+    return farmRow('Akku', farmWatts(device.bat_w))
+        + farmRow('Erlaubter Ladestrom', amps === null ? '--' : `${amps} A${kw}`)
+        + farmRow('Zelltemperatur', min === null || max === null ? '--' : `${min} bis ${max} °C`);
+}
+
+function farmDetailsHtml(device, data) {
+    const title = right => `<div class="flow-hover-title"><span>${flowHoverEscape(getFlowLabel('farm_' + device.slot))}</span>${right}</div>`;
+    if (device.valid !== true) {
+        return title('<span class="flow-farm-missing">keine Daten</span>') + `<div class="flow-hover-note">${flowHoverEscape(farmMissingText(device))}</div>`;
+    }
+    const strings = device.strings || [];
+    const total = strings.reduce((sum, row) => sum + Math.max(0, row.w || 0), 0);
+    const bar = strings.map((row, idx) => row.w > 0
+        ? `<span class="flow-hover-seg" style="width:${(row.w / total * 100).toFixed(2)}%;background:${FARM_STRING_COLORS[idx % FARM_STRING_COLORS.length]}"></span>` : '').join('');
+    const soc = farmNumber(device.soc_pct, 1);
+    return title(`<span class="flow-hover-now">${farmWatts(device.pv_w)}</span>`)
+        + (bar ? `<div class="flow-hover-bar">${bar}</div>` : '')
+        + strings.map(row => farmRow(`String ${row.index}`, farmWatts(row.w))).join('')
+        + `<div class="flow-farm-section">${farmRow('Ladestand', soc === null ? '--' : soc + ' %')}${farmBatteryRows(device)}</div>`
+        + farmReserveWarning(device, data);
+}
+
+function farmCardDeviceHtml(device, data, maxString) {
+    const head = right => `<div class="farm-card-device-head"><h3>${flowHoverEscape(getFlowLabel('farm_' + device.slot))}</h3>${right}</div>`;
+    if (device.valid !== true) {
+        return `<div class="farm-card-device">${head('<strong class="flow-farm-missing">keine Daten</strong>')}${flowHoverEscape(farmMissingText(device))}</div>`;
+    }
+    const reserve = farmReserve(data);
+    const soc = farmNumber(device.soc_pct, 1);
+    const strings = (device.strings || []).map((row, idx) => farmRow(`String ${row.index}`, farmWatts(row.w))
+        + `<div class="farm-card-bar"><i style="width:${(maxString > 0 ? Math.max(0, row.w || 0) / maxString * 100 : 0).toFixed(2)}%;background:${FARM_STRING_COLORS[idx % FARM_STRING_COLORS.length]}"></i></div>`).join('');
+    const socBar = soc === null ? '' : `<div class="farm-card-bar"${reserve === null ? '' : ' title="Strich: Hausreserve"'}><i style="width:${device.soc_pct.toFixed(1)}%;background:${getFlowColor('battery')}"></i>${reserve === null ? '' : `<u style="left:${Math.min(100, reserve).toFixed(1)}%"></u>`}</div>`;
+    return `<div class="farm-card-device">${head(`<strong class="farm-card-pv">${farmWatts(device.pv_w)}</strong>`)}${strings}
+        <div class="flow-farm-section">${farmRow('Ladestand', soc === null ? '--' : soc + ' %')}${socBar}${farmReserveWarning(device, data)}${farmBatteryRows(device)}</div></div>`;
+}
+
+function renderFarmCard(container, data) {
+    const card = document.getElementById('farm-card');
+    if (!card || !data) return;
+    const devices = [...container.querySelectorAll('[data-flow-farm-slot]')].map(node => farmDevice(data, node.dataset.flowFarmSlot));
+    const maxString = Math.max(0, ...devices.flatMap(device => (device.strings || []).map(row => row.w || 0)));
+    const total = container.querySelector('#f-val-generation');
+    const soc = Number.isFinite(parseFloat(data.soc)) ? `${Math.round(data.soc)} %` : '--';
+    card.querySelector('#farm-card-title').textContent = `${getFlowLabel('generation')}: ${total ? total.textContent : '--'}, Speicher ${soc}`;
+    card.querySelector('[data-farm-card-devices]').innerHTML = devices.map(device => farmCardDeviceHtml(device, data, maxString)).join('');
+}
+
+// Am Handy verdeckt das Infofeld den Energiefluss; dort steht es unter dem Bild.
+function farmDetailsBelow(container) {
+    return container.dataset.flowLayout === 'mobile' && container.clientWidth <= 700;
+}
+
+// Per Antippen geöffnetes Infofeld zeigen oder schließen. true: Ein Gerät ist angetippt.
+function showFarmDetails(container) {
+    const slot = container.dataset.flowFarmOpen || '';
+    const node = slot ? container.querySelector(`[data-flow-farm-slot="${slot}"]`) : null;
+    const below = document.querySelector('[data-flow-farm-below]');
+    const panel = container.querySelector('[data-flow-hover-panel]');
+    const useBelow = farmDetailsBelow(container);
+    if (below) {
+        below.innerHTML = node && useBelow ? node.dataset.flowHoverHtml || '' : '';
+        below.classList.toggle('is-visible', !!node && useBelow);
+    }
+    container.querySelectorAll('[data-flow-farm-slot]').forEach(el => el.setAttribute('aria-expanded', el === node ? 'true' : 'false'));
+    if (!node || useBelow || !panel) return false;
+    panel.innerHTML = node.dataset.flowHoverHtml || '';
+    panel.classList.add('is-visible');
+    panel.setAttribute('aria-hidden', 'false');
+    positionEnergyFlowHoverPanel(container, node);
+    return true;
+}
+
+function toggleFarmDetails(container, slot) {
+    const panel = container.querySelector('[data-flow-hover-panel]');
+    container.dataset.flowFarmOpen = slot && container.dataset.flowFarmOpen !== slot ? slot : '';
+    if (showFarmDetails(container) || !panel) return;
+    panel.classList.remove('is-visible');
+    panel.setAttribute('aria-hidden', 'true');
+}
+
+function initFarmFlow(container) {
+    if (!container.dataset.flowFarm) return;
+    window.E3DC_FARM_FLOW_LABELS = {};
+    container.querySelectorAll('[data-flow-default-label]').forEach(node => {
+        window.E3DC_FARM_FLOW_LABELS[node.dataset.flowNode] = node.dataset.flowDefaultLabel;
+    });
+    const card = document.getElementById('farm-card');
+    const activate = event => {
+        if (container.classList.contains('flow-editing')) return;
+        const node = event.target.closest('[data-flow-node]');
+        if (node && node.dataset.flowFarmSlot) toggleFarmDetails(container, node.dataset.flowFarmSlot);
+        else if (container.dataset.flowFarmOpen) toggleFarmDetails(container, '');
+        if (node && node.dataset.flowNode === 'generation' && card && !card.open) {
+            renderFarmCard(container, window.E3DC_LAST_LIVE_DATA);
+            card.showModal();
+        }
+    };
+    const canvas = flowCanvas(container);
+    canvas.addEventListener('click', activate);
+    canvas.addEventListener('keydown', event => {
+        if (!['Enter', ' '].includes(event.key) || !event.target.matches('[data-flow-default-label]')) return;
+        event.preventDefault();
+        activate(event);
+    });
+    if (!card) return;
+    card.addEventListener('click', event => {
+        const diagram = event.target.closest('[data-farm-card-diagram]');
+        if (event.target === card || diagram || event.target.closest('[data-farm-card-close]')) card.close();
+        if (diagram && typeof toggleDiagram === 'function') toggleDiagram('pv');
+    });
+}
+
+// Kreise, Leitungen, Infofelder und offene Karte aktualisieren. drawFlow zeichnet eine Leitung; ohne Daten ist die Leistung NaN.
+function updateFarmFlow(data, container, drawFlow) {
+    if (!container || !container.dataset || !container.dataset.flowFarm) return;
+    container.querySelectorAll('[data-flow-farm-slot]').forEach(node => {
+        const slot = node.dataset.flowFarmSlot;
+        const device = farmDevice(data, slot);
+        const valid = device.valid === true;
+        const soc = farmNumber(device.soc_pct, 1);
+        node.classList.toggle('is-missing', !valid);
+        node.querySelector('.val').textContent = valid ? farmWatts(device.pv_w) : '--';
+        node.querySelector('.flow-farm-soc').textContent = !valid ? 'keine Daten' : (soc === null ? 'Akku --' : `Akku ${soc} %`);
+        node.querySelector('.flow-farm-warn').hidden = !farmBelowReserve(device, data);
+        node.dataset.flowHoverHtml = farmDetailsHtml(device, data);
+        container.querySelectorAll(`[data-flow-line="farm_${slot}"]`).forEach(line => line.setAttribute('stroke', valid ? getFlowColor('pv') : '#8a939d'));
+        drawFlow(`flow-dot-farm-${slot}`, valid && typeof device.pv_w === 'number' ? device.pv_w : NaN, false);
+    });
+    if (container.dataset.flowFarmOpen) showFarmDetails(container);
+    const card = document.getElementById('farm-card');
+    if (card && card.open) renderFarmCard(container, data);
 }
 
 function updateEnergyFlowHoverCards(data, values = {}) {
@@ -7647,7 +7855,7 @@ function updateEnergyFlowHoverCards(data, values = {}) {
         },
         heatpump: {
             title: 'Wärmepumpe',
-            now: String(data.wp_type) === '7' && (data.wp_power_valid === false || data.wp === null) ? 'unbekannt' : flowPlainWatts(values.wp ?? data.wp ?? 0),
+            now: ['7', '8'].includes(String(data.wp_type)) && (data.wp_power_valid === false || data.wp === null) ? 'unbekannt' : flowPlainWatts(values.wp ?? data.wp ?? 0),
             totalLabel: 'Verbrauch heute',
             total: flowHoverKwh(wpTotal, 1),
             items: wpSourceItems,
@@ -7675,6 +7883,10 @@ function updateEnergyFlowHoverCards(data, values = {}) {
             note: data.climate_meters ? '' : (data.climate_online === false ? 'Zähler aktuell offline oder veraltet.' : (data.climate_phase ? `Phase ${String(data.climate_phase).toUpperCase()}` : ''))
         }
     };
+    if (container.dataset && container.dataset.flowFarm) {
+        cards.generation = {title: getFlowLabel('generation'), now: flowPlainWatts((values.pv ?? data.pv ?? 0) + (values.external_pv || 0)),
+            totalLabel: 'Ertrag heute', total: flowHoverKwh(preferKwh(data.pv_today_kwh, stats.total_pv_kwh), 1), items: aggregatePvDestinationItems};
+    }
     Object.entries(cards).forEach(([key, card]) => {
         const node = flowNodeByKey(container, key);
         if (node) node.dataset.flowHoverHtml = flowHoverHtml(card);
@@ -11523,6 +11735,15 @@ function isCurrentJsChartRequest(mode, requestGeneration) {
     return activeJsChartMode === mode && jsChartRequestGeneration === requestGeneration;
 }
 
+/** PV-Verlauf je Farmgerät und String, benannt wie der Gerätekreis; Strings ohne Leistung (nicht belegt) entfallen. */
+function farmStringDatasets(data) {
+    const colors = ['#fd7e14', '#e83e8c', '#8b5cf6', '#38bdf8', '#22c55e', '#94a3b8'];
+    return (Array.isArray(data.farm_strings) ? data.farm_strings : []).filter(row => chartSeriesHasMagnitude(row.w, 0)).map((row, idx) => ({
+        label: `${getFlowLabel('farm_' + row.slot)} · String ${row.string}`, data: row.w, borderColor: colors[idx % colors.length],
+        borderDash: Number(row.slot) % 2 ? [5, 5] : [2, 3], tension: 0.3, pointRadius: 0, borderWidth: 2
+    }));
+}
+
 function scheduleJsChartAutoRefresh(mode, requestGeneration, callback) {
     if (!isCurrentJsChartRequest(mode, requestGeneration)) return;
     stopAutoRefreshJsChart();
@@ -11579,10 +11800,13 @@ function loadJsLiveChart(hours, file = null) {
                         { label: 'Zusatz-WR (E3DC-Messung)', data: data.pv_external_w, borderColor: '#22c55e', borderDash: [6, 4], tension: 0.3, pointRadius: 0, borderWidth: 2 }
                     );
                 }
-                datasets.push(
+                // Farm: Strings der einzelnen Geräte. Der Farm Controller selbst meldet meist keine; seine leeren Reihen entfallen dann.
+                const farmStrings = farmStringDatasets(data);
+                if (!farmStrings.length || chartSeriesHasMagnitude(data.dc0_w) || chartSeriesHasMagnitude(data.dc1_w)) datasets.push(
                     { label: 'String 1', data: data.dc0_w, borderColor: '#fd7e14', borderDash: [5, 5], tension: 0.3, pointRadius: 0, borderWidth: 2 },
                     { label: 'String 2', data: data.dc1_w, borderColor: '#e83e8c', borderDash: [5, 5], tension: 0.3, pointRadius: 0, borderWidth: 2 }
                 );
+                datasets.push(...farmStrings);
                 // Strings des Zusatzwechselrichters (Direktlesung), nur wenn Werte vorliegen.
                 [['ext_mppt1_w', 'Zusatz-WR String 1', '#16a34a'], ['ext_mppt2_w', 'Zusatz-WR String 2', '#0d9488'], ['ext_mppt3_w', 'Zusatz-WR String 3', '#65a30d']].forEach(([key, label, color]) => {
                     if (chartSeriesHasFiniteValue(data[key])) datasets.push({ label, data: data[key], borderColor: color, borderDash: [2, 3], tension: 0.3, pointRadius: 0, borderWidth: 1.5 });
@@ -14294,7 +14518,7 @@ function processLiveData(data) {
         }
 
         // Beruhigte WP-Status Logik gegen Script-Flicker
-        if (String(data.wp_type) === '7') {
+        if (['7', '8'].includes(String(data.wp_type))) {
             wpStatusBadge.show().removeClass('bg-warning bg-danger bg-primary bg-info pulsating blink').addClass('bg-secondary text-white')
                 .text(data.wp_state_text === null || data.wp_state_text === undefined ? 'unbekannt' : String(data.wp_state_text));
         } else if (data.wp_compressor_observation_valid === false) {
@@ -14650,6 +14874,7 @@ function processLiveData(data) {
         applyWallboxLockIndicator($('#f-wb-lock'), wallboxLockIndicatorState(data, 'wb', wb1Configured));
         applyWallboxLockIndicator($('#f-wb2-lock'), wallboxLockIndicatorState(data, 'wb2', wb2Configured));
 
+        updateFarmFlow(data, flowView, updateFlow);
         updateFlow('flow-dot-pv', pvFlow.mainPvW, false);
         updateFlow('flow-dot-external-pv', pvFlow.externalPvW, false);
         updateFlow('flow-dot-generation', flowAggregates.generationW, false);
@@ -14872,6 +15097,7 @@ function processMobileData(data) {
         applyWallboxLockIndicator($('#f-wb-lock'), wallboxLockIndicatorState(data, 'wb', wb1Configured));
         applyWallboxLockIndicator($('#f-wb2-lock'), wallboxLockIndicatorState(data, 'wb2', wb2Configured));
 
+        updateFarmFlow(data, mobileFlowView, updateFlow);
         updateFlow('flow-dot-pv', pvFlow.mainPvW, false); updateFlow('flow-dot-external-pv', pvFlow.externalPvW, false); updateFlow('flow-dot-home', h, false);
         updateFlow('flow-dot-generation', flowAggregates.generationW, false); updateFlow('flow-dot-consumption', flowAggregates.consumptionW, false);
         updateFlow('flow-dot-wb', wallboxFlowPower(data, 'wb', wb), wb < 0); updateFlow('flow-dot-wb2', wallboxFlowPower(data, 'wb2', wb2), wb2 < 0);
@@ -14913,11 +15139,11 @@ function processMobileData(data) {
         const priceCard = document.getElementById('card-price');
         const priceNum = Number(data.price_ct);
         if (priceVal) {
-            function gmtToLocal(slot) {
-                const val = parseFloat(slot); if (isNaN(val)) return '--:--';
+            function gmtToLocal(slot, ts) {
+                const val = parseFloat(slot); if (isNaN(val) && !(ts > 0)) return '--:--';
                 const gmtHour = Math.floor(val); const gmtMin = Math.round((val - gmtHour) * 60);
-                const now = new Date(); const date = new Date(); date.setUTCHours(gmtHour, gmtMin, 0, 0);
-                let dayLabel = (date.getDate() !== now.getDate()) ? 'morgen' : 'heute';
+                const now = new Date(); const date = ts > 0 ? new Date(ts) : new Date(); if (!(ts > 0)) date.setUTCHours(gmtHour, gmtMin, 0, 0);
+                let dayLabel = (date.getDate() !== now.getDate()) ? (ts > 0 && date < now ? 'gestern' : 'morgen') : 'heute';
                 return dayLabel + ' ' + String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
             }
             let minPrice = '--'; let minTime = '--:--'; let maxPrice = '--'; let maxTime = '--:--';
@@ -14929,7 +15155,7 @@ function processMobileData(data) {
             let isFlat = Math.abs(pMaxVal - pMinVal) < 0.1;
             if (priceCard) priceCard.style.display = 'block';
 
-            minTime = gmtToLocal(data.price_min_slot); maxTime = gmtToLocal(data.price_max_slot);
+            minTime = gmtToLocal(data.price_min_slot, data.price_min_ts); maxTime = gmtToLocal(data.price_max_slot, data.price_max_ts);
             let prices = (data.prices && data.prices.length > 0) ? data.prices : (typeof PRICE_HISTORY !== 'undefined' ? PRICE_HISTORY : []);
             let startHour = typeof PRICE_START_HOUR !== 'undefined' ? PRICE_START_HOUR : 0;
             let interval = typeof PRICE_INTERVAL !== 'undefined' ? PRICE_INTERVAL : 1.0;
@@ -15079,16 +15305,16 @@ function showGridHealthModal() {
     }
 }
 
-// Beide MQTT-Detailansichten folgen dem vorhandenen Live-Polling.
+// Die Detailansichten der reinen Anzeigetypen (MQTT, OVUM) folgen dem vorhandenen Live-Polling.
 function updateMqttHeatpumpDisplay(data) {
-    if (String(data.wp_type) !== '7' || !data.wp_mqtt) return;
+    if (!['7', '8'].includes(String(data.wp_type)) || !data.wp_mqtt) return;
     const units = {power_w:' W',electric_w:' W',heat_kw:' kW',ww_temp:' °C',ww_target_temp:' °C',flow_temp:' °C',return_temp:' °C',outside_temp:' °C'};
     for (const row of document.querySelectorAll('.mqtt-heatpump [data-mqtt-field]')) {
         const key = row.dataset.mqttField;
         const f = key === 'power_w' ? data.wp_mqtt.power : data.wp_mqtt.fields[key];
         if (!f) continue;
         const v = f.value;
-        const text = v === null ? 'unbekannt' : (typeof v === 'boolean' ? (v ? 'Ein' : 'Aus') : (typeof v === 'number' ? v.toLocaleString('de-DE', {minimumFractionDigits:key === 'cop' ? 2 : 1,maximumFractionDigits:key === 'cop' ? 2 : 1}) : String(v)) + (units[key] || ''));
+        const text = v === null ? 'unbekannt' : (typeof v === 'boolean' ? (v ? 'Ein' : 'Aus') : (typeof v === 'number' ? v.toLocaleString('de-DE', {minimumFractionDigits:key === 'cop' ? 2 : 1,maximumFractionDigits:key === 'cop' ? 2 : 1}) : String(v)) + (f.unit ?? units[key] ?? ''));
         const parts = {'[data-mqtt-value]':text,'[data-mqtt-age]':f.age_s === null ? 'unbekannt' : `${Math.floor(f.age_s)} s`,
             '[data-mqtt-source]':(f.topic || 'MQTT: Heizleistung / elektrische Leistung') + (f.reason ? ' · ' + f.reason : '')};
         for (const [selector,value] of Object.entries(parts)) {
@@ -15104,12 +15330,13 @@ function heatpumpPowerText(data, watts) {
 }
 
 function heatpumpLiveDetails(data) {
-    if (String(data.wp_type) === '7' && data.wp_mqtt) {
+    if (['7', '8'].includes(String(data.wp_type)) && data.wp_mqtt) {
         const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]));
         return Object.entries(data.wp_mqtt.fields || {}).map(([key, field]) => {
-            const value = field.value === null ? 'unbekannt' : (typeof field.value === 'boolean' ? (field.value ? 'Ein' : 'Aus') : field.value);
+            const value = field.value === null ? 'unbekannt' : (typeof field.value === 'boolean' ? (field.value ? 'Ein' : 'Aus')
+                : (field.unit !== undefined && typeof field.value === 'number' ? field.value.toLocaleString('de-DE', {maximumFractionDigits: 1}) + field.unit : field.value));
             const age = field.age_s === null ? 'unbekannt' : `${Math.floor(field.age_s)} s`;
-            return `${escape(key)}: ${escape(value)} (${escape(age)}; ${escape(field.topic || field.source)}${field.reason ? '; ' + escape(field.reason) : ''})`;
+            return `${escape(field.label || key)}: ${escape(value)} (${escape(age)}; ${escape(field.topic || field.source)}${field.reason ? '; ' + escape(field.reason) : ''})`;
         }).join(' | ');
     }
     let text = `WP-Leistung: ${heatpumpPowerText(data, data.wp)}`;
@@ -15437,6 +15664,10 @@ function storageCorridorNow(data = window._storageLiveData || {}) {
         result.label = `Obergrenze ${pct(result.ceiling)} %`;
     } else return unknown;
     result.label += ' · ' + regulationLabel;
+    const priceHold = status.price_hold_text;
+    if (typeof priceHold === 'string' && priceHold.length <= 120 && !/[<>\x00-\x1f\x7f]/.test(priceHold)) {
+        result.label += ' · ' + priceHold;
+    }
     return result;
 }
 

@@ -169,10 +169,10 @@ Das System unterstützt den parallelen Betrieb von mehreren Fahrzeugen und Lades
 Das alte Wallbox-Management wurde durch den nativen **Python Wallbox Manager** ersetzt. Die sichtbaren Nutzer-Modi sind:
 
 * **Beobachten (intern Aus):** E3DC-Control beobachtet, die Wallbox bzw. der E3DC regelt selbst. Beim bewussten Wechsel und beim Fortsetzen einer Pause in diesem Modus wird einmalig die Grundeinstellung freigegeben. Pause und Not-Aus stoppen weiterhin sofort. Geplantes Netzladen bleibt gesperrt.
-* **PV-Kurve ruhig:** Laden aus PV-Überschuss entlang der Speicher-Ladekurve mit Hysterese; über oder im Kurvenkorridor stützt der Hausspeicher nur im Rahmen des Wolken-Kontingents. Unter dem Korridor erhält die Wallbox bei ausgeschalteter zentraler PV-Aufteilung den reinen PV-Überschuss. Mit experimenteller zentraler PV-Aufteilung reserviert der Speicher zuerst seinen Kurvenbedarf; die Wallbox erhält den absoluten Rest.
+* **PV-Kurve ruhig:** Laden aus PV-Überschuss entlang der Speicher-Ladekurve mit Hysterese. Unter dem Kurvenkorridor erhält die Wallbox den reinen PV-Überschuss, und der Hausspeicher überbrückt Wolken nur im Rahmen des Wolken-Kontingents. Im und über dem Korridor gilt diese Mengengrenze nicht.
 * **Grundladung stabil:** Wie PV-Kurve ruhig, aber mit stabiler 1p/3p-Grundladung, solange `wbminSoc` laut Planung erreichbar bleibt.
-* **PV + Akku bis Untergrenze:** Das Auto darf PV plus Hausspeicher oberhalb der Hausakku-Untergrenze nutzen; oberhalb der Haltezone bleibt die bisherige Speicherfreigabe. Mit experimenteller zentraler PV-Aufteilung führt unterhalb der Haltezone bei geschlossenem Tor der Kurvenbedarf den Akkuanteil. Unterhalb der Grenze lädt das Auto wie in `PV-Kurve ruhig` nur aus PV-Überschuss, der Speicher stützt nur Hausverbrauch und Wärmepumpe, Netz bleibt außen vor.
-* **Sofort bis Preislimit:** E3DC-Control bietet die Ladung bei ausreichender Leistung aus PV und Hausspeicher bis zur Hausakku-Untergrenze an. Das Wallbox-Preislimit gilt für spontanen Netzstrom. Echte Ladepläne und bestätigte Marktfreigaben können Netzstrom unabhängig davon freigeben.
+* **PV + Akku bis Untergrenze:** Das Auto darf PV plus Hausspeicher oberhalb der Hausakku-Untergrenze nutzen; oberhalb der Haltezone bleibt die bisherige Speicherfreigabe. Unterhalb der Grenze lädt das Auto wie in `PV-Kurve ruhig` nur aus PV-Überschuss, der Speicher stützt nur Hausverbrauch und Wärmepumpe, Netz bleibt außen vor.
+* **Sofort bis Preislimit:** E3DC-Control bietet die Ladung bei ausreichender Leistung aus PV und Hausspeicher bis zur Hausakku-Untergrenze an. Das Wallbox-Preislimit gilt für spontanen Netzstrom. Echte Ladepläne und bestätigte Marktfreigaben können Netzstrom unabhängig davon freigeben. Mit der neuen Speicherregelung (experimentell) lädt die Wallbox außerhalb ihres Netzfensters beim Hausspeicher wie „PV-Kurve ruhig“: aus Sonne und dem Wolkenkontingent, ohne Start aus dem Akku und abends ohne Ladekurve ohne Akku. Bei zwei Wallboxen gilt das Akkurecht je Wallbox nach ihrem eigenen Modus.
 * **Akku bis Abfahrt:** Lädt im Freigabefenster vor der Abfahrtszeit aus PV und Hausspeicher bis zur Hausakku-Untergrenze `wbminsoc`; Netzladen bleibt gesperrt. Gestoppt wird bei erreichter Abfahrtszeit und bei vollem Fahrzeug; an der Untergrenze kann mit ausreichendem PV-Anteil weitergeladen werden (`wb<n>_battery_departure_time`, `wb<n>_battery_departure_window_h`).
 
 Geplantes Netzladen per Zeitfenster/Slot ist davon getrennt: Es darf in allen aktiven Modi laden und ignoriert das globale Wallbox-Preislimit, weil die günstigsten Stunden bereits bei der Slotplanung ausgewählt werden. Im Modus **Aus** bleibt geplantes Laden gesperrt.
@@ -233,6 +233,10 @@ derselben Stecksession gelöst. Fremde oder geschützte Stopps bleiben erhalten.
 
 Ein PV- oder Akkustart benötigt 60 Sekunden ausreichenden, gültigen
 Quellenanteil. Eine freigegebene Netzquelle startet ohne diese Wartezeit.
+Führt die neue Speicherregelung (experimentell), braucht ein Start aus Sonne
+mindestens das 1,1-Fache der Mindestladeleistung (liegt der Höchststrom der
+Wallbox darunter, genügt ihre Höchstleistung); gestoppt wird weiter erst unter
+dem einfachen.
 Pause, Ladepunktsperre, Not-Aus, Notstromreserve, Hausanschluss,
 Messwertgültigkeit und Wh-Konten gelten weiter. Ein reguläres Sitzungsende
 folgt der Unterdeckungs- und Mindestladeregel; eine neue Ladung benötigt
@@ -254,9 +258,3 @@ erhalten. Sofortladen wird für die jeweilige Wallbox über den Modus
 Die Konfigurationsvariablen `wbhour`, `wbvon` und `wbbis` bleiben
 für die Ladeplanung verfügbar. Veraltete Direktsteuerungsformulare ändern
 keine Einstellungen.
-
-## Experimentelle zentrale PV-Aufteilung
-
-Das Budget ist der Rahmen für die Wallboxen; Strom, Phasen und Stopp
-entscheidet der Wallbox Manager. Schutzstopps, Unterdeckungsregel, Datenfrist
-und Wiederanlauf wirken auch bei zentraler PV-Aufteilung wie ohne sie.

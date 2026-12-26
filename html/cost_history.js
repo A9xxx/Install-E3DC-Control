@@ -23,6 +23,7 @@
     const labels = {
         minute_history_incomplete: 'Es fehlen Minutenwerte. Für diese Viertelstunde können keine verlässlichen Beträge berechnet werden.',
         aggregation_incomplete: 'Der Zeitraum ist noch nicht vollständig erfasst. Angezeigt werden nur die vorhandenen Teilwerte.',
+        spot_missing: 'Börsenpreis unbekannt. Die Viertelstunde bleibt ohne Zuordnung.',
         billing_price_missing: 'Der damals gültige Bezugspreis fehlt. Netzstrom kann deshalb nicht bewertet werden.',
         feedin_tariff_missing: 'Die Einspeisevergütung fehlt. Einspeisung, PV-Strom und der Akku-Startinhalt können deshalb nicht bewertet werden.',
         feedin_price_missing: 'Für diese Zeit fehlt der Einspeisepreis.',
@@ -163,6 +164,55 @@
         if (period === 'month') return monthLabel({ts_start: new Date(data.start + 'T12:00:00+01:00').getTime() / 1000});
         return data.start.slice(0, 4);
     }
+    function renderNegative(row) {
+        const panel = get('costNegative');
+        if (!panel) return;
+        panel.hidden = !row || !!row.no_data;
+        if (panel.hidden) return;
+        const tiles = get('costNegativeTiles');
+        let missing = 0;
+        tiles.replaceChildren();
+        for (const [field, label] of [
+            ['negative_export_kwh', 'In dieser Zeit eingespeist'],
+            ['unpaid_export_kwh', 'Davon ohne Vergütung'],
+            ['suspended_eur', 'Ausgesetzte Vergütung (geschätzt)'],
+            ['negative_direct_kwh', 'In dieser Zeit direkt verbraucht'],
+            ['negative_pv_charge_kwh', 'In dieser Zeit in den Akku geladen']
+        ]) {
+            const amount = row.amounts?.[field];
+            const kwh = field.endsWith('_kwh');
+            const value = amount?.[kwh ? 'sum_kwh' : 'sum_eur'] ?? row[field];
+            const tile = node('div', undefined, 'cost-tile');
+            tile.append(node('small', label), node('b', kwh ? energy(value) : money(value)));
+            missing = Math.max(missing, amount?.missing_quarters || 0);
+            tiles.append(tile);
+        }
+        const note = get('costNegativeEstimate');
+        note.replaceChildren();
+        const e = row.estimate;
+        if (missing) note.append(node('div', 'Teilsumme · ' + missing + ' Viertelstunden ohne Wert', 'small mb-1'));
+        if (row.spot_unknown_quarters) note.append(node('div', 'Börsenpreis unbekannt in '
+            + row.spot_unknown_quarters + ' Viertelstunden', 'small mb-1'));
+        if (!e) return;
+        note.append(node('strong', 'Möglicher Gewinn durch Freihalten (geschätzt) · ' + money(e.gain_eur)));
+        note.append(node('div', 'Verschiebbar ' + energy(e.shiftable_kwh) + ' · vollständige Tage ' + e.valid_days, 'small'));
+        if (finite(e.if_active_eur)) note.append(node('div', 'Wenn die Regel bereits gälte (geschätzt) · '
+            + money(e.if_active_eur) + ' für ' + e.scenario_days + ' Tage ohne eingetragenes Messsystem', 'small'));
+        if (e.excluded_days.length) {
+            const details = node('details', undefined, 'small');
+            details.append(node('summary', 'Ausgelassene Tage mit fehlenden Preisen, Messwerten oder Angaben (' + e.excluded_days.length + ')'),
+                node('p', e.excluded_days.map(day => day.split('-').reverse().join('.')).join(', ')));
+            note.append(details);
+        }
+        note.append(node('small', 'Die Schätzung berücksichtigt frühere PV-Ladung und freie Ladeleistung. Verluste und zwischenzeitlicher Verbrauch können den Gewinn verringern. Die Ladesteuerung bleibt unverändert.'));
+    }
+
+    function balanceNote(row) {
+        const fees = [['grid_base_fee_eur', 'Grundpreis '], ['dv_fixed_fee_eur', 'Grundgebühr Direktvermarktung ']]
+            .filter(([field]) => valueOf(row, field) > 0).map(([field, label]) => label + money(valueOf(row, field)));
+        return fees.length ? 'Ohne Fixkosten ' + money(valueOf(row, 'balance_variable_eur')) + ' · ' + fees.join(' · ')
+            : 'Netzbezug minus Erlös';
+    }
     function renderTiles(data) {
         const tiles = get('costHistoryToday'); tiles.replaceChildren();
         const row = data.summary || {no_data: true, sealed: true, reasons: ['cost_history_not_recorded']};
@@ -170,7 +220,7 @@
         for (const [label, field, sub] of [
             [caption + ' Netzbezug', 'grid_cost_eur', energy(row.grid_in_kwh)],
             [caption + ' Einspeiseerlös', 'feedin_revenue_eur', energy(row.grid_out_kwh)],
-            [caption + ' Saldo', 'net_cost_eur', 'Netzbezug minus Erlös, ggf. DV-Grundgebühr'],
+            [caption + ' Saldo', 'net_cost_eur', balanceNote(row)],
             [caption + ' Hausverbrauch bewertet', 'home_cost_eur', energy(row.home_kwh) + (finite(average(row)) ? ' · Ø ' + format(average(row), 1) + ' ct/kWh' : '')]
         ]) {
             const tile = node('div', undefined, 'cost-tile'); tile.title = status(row).text;
@@ -204,7 +254,7 @@
             const data = await read({period, date, resolution: period === 'year' ? 'month' : period === 'day' ? 'hour' : 'day'}, request);
             if (controller !== request) return;
             if (!data.enabled) {
-                current = null; visible = []; get('costHistoryRows').replaceChildren(); get('costHistoryToday').replaceChildren();
+                current = null; visible = []; get('costHistoryRows').replaceChildren(); get('costHistoryToday').replaceChildren(); renderNegative(null);
                 window.switchCostHistoryView(false, false); panel.classList.add('d-none');
                 const control = get('costHistorySwitch'); if (control) control.classList.add('d-none');
                 get('costHistoryBackfill').textContent = ''; message.textContent = 'Kostenansicht ausgeschaltet.'; return;
@@ -216,12 +266,12 @@
             year.replaceChildren();
             for (let at = lastYear; at >= firstYear; at--) { const option = node('option', String(at)); option.value = String(at); year.append(option); }
             year.value = selected;
-            render(); renderTiles(data);
+            render(); renderTiles(data); renderNegative(data.summary);
             get('costHistoryBackfill').textContent = data.backfill ? data.backfill.text : '';
             message.textContent = 'Zeitraum: ' + periodCaption(data) + '. CSV enthält die sichtbaren Zeilen; Summen und Details nicht nochmals addieren.';
         } catch (error) {
             if (controller === request) {
-                current = null; visible = []; get('costHistoryRows').replaceChildren(); get('costHistoryToday').replaceChildren(); get('costHistoryBackfill').textContent = '';
+                current = null; visible = []; get('costHistoryRows').replaceChildren(); get('costHistoryToday').replaceChildren(); renderNegative(null); get('costHistoryBackfill').textContent = '';
                 message.textContent = error.name === 'AbortError' ? 'Zeitüberschreitung beim Laden. Erneut versuchen.' : error.message;
             }
         }

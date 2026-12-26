@@ -450,16 +450,6 @@ def _refresh_error_message(code, retry_at=None):
     }.get(str(code or ""), "Hyundai/Kia-Fahrzeugdaten konnten nicht aktualisiert werden.")
 
 
-def _mask_account(user):
-    """Kontoname nur verkürzt ins Log (erstes Zeichen + Domain)."""
-    text = str(user or "").strip()
-    if not text:
-        return "(leer)"
-    local, _, domain = text.partition("@")
-    head = local[:1] + "***"
-    return head + "@" + domain if domain else head
-
-
 def _bluelink_secrets(config):
     """Werte, die niemals in Log oder Statusdatei erscheinen dürfen."""
     config = config if isinstance(config, dict) else {}

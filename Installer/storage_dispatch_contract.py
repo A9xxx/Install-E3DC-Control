@@ -109,11 +109,6 @@ DIRECT_MARKETING_EXECUTION_READY_ACTIONS = frozenset(
 DIRECT_MARKETING_RUNTIME_ACTION_ROLES_SCHEMA = (
     "direct_marketing_runtime_action_roles_v1"
 )
-FORECAST_SHORTFALL_AUX_AC_ACTION_MATERIAL_KEYS = ("action", "mode", "charge_w", "target_soc_pct", "source")
-FORECAST_SHORTFALL_AUX_AC_RELEASED = False
-FORECAST_SHORTFALL_JOINT_HORIZON_SCHEMA = (
-    "storage_forecast_joint_horizon_contract_v1"
-)
 
 def shadow_slot_forecast_complete(slot: Dict[str, Any]) -> bool:
     if not isinstance(slot, dict):
@@ -441,85 +436,6 @@ def canonical_json_bytes(value: Any) -> bytes:
 
 def revision_hash(value: Any) -> str:
     return "sha256:" + hashlib.sha256(canonical_json_bytes(value)).hexdigest()
-
-
-def forecast_shortfall_joint_horizon_contract(
-    plan: Optional[Dict[str, Any]],
-    *,
-    horizon_start_ts_ms: int,
-    horizon_end_ts_ms: int,
-    risk_threshold_pct: float,
-    topology_revision: str,
-) -> Dict[str, Any]:
-    """Definiert den noch nicht freigegebenen Joint-Horizon-Vertrag.
-
-    Der Produktstand besitzt weder einen freigegebenen Produzenten noch eine
-    fachlich beschlossene Risikoschwelle. Deshalb bleibt selbst mit
-    synthetisch vollständig wirkenden Eingaben jede Entscheidungs- und
-    Action-Autorität gesperrt. Marginale PV- und Lastquantile dürfen hier
-    insbesondere nicht zu einem Nettoquantil verrechnet werden.
-    """
-
-    source = plan if isinstance(plan, dict) else {}
-    evidence = source.get("forecast_shortfall_joint_horizon_evidence")
-    evidence_present = isinstance(evidence, dict) and bool(evidence)
-    start_ms = (
-        int(horizon_start_ts_ms)
-        if type(horizon_start_ts_ms) is int
-        and horizon_start_ts_ms > 0
-        else None
-    )
-    end_ms = (
-        int(horizon_end_ts_ms)
-        if type(horizon_end_ts_ms) is int
-        and horizon_end_ts_ms > 0
-        else None
-    )
-    risk_raw = risk_threshold_pct
-    risk_value = (
-        float(risk_raw)
-        if not isinstance(risk_raw, bool)
-        and isinstance(risk_raw, (int, float))
-        and math.isfinite(float(risk_raw))
-        else None
-    )
-    topology_value = str(topology_revision or "").strip()
-    blockers = ["joint_horizon_producer_not_released"]
-    if start_ms is None or end_ms is None or end_ms <= start_ms:
-        blockers.append("joint_horizon_window_invalid")
-    if risk_value is None or not 0.0 < risk_value <= 100.0:
-        blockers.append("joint_horizon_risk_threshold_missing")
-    if not topology_value:
-        blockers.append("joint_horizon_topology_revision_missing")
-
-    return {
-        "schema_version": FORECAST_SHORTFALL_JOINT_HORIZON_SCHEMA,
-        "valid": False,
-        "evidence_status": "EVIDENCE_LIMIT",
-        "blocker": blockers[0],
-        "blockers": blockers,
-        "released": FORECAST_SHORTFALL_AUX_AC_RELEASED,
-        "producer_evidence_present": evidence_present,
-        "start_ts_ms": start_ms,
-        "end_ts_ms": end_ms,
-        "slot_count": 0,
-        "risk_threshold_pct": risk_value,
-        "topology_revision": topology_value or None,
-        "revision": None,
-        "dc_forecast_revision": None,
-        "external_ac_forecast_revision": None,
-        "load_forecast_revision": None,
-        "joint_horizon_evidence_revision": None,
-        "taper_model": None,
-        "taper_revision": None,
-        "modeled_shortfall_probability_floor_pct": None,
-        "chargeable_energy_quantile_wh": None,
-        "optimistic_chargeable_wh": None,
-        "shortfall_claim": "none_joint_horizon_producer_not_released",
-        "decision_use_allowed": False,
-        "marginal_quantile_arithmetic_allowed": False,
-        "action_materializable": False,
-    }
 
 
 def _to_ts_ms(value: Any) -> int:
@@ -2078,19 +1994,6 @@ def _direct_marketing_enabled(direct: Dict[str, Any]) -> bool:
     """Trennt nur den expliziten Config-Aus-Zustand von konfigurierter DV."""
 
     return not _direct_marketing_not_applicable(direct)
-
-
-def _direct_marketing_execution_enabled(direct: Dict[str, Any]) -> bool:
-    """Bindet ausführbare DV-Physik an denselben Vertrag wie der Planer."""
-
-    flags = direct.get("flags") if isinstance(direct.get("flags"), dict) else {}
-    return bool(
-        direct.get("active") is True
-        and direct.get("shadow") is False
-        and _normalized_direct_marketing_mode(direct.get("mode"))
-        in {"eco", "eco_plus", "arbitrage"}
-        and flags.get("commands_allowed") is True
-    )
 
 
 def _direct_marketing_policy_projection_for_slot(
@@ -3934,7 +3837,6 @@ def _headroom_projection_canonical_authority_marker_present(
         "storm_grid_charge",
         "storm_guard",
         "target_curve_meta",
-        "target_reach_chargeability_contract",
         "target_reach_source_evidence_reasons",
         "target_timeline",
         "terminal_value",
@@ -11998,22 +11900,3 @@ def build_runtime_overlay(
         runtime,
     )
     return runtime
-
-
-def canonical_projection_for_ts(plan: Dict[str, Any], ts_ms: int) -> Optional[Dict[str, Any]]:
-    """Liefert nur die veröffentlichte Projektion, ohne fachliche Neuberechnung."""
-
-    if not isinstance(plan, dict) or plan.get("schema_version") != PLAN_SCHEMA:
-        return None
-    for slot in plan.get("slots") if isinstance(plan.get("slots"), list) else []:
-        if not isinstance(slot, dict):
-            continue
-        if _safe_int(slot.get("start_ts_ms"), 0) <= ts_ms < _safe_int(slot.get("end_ts_ms"), 0):
-            projection = slot.get("projection")
-            if isinstance(projection, dict):
-                return {
-                    "plan_id": plan.get("plan_id"),
-                    "slot_id": slot.get("slot_id"),
-                    "projection": copy.deepcopy(projection),
-                }
-    return None

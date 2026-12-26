@@ -97,7 +97,9 @@ $protectedPages[] = 'energiefluss_vorschau';
 $protectedPages[] = 'matter';
 $protectedPages[] = 'vitals';
 
-if (in_array($seite, $protectedPages, true) && !isWebAuthenticated()) {
+// Außerhalb des Heimnetzes verlangt jede Seite die Anmeldung, wie die Datenabrufe des Dashboards.
+$dashboardReadAllowed = function_exists('e3dcDashboardReadAllowed') ? e3dcDashboardReadAllowed() : isWebAuthenticated();
+if (!$dashboardReadAllowed || (in_array($seite, $protectedPages, true) && !isWebAuthenticated())) {
     if (isset($_GET['ajax']) && $_GET['ajax'] == '1') {
         requireWebAuth(true);
     }
@@ -131,6 +133,16 @@ if (isset($_GET['ajax']) && $_GET['ajax'] == '1') {
 
     // Luxtronik History Files (deaktiviert - Langzeit-Statistik nutzen)
     $luxtronikFiles = [];
+
+// Ohne Leserecht enthält die Anmeldeseite keine Anlagendaten.
+if (!$dashboardReadAllowed) {
+    $forecastData = $pvStrings = $priceHistory = $historyFiles = $luxtronikFiles = [];
+    $lat = 51.16;
+    $lon = 10.45;
+    $pvAtmosphere = 0.7;
+    $batteryCapacity = $gridMaxAmps = $stablePvForecastKwh = 0;
+    $gridMaxAmpsSource = '';
+}
 ?>
 <!DOCTYPE html>
 <html lang="de" data-bs-theme="<?= $darkMode ? 'dark' : 'light' ?>" data-frontend="<?= htmlspecialchars($frontendVariant ?? 'classic', ENT_QUOTES) ?>" data-detail-mode="<?= htmlspecialchars($frontendDetailMode ?? 'normal', ENT_QUOTES) ?>">
@@ -251,7 +263,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] == '1') {
         }
         .dashboard-compact-badge-column {
             display: grid;
-            grid-auto-rows: var(--compact-badge-height);
+            grid-auto-rows: minmax(var(--compact-badge-height), auto);
             align-content: start;
             gap: var(--compact-badge-gap);
             min-width: 0;
@@ -329,6 +341,7 @@ if (isset($_GET['ajax']) && $_GET['ajax'] == '1') {
             align-self: stretch;
             width: 100%;
         }
+        body.detail-compact .dashboard-consumer-badge.wallbox-data-outage .card { height: var(--compact-badge-height); }
         body.detail-compact .dashboard-wallbox-badge .wallbox-meta-stack {
             min-width: 2rem;
             max-width: 2rem;
@@ -1500,7 +1513,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                             <span style="font-size:0.75rem;" id="heat-manager-wp-mode">--</span>
                         </div>
                     </div>
-                    <div class="text-muted text-truncate mt-1" style="font-size:0.68rem;" id="heat-manager-budget" title="">Budget: --</div>
+                    <div class="text-muted text-truncate mt-1" style="font-size:0.68rem;" id="heat-manager-budget" title="">Frei: --</div>
                 </div>
 
                 <!-- === Spalte 3: Wallbox Regelung (mitte) === -->
@@ -1548,6 +1561,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                                 <span id="wb-native-1-dot" class="rounded-circle flex-shrink-0" style="width:7px;height:7px;background:#6c757d;"></span>
                                 <span>WB 1</span>
                                 <span id="wb-native-1-priority" class="badge rounded-pill bg-info bg-opacity-25 text-info border border-info border-opacity-50 d-none" style="font-size:0.52rem;">Prio</span>
+                                <span id="wb-native-1-mode" class="badge rounded-pill d-none" style="font-size:0.52rem; text-transform:none;"></span>
                                 <span id="wb-native-1-energy" class="ms-auto text-info d-none" style="font-size:0.6rem; text-transform:none; white-space:nowrap;"></span>
                             </div>
                             <div class="text-truncate" style="font-size:0.75rem;"><span id="wb-native-1-amp" class="text-info fw-bold">0 A</span> <span id="wb-native-1-phase" class="badge bg-secondary bg-opacity-25 text-secondary ms-1" style="font-size:0.6rem;">--p</span> <span class="text-muted mx-1">|</span> <span id="wb-native-1-state" class="text-muted">Idle</span></div>
@@ -1558,6 +1572,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                                 <span id="wb-native-2-dot" class="rounded-circle flex-shrink-0" style="width:7px;height:7px;background:#6c757d;"></span>
                                 <span>WB 2</span>
                                 <span id="wb-native-2-priority" class="badge rounded-pill bg-info bg-opacity-25 text-info border border-info border-opacity-50 d-none" style="font-size:0.52rem;">Prio</span>
+                                <span id="wb-native-2-mode" class="badge rounded-pill d-none" style="font-size:0.52rem; text-transform:none;"></span>
                                 <span id="wb-native-2-energy" class="ms-auto text-info d-none" style="font-size:0.6rem; text-transform:none; white-space:nowrap;"></span>
                             </div>
                             <div class="text-truncate" style="font-size:0.75rem;"><span id="wb-native-2-amp" class="text-info fw-bold">0 A</span> <span id="wb-native-2-phase" class="badge bg-secondary bg-opacity-25 text-secondary ms-1" style="font-size:0.6rem;">--p</span> <span class="text-muted mx-1">|</span> <span id="wb-native-2-state" class="text-muted">Idle</span></div>
@@ -2682,7 +2697,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
             }
         }
         ?>
-        const E3DC_LIMITS = { einspeise: <?= $einspeiseW ?>, wr: <?= $wrW ?> };
+        const E3DC_LIMITS = { einspeise: <?= $dashboardReadAllowed ? $einspeiseW : 0 ?>, wr: <?= $dashboardReadAllowed ? $wrW : 0 ?> };
         let SHOW_PEAK_SHAVING = true;
 
 
@@ -3410,7 +3425,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                             'Verbraucher: ' + ['Wallbox', 'Wärmepumpe', 'Heizstab', 'Klima'].join(', '),
                             grossW != null ? ('Akku-Freigabe: ' + Math.round(grossW) + ' W') : null,
                             'Reale Entladung entsteht nur, soweit nach PV noch Last übrig bleibt.',
-                            data.heatpump_budget_w != null ? ('Wärmepumpe-Budget: ' + Math.round(parseFloat(data.heatpump_budget_w)) + ' W') : null,
+                            data.heatpump_budget_w != null ? ('Frei für die Wärmepumpe: ' + Math.round(parseFloat(data.heatpump_budget_w)) + ' W') : null,
                             data.wallbox_budget_w != null ? ('Wallbox-Budget: ' + Math.round(parseFloat(data.wallbox_budget_w)) + ' W') : null
                         ].filter(Boolean);
                         setStableLiveTitle(budgetBadge, lines.join('\n'));
@@ -3485,7 +3500,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                             else if (data.wp_manual_boost === true) heatLabel = 'Manuell';
                             else if (String(data.mb_state || '').toUpperCase() === 'RUNNING') heatLabel = 'Morgen-Boost';
                             else if (data.wp_boost_active === true) heatLabel = data.heat_manager_owner_label || 'Wärmebudget';
-                            else if (budgetW !== null && budgetW > 0) heatLabel = 'Budget bereit';
+                            else if (budgetW !== null && budgetW > 0) heatLabel = 'Leistung frei';
                             else heatLabel = 'Beobachtet';
                         }
                         let heatReason = data.heat_manager_owner_reason || data.heat_manager_reason || '';
@@ -3504,7 +3519,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                             heatStateEl.style.color = stateColor;
                         }
                         if (heatBadgeEl) {
-                            heatBadgeEl.textContent = heatActive ? 'Aktiv' : (budgetW !== null && budgetW > 0 ? 'Budget' : 'Bereit');
+                            heatBadgeEl.textContent = heatActive ? 'Aktiv' : (budgetW !== null && budgetW > 0 ? 'Frei' : 'Bereit');
                             heatBadgeEl.title = heatReason;
                             heatBadgeEl.style.background = heatActive ? 'rgba(251,146,60,0.16)' : (budgetW !== null && budgetW > 0 ? 'rgba(16,185,129,0.15)' : 'rgba(108,117,125,0.12)');
                             heatBadgeEl.style.color = heatActive ? '#fb923c' : (budgetW !== null && budgetW > 0 ? '#10b981' : 'var(--regler-neutral)');
@@ -3515,11 +3530,11 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                         }
                         if (heatBudgetEl) {
                             if (budgetW !== null && budgetW > 0) {
-                                heatBudgetEl.textContent = 'Budget: ' + budgetW + ' W';
+                                heatBudgetEl.textContent = 'Frei: ' + budgetW + ' W';
                             } else if (data.heatpump_start_state === 'unfunded' && data.heatpump_start_request_w > 0) {
-                                heatBudgetEl.textContent = 'Budget: 0 W (Bedarf: ' + data.heatpump_start_request_w + ' W)';
+                                heatBudgetEl.textContent = 'Frei: 0 W (Bedarf: ' + data.heatpump_start_request_w + ' W)';
                             } else {
-                                heatBudgetEl.textContent = 'Budget: --';
+                                heatBudgetEl.textContent = 'Frei: --';
                             }
                             heatBudgetEl.title = heatReason || data.wp_mode_text || '';
                         }
@@ -4704,7 +4719,6 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                         10: 'Legacy-Alias für PV + Akku bis Untergrenze.',
                         11: 'Legacy-Alias für Sofort bis Preislimit.'
                     };
-                    const isBatteryReserveMode = (modeNum === 4 || modeNum === 9 || modeNum === 10);
                     const reserveSocCandidates = [
                         data.wbminsoc_configured_soc,
                         data.wbminsoc,
@@ -4717,20 +4731,56 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                     const reserveSocLabel = Number.isFinite(reserveSoc)
                         ? reserveSoc.toLocaleString('de-DE', { maximumFractionDigits: reserveSoc % 1 === 0 ? 0 : 1 }) + '%'
                         : '';
-                    let modeLabel = (modeLabels[modeNum] || 'Modus '+modeNum);
-                    let modeTitle = modeTitles[modeNum] || '';
-                    if (isBatteryReserveMode && reserveSocLabel) {
-                        modeLabel = 'PV + Akku bis ' + reserveSocLabel;
-                        modeTitle += (modeTitle ? '\n' : '') + 'Hausakku-Reserve: ' + reserveSocLabel;
-                    } else if (isBatteryReserveMode &&
-                        (data.battery_request === 'hold_discharge' || data.wbminsoc_gate_open === false)) {
-                        modeLabel = 'PV + Akku bis Reserve';
-                    }
-                    wbModeBadge.textContent = modeLabel;
-                    wbModeBadge.title = modeTitle;
-                    // Farbe nach Modus
                     const modeColors = {0:'secondary',1:'success',2:'info',3:'info',4:'primary',5:'warning',6:'warning',7:'info',8:'info',9:'success',10:'success',11:'danger'};
-                    wbModeBadge.className = 'badge rounded-pill bg-' + (modeColors[modeNum]||'secondary') + ' bg-opacity-25 text-' + (modeColors[modeNum]||'secondary');
+                    const modeBadgeInfo = (num) => {
+                        let label = (modeLabels[num] || 'Modus '+num);
+                        let title = modeTitles[num] || '';
+                        const reserveMode = (num === 4 || num === 9 || num === 10);
+                        if (reserveMode && reserveSocLabel) {
+                            label = 'PV + Akku bis ' + reserveSocLabel;
+                            title += (title ? '\n' : '') + 'Hausakku-Reserve: ' + reserveSocLabel;
+                        } else if (reserveMode &&
+                            (data.battery_request === 'hold_discharge' || data.wbminsoc_gate_open === false)) {
+                            label = 'PV + Akku bis Reserve';
+                        }
+                        const color = modeColors[num] || 'secondary';
+                        return { label, title, className: 'badge rounded-pill bg-' + color + ' bg-opacity-25 text-' + color };
+                    };
+                    // Bei mehreren Wallboxen gilt der Modus je Box (Slot im Mehrboxvertrag); die Kacheln WB 1/WB 2 zeigen ihn einzeln.
+                    const multiSlots = data.wb_multi_contract && typeof data.wb_multi_contract === 'object'
+                        && data.wb_multi_contract.slots && typeof data.wb_multi_contract.slots === 'object'
+                        ? data.wb_multi_contract.slots : {};
+                    const slotModes = [];
+                    [1, 2].forEach(id => {
+                        const slotModeEl = document.getElementById('wb-native-' + id + '-mode');
+                        const slot = multiSlots[id] || multiSlots[String(id)];
+                        const slotModeNum = slot && slot.mode !== null && slot.mode !== undefined && slot.mode !== ''
+                            ? Number.parseInt(slot.mode, 10) : NaN;
+                        if (wbCount > 1 && Number.isFinite(slotModeNum)) {
+                            const info = modeBadgeInfo(slotModeNum);
+                            slotModes.push({ id, num: slotModeNum, info });
+                            if (slotModeEl) {
+                                slotModeEl.textContent = info.label;
+                                slotModeEl.title = info.title;
+                                slotModeEl.className = info.className;
+                            }
+                        } else if (slotModeEl) {
+                            slotModeEl.textContent = '';
+                            slotModeEl.title = '';
+                            slotModeEl.className = 'badge rounded-pill d-none';
+                        }
+                    });
+                    const mixedModes = slotModes.length > 1 && slotModes.some(s => s.info.label !== slotModes[0].info.label);
+                    if (mixedModes) {
+                        wbModeBadge.textContent = 'Modus je Wallbox';
+                        wbModeBadge.title = slotModes.map(s => 'WB ' + s.id + ': ' + s.info.label).join('\n');
+                        wbModeBadge.className = 'badge rounded-pill bg-secondary bg-opacity-25 text-body';
+                    } else {
+                        const info = slotModes.length > 0 ? slotModes[0].info : modeBadgeInfo(modeNum);
+                        wbModeBadge.textContent = info.label;
+                        wbModeBadge.title = info.title;
+                        wbModeBadge.className = info.className;
+                    }
                 }
                 const wbFloorEffectiveEl = document.getElementById('wb-floor-effective-note');
                 if (wbFloorEffectiveEl) {

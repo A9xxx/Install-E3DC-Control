@@ -7,6 +7,51 @@ function e3dcWpSeasonNumber($value): ?float
     return is_finite($number) ? $number : null;
 }
 
+/** Stand des eigenen Außenfühlers aus den Live-Daten; null ohne eingerichteten Fühler. */
+function e3dcOutdoorSensor(string $path = '/var/www/html/ramdisk/live_data_py.json', ?int $now = null): ?array
+{
+    $live = is_file($path) ? json_decode((string)@file_get_contents($path), true) : null;
+    $block = is_array($live) ? ($live['outdoor_sensor'] ?? null) : null;
+    if (!is_array($block)) return null;
+    $value = e3dcWpSeasonNumber($block['value_c'] ?? null);
+    $mean = e3dcWpSeasonNumber($block['mean_c'] ?? null);
+    $ts = e3dcWpSeasonNumber($block['ts'] ?? null);
+    $age = $ts === null ? null : ($now ?? time()) - $ts;
+    $fresh = $age !== null && $age >= -1 && $age <= (e3dcWpSeasonNumber($block['max_age_s'] ?? null) ?? 0);
+    $valid = ($block['valid'] ?? null) === true && $value !== null && $mean !== null && $fresh;
+    $reasons = [
+        'no_address' => 'IP-Adresse des Fühlers fehlt oder ist ungültig',
+        'no_sample_yet' => 'noch kein Messwert',
+        'unreachable' => 'Shelly nicht erreichbar',
+        'timeout' => 'Shelly antwortet nicht',
+        'auth_required' => 'Shelly verlangt ein Passwort',
+        'no_sensor' => 'Shelly meldet keinen Außenfühler',
+        'invalid_value' => 'Fühler liefert keinen brauchbaren Wert',
+        'mqtt_off' => 'Empfang von Messwerten über MQTT ist ausgeschaltet',
+        'mqtt_missing' => 'noch kein neuer Wert über MQTT',
+        'stale' => 'letzter Messwert ist zu alt',
+    ];
+    $reason = $valid ? '' : ($reasons[(string)($block['error'] ?? '')] ?? $reasons['stale']);
+    return ['valid' => $valid, 'value_c' => $valid ? $value : null, 'mean_c' => $valid ? $mean : null, 'reason' => $reason,
+        'text' => $valid ? 'Quelle: eigener Fühler' : 'Quelle: Wärmepumpe (eigener Fühler: ' . $reason . ')'];
+}
+
+/** Setzt die Werte des gültigen eigenen Fühlers in Daten der Wärmepumpe ein; sonst bleiben sie unverändert. */
+function e3dcOutdoorSensorApply(array $payload, ?array $sensor): array
+{
+    if ($sensor === null || !$sensor['valid']) return $payload;
+    if (is_array($payload['data'] ?? null)) {
+        $payload['data'] = e3dcOutdoorSensorApply($payload['data'], $sensor);
+        return $payload;
+    }
+    foreach (['value_c' => ['Aussentemp', 'Außentemperatur', 'Aussentemperatur'],
+        'mean_c' => ['Aussentemp_Mittel', 'Außentemperatur_Mittel', 'Gemittelte Außentemperatur', 'Mitteltemperatur',
+            'Aussentemperatur_Mittel', 'Gemittelte Aussentemperatur', 'Aussen_Mittel']] as $field => $keys) {
+        foreach ($keys as $i => $key) if ($i === 0 || array_key_exists($key, $payload)) $payload[$key] = $sensor[$field];
+    }
+    return $payload;
+}
+
 function e3dcWpSeasonDecision(string $path = '/var/www/html/ramdisk/energy_decision_latest.json'): array
 {
     $record = is_file($path) ? json_decode((string)@file_get_contents($path), true) : null;

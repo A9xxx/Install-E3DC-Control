@@ -691,32 +691,6 @@ class OwnerLease:
         except Exception:
             pass
 
-def set_web_permissions(filepath, data=None):
-    """Setzt Webrechte über den geöffneten Inode, niemals über einen Symlink."""
-
-    descriptor = -1
-    try:
-        base = os.path.basename(str(filepath))
-        mode = config_secret_file_mode(data) if "e3dc_v4.json" in base else 0o664
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
-        flags |= getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(filepath, flags)
-        metadata = os.fstat(descriptor)
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-            raise OSError("Webdatei ist keine einzelne reguläre Datei")
-        os.fchown(
-            descriptor,
-            pwd.getpwnam(INSTALL_USER).pw_uid,
-            grp.getgrnam("www-data").gr_gid,
-        )
-        os.fchmod(descriptor, mode)
-    except Exception as e:
-        logger.error(f"Konnte Rechte für {filepath} nicht setzen: {e}")
-    finally:
-        if descriptor >= 0:
-            os.close(descriptor)
-
-
 def _read_web_json(path, max_bytes=4 * 1024 * 1024):
     """Liest eine Web-/Ramdisk-JSON ohne Symlink- oder Wechselrennen."""
 

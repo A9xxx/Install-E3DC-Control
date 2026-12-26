@@ -94,6 +94,9 @@ class Verbraucher:
     # Nur beobachtete Box (Modus „Beobachten“ oder beobachtete openWB Primary); None: Angabe fehlt oder Absicht alt.
     # Beides heißt: Der Akku trägt die Box nie, fehlende Angaben geben nichts frei. Der Lesepfad setzt sie je Box.
     beobachtet: bool | None = False
+    # Wallbox-Modus dieser Box für ihr Akkurecht („PV-Kurve ruhig“ auch für „Sofort bis Preislimit“ außerhalb des
+    # Netzfensters); None: wie der Anlagenmodus der Haltezone (Angabe fehlt).
+    modus: int | None = None
 
     def watt(self, jetzt: float) -> float | None:
         """Deckelmessung mit unverändertem Quellzeitstempel, keine Freigabe.
@@ -107,9 +110,14 @@ class Verbraucher:
 @dataclass(frozen=True)
 class HaltezonenEingang:
     eligible: bool = False
+    # Anlagenmodus für Haltezone und Korridorrest: „PV-Kurve ruhig“, wenn alle geregelten Boxen so laden, sonst der
+    # Gruppenmodus des Wallbox-Managers. Das Akkurecht je Box liest ``Verbraucher.modus``.
     mode: int | None = None
     hysterese_pct: float | None = None
     neustart_pct: float = 2.0
+
+
+KURVE_BEENDET = "curve_ended"      # Zielstatus nach dem Ende der Ladekurve; die Randpunkte des Plans gelten noch.
 
 
 @dataclass(frozen=True)
@@ -121,6 +129,11 @@ class Kurve:
     gueltig_bis_s: float
     kapazitaet_wh: float
     quelle: str
+    # Planer-Meldung zum Tagesziel (`target_reach_state`), etwa "reachable" oder "unreachable_auto"; nach dem Ende der
+    # Ladekurve (`ladeende_ts`) stattdessen KURVE_BEENDET.
+    zielstatus: str | None = None
+    # Das Freihalten vor negativen Börsenpreisen ist wirksam und sein nächstes Fenster beginnt heute noch.
+    platz_halten: bool = False
 
 
 @dataclass(frozen=True)
@@ -336,7 +349,7 @@ class Anteil:
 class VerbraucherBudget:
     verbraucher: Verbraucher
     battery_w: Anteil
-    normal_w: float | None = None    # Ausgangsrecht für die zusätzliche VORAB-Quelle
+    normal_w: float | None = None    # Ausgangsrecht vor dem Pre-Dump-Zusatz, nur Protokoll
 
 
 @dataclass(frozen=True)
@@ -573,14 +586,44 @@ def _getragen_w(anteil, w) -> float:
 
 
 PV_KURVE_MODUS = 2                 # Gespeicherter Wallbox-Modus „PV-Kurve ruhig“, vom Wallbox-Manager normalisiert.
+# Gespeicherte Wallbox-Modi mit Akkustützung bis wbminSoC („PV + Akku bis Untergrenze“, „Sofort bis Preislimit“,
+# „Akku bis Abfahrt“; im Wallbox-Manager STORAGE_FLOOR_MODES). Dort begrenzt allein wbminSoC die Stützung, nicht die
+# Korridorlage der Ladekurve (R-WB-32, Vertrag „wbminsoc_floor_open“). „Sofort bis Preislimit“ außerhalb des
+# Netzfensters liest der Lesepfad je Box als „PV-Kurve ruhig“; der Eintrag 5 wirkt im Netzfenster der Box und ohne
+# Modusangabe der Box (bisheriges Verhalten).
+UNTERGRENZE_MODI = (4, 5, 12)
 
 
-def _wolke_getragen(v, e, soc, kurve_ok) -> bool:
-    """In „PV-Kurve ruhig“ trägt der Akku eine laufende Box ohne eigenes Akkurecht wie am Boden:
-    im und über dem Korridor bis zu dessen Unterkante, darunter nur mit dem Wolkenkontingent der Box."""
+def _modus(v, e):
+    """Modus der Box für ihr Akkurecht; ohne Angabe der Anlagenmodus (bisheriges Verhalten)."""
+    return v.modus if v.modus is not None else e.haltezone.mode
+
+
+def _wolke_getragen(v, e, kurve_ok) -> bool:
+    """In „PV-Kurve ruhig“ trägt der Akku eine laufende Box ohne eigenes Akkurecht wie am Boden: im und über dem
+    Korridor (Klasse ``full``), darunter nur mit dem Wolkenkontingent der Box (``floor_contingent``). Die Klasse
+    vergibt der Wallbox-Manager aus der Korridorlage, die dieser Kern meldet; sie folgt binnen eines Wallbox-Takts."""
     return (v.art.startswith("wallbox_") and v.akku_freigabe is False and _ladebelegt(v, e.jetzt_s)
-            and kurve_ok and e.haltezone.mode == PV_KURVE_MODUS
-            and (v.klasse == "floor_contingent" or v.klasse == "full" and soc >= e.kurve.boden_pct))
+            and kurve_ok and _modus(v, e) == PV_KURVE_MODUS
+            and v.klasse in ("floor_contingent", "full"))
+
+
+def _korridorrest(e, soc, kurve_ok, aktiv, pv, haus) -> bool:
+    """Korridorrest (R-SP-09): Steht in „PV-Kurve ruhig“ ein gestecktes Auto, das laden darf, aber nicht lädt, und liegt
+    der Akku im Korridor, lädt der Akku frei bis zur Korridor-Obergrenze; sein Anspruch am Budget ist dann die Steigung
+    der Korridor-Untergrenze. Ausgenommen (alles wie bisher): beobachtete oder unbekannte Boxen an der Anlage, jedes
+    Nutzer-Aus, aktive Notstromreserve, alte Messwerte (jede Box frisch gemessen, PV und Haus bekannt), Aufträge an den
+    Akku, die Kurvenformung der Direktvermarktung und bis zum Fensterbeginn das Freihalten vor negativen Börsenpreisen.
+    Keine eigene Schwelle, Uhr oder Merker: Die Startqualifizierung der Box ist die Hysterese, der Moduswechsel des
+    Akkus die vorhandene (Zeit und Energie)."""
+    boxen = [v for v in e.verbraucher if v.art.startswith("wallbox_")]
+    return bool(boxen and kurve_ok and not aktiv and pv is not None and haus is not None
+                and e.haltezone.mode == PV_KURVE_MODUS and e.kurvenformung is None
+                and not e.kurve.platz_halten and not _auftrag_gueltig(e.auftrag, e.jetzt_s)
+                and e.kurve.boden_pct <= soc < e.kurve.deckel_pct
+                and all(v.beobachtet is False and not v.gesperrt and v.watt(e.jetzt_s) is not None for v in boxen)
+                and not any(v.laeuft for v in boxen)
+                and any(_zahl(v.anfrage_w) and v.anfrage_w > 0 and not v.netzladen_gewollt for v in boxen))
 
 
 def _akkuanteil(v, e, soc, reserve, gesperrt, modus, kurve_ok, entlade_max, hausbedarf, zone):
@@ -593,10 +636,13 @@ def _akkuanteil(v, e, soc, reserve, gesperrt, modus, kurve_ok, entlade_max, haus
         "wbminsoc_hold_zone" if v.art.startswith("wallbox_") and zone["active"] else
         "kein_vertrag" if v.akku_freigabe is None else
         "boden_unbekannt" if not _zahl(v.boden_pct) or not 0 <= v.boden_pct <= 100 else
-        "boden" if soc <= max(reserve, v.boden_pct) or _wolke_getragen(v, e, soc, kurve_ok) else
+        "boden" if soc <= max(reserve, v.boden_pct) or _wolke_getragen(v, e, kurve_ok) else
         "keine_freigabe" if v.akku_freigabe is not True else
         "klasse" if v.klasse in ("pv_only", "floor_closed") else
-        "kurve" if kurve_ok and soc <= e.kurve.deckel_pct and v.klasse != "floor_contingent" else
+        # Bis zur Korridor-Oberkante kein Akkurecht, außer in den Modi bis zur Untergrenze: Dort gilt das Recht des
+        # Wallbox-Vertrags über wbminSoC wie im bisherigen Regler; es endet am Boden (wbminSoC bzw. Reserve).
+        "kurve" if (kurve_ok and soc <= e.kurve.deckel_pct and v.klasse != "floor_contingent"
+                    and _modus(v, e) not in UNTERGRENZE_MODI) else
         "hausbedarf_unbekannt" if hausbedarf is None else "")
     kappe = max(0.0, v.akku_kappe_w) if _zahl(v.akku_kappe_w) else entlade_max
     wert = (min(max(0.0, entlade_max - hausbedarf), kappe) if not grund else
@@ -631,8 +677,10 @@ def _vorab_anteil(v, e, soc, reserve, gesperrt, modus, kurve_ok,
     anfrage = (max(v.anfrage_w, rate) if v.art.startswith("wallbox_")
         and _zahl(v.anfrage_w) else v.anfrage_w)
     normal = replace(normal, verbraucher=replace(v, anfrage_w=anfrage))
+    # Eine Box lädt bis zum Pre-Dump-Ziel mit dem ganzen Entladerahmen hinter dem Haus: Der Akku wird gleich tief
+    # geleert, und was die Box nicht nimmt, ginge ins Netz. Wärmepumpe und Heizstab folgen der geplanten Leistung.
     vorab = replace(v, akku_freigabe=True, boden_pct=_vorab_boden(reserve, e.auftrag.ziel_pct),
-        akku_kappe_w=rate, klasse="Pre-Dump", anfrage_w=anfrage)
+        akku_kappe_w=None if v.art.startswith("wallbox_") else rate, klasse="Pre-Dump", anfrage_w=anfrage)
     zusatz = _akkuanteil(vorab, e, soc, reserve, gesperrt, modus,
         False, entlade_max, hausbedarf, zone)
     # F1: Null Zusatzanteil entzieht niemals ein bestehendes Akkurecht.
@@ -1098,16 +1146,20 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
     rate = 0.0
     modus = "FREI"
     code = "FREI"
+    korridorrest = _korridorrest(e, soc, kurve_ok, aktiv, pv, haus)
+    # Steigung der Korridor-Untergrenze: Anspruch im Korridorrest, unabhängig vom Ladestand (kein zusätzlicher Abzug).
+    bodenrate = (min(laden, max(0.0, (e.kurve.ziel_pct - e.kurve.boden_pct) / 100.0 * e.kurve.kapazitaet_wh
+                                * SEKUNDEN_PRO_STUNDE / (e.kurve.zielzeit_s - e.jetzt_s))) if korridorrest else 0.0)
     if kurve_ok:
         k = e.kurve
         rate = (0.0 if soc >= k.deckel_pct else
                 min(laden, max(0.0, (k.ziel_pct - soc) / 100.0 * k.kapazitaet_wh
                                * SEKUNDEN_PRO_STUNDE / (k.zielzeit_s - e.jetzt_s))))
-        # Unter dem Korridor frei aufholen, ab dem Boden verzögert laden.
-        modus = "FREI" if soc < k.boden_pct else "KURVE"
+        # Unter dem Korridor frei aufholen, ab dem Boden verzögert laden; im Korridorrest frei bis zum Deckel.
+        modus = "FREI" if soc < k.boden_pct or korridorrest else "KURVE"
         if not faellig:
             rate, modus = o.rate_w, o.kandidat
-        code = "KURVE" if modus == "KURVE" else "KURVE_AUFHOLEN"
+        code = "KURVE" if modus == "KURVE" else "KORRIDORREST" if korridorrest else "KURVE_AUFHOLEN"
         vorher = z.soll.modus if z.soll else None
         if vorher in ("FREI", "KURVE") and modus != vorher:
             zeit = z.kandidat_s + dt if z.kandidat == modus and dt else 0.0
@@ -1120,7 +1172,7 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
             neu = replace(neu, kandidat=modus, kandidat_s=zeit, kandidat_wh=energie)
             if zeit < MODUS_ZEIT_S or energie < MODUS_ENERGIE_WH:
                 modus, code = vorher, "KORRIDOR_HYSTERESE"
-    kandidat = ("FREI" if soc < e.kurve.boden_pct else "KURVE") if kurve_ok and faellig else (
+    kandidat = ("FREI" if soc < e.kurve.boden_pct or korridorrest else "KURVE") if kurve_ok and faellig else (
         o.kandidat if not faellig else "FREI")
     ladeseite = modus
     entlade_soll = lade_soll = None
@@ -1239,6 +1291,24 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
                  if modus == "KURVE" or modus == "HALTEN" and ladeseite == "KURVE" else laden)
     if kurve_ok and soc >= e.kurve.deckel_pct:
         ladegrenze = min(ladegrenze, bedarf or 0.0)
+    # Meldet der Plan, dass die PV nicht reicht, lädt der Akku, was die Sonne bringt: Gerätegrenze statt Kurvenkappe
+    # und Kurvendeckel, wie der bisherige Regler; der Anspruch am PV-Budget bleibt die Kurvenrate. Drei Planmeldungen:
+    # - Tagesziel unerreichbar („unreachable_auto“) in der Kurvenladung; mit „Speicherladung auf E3DC-DC begrenzen“
+    #   gilt dort die Ladekurve, deshalb nur ohne DC-Kappe.
+    # - Ende der Ladekurve vorbei: Das Tagesziel ist ein Mindeststand, die Restsonne lädt darüber hinaus. Vor einem noch
+    #   kommenden Fenster mit negativem Börsenpreis bleibt der Platz frei. Auch in „FREI“: Kommt der Akku von unten an
+    #   den Deckel, wechselt der Modus erst nach der Hysterese.
+    # - Markthalten rund ums Netzladen („PV lädt weiter“): Laden aus dem Netz heißt, die PV reicht laut Plan nicht;
+    #   die DC-Kappe begrenzt danach wie jede Ladegrenze.
+    # Aufträge (auch das gewollte Netzladen einer Wallbox), DV-Reservierung, Ladesperre und DC-Kappe danach bleiben
+    # vorrangig. Die DV-Formung wirkt nur auf die Kurvenladung, also nie auf das Markthalten.
+    ziel_offen = (modus == "KURVE" and kurve_ok and e.kurve.zielstatus == "unreachable_auto"
+                  and e.quellen_ladekappe is None)
+    kurve_beendet = (modus in ("FREI", "KURVE") and kurve_ok and e.kurve.zielstatus == KURVE_BEENDET
+                     and not e.kurve.platz_halten)
+    markt_offen = code == "PLAN_HALTEN" and a.pv_laedt_weiter
+    if ziel_offen or kurve_beendet or markt_offen:
+        ladegrenze = laden
     formung = e.kurvenformung
     if formung is not None and kurvenladung:
         # Nur die normale Kurvenladung wird geformt; Aufträge und Nullgrenzen danach bleiben vorrangig.
@@ -1248,10 +1318,6 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
             netz_jetzt = e.netz.zahl(e.jetzt_s, -LEISTUNG_MAX_W, LEISTUNG_MAX_W)
             ladegrenze = (0.0 if netz_jetzt is None or netz_jetzt > formung.importwaechter_w
                           else min(ladegrenze, max(0.0, formung.reservierung_w)))
-    if code == "PLAN_HALTEN" and a.pv_laedt_weiter:
-        # Markthalten rund ums Netzladen wie der bisherige Regler („PV lädt weiter“): Laden aus dem Netz heißt, die
-        # PV reicht laut Plan nicht; statt der Kurvenkappe gilt die Gerätegrenze. Der Anspruch bleibt die Kurvenrate.
-        ladegrenze = laden
     if pv_speichern:
         # PV speichern öffnet die Ladegrenze bis zur Rate des Auftrags, bei harter Exportgrenze bis zur Gerätegrenze,
         # mit DC-only höchstens bis zum E3DC-DC-Überschuss. Die normale Ladegrenze senkt der Auftrag nie.
@@ -1281,6 +1347,8 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
         ladegrenze = lade_soll
     # Genau ein Anspruch; niemals Akku-Istleistung oder Wallboxlast als Rate.
     anspruch = (grid if modus == "NETZLADEN" else lade_soll if modus == "LADEN" else rate if kurve_ok else 0.0)
+    if korridorrest and modus in ("FREI", "KURVE"):
+        anspruch = bodenrate
     if aktiv and modus in ("FREI", "KURVE", "HALTEN"):
         # Die normale Ladeseite kann den PV-Überschuss bis zur Ladegrenze aufnehmen.
         anspruch = ladegrenze
@@ -1332,8 +1400,8 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
             if e.native_anlage is not None and nativ is None else
             Anteil(max(0.0, pv - haus_recht - native_fest), True, "PV_HALTEZONE"))
     elif pv_gehalten:
-        # Die normale Optimierungstaktung bleibt erhalten. Nur der
-        # abgelaufene Messbeleg kann keine alte Leistungsgutschrift tragen.
+        # Ladeanspruch, Grund und Hausbasis bleiben bis zum nächsten Optimierungstakt.
+        # Nur der abgelaufene Messbeleg kann keine alte Leistungsgutschrift tragen.
         box_unbekannt = any(v.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) is None
                             for v in boxen)
         if not pv_anteil.gueltig or box_unbekannt:
@@ -1342,11 +1410,10 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
             pv_anteil = o.budget.pv_w
             anspruch = o.budget.akkuanspruch_w
             if pv_anteil.gueltig:
-                # Nach oben bleibt der gehaltene Anteil bis zum nächsten Optimierungstakt; nach unten folgt er sofort
-                # dem aktuellen Überschuss hinter Haus, gehaltenem Ladeanspruch und fester Anlagenlast (die Box folgt
-                # Wolken). Grund, Gültigkeit und gehaltene Hausbasis bleiben.
-                pv_anteil = replace(pv_anteil, wert_w=min(pv_anteil.wert_w,
-                    max(0.0, pv - haus_recht - anspruch - native_fest)))
+                # Der Anteil folgt in beide Richtungen dem aktuellen Überschuss hinter Haus, gehaltenem Ladeanspruch
+                # und fester Anlagenlast (die Box folgt der Wolke und dem Wolkenende). Grund, Gültigkeit und gehaltene
+                # Hausbasis bleiben.
+                pv_anteil = replace(pv_anteil, wert_w=max(0.0, pv - haus_recht - anspruch - native_fest))
     anteile = tuple(_vorab_anteil(v, e, soc, reserve, aktiv or nur_geraet,
         modus, kurve_ok, entlade_max, hausbedarf, zone, code == "PLAN_VORAB", rate,
         neu.vorab_latch if code == "ZIEL_ERREICHT" and a is not None and a.modus == "VORAB" else None)
@@ -1356,19 +1423,12 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
         # Verbraucher. Hauslast (Wärmepumpe ohne eigenen Vertrag) und der Mindesthalt einer Box bleiben wie sonst.
         anteile = tuple(replace(x, battery_w=Anteil(0.0, True, "AKKU_NICHT_FREIGEGEBEN:auftrag"))
             if x.battery_w.grund == "AKKU_FREIGEGEBEN" else x for x in anteile)
-    gruppen, normalgruppen = {}, {}
+    gruppen = {}
     for anteil in anteile:
         art = "wallbox" if anteil.verbraucher.art.startswith("wallbox_") else anteil.verbraucher.art
         gruppen[art] = gruppen.get(art, 0.0) + max(0.0, anteil.battery_w.wert_w or 0.0)
-        normalgruppen[art] = normalgruppen.get(art, 0.0) + max(0.0, anteil.normal_w or 0.0)
     batterie = Anteil(min(max(0.0, entlade_max - (hausbedarf or 0.0)),
         max(gruppen.values(), default=0.0)), True, "INDIVIDUELLE_AKKUVERTRAEGE")
-    if code == "PLAN_VORAB":
-        # Ein zusätzlicher Topf, auch bei mehreren angemeldeten Boxen.
-        # F1: Der bestehende normale Topf wird dadurch nicht verkleinert.
-        normal_w = min(max(0.0, entlade_max - (hausbedarf or 0.0)),
-            max(normalgruppen.values(), default=0.0))
-        batterie = replace(batterie, wert_w=max(normal_w, min(rate, batterie.wert_w)))
     # Ein aktueller Deckel: Erlaubte externe Last bleibt im Hausmesspunkt.
     # Nur gemessene, nicht getragene Anteile verlassen ihn genau einmal.
     # Nur solange offene Last bleibt (mehr als das Schreibtotband), bindet der
@@ -1490,6 +1550,11 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
     if deckel is None:
         code = "HAUS_UNGUELTIG:" + e.haus.grund if haus_roh is None else "PV_UNGUELTIG:" + e.pv.grund
         budget = replace(budget, battery_w=Anteil(None, False, code))
+    # Die Öffnung bei unerreichbarem Tagesziel oder nach dem Kurvenende steht im Satz (Log und Anzeige); Code und
+    # Etikett bleiben „KURVE“.
+    zusatz = ("" if soll.modus != "KURVE" else
+              " Tagesziel laut Plan nicht erreichbar: Ladegrenze offen bis zur Gerätegrenze." if ziel_offen else
+              " Ende der Ladekurve: Die Kurve begrenzt das Laden nicht mehr." if kurve_beendet else "")
     return _abschluss(e, z, neu, soll, budget, code,
-                       f"{soll.modus}: Grund {code}.",
+                       f"{soll.modus}: Grund {code}.{zusatz}",
                        rahmen=rahmen)

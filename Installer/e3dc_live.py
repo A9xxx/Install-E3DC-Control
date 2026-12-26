@@ -164,6 +164,21 @@ try:
     from ext_inverter_modbus import ExtInverterPoller, ext_inverter_settings, live_fields as ext_inverter_live_fields
 except ImportError:  # pragma: no cover - Paketimport
     from Installer.ext_inverter_modbus import ExtInverterPoller, ext_inverter_settings, live_fields as ext_inverter_live_fields
+# Weitere E3DC einer Farm (nur Anzeige): eigener Datenblock, je Gerät ein eigener Thread.
+try:
+    from farm_devices import FarmDevices
+except ImportError:  # pragma: no cover - Paketimport
+    from Installer.farm_devices import FarmDevices
+# OVUM-Wärmepumpe mit MIRA-Regler (nur Anzeige): eigener Datenblock, eigener Thread, nur Modbus-Lesen.
+try:
+    from ovum_live import OvumLive
+except ImportError:  # pragma: no cover - Paketimport
+    from Installer.ovum_live import OvumLive
+# Eigener Außentemperaturfühler (Shelly oder MQTT): eigener Thread, der Messtakt bleibt unberührt.
+try:
+    from outdoor_sensor import OutdoorSensor
+except ImportError:  # pragma: no cover - Paketimport
+    from Installer.outdoor_sensor import OutdoorSensor
 # Nur lesend und nur für die Glitch-Diagnose: Statusdatei des Wallbox-Managers.
 # Fehlt der Leser, bleiben die Wallboxfelder im Log leer; der Live-Dienst läuft weiter.
 try:
@@ -198,11 +213,12 @@ def _safe_int_config_value(value, default):
         return int(default)
 
 
-def persistent_acquisition_sections(cfg, fuse_reader=None, roles_reader=None):
+def persistent_acquisition_sections(cfg, fuse_reader=None, roles_reader=None, voltage_reader=None):
     """Definiert Poll-Gruppen und den gelegentlich gelesenen Systemeintrag."""
     fuse_reader = fuse_reader if fuse_reader is not None else HouseFuseReader(cfg)
 
     roles_reader = roles_reader if roles_reader is not None else PmRolesReader(cfg)
+    voltage_reader = voltage_reader if voltage_reader is not None else GridVoltageReader(cfg, roles_reader)
     history_poll_s = max(30.0, _safe_float_config_value(cfg.get("e3dc_live_history_poll_s", 60), 60))
     system_poll_s = max(
         300.0,
@@ -224,6 +240,8 @@ def persistent_acquisition_sections(cfg, fuse_reader=None, roles_reader=None):
         ("DB-History (kWh)", lambda conn: get_db_history(conn), history_poll_s, False),
         ("System-Info", lambda conn: get_system_info(conn), system_poll_s, False),
         ("PM-Rollen", roles_reader.read, 0.0, False),
+        # Reine Anzeige, bewusst zuletzt: Die Phasenleistungen liegen dann schon vor.
+        ("Netzspannung", voltage_reader.read, 0.0, False),
     ]
 
 # ---------------------------------------------------------------------------
@@ -1407,6 +1425,51 @@ class PmRolesReader:
         return None, "ambiguous_root" if roots else "no_root_meter"
 
 
+GRID_VOLTAGE_RETRY_S = 3600.0
+
+
+class GridVoltageReader:
+    """Netzspannung je Phase vom Wurzelzähler, nur für die Anzeige.
+
+    Eigene Anfrage: Ein Fehler hier berührt die Phasenleistungen für den
+    Hausanschluss nicht und wird erst nach einer Stunde erneut riskiert. Bleibt
+    bis ``deadline_s`` (nächste Messung) unter einer Sekunde, entfällt sie: Die
+    Anzeige verschiebt den Messtakt nicht.
+    """
+
+    def __init__(self, cfg, roles_reader, now_fn=None):
+        self.cfg = cfg
+        self.roles_reader = roles_reader
+        self.now_fn = now_fn or time.monotonic
+        self.failed_at = None
+        self.deadline_s = None
+
+    def read(self, conn):
+        values = [None] * 3
+        idx, source = self.roles_reader.select(self.cfg)
+        now = self.now_fn()
+        if idx is not None and self.failed_at is not None and 0 <= now - self.failed_at < GRID_VOLTAGE_RETRY_S:
+            source = "rscp_paused"
+        elif idx is not None and self.deadline_s is not None and self.deadline_s - now < 1.0:
+            source = "rscp_late"
+        elif idx is not None:
+            try:
+                response = conn.request([_container(RscpTag.PM_REQ_DATA, [
+                    _uint16(RscpTag.PM_INDEX, idx), _nil(RscpTag.PM_REQ_VOLTAGE_L1),
+                    _nil(RscpTag.PM_REQ_VOLTAGE_L2), _nil(RscpTag.PM_REQ_VOLTAGE_L3)])])
+                pm_data = find_tag(response, RscpTag.PM_DATA)
+                fields = pm_data.get("value") if pm_data and pm_data.get("type") == RscpType.Container else None
+                read = [_optional_float(fields if isinstance(fields, list) else [], tag) for tag in
+                        (RscpTag.PM_VOLTAGE_L1, RscpTag.PM_VOLTAGE_L2, RscpTag.PM_VOLTAGE_L3)]
+                values = [round(value, 1) if value is not None else None for value, _ in read]
+                source = next((item for _, item in read if item != "rscp"), "rscp")
+                self.failed_at = None
+            except Exception as exc:
+                self.failed_at = now
+                source = "rscp_exception_%s" % type(exc).__name__
+        return dict(grid_v1=values[0], grid_v2=values[1], grid_v3=values[2], grid_voltage_source=source)
+
+
 def _decode_pm_response(resp, idx, configured_index):
     pm_data = find_tag(resp, RscpTag.PM_DATA)
     pd = (pm_data["value"] if pm_data and pm_data.get("type") == RscpType.Container
@@ -2060,19 +2123,6 @@ def _rscp_error_class(errors):
     return "rscp_partial_errors"
 
 
-def _finite_bool(value, default=True):
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return bool(default)
-    text = str(value).strip().lower()
-    if text in ("1", "true", "yes", "on", "ok", "valid", "available"):
-        return True
-    if text in ("0", "false", "no", "off", "invalid", "unavailable"):
-        return False
-    return bool(default)
-
-
 def _cfg_lookup(cfg, key, default):
     if not isinstance(cfg, dict):
         return default
@@ -2081,10 +2131,6 @@ def _cfg_lookup(cfg, key, default):
 
 def _cfg_number(cfg, key, default):
     return _finite_float(_cfg_lookup(cfg, key, default), default)
-
-
-def _cfg_flag(cfg, key, default=False):
-    return _finite_bool(_cfg_lookup(cfg, key, default), default)
 
 
 # Längere Lücke zwischen zwei Proben beendet die durchgehende Abweichung.
@@ -4274,6 +4320,7 @@ def run_test(host, port, user, pw, aes_pw, cfg, loops=1, interval=2, write=False
     run = 0
     fuse_reader = HouseFuseReader(cfg)
     roles_reader = PmRolesReader(cfg)
+    voltage_reader = GridVoltageReader(cfg, roles_reader)
     kwh_retter = KwhRetterState()
     external_pv_topology = ExternalPvTopologyEvidenceTracker()
     daemon_quiet = bool(write and loops == 0)
@@ -4291,6 +4338,12 @@ def run_test(host, port, user, pw, aes_pw, cfg, loops=1, interval=2, write=False
     # None -> der erste Zyklus liest die Konfiguration einmal und gleicht sie ab (deckt das Fenster
     # zwischen dem Laden in __main__ und dem Schleifenstart ab); danach nur noch bei geändertem mtime.
     ext_inverter_cfg_mtime_ns = None
+    # Weitere E3DC einer Farm: nur Anzeige, ohne eingetragene Geräte ohne Thread und ohne Datenblock.
+    farm = FarmDevices(cfg)
+    # OVUM-Wärmepumpe: nur Anzeige, bei jedem anderen Wärmepumpentyp ohne Thread und ohne Datenblock.
+    ovum = OvumLive(cfg)
+    # Eigener Außentemperaturfühler: ohne Eintrag ohne Thread und ohne Datenblock.
+    outdoor = OutdoorSensor(cfg)
     while True:
         run += 1
         if loops > 0 and run > loops:
@@ -4300,6 +4353,9 @@ def run_test(host, port, user, pw, aes_pw, cfg, loops=1, interval=2, write=False
                 persistent_session.close()
             if ext_inverter_poller is not None:
                 ext_inverter_poller.stop()
+            farm.stop()
+            ovum.stop()
+            outdoor.stop()
             break
         if loops != 1 and not daemon_quiet:  # Nicht bei Einzel-Run
             print(f"\n{'='*55}\nDurchlauf {run}{(' / ' + str(loops)) if loops > 0 else ' (Daemon)'}\n{'='*55}")
@@ -4308,7 +4364,11 @@ def run_test(host, port, user, pw, aes_pw, cfg, loops=1, interval=2, write=False
         ext_inverter_cfg, ext_inverter_poller, ext_inverter_cfg_mtime_ns, _ext_reloaded = ext_inverter_reload_if_changed(
             ext_inverter_cfg, ext_inverter_poller, ext_inverter_cfg_mtime_ns
         )
+        farm.reload_if_changed()
+        ovum.reload_if_changed()
+        outdoor.reload_if_changed()
         t_start = time.monotonic()
+        voltage_reader.deadline_s = t_start + interval
         if not daemon_quiet:
             print(f"\nVerbinde mit E3DC {host}:{port} ...")
 
@@ -4316,7 +4376,7 @@ def run_test(host, port, user, pw, aes_pw, cfg, loops=1, interval=2, write=False
         errors = []
         acquisition_diagnostics = {"schema_version": "rscp_acquisition_v1", "mode": "legacy_per_cycle"}
         if persistent_session is not None:
-            sections = persistent_acquisition_sections(cfg, fuse_reader, roles_reader)
+            sections = persistent_acquisition_sections(cfg, fuse_reader, roles_reader, voltage_reader)
             output_context = contextlib.redirect_stdout(io.StringIO()) if daemon_quiet else contextlib.nullcontext()
             with output_context:
                 data, errors, acquisition_diagnostics = persistent_session.acquire(sections)
@@ -4351,6 +4411,7 @@ def run_test(host, port, user, pw, aes_pw, cfg, loops=1, interval=2, write=False
                     ("Wärmepumpe (E3DC PM)", lambda: get_wp_pm(conn, cfg)),
                     ("System-Info",      lambda: get_system_info(conn)),
                     ("PM-Rollen",        lambda: roles_reader.read(conn)),
+                    ("Netzspannung",     lambda: voltage_reader.read(conn)),
                 ]
 
                 for name, fn in sections:
@@ -4418,6 +4479,9 @@ def run_test(host, port, user, pw, aes_pw, cfg, loops=1, interval=2, write=False
         elapsed = time.monotonic() - t_start
 
         data.update(ext_inverter_cycle_fields(ext_inverter_cfg, ext_inverter_poller))
+        data.update(farm.live_fields())
+        data.update(ovum.live_fields())
+        data.update(outdoor.live_fields())
         frame_now = time.time()
         clean = build_live_frame(data, errors, cfg, now_s=frame_now, elapsed_s=elapsed,
             acquisition=acquisition_diagnostics,

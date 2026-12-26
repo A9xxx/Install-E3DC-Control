@@ -18,7 +18,7 @@ import sqlite3
 import tempfile
 import time
 from contextlib import contextmanager
-from typing import Any, Callable, Iterable
+from typing import Any, Iterable
 from urllib.parse import quote
 
 try:
@@ -2816,34 +2816,6 @@ def sanitize_quality_progress(value, topology_revision, method_revision, *, now_
         "source_quality": details["source_quality"] if available and reason == "ok" else []}
 
 
-def latest_summary_for_topology(
-    topology_revision: str,
-    *,
-    database_path: str = EVIDENCE_DB_PATH,
-) -> dict[str, Any] | None:
-    revision = _valid_revision(topology_revision)
-    if revision is None or not os.path.exists(database_path):
-        return None
-    with database(database_path, write=False) as connection:
-        row = connection.execute(
-            """
-            SELECT payload_json
-            FROM diagnostic_summaries
-            WHERE topology_revision = ?
-            ORDER BY calculated_at_utc_s DESC, summary_id DESC
-            LIMIT 1
-            """,
-            (revision,),
-        ).fetchone()
-    if not row:
-        return None
-    try:
-        payload = json.loads(str(row["payload_json"]))
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return None
-    return payload if isinstance(payload, dict) else None
-
-
 def unavailable_summary(
     topology_revision: str | None,
     reason: str,
@@ -3117,22 +3089,6 @@ def publish_summary_json(
     finally:
         if os.path.exists(temporary_path):
             os.unlink(temporary_path)
-
-
-def run_write_step(
-    operation: Callable[[], Any],
-    *,
-    database_path: str = EVIDENCE_DB_PATH,
-    lock_path: str | None = None,
-) -> Any:
-    """Kapselt einen Sidecar-Schreibschritt hinter dem Ein-Writer-Vertrag."""
-
-    effective_lock_path = lock_path or os.path.join(
-        os.path.dirname(os.path.abspath(database_path)),
-        "writer.lock",
-    )
-    with single_writer_lock(effective_lock_path):
-        return operation()
 
 
 # Kompatible Funktionsnamen für lokale Diagnosewerkzeuge; produktiv importiert

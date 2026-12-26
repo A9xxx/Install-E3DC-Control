@@ -29,7 +29,7 @@ Konfiguration in e3dc_v4.json:
     heizstab_max_w  = 3000
     shelly_heiz_ip  = 192.0.2.82        (0.0.0.0 = deaktiviert)
     shelly_heiz_w   = 1500              (Nennleistung des Shelly-Geräts für Berechnung)
-    hs_auto_mode    = 1                 (0=Manuell, 1=PV-Auto)
+    hs_auto_mode    = 1                 (0=Manuell, 1=PV-Auto, 2=nur bei negativem Börsenpreis)
     hs_min_surplus_w = 500              (Mindest-PV-Überschuss zum Einschalten)
     hs_min_soc      = 20                (Mindest-Batterie-SOC für Betrieb)
 
@@ -97,11 +97,19 @@ _INSTALL_ROOT = os.path.dirname(_INSTALLER_DIR)
 try:
     from consumer_priority import (
         CONSUMER_MIN_W,
+        heater_automatic,
+        heater_price_window_only,
         validate_consumer_budget_contract,
         validate_consumer_command_allocations,
     )
 except Exception:
     CONSUMER_MIN_W = {"heatpump": 1500, "heater": 500}
+    def heater_automatic(_cfg, _plan, _now_s):
+        return False
+
+    def heater_price_window_only(_cfg):
+        return False
+
     def validate_consumer_budget_contract(_contract):
         return {"valid": False, "reason_code": "consumer_budget_validator_unavailable"}
 
@@ -131,8 +139,10 @@ except ModuleNotFoundError:
     from heat_actuator_safety import default_heat_actuator_gate
 try:
     from Installer.Storage.handauftrag_leser import storage_emergency_status
+    from Installer.Storage.negative_price_hold import plan_windows
 except ModuleNotFoundError:
     from Storage.handauftrag_leser import storage_emergency_status
+    from Storage.negative_price_hold import plan_windows
 
 # Notstromstatus des E3DC: 1 Notstrom aktiv, 4 Inselbetrieb (wie Energy Manager).
 EMERGENCY_POWER_ISLAND_STATES = (1, 4)
@@ -1811,28 +1821,6 @@ def _heater_cloud_buffer_snapshot(payload):
     return result
 
 
-def calc_surplus(live, current_hs_power_w=0, cfg=None, *, consumer="heater"):
-    """
-    Liest genau einen absoluten Anteil des gemeinsamen Verbraucherbudgets.
-
-    Heizstab und Pro3EM-Wärmepumpe sind getrennte Verbraucher. Weder eine
-    Netzmessung noch der jeweils andere Teilrahmen darf hier ein zweites Budget
-    erzeugen.
-    """
-    consumer_key = str(consumer or "").strip().lower()
-    if consumer_key not in ("heatpump", "heater"):
-        return 0
-    snapshot = _read_consumer_budget_envelope_snapshot(now_ts=time.time())
-    if snapshot.get("valid") is not True:
-        return 0
-    allocations = _strict_consumer_budget_map(snapshot.get("allocations"))
-    if allocations is None:
-        return 0
-    # Der zentrale Vertrag hat Startminima und laufende, gegebenenfalls
-    # darunter modulierende Istlasten bereits typisiert. Ein zweiter lokaler
-    # Min-Filter würde eine gültige 1-kW-Run-on-Allokation verfälschen.
-    return max(0, allocations[consumer_key])
-
 def wallbox_phase_transition_active(
     now_ts=None,
     max_age_s=30.0,
@@ -1935,31 +1923,26 @@ def read_storage_market_plan(max_age_s=1800):
         return {}
 
 
-def read_market_heater_release(cfg):
+def read_market_heater_release(cfg, plan=None):
     """Freigabe fuer Heizstab/Shelly aus dem Storage-Manager-Marktvertrag."""
     try:
-        ctx = current_market_consumer_release(read_storage_market_plan(), "heater", cfg)
+        ctx = current_market_consumer_release(read_storage_market_plan() if plan is None else plan, "heater", cfg)
         return ctx if isinstance(ctx, dict) else {"allowed": False, "reason": "market_plan_error"}
     except Exception:
         return {"allowed": False, "reason": "market_plan_error"}
 
 
-def market_heater_budget(cfg, has_hs, has_sh, hs_max_w, sh_nominal_w):
-    """Berechnet das maximal nutzbare Heizstab-/Shelly-Budget im Marktfenster."""
-    ctx = read_market_heater_release(cfg)
-    if not bool(ctx.get("allowed")):
-        return 0, ctx
-    budget_w = 0
-    if has_hs:
-        budget_w += max(0, int(round(hs_max_w)))
-    if has_sh:
-        budget_w += max(0, int(round(sh_nominal_w)))
-    if budget_w <= 0:
-        ctx = dict(ctx)
-        ctx["allowed"] = False
-        ctx["reason"] = "heater_not_configured"
-        return 0, ctx
-    return budget_w, ctx
+def heater_window_wait_text(plan, now_s):
+    """Klartext, warum der Heizstab bei „Nur bei negativem Börsenpreis“ gerade aus ist."""
+    text = "Wartet auf negativen Börsenpreis - Heizstab aus"
+    if not plan:
+        return text + " (kein aktueller Speicherplan)"
+    starts = [w["start_ts"] / 1000.0 for w in plan_windows(plan) if w["start_ts"] > now_s * 1000]
+    if not starts:
+        return text + " (derzeit keiner bekannt)"
+    start = time.localtime(min(starts))
+    tag = "" if start[:3] == time.localtime(now_s)[:3] else time.strftime("%d.%m. ", start)
+    return text + f", nächster ab {tag}{time.strftime('%H:%M', start)}"
 
 
 def cfg_bool(cfg, key, default=False):
@@ -2017,7 +2000,6 @@ def build_heater_policy_decision(
     has_heat_device,
     pv_budget_w,
     predump_budget_w,
-    raw_market_budget_w,
     market_ctx,
     hs_max_w,
     is_currently_on,
@@ -2040,13 +2022,8 @@ def build_heater_policy_decision(
     price_ct = live.get("price_ct") if isinstance(live, dict) else None
     if price_ct is None and isinstance(market_ctx, dict) and market_ctx.get("negative_price"):
         price_ct = -1.0
-    low_price_window_active = bool(raw_market_budget_w > 0 or (isinstance(market_ctx, dict) and market_ctx.get("active")))
-    max_grid_boost_w = min(
-        max(0.0, float(raw_market_budget_w or 0)),
-        cfg_float(cfg, "heat_heater_grid_boost_max_w", hs_max_w, min_value=0),
-    )
-    if max_grid_boost_w <= 0:
-        max_grid_boost_w = cfg_float(cfg, "heat_heater_grid_boost_max_w", hs_max_w, min_value=0)
+    low_price_window_active = bool(isinstance(market_ctx, dict) and (
+        has_heat_device and market_ctx.get("allowed") or market_ctx.get("active")))
     ctx = heat_policy.HeatPolicyInput(
         now_ts=now_ts,
         auto_enabled=bool(auto_mode),
@@ -2077,7 +2054,7 @@ def build_heater_policy_decision(
         forecast_quality=forecast_result.quality,
         heater_grid_boost_enable=cfg_bool(cfg, "heat_heater_grid_boost_enable", False),
         heater_grid_boost_ack=cfg_bool(cfg, "heat_heater_grid_boost_ack", False),
-        heater_grid_boost_max_w=max_grid_boost_w,
+        heater_grid_boost_max_w=cfg_float(cfg, "heat_heater_grid_boost_max_w", hs_max_w, min_value=0),
         heater_grid_boost_price_limit_ct=cfg_float(cfg, "heat_heater_grid_boost_price_limit_ct", 0.0),
         temperature_valid=temp_valid,
         temperature_c=temp_c,
@@ -2317,7 +2294,8 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
     Gibt ein Status-Dict zurueck das in heizstab_data.json landet.
     """
     global_auto   = global_auto_enabled(cfg)
-    local_auto    = cfg_bool(cfg, "hs_auto_mode", True)
+    storage_plan  = read_storage_market_plan()
+    local_auto    = heater_automatic(cfg, storage_plan, time.time())
     auto_mode     = global_auto and local_auto
     min_surplus_w = cfg_float(cfg, "hs_min_surplus_w", 500, min_value=0)
     min_soc       = cfg_float(cfg, "hs_min_soc", 20, min_value=0)
@@ -2366,14 +2344,8 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
     surplus_w = consumer_allocations["heater"]
     s3_surplus_w = consumer_allocations["heatpump"] if has_s3em else 0
     predump_heater_budget_w = read_predump_heater_budget(cfg)
-    raw_market_heater_budget_w, market_heater_ctx = market_heater_budget(
-        cfg,
-        has_hs,
-        has_sh,
-        hs_max_w,
-        sh_nominal_w,
-    )
-    market_heater_budget_w = 0
+    # Das Marktfenster ist nur Anzeige: Die Leistung bleibt die Zuteilung des Speichers.
+    market_heater_ctx = read_market_heater_release(cfg, storage_plan)
     soc, soc_valid, soc_reason = _soc_evidence(live.get("soc"), live)
     pv_w = live["pv_w"]
     soc_ok = soc_valid and soc >= min_soc
@@ -2420,8 +2392,7 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
         "hs_reason":        "Auto-Modus deaktiviert",
         "predump_heater_active": predump_heater_budget_w > 0 and surplus_w > 0,
         "predump_heater_requested_w": round(predump_heater_budget_w),
-        "market_heater_active": market_heater_budget_w > 0,
-        "market_heater_requested_w": round(raw_market_heater_budget_w),
+        "market_heater_active": False,
         "market_plan_action": market_heater_ctx.get("action"),
         "market_plan_reason": market_heater_ctx.get("reason"),
         "market_plan_negative_price": bool(market_heater_ctx.get("negative_price")),
@@ -2869,7 +2840,6 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
         has_heat_device=bool(has_hs or has_sh),
         pv_budget_w=surplus_w,
         predump_budget_w=predump_heater_budget_w,
-        raw_market_budget_w=raw_market_heater_budget_w,
         market_ctx=market_heater_ctx,
         hs_max_w=hs_max_w,
         is_currently_on=is_currently_on,
@@ -2879,8 +2849,7 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
         price_block_started_ts=float(hs_state.get("heat_price_block_started_ts", 0) or 0),
         price_block_limit_ct=heater_price_block_limit_ct,
     )
-    if raw_market_heater_budget_w > 0:
-        market_heater_budget_w = min(surplus_w, raw_market_heater_budget_w)
+    market_heater_active = bool(market_heater_ctx.get("allowed") and (has_hs or has_sh) and surplus_w > 0)
 
     heat_policy_export = heat_policy_decision.as_dict()
     heat_policy_export.update({
@@ -2890,10 +2859,9 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
         "hal_output": True,
         "price_block_control_authorized": True,
         "forecast_input": heat_forecast_result.as_dict(),
-        "raw_market_budget_w": int(raw_market_heater_budget_w),
     })
     status["heat_policy"] = heat_policy_export
-    status["market_heater_active"] = soc_valid and market_heater_budget_w > 0
+    status["market_heater_active"] = soc_valid and market_heater_active
     status["market_plan_action"] = market_heater_ctx.get("action")
     status["market_plan_reason"] = market_heater_ctx.get("reason")
     status["market_plan_negative_price"] = bool(market_heater_ctx.get("negative_price"))
@@ -3013,6 +2981,7 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
         status["hs_reason"] = (
             "Globale Automatik deaktiviert - Geräte auf Idle"
             if not global_auto
+            else heater_window_wait_text(storage_plan, time.time()) if heater_price_window_only(cfg)
             else "Auto-Modus deaktiviert - Heizstab gestoppt"
         )
         heater_drifted_on = bool(
@@ -3116,7 +3085,7 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
         current_w = float(hs_state.get('current_w', 0) or 0)
         if is_currently_on and min_change_w > 0 and abs(target_w - current_w) < min_change_w:
             target_w = current_w
-        if market_heater_budget_w > 0:
+        if market_heater_active:
             if bool(market_heater_ctx.get("negative_price")):
                 status["hs_reason"] = (
                     f"Negativpreis-Boost: Heizstab/Shelly mit {surplus_w/1000:.1f}kW freigegeben"
@@ -3136,6 +3105,8 @@ def _control_cycle(cfg, live, hs_state, safety_gate=None):
             status["hs_mode"] = "grid_follow"
         else:
             status["hs_reason"] = f"Zentralbudget {surplus_w/1000:.1f}kW (SOC {soc:.0f}%)"
+        if heater_price_window_only(cfg):
+            status["hs_reason"] = "Negativer Börsenpreis: " + status["hs_reason"]
 
         if has_hs and MODBUS_OK and elwa_modbus_available:
             if is_elwa:
@@ -3555,7 +3526,7 @@ def main():
     print(f"  WP-Typ: {wp_type} | Heizstab/BWWP-Zusatz: {'an' if has_aux_heater else 'aus'}")
     print(f"  Heizstab Modbus: {hs_ip}:{cfg.get('heizstab_port','502')} | "
           f"Shelly: {sh_ip} | "
-          f"Auto-Modus: {'an' if cfg_bool(cfg, 'hs_auto_mode', True) else 'aus'}")
+          f"Auto-Modus: {'nur bei negativem Börsenpreis' if heater_price_window_only(cfg) else 'an' if cfg_bool(cfg, 'hs_auto_mode', True) else 'aus'}")
 
     hs_state = {"is_on": False, "current_w": 0, "shelly_relay_config": relay_config}
 

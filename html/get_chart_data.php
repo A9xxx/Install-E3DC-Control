@@ -110,6 +110,7 @@ $totalLines = count($lines);
 $bucketSize = 900; // 15 Minuten in Sekunden (900s)
 
 $buckets = [];
+$farmStringKeys = [];
 $pricePeriods = [];
 
 $ecoScoreFile = '/var/www/html/ramdisk/eco_score.json';
@@ -373,6 +374,15 @@ foreach ($lines as $line) {
         $extValue = e3dc_chart_optional_float($d[$extKey] ?? null);
         if ($extValue !== null) { $b[$extCol] += $extValue; $b[$extCol . '_cnt']++; }
     }
+    // Strings der Farmgeräte: je Gerät und String nur Zeilen mit Wert mitteln.
+    foreach (is_array($d['farm_strings_w'] ?? null) ? $d['farm_strings_w'] : [] as $farmSlot => $farmValues) {
+        foreach (is_array($farmValues) ? array_values($farmValues) : [] as $farmIndex => $farmRaw) {
+            $farmValue = e3dc_chart_optional_float($farmRaw);
+            if ($farmValue === null) continue;
+            $b['farm_strings'][$farmSlot][$farmIndex + 1][] = $farmValue;
+            $farmStringKeys[$farmSlot][$farmIndex + 1] = true;
+        }
+    }
 
     $khl = null;
     foreach (['wp_kaelte_temp', 'Kaeltespeicher_Ist', 'Kaeltespeicher_Temp', 'Kältespeicher_Ist'] as $khlKey) {
@@ -500,6 +510,18 @@ foreach ($buckets as $ts => $b) {
     $data['wp_freq'][] = $b['wp_freq_cnt'] > 0 ? round($b['wp_freq'] / $b['wp_freq_cnt'], 1) : null;
     foreach ($extInverterChartColumns as $extCol => $_extKey) {
         $data[$extCol][] = $b[$extCol . '_cnt'] > 0 ? round($b[$extCol] / $b[$extCol . '_cnt']) : null;
+    }
+}
+
+// Verlauf je Farmgerät und String; ohne Farm fehlt der Schlüssel.
+ksort($farmStringKeys);
+foreach ($farmStringKeys as $farmSlot => $farmIndexes) {
+    ksort($farmIndexes);
+    foreach (array_keys($farmIndexes) as $farmIndex) {
+        $data['farm_strings'][] = ['slot' => $farmSlot, 'string' => $farmIndex, 'w' => array_map(function ($b) use ($farmSlot, $farmIndex) {
+            $values = $b['farm_strings'][$farmSlot][$farmIndex] ?? [];
+            return $values ? round(array_sum($values) / count($values)) : null;
+        }, array_values($buckets))];
     }
 }
 

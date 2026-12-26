@@ -37,7 +37,6 @@ DEFAULT_LATE_FILL_BUFFER_PCT = 3.0
 DEFAULT_LATE_FILL_SAFETY_MIN = 15.0
 DEFAULT_GRID_CHARGE_MIN_JOB_WH = 0.0
 DEFAULT_GRID_CHARGE_MIN_JOB_PCT = 5.0
-DEFAULT_GRID_CHARGE_PREFERRED_DURATION_MIN = 60.0
 DEFAULT_AUTARKY_LOW_SOC_PCT = 20.0
 DEFAULT_AUTARKY_HORIZON_BUFFER_WH = 500.0
 CONSUMER_RELEASE_ACTIONS = {"grid_charge", "negative_price_absorb"}
@@ -2478,6 +2477,22 @@ def _hold_horizon_allocation(annotated, current_idx, reserve, efficiency, now_ms
             "baseline_uncovered_wh": round(baseline_missing, 3), "schedule": schedule, **diagnostics}
 
 
+def _hold_profit_check(allocation, billing_ct, economics):
+    """Halteentscheidung für die Startviertelstunde eines gültigen Flusslaufs: eine Stelle für den Haltevertrag
+    des Planers und für die Vorschau. Rückgabe (Nutzenpreis, Abstand, Marge, Halten lohnt)."""
+    hold_wh = safe_float(allocation.get("hold_wh"), 0.0)
+    hold_benefit = safe_float(allocation.get("benefit_price_ct"), billing_ct)
+    hold_cost = billing_ct + economics["safety_correction_ct_per_kwh"]
+    hold_spread = hold_benefit - hold_cost
+    hold_margin = hold_spread / max(1.0, abs(hold_cost)) * 100.0
+    return hold_benefit, hold_spread, hold_margin, bool(
+        hold_wh > 0.001
+        and allocation.get("saving_ct", 0) > 0.000001
+        and hold_benefit > billing_ct
+        and hold_spread >= economics["profit_hold_ct_per_kwh"]
+        and hold_margin >= economics["margin_hold_pct"])
+
+
 HOLD_PREVIEW_SCHEMA = "market_hold_preview_v1"
 
 
@@ -2565,10 +2580,9 @@ def _hold_preview_build(preview, annotated, current_idx, reserve, efficiency, no
         rows = flow["schedule"]
         restart = None
         if reject_current:
-            # Die Entscheidung hält jetzt nicht: führender Halteblock wie Normalbetrieb, danach ein neuer
-            # Flusslauf ab der ersten Viertelstunde mit Akkuversorgung (Bestand dann bekannt).
-            first_supply = next((i for i, item in enumerate(rows) if item["battery_pv_supply_wh"] > eps), len(rows))
-            restart = max(1, first_supply)
+            # Die Entscheidung hält jetzt nicht: nur diese Viertelstunde wie Normalbetrieb. Ab der nächsten
+            # Viertelstunde entscheidet dieselbe Halteprüfung wie im Planer mit dem dann erreichten Bestand neu.
+            restart = 1
         for i, item in enumerate(rows):
             if int(item["start_ts"]) >= until_ts or (restart is not None and i >= restart):
                 break
@@ -2602,12 +2616,19 @@ def _hold_preview_build(preview, annotated, current_idx, reserve, efficiency, no
     # zu verwerfen, und der Fahrplan hält erst mit späterer PV-Ladung.
     reject_current = bool(contract_action is None and first_flow.get("valid") is True
                           and safe_float(first_flow.get("hold_wh"), 0.0) > eps and stock > 0.5)
-    for _guard in range(2 * len(windows) + 4):
+    decide = False
+    # Je Viertelstunde höchstens ein Neustart nach einer abgelehnten Halteentscheidung.
+    for _guard in range(2 * len(windows) + len(annotated) + 4):
         window = windows[w] if w < len(windows) else None
         start_w = int(window[1]["window_start_ts"]) if window else None
         if window is None or start_w > int(annotated[pos_idx]["ts"]):
             if flow is None:
                 flow = flow_from(pos_idx, pos_ms)
+            if decide and hold_released and flow.get("valid") is True:
+                # Neustart nach abgelehnter Entscheidung: dieselbe Halteprüfung wie der Planer zu dieser Zeit.
+                reject_current = bool(safe_float(flow.get("hold_wh"), 0.0) > eps and stock > 0.5
+                                      and not _hold_profit_check(flow, annotated[pos_idx]["billing_ct"], economics)[3])
+            decide = False
             preview["sections"].append({"kind": "flow", "start_ts": int(pos_ms), "reason": flow.get("reason"),
                 "billing_ct": annotated[pos_idx]["billing_ct"], "hold_wh": flow.get("hold_wh")})
             if flow.get("valid") is not True:
@@ -2620,7 +2641,7 @@ def _hold_preview_build(preview, annotated, current_idx, reserve, efficiency, no
             section += 1
             flow = None
             if restart is not None:
-                pos_idx, pos_ms = restart, int(annotated[restart]["ts"])
+                pos_idx, pos_ms, decide = restart, int(annotated[restart]["ts"]), True
                 continue
             if window is None or flow_end < start_w:
                 # Der Preishorizont endet (oder vor dem nächsten Fenster): die Vorschau endet dort. Fehlen Preise
@@ -3643,19 +3664,13 @@ def build_market_economics_plan(
     allocation_valid = hold_allocation.get("valid") is True
     hold_wh = safe_float(hold_allocation.get("hold_wh"), 0.0) if allocation_valid else 0.0
     if allocation_valid:
-        hold_benefit = safe_float(hold_allocation.get("benefit_price_ct"), current["billing_ct"])
-        hold_cost = current["billing_ct"] + economics["safety_correction_ct_per_kwh"]
-        hold_spread = hold_benefit - hold_cost
-        hold_margin = hold_spread / max(1.0, abs(hold_cost)) * 100.0
+        hold_benefit, hold_spread, hold_margin, hold_ok = _hold_profit_check(
+            hold_allocation, current["billing_ct"], economics)
         economics.update({
             "future_hold_benefit_ct": round(hold_benefit, 3),
             "hold_spread_ct_per_kwh": round(hold_spread, 3),
             "hold_margin_pct": round(hold_margin, 3),
-            "hold_profit_ok": bool(allocation_valid and hold_wh > 0.001
-                and hold_allocation.get("saving_ct", 0) > 0.000001
-                and hold_benefit > current["billing_ct"]
-                and hold_spread >= economics["profit_hold_ct_per_kwh"]
-                and hold_margin >= economics["margin_hold_pct"]),
+            "hold_profit_ok": hold_ok,
         })
     else:
         # Unbekannte Preise bleiben unbekannt; kein Ersatzpreis und kein Halteauftrag.
@@ -4320,7 +4335,8 @@ def reserve_grid_contract(control, now_s, *, capacity_wh, max_charge_w):
         return None
     # Kleine Reste ohne 5-%-Minimum; die endliche Restmenge begrenzt die
     # nächste 3-s-Ausgabe. Unter der technischen 300-W-Grenze kein Überladen.
-    power = min(max_charge_w, int(remaining_wh / job['efficiency'] * 3600 / 3))
+    power = min(max_charge_w, int(job.get('max_charge_w') or max_charge_w),
+        int(remaining_wh / job['efficiency'] * 3600 / 3))
     if power < 300:
         return None
     return dict(action='grid_charge', start_ts=job['start_ts_ms'], end_ts=job['end_ts_ms'],

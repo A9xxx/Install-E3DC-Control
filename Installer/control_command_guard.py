@@ -256,35 +256,6 @@ def _evaluate_wallbox_events(
     }
 
 
-def _reason_has_protection_marker(reason: Any) -> bool:
-    reason_text = str(reason or "").lower()
-    reason_words = re.sub(r"\s+", " ", reason_text).strip()
-    for marker in control_safety.DEFAULT_PROTECTION_REASON_MARKERS:
-        marker_text = str(marker).strip().lower()
-        if not marker_text:
-            continue
-        if " " in marker_text:
-            if marker_text in reason_words:
-                return True
-            continue
-        if re.search(rf"(?<![a-z0-9]){re.escape(marker_text)}(?![a-z0-9])", reason_text):
-            return True
-    return False
-
-
-def _window_has_protection(events: Iterable[Dict[str, Any]]) -> bool:
-    for event in events:
-        reason = " ".join(
-            str(event.get(key, "") or "")
-            for key in ("reason", "owner", "protection_reason")
-        )
-        if _reason_has_protection_marker(reason):
-            return True
-        if str(event.get("target_reachable", "true")).strip().lower() in ("0", "false", "no", "nein"):
-            return True
-    return False
-
-
 def _event_has_restart_override(event: Dict[str, Any]) -> bool:
     reason = str(event.get("reason", "") or "").lower()
     command = event.get("command") if isinstance(event.get("command"), dict) else {}

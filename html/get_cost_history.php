@@ -60,7 +60,7 @@ try {
                 $payload = $db->query("SELECT payload FROM cost_aggregates WHERE key='total'")->fetchColumn();
                 if ($payload !== false) {
                     $total = json_decode($payload, true, 512, JSON_THROW_ON_ERROR);
-                    $cacheValid = ($total['amount_schema'] ?? null) === 2 && $shape['n'] !== null && (int)$shape['n'] === ($total['quarters'] ?? -1)
+                    $cacheValid = ($total['amount_schema'] ?? null) === 3 && $shape['n'] !== null && (int)$shape['n'] === ($total['quarters'] ?? -1)
                         && (int)$shape['first'] === ($total['first_ts'] ?? -1) && (int)$shape['last'] === ($total['last_ts'] ?? -1);
                 }
             }
@@ -106,12 +106,14 @@ try {
         e3dcCostFinishAggregate($total, strtotime(date('Y-m-d 00:00:00', $first)), strtotime(date('Y-m-d', $last) . ' +1 day'));
         $total['label'] = 'Gesamt seit ' . date('d.m.Y', $first); $total['date'] = date('Y-m-d', $first);
     };
+    $shiftDays = [];
     if ($resolution === 'quarter') {
         // Auch die alte Monatsabfrage gibt ihre Viertelstunden einzeln aus.
         // Preisdetails bleiben erhalten, ohne alle Zeilen im PHP-Speicher zu halten.
         $summary = null; $firstRow = true; $pendingPreview = [];
         foreach ($preview as $ts => $slot) if ($ts >= $start && $ts < $readEnd) $pendingPreview[$ts] = $slot;
-        $emitQuarter = function($slot) use (&$summary, &$firstRow) {
+        $emitQuarter = function($slot) use (&$summary, &$firstRow, &$shiftDays) {
+            e3dcCostCollectShift($shiftDays, $slot);
             $quarter = null;
             e3dcCostMergeAggregate($quarter, $slot);
             e3dcCostMergeAggregate($summary, $slot);
@@ -136,7 +138,9 @@ try {
             }
         }
         foreach ($pendingPreview as $slot) $emitQuarter($slot);
-        e3dcCostFinishAggregate($summary, $start, $end); $finishTotal();
+        e3dcCostFinishAggregate($summary, $start, $end);
+        e3dcCostShiftSummary($summary, $shiftDays, $start, $readEnd);
+        $finishTotal();
         if ($db !== null) $db->rollBack();
         $metadata = ['enabled' => true, 'experimental' => true, 'period' => $period ?: 'legacy', 'resolution' => $resolution,
             'start' => date('Y-m-d', $start), 'end' => date('Y-m-d', $end), 'summary' => $summary,
@@ -150,7 +154,8 @@ try {
             : ($resolution === 'day' ? strtotime(date('Y-m-d 00:00:00', $ts))
                 : ($resolution === 'hour' ? intdiv($ts, 3600) * 3600 : $ts));
     };
-    $consume = function($slot) use (&$groups, &$summary, $keyOf, $resolution) {
+    $consume = function($slot) use (&$groups, &$summary, $keyOf, $resolution, &$shiftDays) {
+        e3dcCostCollectShift($shiftDays, $slot);
         $key = $keyOf($slot['ts_start']);
         if (!isset($groups[$key])) $groups[$key] = null;
         e3dcCostMergeAggregate($groups[$key], $slot);
@@ -178,6 +183,8 @@ try {
         $until = $resolution === 'month' ? strtotime('+1 month', $key) : ($resolution === 'day' ? strtotime('+1 day', $key)
             : $key + ($resolution === 'hour' ? 3600 : 900));
         e3dcCostFinishAggregate($group, $key, $until);
+        if (in_array($resolution, ['day', 'month'], true))
+            e3dcCostShiftSummary($group, $shiftDays, $key, min($until, $readEnd));
         $group['label'] = date($resolution === 'month' ? 'm.Y' : ($resolution === 'day' ? 'd.m.Y' : 'd.m. H:i P'), $key);
     }
     unset($group);
@@ -190,6 +197,7 @@ try {
     }
     ksort($groups);
     e3dcCostFinishAggregate($summary, $start, $end);
+    e3dcCostShiftSummary($summary, $shiftDays, $start, $readEnd);
     $finishTotal();
     if ($db !== null) $db->rollBack();
     echo json_encode(['enabled' => true, 'experimental' => true, 'period' => $period ?: 'legacy', 'resolution' => $resolution,

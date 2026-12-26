@@ -28,13 +28,16 @@ try:
 except ImportError:  # pragma: no cover - package-less compatibility
     from utils import get_paths as _get_paths
 try:
+    from Installer.Storage.negative_price_hold import consumers_waiting
+except ImportError:  # pragma: no cover - package-less compatibility
+    from Storage.negative_price_hold import consumers_waiting
+try:
     from Installer.tariff_schedule import (
         configured_billing_price_for_timestamp,
         parse_special_tariff_schedule as _parse_special_tariff_schedule,
         recurring_tariff_slots,
         recurring_tariff_stages,
         uses_configured_schedule_tariff,
-        special_tariff_price_for_datetime,
         supports_spot_market_prices,
         TARIFF_TIMEZONE_NAME,
         tariff_type as configured_tariff_type,
@@ -46,7 +49,6 @@ except ImportError:  # pragma: no cover - package-less compatibility
         recurring_tariff_slots,
         recurring_tariff_stages,
         uses_configured_schedule_tariff,
-        special_tariff_price_for_datetime,
         supports_spot_market_prices,
         TARIFF_TIMEZONE_NAME,
         tariff_type as configured_tariff_type,
@@ -145,10 +147,6 @@ def update_market_value_solar_monitor(config):
 def parse_special_tariff_schedule(raw):
     """Kompatibilitätswrapper für die neutrale Tarifauflösung."""
     return _parse_special_tariff_schedule(raw)
-
-def special_tariff_price_for_dt(raw, dt, default_price):
-    """Kompatibilitätswrapper für die neutrale Tarifauflösung."""
-    return special_tariff_price_for_datetime(raw, dt, default_price)
 
 def write_json_atomic(path, payload, indent=None):
     temp_file = path + ".tmp"
@@ -295,11 +293,32 @@ def publish_configured_tariff_state(config, safety_gate=None):
         raise
     return True, scores, market_publish_status("", "configured_tariff"), ""
 
+def _price_data_gap_over_now(data, now_ms):
+    """Werte reichen vor jetzt zurück, decken die aktuelle Zeit aber nicht ab (etwa ein ausgelassener Tag)."""
+    vorher = False
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            start_ts = float(entry.get("start_timestamp", 0) or 0)
+            end_ts = float(entry.get("end_timestamp", 0) or 0)
+        except Exception:
+            continue
+        if start_ts <= now_ms < end_ts:
+            return False
+        if end_ts <= now_ms:
+            vorher = True
+    return vorher
+
+
 def price_data_has_future_slots(data, min_horizon_s=3600):
+    """Ausreichend: ein Wert endet nach jetzt + Horizont, und Werte, die vor jetzt beginnen, decken jetzt ab."""
     if not isinstance(data, list):
         return False
     now_ms = time.time() * 1000
     min_end = now_ms + (float(min_horizon_s) * 1000)
+    if _price_data_gap_over_now(data, now_ms):
+        return False
     for entry in data:
         if not isinstance(entry, dict):
             continue
@@ -328,17 +347,12 @@ def price_data_window_text(data):
     latest = price_data_latest_end_ts(data)
     if latest <= 0.0:
         return "kein gueltiges Zeitfenster"
+    luecke = "; keine Werte für die aktuelle Zeit" if _price_data_gap_over_now(data, time.time() * 1000) else ""
     try:
         from datetime import datetime
-        return "letzter Slot endet %s" % datetime.fromtimestamp(latest / 1000.0).strftime("%Y-%m-%d %H:%M")
+        return "letzter Slot endet %s%s" % (datetime.fromtimestamp(latest / 1000.0).strftime("%Y-%m-%d %H:%M"), luecke)
     except Exception:
-        return "letzter Slot endet %.0f" % latest
-
-def price_output_is_fresh(max_age_s=3300):
-    try:
-        return os.path.exists(EPEX_OUTPUT_FILE) and (time.time() - os.path.getmtime(EPEX_OUTPUT_FILE)) <= max_age_s
-    except Exception:
-        return False
+        return "letzter Slot endet %.0f%s" % (latest, luecke)
 
 def persist_price_cache(data):
     if not price_data_has_future_slots(data, min_horizon_s=900):
@@ -353,8 +367,6 @@ def restore_cached_prices(config, safety_gate=None):
     if not context_valid:
         publish_disabled_market_state(config, context_reason)
         return False
-    if price_output_is_fresh():
-        return False
     if not os.path.exists(EPEX_CACHE_FILE):
         return False
     try:
@@ -363,11 +375,8 @@ def restore_cached_prices(config, safety_gate=None):
     except Exception as e:
         logger.warning(f"EPEX-Cache konnte nicht gelesen werden: {e}")
         return False
-    if not price_data_has_future_slots(data):
-        logger.warning("EPEX-Cache ist zu alt und wird nicht wiederhergestellt.")
-        return False
 
-    published, _scores, _publish_status, reason = publish_market_state(
+    published, _scores, publish_status, reason = publish_market_state(
         config,
         data,
         safety_gate=safety_gate,
@@ -378,8 +387,8 @@ def restore_cached_prices(config, safety_gate=None):
         logger.warning("EPEX-Cache wurde aus Sicherheitsgruenden verworfen: %s", reason)
         return False
     logger.warning(
-        "Nutze letzten gueltigen EPEX-Cache (%d Eintraege), weil Live-Abruf fehlgeschlagen ist.",
-        len(data),
+        "Live-Abruf fehlgeschlagen, Preise gelten weiter aus: %s",
+        "EPEX-Cache" if publish_status["source_status"] == "cache" else "hinterlegtem Tarif",
     )
     return True
 
@@ -951,6 +960,32 @@ def folgetag_aus_energy_charts(data, now=None):
     return list(data) + anhang
 
 
+def boersenpreis_zu_tibber(config, data):
+    """Tibber liefert nur Endkundenpreise. Mit Einspeisevergütung und einer Funktion, die negative Börsenpreise nutzt
+    (Kostenhistorie, Freihalten, Heizstab, Warmwasser), kommt der Day-Ahead-Preis je Viertelstunde in das eigene Feld ``spot_marketprice`` (EUR/MWh); Tarifpreis und Quelle bleiben unverändert.
+    Fällt der Abruf aus, gelten die zuletzt veröffentlichten Werte weiter."""
+    offen = [slot for slot in data if slot.get("price_source") == "tibber"
+             and slot.get("direct_marketing_marketprice") is None and _slot_resolution_min(slot) == 15]
+    wanted = consumers_waiting(config) or any(_safe_bool((config or {}).get(key), False) for key in (
+        "cost_accounting_quarterhour_enable", "storage_negative_price_hold_enable"))
+    if not offen or not wanted or not _safe_bool((config or {}).get("direct_marketing_eeg_enable"), False):
+        return data
+    try:
+        with open(EPEX_OUTPUT_FILE, encoding="utf-8") as handle:
+            markt = {slot["start_timestamp"]: slot["spot_marketprice"] for slot in json.load(handle)
+                     if slot.get("spot_marketprice") is not None}
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        markt = {}
+    try:
+        markt.update({slot["start_timestamp"]: slot["marketprice"] for slot in fetch_energy_charts_day_ahead_prices()})
+    except Exception as exc:
+        logger.warning("Börsenpreis zu den Tibber-Preisen nicht abrufbar, letzte bekannte Werte gelten weiter: %s", exc)
+    for slot in offen:
+        if slot["start_timestamp"] in markt:
+            slot["spot_marketprice"] = markt[slot["start_timestamp"]]
+    return data
+
+
 def _fetch_direct_marketing_market_data(config, entsoe_data=None, smard_data=None):
     if not _direct_marketing_wants_market_overlay(config):
         return None
@@ -1467,7 +1502,7 @@ def run():
                         price_data_window_text(smard_data),
                     )
                 if data is None:
-                    entsoe_data = fetch_entsoe_with_log(config, "SMARD ohne Zukunftsslots")
+                    entsoe_data = fetch_entsoe_with_log(config, "SMARD nicht ausreichend")
                     if entsoe_data and price_data_has_future_slots(entsoe_data, min_horizon_s=900):
                         data = entsoe_data
                     elif entsoe_data:
@@ -1476,7 +1511,7 @@ def run():
                             price_data_window_text(entsoe_data),
                         )
                 if data is None:
-                    awattar_data = fetch_awattar_with_log("SMARD ohne Zukunftsslots")
+                    awattar_data = fetch_awattar_with_log("SMARD nicht ausreichend")
                     if awattar_data and price_data_has_future_slots(awattar_data, min_horizon_s=900):
                         data = awattar_data
                     elif awattar_data:
@@ -1504,6 +1539,7 @@ def run():
                 )
                 if direct_market_data:
                     data = apply_direct_marketing_market_overlay(data, direct_market_data, config)
+                data = boersenpreis_zu_tibber(config, data)
 
                 published, scores, _publish_status, publish_reason = publish_market_state(config, data)
 
@@ -1759,8 +1795,7 @@ def install_epex_service(
             "e3dc-storage-simulator",
         )
 
-        # 5. Storage Manager. Der aktuelle Regler ist kanonisch storage_manager.py;
-        # der alte Regler bleibt nur als storage_manager_legacy.py im Repository.
+        # 5. Storage Manager. Der Regler ist kanonisch storage_manager.py.
         print(f"\n[5/{total_steps}] Storage Manager...")
         _require_prepared(
             _create_service_file(

@@ -25,9 +25,9 @@ import threading
 from datetime import datetime, timedelta
 
 try:
-    from .Storage import backup_hold
+    from .Storage import backup_hold, negative_price_hold
 except ImportError:
-    from Storage import backup_hold
+    from Storage import backup_hold, negative_price_hold
 
 try:
     from .tariff_schedule import recurring_tariff_slots, tariff_type
@@ -40,22 +40,20 @@ except Exception:
     from planned_loads import apply_planned_loads_to_timeline
 
 try:
-    from .direct_marketing import build_direct_marketing_shadow_plan
+    from .direct_marketing import build_direct_marketing_shadow_plan, _configured_pv_capacity_kwp
 except Exception:
-    from direct_marketing import build_direct_marketing_shadow_plan
+    from direct_marketing import build_direct_marketing_shadow_plan, _configured_pv_capacity_kwp
 
 try:
     from .storage_dispatch_contract import (
         build_canonical_dispatch_plan,
         build_storage_plan_action_projection_artifact,
-        FORECAST_SHORTFALL_AUX_AC_RELEASED,
         revision_hash,
     )
 except Exception:
     from storage_dispatch_contract import (
         build_canonical_dispatch_plan,
         build_storage_plan_action_projection_artifact,
-        FORECAST_SHORTFALL_AUX_AC_RELEASED,
         revision_hash,
     )
 
@@ -1133,9 +1131,9 @@ def build_market_soc_trajectory(plan, live=None):
             for seg_start, seg_end in zip(cuts, cuts[1:]):
                 chosen = next((a for a in selected if a["start_ts_ms"] <= seg_start < a["end_ts_ms"]), None)
                 allocation = next((item for item in schedule if item["start_ts"] <= seg_start < item["end_ts"]), None)
-                # Halten nur, wo der gemeinsame Ablauf hält und die Linie Bestand über der Reserve hat (> 0,5 Wh).
-                if (chosen is None and hold_released and allocation and allocation["action"] == "hold"
-                        and (soc - reserve) / 100.0 * capacity > 0.5):
+                # Halten nur, wo der gemeinsame Ablauf hält; die Bestandsgrenze über der Reserve (> 0,5 Wh) prüft
+                # allein die Vorschau.
+                if chosen is None and hold_released and allocation and allocation["action"] == "hold":
                     chosen = {"action": "hold_economic", "phase": "hold", "origin": "hold_horizon",
                         "start_ts_ms": seg_start, "end_ts_ms": seg_end,
                         "contract_id": contract_id, "power_w": 0.0}
@@ -1390,6 +1388,45 @@ def read_market_window_reference(path=None, now_s=None):
         }
     except Exception:
         return None
+
+
+def _market_price_fields(e):
+    """Preisfelder einer Viertelstunde des Speicherplans aus der passenden Zeile der Preisdatei."""
+    slot = {}
+    slot["marketprice"] = float(e.get("marketprice", 0.0))
+    _price_stale = e.get("price_stale") is True
+    _price_available = e.get("price_available", True) is True
+    _price_fresh = e.get("price_fresh", not _price_stale) is True
+    slot["price_available"] = bool(_price_available)
+    slot["price_fresh"] = bool(_price_fresh and not _price_stale)
+    slot["price_stale"] = bool(_price_stale or not _price_fresh)
+    slot["market_price_available"] = bool(_price_available)
+    slot["market_price_stale"] = not bool(_price_available and _price_fresh and not _price_stale)
+    if e.get("price_source"):
+        slot["market_price_source"] = e["price_source"]
+    slot["price_status"] = (
+        "source_interval_match"
+        if slot["price_available"] and slot["price_fresh"]
+        else "source_interval_invalid"
+    )
+    for key in (
+        "price_source",
+        "tariff_provider",
+        "price_resolution_min",
+        "source_resolution_min",
+        "spot_marketprice",  # Day-Ahead-Preis neben dem Endkundenpreis, nur für das Freihalten
+        "direct_marketing_marketprice",
+        "direct_marketing_market_price_ct",
+        "direct_marketing_price_source",
+        "direct_marketing_price_resolution_min",
+        "direct_marketing_source_resolution_min",
+        "direct_marketing_price_revision",
+        "direct_marketing_price_revision_source",
+        "direct_marketing_price_available",
+    ):
+        if key in e:
+            slot[key] = e[key]
+    return slot
 
 
 def check_awattar(epex_slots, current_soc, target_soc, v4_config):
@@ -1875,6 +1912,99 @@ class StorageSimulator:
             % ("Lade" if mode == "charge" else "Entlade", anchor_soc, hold_h)
         )
         return adaptive_headroom
+
+    def _negative_price_windows(self, day_slots, now_ms, dc_only):
+        """Kommende Fenster mit negativem Börsenpreis, betroffener Anteil und der Grund, falls es keine gibt."""
+        if self._cfg_bool(self.v4_config.get("direct_marketing_enable"), False):
+            return [], None, "Direktvermarktung hält den Akkuplatz selbst frei"
+        share = negative_price_hold.affected_share(
+            self.v4_config, datetime.fromtimestamp(now_ms / 1000).strftime("%Y-%m-%d"),
+            _configured_pv_capacity_kwp(self.v4_config))
+        if not share:
+            return [], share, ("Angaben zur Einspeisevergütung fehlen oder sind unvollständig" if share is None
+                               else "Vergütung entfällt bei negativem Börsenpreis nicht")
+        slots = []
+        for slot in day_slots:
+            if negative_price_hold.negative_price(slot):
+                start = float(slot["ts"])
+                charge_w = min(float(self.max_charge_w), _slot_storage_chargeable_forecast_contract(
+                    slot, dc_only=dc_only,
+                    expected_topology_revision=self.pv_topology_contract.get("revision") if dc_only else None,
+                )["chargeable_surplus_w"])
+                slots.append((start, start + 900000.0, charge_w * 0.25))
+        windows = negative_price_hold.hold_windows(slots, now_ms, self._price_hold_lookahead_ms())
+        return windows, share, "" if windows else "kein kommendes Fenster mit negativem Börsenpreis und Überschuss"
+
+    def _price_grid_discharge_enabled(self):
+        """Eigener Schalter: Der Pre-Dump darf für negative Börsenpreise vorher ins Netz entladen."""
+        return bool(self.predump_enabled
+                    and self._cfg_bool(self.v4_config.get(negative_price_hold.ENABLE_KEY), False)
+                    and self._cfg_bool(self.v4_config.get(negative_price_hold.GRID_DISCHARGE_KEY), False)
+                    and not negative_price_hold.grid_charging(self.v4_config))
+
+    def _negative_price_dump(self, day_ms, day_slots, now_ms, reserve_soc):
+        """Nächstes Fenster, für das der Pre-Dump vorher Platz schaffen darf, sonst ``None``.
+
+        Im ganzen Entladefenster muss der Börsenpreis bekannt und darf nicht negativ sein. ``energy_wh`` ist
+        höchstens der Platz über Pre-Dump-Untergrenze, Morgenpuffer und Notstromreserve.
+        """
+        pv_start_ts = next((s["ts"] for s in day_slots if s["pv_w"] > 50), None)
+        if pv_start_ts is None or not self._price_grid_discharge_enabled():
+            return None
+        deadline_ts = _predump_deadline_ts(
+            day_ms, pv_start_ts, morning_soc=self.morning_soc, morning_hour=self.morning_hour)
+        hours = self._safe_float(self.v4_config.get("pd_max_hours", 5.0), 5.0)
+        begin_ts = max(now_ms, deadline_ts - max(0.25, hours if hours > 0 else 5.0) * 3600000.0)
+        prices = [negative_price_hold.spot_price(s) for s in day_slots
+                  if s["ts"] + 900000.0 > begin_ts and s["ts"] < deadline_ts]
+        if now_ms >= deadline_ts or not prices or any(p is None or p < 0 for p in prices):
+            return None
+        if self._storm_guard_event(now_ms).get("control_active"):
+            return None
+        windows, _, _ = self._negative_price_windows(
+            day_slots, now_ms, self._cfg_bool(self.v4_config.get("storage_dc_first_charge_limit_enable"), False))
+        room_wh = max(0.0, float(self.target_soc) - max(
+            float(self.predump_min_soc), float(self.morning_soc), reserve_soc)) * self.capacity_wh / 100.0
+        return dict(windows[0], energy_wh=min(windows[0]["energy_wh"], room_wh), deadline_ts=deadline_ts) if windows else None
+
+    def _price_hold_lookahead_ms(self):
+        return max(0.25, self._safe_float(self.v4_config.get("tl_lookahead_h"), 1.0)) * 3600000.0
+
+    def _apply_negative_price_hold(self, adaptive_headroom, target_timeline, day_slots, now_ms, reserve_soc,
+                                   user_anchor_ts, dc_only, blocked):
+        """Hält vor negativen Börsenpreisen Akkuplatz frei: begrenzt nur den Boden der veröffentlichten Ladekurve.
+
+        Rückgabe: (veröffentlichte Sollkurve, Status). Die normale Kurve bleibt die Rechengrundlage des nächsten
+        Plans; Pre-Dump, Abregeldruck und Obergrenze ändern sich nicht. Ohne bekannten Preis, ohne betroffene
+        Vergütung oder mit eingeschalteter Direktvermarktung bleibt die Kurve unverändert.
+        """
+        windows, share, reason = self._negative_price_windows(day_slots, now_ms, dc_only)
+        status = {"active": False, "reason": blocked or reason,
+                  "affected_share": None if share is None else round(share, 4)}
+        if status["reason"]:
+            return target_timeline, status
+        # Untergrenze ist der Kurvenanfang; mit dem Netz-Schalter gelten dafür Pre-Dump-Untergrenze und Morgenpuffer.
+        lowest_soc = float(target_timeline[0]["soc"])
+        if self._price_grid_discharge_enabled():
+            lowest_soc = min(lowest_soc, max(float(self.predump_min_soc), float(self.morning_soc)))
+        limits = dict(lookahead_ms=self._price_hold_lookahead_ms(), target_soc=float(self.target_soc), capacity_wh=self.capacity_wh,
+                      min_soc=max(reserve_soc, lowest_soc), from_ts=user_anchor_ts)
+        floor, lowered = negative_price_hold.limit_floor(
+            adaptive_headroom.get("soc_min_curve") or target_timeline, windows, **limits)
+        timeline, _ = negative_price_hold.limit_floor(target_timeline, windows, **limits)
+        clock = lambda ts: datetime.fromtimestamp(ts / 1000).strftime("%H:%M")
+        status.update(start_ts=int(windows[0]["start_ts"]), end_ts=int(windows[0]["end_ts"]),
+                      energy_wh=round(windows[0]["energy_wh"]), windows=len(windows))
+        if not lowered:
+            status["reason"] = "Ladekurve lässt bereits genug Platz"
+            return target_timeline, status
+        status.update(active=True, reason="Ladekurve hält Platz für negativen Börsenpreis %s–%s" % (
+            clock(windows[0]["start_ts"]), clock(windows[0]["end_ts"])))
+        if adaptive_headroom.get("soc_min_curve"):
+            adaptive_headroom["soc_min_curve"] = floor
+            adaptive_headroom["adaptive_soc_floor"] = round(self._curve_soc_at_points(
+                floor, now_ms, adaptive_headroom.get("adaptive_soc_floor")), 2)
+        return timeline, status
 
     @staticmethod
     def _start_anchor_floor(proposed_start_soc, minimum_start_soc):
@@ -3448,7 +3578,7 @@ class StorageSimulator:
         if existing_ts <= float(now_ms) + 60000.0:
             return False
         if configured_soc <= 0.0:
-            return True
+            return existing_soc > 0.0  # 0 im Plan und 0 in der Einstellung ist keine Änderung
         return abs(configured_soc - existing_soc) > 0.5 or abs(configured_hour - existing_hour) > 0.02
 
     def _observe_wallbox_storage_policy_requested(self, intent, mode):
@@ -5080,16 +5210,6 @@ class StorageSimulator:
             "dates": [n["date"].isoformat() for n in nights],
         }
 
-    def _recent_night_consumption_profile(self, days=10, night_end_hour=None, target_date=None):
-        """Kompatibilitaetswrapper: liefert saisonale Nachtbasis mit Recent-Fallback."""
-        samples, end_hour = self._load_night_consumption_samples(night_end_hour=night_end_hour)
-        return self._night_consumption_profile_from_samples(
-            samples,
-            end_hour,
-            target_date or datetime.now().date(),
-            recent_days=days,
-        )
-
     def _apply_night_consumption_sanity(self, timeline, now_dt):
         samples, default_end_hour = self._load_night_consumption_samples(night_end_hour=self.morning_hour)
         if not samples:
@@ -5137,6 +5257,9 @@ class StorageSimulator:
             wp_factor = 1.0
             if home_cap_kwh > 0.0 and home_kwh > home_cap_kwh:
                 home_factor = max(0.35, min(1.0, home_cap_kwh / home_kwh))
+            # Ältere Nächte führen eine neu gemessene Wärmepumpe noch im Haus: Was die Hausprognose
+            # unter ihrer Grenze frei lässt, steht deshalb der Wärmepumpe zu.
+            wp_cap_kwh += max(0.0, home_cap_kwh - home_kwh)
             if wp_cap_kwh > 0.0 and wp_kwh > wp_cap_kwh:
                 wp_factor = max(0.25, min(1.0, wp_cap_kwh / wp_kwh))
             if home_factor >= 0.999 and wp_factor >= 0.999:
@@ -6091,38 +6214,7 @@ class StorageSimulator:
             # Interpoliere EPEX (Marketprice):
             for e in epex_tl:
                 if ts >= e["start_timestamp"] and ts < e["end_timestamp"]:
-                    slot["marketprice"] = float(e.get("marketprice", 0.0))
-                    _price_stale = e.get("price_stale") is True
-                    _price_available = e.get("price_available", True) is True
-                    _price_fresh = e.get("price_fresh", not _price_stale) is True
-                    slot["price_available"] = bool(_price_available)
-                    slot["price_fresh"] = bool(_price_fresh and not _price_stale)
-                    slot["price_stale"] = bool(_price_stale or not _price_fresh)
-                    slot["market_price_available"] = bool(_price_available)
-                    slot["market_price_stale"] = not bool(_price_available and _price_fresh and not _price_stale)
-                    if e.get("price_source"):
-                        slot["market_price_source"] = e["price_source"]
-                    slot["price_status"] = (
-                        "source_interval_match"
-                        if slot["price_available"] and slot["price_fresh"]
-                        else "source_interval_invalid"
-                    )
-                    for key in (
-                        "price_source",
-                        "tariff_provider",
-                        "price_resolution_min",
-                        "source_resolution_min",
-                        "direct_marketing_marketprice",
-                        "direct_marketing_market_price_ct",
-                        "direct_marketing_price_source",
-                        "direct_marketing_price_resolution_min",
-                        "direct_marketing_source_resolution_min",
-                        "direct_marketing_price_revision",
-                        "direct_marketing_price_revision_source",
-                        "direct_marketing_price_available",
-                    ):
-                        if key in e:
-                            slot[key] = e[key]
+                    slot.update(_market_price_fields(e))
                     break
 
             # Endkundenpreis fuer Octopus Heat: LT/HT/UHT steuert die Speicher-Arbitrage.
@@ -6478,6 +6570,9 @@ class StorageSimulator:
         _dump_start_ts_by_day = {}
         _dump_end_ts_by_day = {}
         _dump_reason_by_day = {}
+        _dump_price_by_day = {}
+        _price_grid_discharge = bool(
+            self._price_grid_discharge_enabled() and not forecast_meta.get("emergency_curve_active"))
         if self.predump_enabled:
             try:
                 _old_plan = json.load(open(OUTPUT_FILE, encoding='utf-8'))
@@ -6537,6 +6632,12 @@ class StorageSimulator:
                             self.capacity_wh * _old_regelbuffer_pct / 100.0,
                         )
                         _old_adaptive_floor_invalid = _old_curve_soc < _old_adaptive_min_soc - 0.5
+                        _old_price_dump = (_old_meta.get("negative_price_hold") or {}).get("grid_discharge") is True
+                        _price_dump_now = self._negative_price_dump(
+                            midnight_today,
+                            [s for s in timeline if midnight_today <= s["ts"] < midnight_today + 86400000],
+                            time.time() * 1000.0, _ep_reserve_floor_soc,
+                        ) if _old_price_dump and _price_grid_discharge else None
                         _old_has_headroom_guard = (
                             "predump_safe_headroom_wh" in _old_plan
                             or "predump_safe_headroom_wh" in _old_meta
@@ -6605,6 +6706,14 @@ class StorageSimulator:
                                 f"{_old_raw_pressure_wh:.0f}Wh, aktueller Abregeldruck "
                                 f"{_old_curtailment_pressure_wh:.0f}Wh. Neuer Plan darf erhöhen."
                             )
+                        elif _old_price_dump and _old_raw_pressure_wh > (
+                            float((_price_dump_now or {}).get("energy_wh", 0.0)) + max(500.0, self.capacity_wh * 0.01)
+                        ):
+                            _predump_lock_reset_today = True
+                            logger.info(
+                                "Pre-Dump Lock neu bewertet: Der Platzbedarf vor negativem Börsenpreis "
+                                "ist entfallen oder kleiner geworden."
+                            )
                         elif _lock_deadline_ms is not None and time.time() * 1000 >= _lock_deadline_ms:
                             _predump_lock_reset_today = True
                             logger.info(
@@ -6613,6 +6722,8 @@ class StorageSimulator:
                             )
                         else:
                             _dump_lock_today = True
+                            if _old_price_dump:
+                                _dump_price_by_day[midnight_today] = _price_dump_now
                             _dump_active_days.add(midnight_today)
                             _dump_active_day_keys.add(today_date_str)
                             _dump_target_soc_by_day[midnight_today] = max(0.0, min(100.0, _old_curve_soc))
@@ -6670,7 +6781,8 @@ class StorageSimulator:
                 self.pv_topology_contract.get("split_usable")
                 and _live_e3dc_dc_limit_w > 0.0
             )
-            if self.export_limit_w <= 0 and not _typed_dc_pressure_available and not _hard_predump_requested:
+            if (self.export_limit_w <= 0 and not _typed_dc_pressure_available and not _hard_predump_requested
+                    and not _price_grid_discharge):
                 continue
 
             day_slots = [s for s in timeline if day_ms <= s["ts"] < day_end_ms]
@@ -6848,6 +6960,25 @@ class StorageSimulator:
                 if hw_soc >= 99.5 and battery_full_ts is None:
                     battery_full_ts = s["ts"]
 
+            # Fehlender Platz vor negativem Börsenpreis ersetzt den Abregeldruck, wenn er größer ist.
+            _price_dump = (self._negative_price_dump(day_ms, day_slots, time.time() * 1000.0, _ep_reserve_floor_soc)
+                           if _price_grid_discharge else None)
+            if _price_dump:
+                _free_wh = lambda soc: max(0.0, float(self.target_soc) - float(soc)) * self.capacity_wh / 100.0
+                # Der Hausverbrauch bis zum Ende des Entladefensters schafft schon Platz und zählt nur hier.
+                _price_soc = next((s.get("soc_start", start_soc_day) for s in day_slots
+                                   if s["ts"] >= _price_dump["deadline_ts"]), start_soc_day)
+                _price_need_wh = _price_dump["energy_wh"] - _free_wh(_price_soc)
+                _pressure_need_wh = 0.0
+                if battery_full_ts is not None and first_pressure_ts is not None and raw_clipping_pressure_wh >= 300.0:
+                    _pressure_need_wh = raw_clipping_pressure_wh - _free_wh(soc_at_first_pressure)
+                if _price_need_wh >= 300.0 and _price_need_wh > _pressure_need_wh:
+                    _dump_price_by_day[day_ms] = _price_dump
+                    battery_full_ts = first_pressure_ts = _price_dump["start_ts"]
+                    soc_at_first_pressure = _price_soc
+                    raw_clipping_pressure_wh = _price_dump["energy_wh"]
+                    unavoidable_clipping_wh = 0.0
+
             if battery_full_ts is None: continue  # Batterie wird nicht voll -> kein Clipping
             if first_pressure_ts is None or raw_clipping_pressure_wh < 300.0:
                 continue  # Unter 300 Wh Schwelle -> ignorieren
@@ -6858,7 +6989,7 @@ class StorageSimulator:
             # Etwas Extra-Platz fuer Regelpuffer schaffen: bei Abregelrisiko
             # soll der Akku nicht exakt auf Kante geplant werden.
             regelbuffer_pct  = max(0.0, self._safe_float(self.v4_config.get("eco_dump_regelbuffer_pct", 2.0), 2.0))
-            regelbuffer_wh   = self.capacity_wh * regelbuffer_pct / 100.0
+            regelbuffer_wh   = 0.0 if day_ms in _dump_price_by_day else self.capacity_wh * regelbuffer_pct / 100.0
             base_min_soc_allowed = max(0.0, min(100.0, float(self.predump_min_soc)))
             min_soc_allowed = self._configured_predump_adaptive_min_soc(
                 base_min_soc_allowed,
@@ -6894,12 +7025,18 @@ class StorageSimulator:
             full_dt = datetime.fromtimestamp(battery_full_ts / 1000).strftime("%H:%M")
             pressure_dt = datetime.fromtimestamp(first_pressure_ts / 1000).strftime("%H:%M")
             day_label = _curve_day_label(day_ms)
-            logger.warning(
-                f"Abregelungsrisiko {day_label}: vermeidbarer Rohdruck {raw_clipping_pressure_wh:.0f} Wh ab {pressure_dt} Uhr, "
-                f"in der Pre-Dump-Rechnung vorab anrechenbar {safe_headroom_wh:.0f} Wh, "
-                f"Pre-Dump-Bedarf {preventable_clipping_wh:.0f} Wh "
-                f"(Batterie-voll-Simulation ab {full_dt} Uhr, unvermeidbar {unavoidable_clipping_wh:.0f} Wh)."
-            )
+            if day_ms in _dump_price_by_day:
+                logger.info(
+                    f"Negativer Börsenpreis {day_label}: {raw_clipping_pressure_wh:.0f} Wh ladbar ab {pressure_dt} Uhr, "
+                    f"{safe_headroom_wh:.0f} Wh Platz vorhanden, Pre-Dump-Bedarf {preventable_clipping_wh:.0f} Wh."
+                )
+            else:
+                logger.warning(
+                    f"Abregelungsrisiko {day_label}: vermeidbarer Rohdruck {raw_clipping_pressure_wh:.0f} Wh ab {pressure_dt} Uhr, "
+                    f"in der Pre-Dump-Rechnung vorab anrechenbar {safe_headroom_wh:.0f} Wh, "
+                    f"Pre-Dump-Bedarf {preventable_clipping_wh:.0f} Wh "
+                    f"(Batterie-voll-Simulation ab {full_dt} Uhr, unvermeidbar {unavoidable_clipping_wh:.0f} Wh)."
+                )
 
             now_ms      = time.time() * 1000
             # Aktiver Pre-Dump ist ein Vorab-Pfad und endet am Kurvenstart.
@@ -6920,9 +7057,12 @@ class StorageSimulator:
             # Startfenster noch nicht erreicht: Planung/Anzeige schreiben,
             # aber noch keine Entlade-Slots aktivieren.
             if now_ms < predump_window_start_ts:
+                # Ab dem erwarteten Ladestand am Ende des Entladefensters: Der Hausverbrauch bis dahin zählt genau einmal.
+                soc_at_deadline = next((s.get("soc_start", start_soc_day) for s in day_slots
+                                        if s["ts"] >= predump_deadline_ts), start_soc_day)
                 planned_target_soc = max(
                     min_soc_allowed,
-                    start_soc_day - ((dump_wh_target / self.capacity_wh) * 100.0 if self.capacity_wh > 0 else 0.0),
+                    soc_at_deadline - ((dump_wh_target / self.capacity_wh) * 100.0 if self.capacity_wh > 0 else 0.0),
                 )
                 _dump_target_soc_by_day[day_ms] = planned_target_soc
                 _dump_dump_wh_by_day[day_ms] = dump_wh_target
@@ -7044,6 +7184,15 @@ class StorageSimulator:
             if day_ms <= midnight_today:
                 _existing_dump_active = True  # Kurvenstart-Fix in Section 6 aktivieren
 
+        # Beim Entladen für negative Börsenpreise nennt der Plan diesen Grund statt des Abregeldrucks.
+        _dump_price_by_day = {d: w for d, w in _dump_price_by_day.items() if w and d in _dump_reason_by_day}
+        for _day_ms, _window in _dump_price_by_day.items():
+            _dump_reason_by_day[_day_ms] = (
+                "Pre-Dump schafft Platz für negativen Börsenpreis %s–%s: %.1f kWh gehen vorher ins Netz. "
+                "Der bis dahin erwartete Hausverbrauch ist abgezogen." % (
+                    datetime.fromtimestamp(_window["start_ts"] / 1000).strftime("%H:%M"),
+                    datetime.fromtimestamp(_window["end_ts"] / 1000).strftime("%H:%M"),
+                    _dump_dump_wh_by_day.get(_day_ms, 0.0) / 1000.0))
 
 
 
@@ -7134,6 +7283,7 @@ class StorageSimulator:
             # direkt fuer den naechsten Prognosetag statt leer zu bleiben.
             # WICHTIG: Wir lesen aus pv_tl, da timeline immer bei "jetzt" anfaengt
             pv_start_ts = None
+            pv_start_replaced = False
             pv_end_ts   = None
 
             now_ms_select = datetime.now().timestamp() * 1000
@@ -7180,6 +7330,7 @@ class StorageSimulator:
                 today_0_ms = _day_ms
                 today_end_ms = _day_ms + 86400000
                 pv_start_ts = _start
+                pv_start_replaced = _start != _pv_window_for_day(_day_ms)[0]
                 pv_end_ts = _end
                 selected_pv_tl = _day_pv
                 selected_day_offset = _idx
@@ -8219,6 +8370,17 @@ class StorageSimulator:
                     if not _existing_curve_end:
                         _anchors_for_today = False
                         logger.info("Rolling Window Reset: Plan ohne explizites Ladeende verworfen.")
+                    # Der Ersatzbeginn für eine spät einsetzende Prognose ist keine frühere Prognose.
+                    elif (_anchor_reset_allowed and not pv_start_replaced
+                            and float(existing_anchors[0].get("ts", 0) or 0) - float(_timeline_start_ts) > 15 * 60000):
+                        _anchors_for_today = False
+                        logger.info(
+                            "Rolling Window Reset: Ladebeginn %s -> %s."
+                            % (
+                                datetime.fromtimestamp(float(existing_anchors[0]["ts"]) / 1000).strftime("%H:%M"),
+                                datetime.fromtimestamp(float(_timeline_start_ts) / 1000).strftime("%H:%M")
+                            )
+                        )
                     elif _anchor_reset_allowed and abs(float(_existing_curve_end) - float(curve_end_ts)) > 15 * 60000:
                         _anchors_for_today = False
                         logger.info(
@@ -8926,44 +9088,6 @@ class StorageSimulator:
             target_reach_last_change_ts = _previous_target_reach_last_change_ts
         else:
             target_reach_last_change_ts = _target_reach_now_ts
-        target_reach_chargeability_contract = {
-            "schema": "storage_forecast_chargeability_v1",
-            "status": "evidence_limit",
-            "plan_id": None,
-            "decision_use_allowed": False,
-            "wait_allowed": False,
-            "aux_ac_allowed": False,
-            "wait_coverage_proven": False,
-            "dc_shortfall_risk_bounded": False,
-            "evaluated_ts": _target_reach_now_ts,
-            "valid_until_ts": _target_reach_now_ts + 1200,
-            "source_scope": (
-                "E3DC_DC_ONLY" if _target_reach_dc_only else "TOTAL_PV"
-            ),
-            "topology_revision": (
-                self.pv_topology_contract.get("revision")
-                if _target_reach_dc_only
-                else None
-            ),
-            "forecast_fresh": bool(
-                _target_reach_slot_contracts
-                and all(
-                    contract.get("forecast_fresh") is True
-                    for contract in _target_reach_slot_contracts
-                )
-            ),
-            "forecast_revision": None,
-            "calibration_revision": None,
-            "conservative_quantile_bound": False,
-            "charge_acceptance_bound": False,
-            "latest_start_bound": False,
-            "shortfall_proven": False,
-            "blockers": [
-                "source_specific_calibrated_lower_quantile_missing",
-                "future_battery_acceptance_and_taper_missing",
-                "latest_charge_start_not_evidence_bound",
-            ],
-        }
         target_reach_contract = {
             "target_reach_state": target_reach_state,
             "target_reach_mode": target_reach_mode,
@@ -9004,9 +9128,6 @@ class StorageSimulator:
             "target_reach_shortfall_proven": bool(
                 _target_reach_decision_use_allowed
                 and not can_reach_target
-            ),
-            "target_reach_chargeability_contract": (
-                target_reach_chargeability_contract
             ),
             "target_reach_evaluated_ts": _target_reach_now_ts,
             "target_reach_source_scope": (
@@ -9148,7 +9269,10 @@ class StorageSimulator:
                 # Höchstens eine Stunde Übergang; Folgeläufe verwenden die neue Kurve.
                 if _same_day and not storm_guard.get("control_active"):
                     _step_pct = self.max_charge_w*0.25/max(1.0, self.capacity_wh)*100.0
-                    _old_now = self._curve_soc_at_points(_old_curve_plan.get("target_timeline") or [], _now_curve_ms)
+                    _old_points = _old_curve_plan.get("target_timeline")
+                    if (_old_meta.get("negative_price_hold") or {}).get("active"):
+                        _old_points = _old_curve_plan.get("published_target_floor_curve")
+                    _old_now = self._curve_soc_at_points(_old_points or [], _now_curve_ms)
                     _new_now = self._curve_soc_at_points(target_timeline, _now_curve_ms)
                     _compatible = (abs(float(_old_curve_plan.get("planning_target_soc", -1000))-planning_target_soc) <= 0.5
                         and abs(float(_old_curve_plan.get("physical_reserve_soc", -1000))-_ep_reserve_floor_soc) <= 0.01
@@ -9396,6 +9520,29 @@ class StorageSimulator:
                 adaptive_headroom = {}
                 target_curve_meta["adaptive_headroom_error"] = str(_adaptive_err)
                 logger.warning("Adaptiver Headroom konnte nicht berechnet werden: %s" % _adaptive_err)
+
+        # target_timeline bleibt die normale Kurve; veröffentlicht wird die Kurve mit freigehaltenem Akkuplatz.
+        published_timeline = target_timeline
+        if target_timeline and self._cfg_bool(self.v4_config.get(negative_price_hold.ENABLE_KEY), False):
+            published_timeline, _price_hold = self._apply_negative_price_hold(
+                adaptive_headroom, target_timeline,
+                [s for s in timeline if reach_day_start_ms <= s["ts"] < reach_day_end_ms],
+                time.time() * 1000.0, _ep_reserve_floor_soc,
+                max([float(a.get("ts") or 0) for a in target_curve_meta.get("intermediate_anchors") or []] or [0]),
+                _target_reach_dc_only,
+                "Unwetterschutz hat Vorrang" if storm_guard.get("control_active")
+                else "Schlechtwetterreserve hat Vorrang" if weather_reserve_active
+                else "Manueller Ladeanker hat Vorrang" if adaptive_headroom.get("manual_anchor_active")
+                else "keine verlässliche PV-Prognose" if forecast_meta.get("emergency_curve_active")
+                else "Tagesziel laut Prognose nicht erreichbar" if not can_reach_target else "")
+            if reach_day_start_ms in _dump_price_by_day and selected_predump_dump_wh >= 200.0:
+                _price_hold["grid_discharge"] = True
+            target_curve_meta["negative_price_hold"] = _price_hold
+            if _price_hold["active"]:
+                target_curve_meta["adaptive_soc_floor"] = adaptive_headroom.get("adaptive_soc_floor")
+                target_reach_contract["target_reach_reason"] = target_curve_meta["target_reach_reason"] = (
+                    _price_hold["reason"] + ". " + target_reach_reason)
+            logger.info("Freihalten vor negativen Börsenpreisen: %s." % _price_hold["reason"])
 
         ladeende_ts_export = None
         ladeende_soc_export = round(float(pv_curve_target_soc), 1)
@@ -9735,60 +9882,6 @@ class StorageSimulator:
                     "deadline_ts": selected_predump_end_ts or adaptive_headroom.get("curtailment_first_pressure_ts", 0),
                     "observed_pressure": adaptive_headroom.get("observed_pressure", {}),
                 },
-                "forecast_shortfall_aux_ac_config": {
-                    "schema_version": (
-                        "storage_forecast_shortfall_aux_ac_config_v1"
-                    ),
-                    "enabled": bool(
-                        FORECAST_SHORTFALL_AUX_AC_RELEASED
-                        and forecast_only_curve
-                        and self._cfg_bool(
-                            self.v4_config.get(
-                                "storage_forecast_shortfall_aux_ac_charge_enable"
-                            ),
-                            False,
-                        )
-                    ),
-                    "dc_first_enabled": self._cfg_bool(
-                        self.v4_config.get(
-                            "storage_dc_first_charge_limit_enable"
-                        ),
-                        False,
-                    ),
-                    "forecast_only_target_active": bool(
-                        forecast_only_curve
-                    ),
-                    "target_soc_pct": 100.0,
-                    "deadline_ts_ms": ladeende_ts_export,
-                    "battery_capacity_wh": self.capacity_wh,
-                    "max_charge_power_w": self.max_charge_w,
-                    # Keine implizite Risikowahl: Bis ein expliziter,
-                    # gemeinsam festgelegter Schwellenwert vorhanden ist,
-                    # bleibt der Action-Erzeuger fail-closed.
-                    "risk_threshold_pct": self.v4_config.get(
-                        "storage_forecast_shortfall_risk_threshold_pct"
-                    ),
-                    "max_forecast_age_s": self.v4_config.get(
-                        "storage_forecast_shortfall_max_age_s",
-                        1200,
-                    ),
-                    "shortfall_deadband_wh": self.v4_config.get(
-                        "storage_forecast_shortfall_deadband_wh",
-                        100,
-                    ),
-                },
-                "forecast_shortfall_joint_horizon_evidence": (
-                    pv_source_meta.get(
-                        "storage_forecast_joint_horizon_evidence"
-                    )
-                    if isinstance(
-                        pv_source_meta.get(
-                            "storage_forecast_joint_horizon_evidence"
-                        ),
-                        dict,
-                    )
-                    else {}
-                ),
                 "physical_reserve_soc": round(float(_ep_reserve_floor_soc), 2),
                 "current_soc":      round(float(current_soc), 3),
                 "target_soc":      round(config_target_soc, 1),
@@ -9914,7 +10007,6 @@ class StorageSimulator:
                 "target_reach_wait_allowed": target_reach_contract.get("target_reach_wait_allowed"),
                 "target_reach_aux_ac_allowed": target_reach_contract.get("target_reach_aux_ac_allowed"),
                 "target_reach_shortfall_proven": target_reach_contract.get("target_reach_shortfall_proven"),
-                "target_reach_chargeability_contract": target_reach_contract.get("target_reach_chargeability_contract"),
                 "target_reach_evaluated_ts": target_reach_contract.get("target_reach_evaluated_ts"),
                 "target_reach_source_scope": target_reach_contract.get("target_reach_source_scope"),
                 "target_reach_source_evidence_complete": target_reach_contract.get("target_reach_source_evidence_complete"),
@@ -9955,13 +10047,24 @@ class StorageSimulator:
 	                "emergency_curve_active": bool(forecast_meta.get("emergency_curve_active", False)),
                 "emergency_curve_reason": forecast_meta.get("emergency_curve_reason", ""),
                 "timeline":        timeline,
-                "target_timeline": target_timeline,
+                "target_timeline": published_timeline,
                 "published_target_floor_curve": published_curve_floor_points,
-                "soc_min_curve": adaptive_headroom.get("soc_min_curve", target_timeline),
+                "soc_min_curve": adaptive_headroom.get("soc_min_curve", published_timeline),
                 "soc_ceiling_curve": adaptive_headroom.get("soc_ceiling_curve", []),
                 "curve_anchors":    curve_anchors,
                 "target_curve_meta": target_curve_meta,
             }
+            if negative_price_hold.consumers_waiting(self.v4_config):
+                # Der Plan beginnt zur laufenden Stunde. Ein schon laufendes Fenster und eine Lücke genau dort erkennt
+                # nur, wer auch die Preise davor kennt.
+                _plan_start = int(timeline[0]["ts"]) if timeline else 0
+                _earlier = [dict(_market_price_fields(e), ts=_ts) for e in epex_tl
+                            for _ts in range(int(e["start_timestamp"]), int(e["end_timestamp"]), 900000)
+                            if _plan_start - 86400000 <= _ts < _plan_start]
+                _storage_plan_payload["negative_price_windows"] = [
+                    w for w in negative_price_hold.consumer_windows(
+                        _earlier + timeline, self.v4_config, _configured_pv_capacity_kwp(self.v4_config))
+                    if w["end_ts"] > _plan_start]
             _dispatch_started = time.perf_counter()
             _storage_plan_payload = build_canonical_dispatch_plan(
                 _storage_plan_payload,
@@ -10246,12 +10349,17 @@ def run_service():
     while True:
         trigger_battery_vitals_history()
         last_wallbox_signature = _storage_plan_wallbox_signature()
+        abgelaufen_vorher = _storage_plan_requires_immediate_replan(sim) and sim.last_plan_valid_until_ts_ms
         last_input_signature = _generate_plan_bound_to_inputs(sim)
         pending_wallbox_signature = None
         pending_wallbox_since_s = None
         last_wallbox_plan_s = time.time()
 
         if _storage_plan_requires_immediate_replan(sim):
+            if sim.last_plan_valid_until_ts_ms == abgelaufen_vorher:
+                # Planlauf gescheitert, etwa ohne gültigen Ladestand: im Abfragetakt weiter versuchen, nicht ohne Pause.
+                time.sleep(SIM_INPUT_POLL_S)
+                continue
             logger.warning(
                 "Erzeugter Storage-Plan überschritt während der Berechnung "
                 "seine Slotgrenze; plane unmittelbar für den aktuellen Slot neu."

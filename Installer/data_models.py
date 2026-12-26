@@ -375,17 +375,6 @@ def normalize_live_data_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return _copy_aliases(dict(data or {}), LIVE_ALIASES)
 
 
-def normalize_storage_plan_dict(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    raw = dict(data or {})
-    if not isinstance(raw.get("target_curve_meta"), dict):
-        raw["target_curve_meta"] = {}
-    if not isinstance(raw.get("target_timeline"), list):
-        raw["target_timeline"] = []
-    if not isinstance(raw.get("storage_target_curve"), list):
-        raw["storage_target_curve"] = []
-    return raw
-
-
 # Gemeinsame reine Wallbox-Messverträge, ohne Speicher- oder Treiberabhängigkeit.
 STATUS_STALE_DEFAULT_S = 45.0
 

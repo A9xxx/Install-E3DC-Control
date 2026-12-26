@@ -10,9 +10,42 @@ function e3dcCostEnabled($config) {
     return (string)($config['cost_accounting_quarterhour_enable'] ?? '0') === '1';
 }
 
+/** Day-Ahead in EUR/MWh. Tibber schreibt in marketprice den Endkundenpreis, der Börsenpreis steht dort in spot_marketprice. */
+function e3dcCostSpot($timestamp) {
+    $file = '/var/www/html/ramdisk/epex_daten.json';
+    clearstatcache(true, $file);
+    $updated = @filemtime($file);
+    if (!$updated || $timestamp - $updated > 3300) return [null, 'spot_stale_or_missing'];
+    $slots = json_decode((string)@file_get_contents($file), true);
+    $at = (int)$timestamp * 1000;
+    foreach (is_array($slots) ? $slots : [] as $slot) {
+        if (!is_array($slot)) continue;
+        $begin = e3dcCostNumber($slot['start_timestamp'] ?? null);
+        $end = e3dcCostNumber($slot['end_timestamp'] ?? null);
+        if ($begin === null || $end === null || $begin > $at || $end <= $at
+            || !in_array($end - $begin, [900000.0, 3600000.0], true) || fmod($begin, 900000.0) !== 0.0) continue;
+        $raw = e3dcCostNumber($slot['direct_marketing_marketprice'] ?? null);
+        if ($raw !== null) return [$raw / 10, 'epex_market_overlay'];
+        $raw = e3dcCostNumber($slot['spot_marketprice'] ?? null);
+        if ($raw !== null) return [$raw / 10, 'energy_charts'];
+        $source = $slot['price_source'] ?? $slot['tariff_provider'] ?? 'epex';
+        if (isset($slot['billing_price_ct']) || !in_array($source,
+            ['smard_quarterhour', 'smard_hour', 'smard', 'energy_charts', 'awattar', 'entsoe', 'epex'], true)) continue;
+        $raw = e3dcCostNumber($slot['marketprice'] ?? null);
+        if ($raw !== null) return [$raw / 10, $source];
+    }
+    return [null, 'spot_missing'];
+}
+
 /** Preisstand zur Messzeit, ohne spätere Konfiguration auf alte Proben anzuwenden. */
-function e3dcCostPriceSnapshot($config, $data, $timestamp, $scores = []) {
-    $eeg = e3dcBuildEegRevenueConfig($config);
+function e3dcCostPriceSnapshot($config, $data, $timestamp, $scores = [], $historical = false) {
+    $eeg = e3dcBuildEegRevenueConfig($config, date('Y-m-d', $timestamp));
+    [$spot, $source] = $historical ? [null, 'spot_not_recorded'] : e3dcCostSpot($timestamp);
+    $base = e3dcEegParseDecimal(e3dcEegConfigString($config, 'grid_base_fee_eur_month'));
+    $limit = e3dcCostNumber($config['maximumladeleistung'] ?? null);
+    // Nur die Gerätegrenze; user_charge_limit_w und ems_max_charge_power_w spiegeln gesetzte Sollwerte.
+    $device = e3dcCostNumber($data['bat_charge_limit_w'] ?? null);
+    if ($device >= 300) $limit = $limit >= 300 ? min($limit, $device) : $device;
     $dv = e3dcEegConfigBool($config, 'direct_marketing_enable', false);
     $vat = e3dcEegConfigBool($config, 'direct_marketing_input_vat_recoverable', false) ? 1.0
         : 1 + max(0, min(100, e3dcEegConfigFloat($config, 'direct_marketing_service_vat_pct', 19.0))) / 100;
@@ -31,6 +64,14 @@ function e3dcCostPriceSnapshot($config, $data, $timestamp, $scores = []) {
     }
     $feed = !empty($eeg['in_support']) ? e3dcCostNumber($eeg['tariff_ct']) : null;
     $reason = $feed === null ? 'feedin_tariff_missing' : '';
+    if ($feed !== null && $eeg['loss_ct'] > 0) {
+        if ($spot === null) {
+            $feed = null;
+            $reason = 'spot_missing';
+        } elseif ($spot < 0) {
+            $feed = max(0, $feed - $eeg['loss_ct']);
+        }
+    }
     $net = null;
     if ($dv) {
         $reason = 'dv_market_price_missing';
@@ -52,6 +93,10 @@ function e3dcCostPriceSnapshot($config, $data, $timestamp, $scores = []) {
             }
         }
         $feed = $net;
+        if ($spot === null && $eeg['loss_ct'] > 0) {
+            $feed = null;
+            $reason = 'spot_missing';
+        }
     }
     return [
         'billing_price_ct' => e3dcCostNumber($data['price_ct'] ?? null),
@@ -61,6 +106,10 @@ function e3dcCostPriceSnapshot($config, $data, $timestamp, $scores = []) {
         'dv_market_price_ct' => $dv ? $market : null, 'dv_market_source' => $dv ? $marketSource : 'dv_disabled',
         'dv_net_sell_ct' => $net, 'feedin_reason' => $reason, 'dv_estimate' => $dv,
         'monthly_fee_eur' => $dv ? max(0, e3dcEegConfigFloat($config, 'direct_marketing_monthly_fee_eur', 0.0)) * $vat : 0.0,
+        'spot_price_ct' => $spot, 'spot_source' => $source, 'spot_slot' => intdiv((int)$timestamp, 900) * 900,
+        'affected_share' => $eeg['affected_share'], 'loss_ct' => $eeg['loss_ct'], 'if_active_ct' => $eeg['if_active_ct'],
+        'grid_base_fee_eur_month' => !$historical && $base !== null && $base >= 0 && is_finite($base) ? $base : null,
+        'charge_limit_w' => $limit >= 300 ? $limit : null,
         'capacity_kwh' => e3dcCostNumber($config['speichergroesse'] ?? null),
     ];
 }
@@ -68,7 +117,7 @@ function e3dcCostPriceSnapshot($config, $data, $timestamp, $scores = []) {
 /** Alte Proben liefern nur belegte Bezugspreise; heutige Vergütung ist eine Schätzung. */
 function e3dcCostHistoricalPrice($row, $config, $timestamp) {
     if (isset($row['cost_prices']) && is_array($row['cost_prices'])) return $row['cost_prices'];
-    $price = e3dcCostPriceSnapshot($config, $row, $timestamp);
+    $price = e3dcCostPriceSnapshot($config, $row, $timestamp, [], true);
     $price['price_source'] = 'historical_price_ct';
     $price['tariff_type'] = 'historical_unknown';
     $price['configuration_estimated'] = true;
@@ -231,6 +280,14 @@ function e3dcCostSlot($rows, $start, $config, $state = null) {
     $fields = ['pv_kwh', 'grid_in_kwh', 'grid_out_kwh', 'bat_in_kwh', 'bat_out_kwh',
         'home_kwh', 'wb_kwh', 'wb2_kwh', 'wp_kwh', 'climate_kwh', 'pv_to_bat_kwh', 'grid_to_bat_kwh',
         'grid_cost_eur', 'feedin_revenue_eur', 'home_cost_eur', 'dv_fixed_fee_eur'];
+    $negativeFields = ['negative_export_kwh', 'unpaid_export_kwh', 'negative_direct_kwh', 'negative_pv_charge_kwh',
+        'suspended_eur'];
+    $fields = array_merge($fields, $negativeFields, ['grid_base_fee_eur']);
+    $unknown = $hasFee = $affected = false;
+    $estimable = true;
+    $withoutMeter = true;
+    $sign = null;
+    $gain = $scenario = $headroom = 0.0;
     $result = array_fill_keys($fields, 0.0);
     $result += ['ts_start' => $start, 'date' => date('Y-m-d', $start), 'complete' => false,
         'sample_count' => 0, 'coverage_s' => 0, 'reasons' => [], 'prices' => [], 'home_includes' => []];
@@ -247,6 +304,14 @@ function e3dcCostSlot($rows, $start, $config, $state = null) {
             if ($from < $to && $ts > $aTs && $ts - $aTs <= 120
                 && $ts - $aTs < e3dcHistoryIntervalLimit($a, $row)) {
                 $price = e3dcCostHistoricalPrice($a, $config, $from);
+                // Der Börsenpreis wechselt mit der Viertelstunde: Am Beginn gilt der Preisstand der rechten Probe.
+                $next = $row['cost_prices'] ?? null;
+                if (isset($price['spot_slot'], $next['spot_slot']) && $price['spot_slot'] !== $start && $next['spot_slot'] === $start) {
+                    foreach (['spot_price_ct', 'spot_source', 'spot_slot', 'affected_share', 'loss_ct', 'if_active_ct'] as $field)
+                        $price[$field] = $next[$field] ?? null;
+                    if ($price['loss_ct'] > 0) foreach (['feedin_price_ct', 'feedin_reason', 'dv_net_sell_ct'] as $field)
+                        $price[$field] = $next[$field] ?? null;
+                }
                 $initial = $state === null;
                 if ($initial || ($state['energy_kwh'] ?? null) === null || !empty($state['anchor_pending'])
                     || (isset($state['last_ts']) && $state['last_ts'] !== $from)
@@ -282,6 +347,41 @@ function e3dcCostSlot($rows, $start, $config, $state = null) {
                 $monthEnd = strtotime('+1 month', $monthStart);
                 e3dcCostAdd($result['dv_fixed_fee_eur'], e3dcCostNumber($price['monthly_fee_eur'] ?? null) === null ? null
                     : $price['monthly_fee_eur'] * ($to - $from) / ($monthEnd - $monthStart));
+                $spot = e3dcCostNumber($price['spot_price_ct'] ?? null);
+                $out = $s['total_grid_out_kwh'] ?? null;
+                $charged = $s['total_bat_in_kwh'] ?? null;
+                $limit = e3dcCostNumber($price['charge_limit_w'] ?? null);
+                $loss = e3dcCostNumber($price['loss_ct'] ?? null);
+                $affected = $affected || $loss > 0;
+                $estimable = $estimable && $sell !== null && $buy !== null && $loss !== null
+                    && isset($price['affected_share'], $s['total_pv_kwh'], $s['total_grid_in_kwh'], $s['total_bat_out_kwh']);
+                $share = e3dcCostNumber($price['affected_share'] ?? null);
+                if ($spot === null || ($sign !== null && $sign !== ($spot < 0))
+                    || (isset($price['spot_slot']) && $price['spot_slot'] !== $start)) {
+                    $unknown = true;
+                }
+                $sign = $spot < 0;
+                if ($sign) {
+                    $direct = $s['pv_home_kwh'] ?? null;
+                    foreach (['wb', 'wb2', 'wp', 'climate'] as $load)
+                        e3dcCostAdd($direct, $s['pv_' . $load . '_kwh'] ?? null);
+                    e3dcCostAdd($result['negative_export_kwh'], $out);
+                    e3dcCostAdd($result['negative_direct_kwh'], $direct);
+                    e3dcCostAdd($result['negative_pv_charge_kwh'], $pvCharge);
+                    e3dcCostAdd($result['unpaid_export_kwh'], $share === null || $out === null ? null : $share * $out);
+                    e3dcCostAdd($result['suspended_eur'], e3dcCostProduct($out, $loss));
+                    // Bereits belegte Leistung abziehen, auch bei Ladung aus dem Netz.
+                    $room = $limit === null || $charged === null || $out === null ? null
+                        : min($out, max(0, $limit * ($to - $from) / 3600000 - $charged));
+                    e3dcCostAdd($headroom, $room);
+                    e3dcCostAdd($gain, e3dcCostProduct($room, $loss));
+                    e3dcCostAdd($scenario, e3dcCostProduct($room, $price['if_active_ct'] ?? null));
+                }
+                $withoutMeter = $withoutMeter && isset($price['if_active_ct']);
+                $fee = e3dcCostNumber($price['grid_base_fee_eur_month'] ?? null);
+                if ($fee !== null) $hasFee = true;
+                e3dcCostAdd($result['grid_base_fee_eur'], $fee === null ? null
+                    : $fee * ($to - $from) / ($monthEnd - $monthStart));
                 $result['home_includes'] = array_values(array_unique(array_merge($result['home_includes'], ($energy['sources']['home_includes_unmeasured_consumers'] ?? []))));
                 $key = json_encode($price, JSON_THROW_ON_ERROR);
                 if (!isset($priceDurations[$key])) $priceDurations[$key] = ['price' => $price, 'seconds' => 0];
@@ -329,16 +429,36 @@ function e3dcCostSlot($rows, $start, $config, $state = null) {
         if ($result[$key . '_kwh'] === null) $result['reasons'][] = 'measurement_missing_' . $key;
     }
     $result['energy_valid'] = $result['complete'] && $result['home_kwh'] !== null;
+    if ($unknown || !$result['complete']) {
+        foreach ($negativeFields as $field) $result[$field] = null;
+        if ($unknown && $affected) {
+            $result['reasons'][] = 'spot_missing';
+            if ($result['grid_out_kwh'] > 0) $result['feedin_revenue_eur'] = null;
+        }
+    }
+    $result['spot_unknown_quarters'] = $unknown || !$result['complete'] ? 1 : 0;
+    $result['shift'] = null;
+    if ($estimable && !$unknown && $result['complete'] && $result['energy_valid']
+        && isset($result['pv_to_bat_kwh'], $result['grid_out_kwh'], $result['bat_in_kwh'],
+            $result['pv_kwh'], $result['negative_direct_kwh'], $headroom, $gain)
+        && (!$withoutMeter || $scenario !== null)) {
+        // Nur den Beitrag dieser Viertelstunde speichern. Die Zuordnung erfolgt nach Ortsdatum.
+        $result['shift'] = [$sign ? 0.0 : $result['pv_to_bat_kwh'], $headroom, $gain,
+            $withoutMeter ? $scenario : null, $price['capacity_kwh'] ?? null];
+    }
     $result['reasons'] = array_values(array_unique($result['reasons']));
     $result['net_cost_eur'] = $result['grid_cost_eur'];
     e3dcCostAdd($result['net_cost_eur'], $result['feedin_revenue_eur'] === null ? null : -$result['feedin_revenue_eur']);
+    $result['balance_variable_eur'] = $result['net_cost_eur'];
+    if ($hasFee) e3dcCostAdd($result['net_cost_eur'], $result['grid_base_fee_eur']);
     e3dcCostAdd($result['net_cost_eur'], $result['dv_fixed_fee_eur']);
-    foreach (['billing_price_ct', 'feedin_price_ct', 'dv_market_price_ct', 'dv_net_sell_ct'] as $field) {
+    foreach (['billing_price_ct', 'feedin_price_ct', 'dv_market_price_ct', 'dv_net_sell_ct', 'spot_price_ct'] as $field) {
         $value = 0.0;
         foreach ($result['prices'] as $entry) e3dcCostAdd($value,
             e3dcCostNumber($entry['price'][$field] ?? null) === null ? null : $entry['price'][$field] * $entry['seconds']);
         $result[$field] = $result['coverage_s'] > 0 && $value !== null ? $value / $result['coverage_s'] : null;
     }
+    if ($unknown || !$result['complete']) $result['spot_price_ct'] = null;
     if ($state['energy_kwh'] > 1e-9 && $state['mean_ct'] === null && $result['feedin_price_ct'] === null)
         $result['reasons'][] = 'battery_anchor_tariff_missing';
     return $result;
@@ -347,16 +467,20 @@ function e3dcCostSlot($rows, $start, $config, $state = null) {
 /** Laufende Summen ohne Viertelstunden-Payloads oder Preislisten im Speicher. */
 function e3dcCostMergeAggregate(&$sum, $slot) {
     $n = $slot['quarters'] ?? 1;
+    $slot['spot_unknown_quarters'] = $slot['spot_unknown_quarters'] ?? $n;
     $amounts = [];
-    foreach (['grid_cost_eur', 'feedin_revenue_eur', 'net_cost_eur', 'home_cost_eur', 'dv_fixed_fee_eur'] as $field) {
+    foreach (['grid_cost_eur', 'feedin_revenue_eur', 'net_cost_eur', 'home_cost_eur', 'dv_fixed_fee_eur',
+        'negative_export_kwh', 'unpaid_export_kwh', 'negative_direct_kwh', 'negative_pv_charge_kwh',
+        'suspended_eur', 'grid_base_fee_eur', 'balance_variable_eur'] as $field) {
+        $unit = substr($field, -4) === '_kwh' ? 'sum_kwh' : 'sum_eur';
         $value = e3dcCostNumber($slot[$field] ?? null);
-        $part = $slot['amounts'][$field] ?? ['sum_eur' => $value,
+        $part = $slot['amounts'][$field] ?? [$unit => $value,
             'valid_quarters' => $value !== null ? $n : 0, 'missing_quarters' => $value !== null ? 0 : $n];
         $previous = $sum['amounts'][$field] ?? null;
         if ($previous === null) $amounts[$field] = $part;
         else {
             $count = $previous['valid_quarters'] + $part['valid_quarters'];
-            $amounts[$field] = ['sum_eur' => $count ? ($previous['sum_eur'] ?? 0) + ($part['sum_eur'] ?? 0) : null,
+            $amounts[$field] = [$unit => $count ? ($previous[$unit] ?? 0) + ($part[$unit] ?? 0) : null,
                 'valid_quarters' => $count, 'missing_quarters' => $previous['missing_quarters'] + $part['missing_quarters']];
         }
     }
@@ -368,14 +492,18 @@ function e3dcCostMergeAggregate(&$sum, $slot) {
         unset($sum['prices']);
         $sum['quarters'] = $n; $sum['first_ts'] = $first; $sum['last_ts'] = $last;
         $sum['sealed'] = $slot['sealed'] ?? true;
-        $sum['amounts'] = $amounts; $sum['amount_schema'] = 2;
+        $sum['amounts'] = $amounts; $sum['amount_schema'] = 3;
         return;
+    }
+    foreach ($amounts as $field => $part) {
+        if ($part['missing_quarters']) $sum[$field] = null;
     }
     foreach ($slot as $field => $value) {
         if (substr($field, -4) === '_eur' || (substr($field, -4) === '_kwh' && $field !== 'battery_energy_kwh'))
             e3dcCostAdd($sum[$field], $value);
     }
-    $sum['amounts'] = $amounts; $sum['amount_schema'] = 2;
+    $sum['amounts'] = $amounts; $sum['amount_schema'] = 3;
+    $sum['spot_unknown_quarters'] = ($sum['spot_unknown_quarters'] ?? $sum['quarters']) + $slot['spot_unknown_quarters'];
     $previousLast = $sum['last_ts'];
     $sum['quarters'] += $n;
     $sum['first_ts'] = min($sum['first_ts'], $first); $sum['last_ts'] = max($sum['last_ts'], $last);
@@ -388,7 +516,7 @@ function e3dcCostMergeAggregate(&$sum, $slot) {
     if ($last >= $previousLast) {
         foreach (['state', 'battery_energy_kwh', 'battery_mean_ct', 'battery_estimated_share'] as $field) $sum[$field] = $slot[$field] ?? null;
     }
-    foreach (['billing_price_ct', 'feedin_price_ct', 'dv_market_price_ct', 'dv_net_sell_ct'] as $field) $sum[$field] = null;
+    foreach (['billing_price_ct', 'feedin_price_ct', 'dv_market_price_ct', 'dv_net_sell_ct', 'spot_price_ct'] as $field) $sum[$field] = null;
 }
 
 function e3dcCostFinishAggregate(&$sum, $start, $end) {
@@ -407,6 +535,65 @@ function e3dcCostFinishAggregate(&$sum, $start, $end) {
         $sum['reasons'] = array_values(array_unique($sum['reasons']));
         $sum['partial_values'] = true;
     }
+}
+
+/** Volle Ortstage, auch mit 92 oder 100 Viertelstunden. Lücken schließen den ganzen Tag aus. */
+function e3dcCostShiftDay($day, $samples) {
+    $begin = strtotime($day . ' 00:00:00');
+    $end = strtotime('+1 day', $begin);
+    $available = $moved = $gain = $scenario = 0.0;
+    for ($ts = $begin; $ts < $end; $ts += 900) {
+        if (!isset($samples[$ts])) return null;
+        [$charged, $room, $value, $possible] = $samples[$ts];
+        $take = min($available, $room);
+        if ($possible === null) $scenario = null;
+        if ($take > 0) {
+            $available -= $take;
+            $moved += $take;
+            $gain += $take * $value / $room;
+            if ($scenario !== null) $scenario += $take * $possible / $room;
+        }
+        $available += $charged;
+        $capacity = $samples[$ts][4] ?? null;
+        if ($capacity > 0) $available = min($available, $capacity);
+    }
+    return [$moved, $gain, $scenario];
+}
+
+/** Tagescache und einzelne Archiv-/Vorschauzeilen liefern dieselben Beiträge. */
+function e3dcCostCollectShift(&$days, &$slot) {
+    $day = $slot['date'];
+    if (isset($slot['shift_samples'])) {
+        $days[$day] = $slot['shift_samples'] + ($days[$day] ?? []);
+        unset($slot['shift_samples']);
+    } elseif (isset($slot['shift']) && !isset($slot['quarters'])) {
+        $days[$day][$slot['ts_start']] = $slot['shift'];
+    }
+    unset($slot['shift']);
+}
+
+function e3dcCostShiftSummary(&$sum, $days, $start, $end) {
+    $missing = [];
+    $moved = $gain = $scenario = 0.0;
+    $valid = $whatIf = 0;
+    for ($ts = $start; $ts < $end; $ts = strtotime('+1 day', $ts)) {
+        $day = date('Y-m-d', $ts);
+        $result = e3dcCostShiftDay($day, $days[$day] ?? []);
+        if ($result === null) {
+            $missing[] = $day;
+            continue;
+        }
+        $valid++;
+        $moved += $result[0];
+        $gain += $result[1];
+        if ($result[2] !== null) {
+            $whatIf++;
+            $scenario += $result[2];
+        }
+    }
+    $sum['estimate'] = ['shiftable_kwh' => $valid ? $moved : null, 'gain_eur' => $valid ? $gain : null,
+        'if_active_eur' => $whatIf ? $scenario : null, 'scenario_days' => $whatIf,
+        'valid_days' => $valid, 'excluded_days' => $missing];
 }
 
 /** Nur allgemeinverständliche Statusdaten, keine Backup- oder Installationspfade. */

@@ -2897,6 +2897,45 @@ function liveExtInverterProjection($block) {
     return $out;
 }
 
+// Weitere E3DC einer Farm (nur Anzeige): feste Feldliste, ohne gültige und frische Lesung nur null, nie 0.
+// Das Alter zählt bis jetzt, also einschließlich des Alters der Live-Datei.
+// reserve_pct ist die gemeldete Notstromreserve des Farm Controllers bzw. die höhere eigene Einstellung.
+function liveFarmDevicesProjection($block, $frameAgeS, $liveReserve = null, $configReserve = null) {
+    $devices = [];
+    $reserves = array_filter([liveExtInverterNumber($liveReserve, 1), liveExtInverterNumber($configReserve, 1)], fn($pct) => $pct !== null && $pct > 0 && $pct <= 100);
+    $maxAge = is_array($block) ? liveExtInverterNumber($block['max_age_s'] ?? null, 1) : null;
+    foreach (is_array($block) && is_array($block['devices'] ?? null) ? $block['devices'] : [] as $row) {
+        $slot = is_array($row) ? liveExtInverterNumber($row['slot'] ?? null) : null;
+        if ($slot === null || $slot < 1) continue;
+        $age = liveExtInverterNumber($row['age_s'] ?? null, 1);
+        if ($age !== null) $age = round($age + max(0, (float)$frameAgeS), 1);
+        $valid = ($row['valid'] ?? null) === true && $age !== null && $maxAge !== null && $age <= $maxAge;
+        $device = [
+            'slot' => $slot,
+            'name' => sanitizeEnergyFlowLabel($row['name'] ?? ''),
+            'valid' => $valid,
+            'age_s' => $age,
+            'error' => $valid ? '' : (preg_match('/^[a-z_]{1,32}$/D', (string)($row['error'] ?? '')) ? (string)$row['error'] : 'stale'),
+        ];
+        foreach (['pv_w' => null, 'soc_pct' => 1, 'bat_w' => null, 'bat_v' => 1, 'bat_a' => 2, 'max_charge_a' => 1,
+            'cell_temp_min_c' => 1, 'cell_temp_max_c' => 1] as $key => $decimals) {
+            $device[$key] = $valid ? liveExtInverterNumber($row[$key] ?? null, $decimals) : null;
+        }
+        $device['strings'] = [];
+        foreach ($valid && is_array($row['strings'] ?? null) ? array_values($row['strings']) : [] as $index => $string) {
+            $string = is_array($string) ? $string : [];
+            $device['strings'][] = [
+                'index' => $index + 1,
+                'w' => liveExtInverterNumber($string['w'] ?? null),
+                'v' => liveExtInverterNumber($string['v'] ?? null, 1),
+                'a' => liveExtInverterNumber($string['a'] ?? null, 2),
+            ];
+        }
+        $devices[] = $device;
+    }
+    return ['reserve_pct' => $reserves ? max($reserves) : null, 'devices' => $devices];
+}
+
 // Spalten der Historie (live_history.txt): Phasen, DC und feste drei MPPT-Spalten; null ohne gültige Lesung.
 function liveExtInverterHistoryFields($ext) {
     $valid = is_array($ext) && !empty($ext['valid']);
@@ -3650,6 +3689,7 @@ $data = [
     'wb_p1' => 0, 'wb_p2' => 0, 'wb_p3' => 0,
     'wb2_p1' => 0, 'wb2_p2' => 0, 'wb2_p3' => 0,
     'grid_p1' => null, 'grid_p2' => null, 'grid_p3' => null,
+    'grid_v1' => null, 'grid_v2' => null, 'grid_v3' => null,
     'grid_pm_available' => false,
     'grid_pm_index' => null,
     'grid_pm_source' => '',
@@ -3686,8 +3726,10 @@ $data = [
     'price_source_resolution_min' => null,
     'price_min_ct' => null,
     'price_min_slot' => null,
+    'price_min_ts' => null,
     'price_max_ct' => null,
     'price_max_slot' => null,
+    'price_max_ts' => null,
     'cheap_grid_boost_enabled' => false,
     'cheap_grid_boost_active' => false,
     'cheap_grid_boost_window' => null,
@@ -5759,7 +5801,9 @@ if (!$useCache && ($awattarMode == 0 || $awattarMode == 2)) {
     if ($basisPreis > 0) {
         $prices = array_fill(0, 24, $basisPreis);
         $hNow = (int)date('G');
-        $scheduledPrice = $basisPreis;
+        // Beim eingestellten Tarif gilt der Preis der Uhrzeit, sonst der Grundpreis.
+        $tarifPreis = e3dcConfiguredTariffPriceCt($confData['config'] ?? [], time());
+        $scheduledPrice = $tarifPreis !== null ? $tarifPreis : $basisPreis;
         $priceStartHour = 0;
         $priceInterval = 1.0;
         $minCt = $basisPreis; $maxCt = $basisPreis;
@@ -5777,17 +5821,14 @@ if (file_exists($ecoScoreFile) && (time() - filemtime($ecoScoreFile) < 3600)) {
     $ecoScores = @json_decode(file_get_contents($ecoScoreFile), true);
     if ($ecoScores && is_array($ecoScores)) {
         $nowMs = time() * 1000;
-        $pricesDay = array_fill(0, 24, 0.0);
-        $foundMin = 999.0; $foundMax = -999.0;
-        $minH = 0; $maxH = 0;
+        $hourPrices = [];
 
         foreach ($ecoScores as $score) {
-            $h = (int)date('G', $score['start_timestamp'] / 1000);
+            if (!is_numeric($score['billing_price'] ?? null) || !is_numeric($score['start_timestamp'] ?? null)) continue;
             $p = (float)$score['billing_price'];
-            $pricesDay[$h] = $p;
-
-            if ($p < $foundMin) { $foundMin = $p; $minH = $h; }
-            if ($p > $foundMax) { $foundMax = $p; $maxH = $h; }
+            // Zeitstempel in Millisekunden passen unter 32 Bit nicht in eine Ganzzahl.
+            $slotMs = floor((float)$score['start_timestamp']);
+            $hourPrices[(int)floor($slotMs / 3600000)][sprintf('%.0f', $slotMs)] = $p;
 
             if ($nowMs >= $score['start_timestamp'] && $nowMs < $score['end_timestamp']) {
                 $scheduledPrice = $p;
@@ -5802,12 +5843,27 @@ if (file_exists($ecoScoreFile) && (time() - filemtime($ecoScoreFile) < 3600)) {
             }
         }
 
-        $prices = $pricesDay;
-        $priceStartHour = 0;
+        // Zusammenhängende Stunden um jetzt, höchstens 23 zurück: Stundenmittel ab der Startstunde in UTC, wie die Oberfläche sie erwartet.
+        $prices = [];
         $priceInterval = 1.0;
-        $minCt = $foundMin; $maxCt = $foundMax;
-        $minSlot = str_pad($minH, 2, "0", STR_PAD_LEFT) . ".00";
-        $maxSlot = str_pad($maxH, 2, "0", STR_PAD_LEFT) . ".00";
+        $firstHour = $nowHour = (int)floor($nowMs / 3600000);
+        if (isset($hourPrices[$nowHour])) {
+            while ($nowHour - $firstHour < 23 && isset($hourPrices[$firstHour - 1])) $firstHour--;
+            $slotPrices = [];
+            for ($h = $firstHour; isset($hourPrices[$h]); $h++) {
+                $prices[] = round(array_sum($hourPrices[$h]) / count($hourPrices[$h]), 4);
+                $slotPrices += $hourPrices[$h];
+            }
+            $priceStartHour = (int)gmdate('G', $firstHour * 3600);
+            $minCt = $minPrice = min($slotPrices); $maxCt = $maxPrice = max($slotPrices);
+            $data['price_min_ts'] = e3dcTimestampMs(array_search($minPrice, $slotPrices, true));
+            $data['price_max_ts'] = e3dcTimestampMs(array_search($maxPrice, $slotPrices, true));
+        }
+        // Ohne aktuellen Preis oder bei gleichbleibendem Preis gibt es weder Preisstufe noch Tiefst- und Höchstpreis.
+        if (!isset($hourPrices[$nowHour]) || $maxPrice - $minPrice < 0.1) {
+            $minPrice = $maxPrice = $data['price_min_ts'] = $data['price_max_ts'] = null;
+        }
+        $minSlot = $maxSlot = null;
 
         // Disable Legacy Parsers
         $useV4EcoScore = true;
@@ -6290,6 +6346,11 @@ if (is_array($liveData) && isset($liveData['PV_Power'])) {
                 $data[$extFlatKey] = $data['ext_pv_valid'] ? $data['ext_inverter'][$extSourceKey] : null;
             }
         }
+        // Farmgeräte stehen nur im eigenen Block; Summen und Bilanz bleiben die Werte des Farm Controllers.
+        if (isset($liveData['farm_devices'])) {
+            $data['farm_devices'] = liveFarmDevicesProjection($liveData['farm_devices'], time() - $mtime,
+                $liveData['ep_reserve_effective_pct'] ?? null, $confData['config']['ep_reserve_pct'] ?? null);
+        }
         // Der Python-RSCP-Writer veröffentlicht den gesamten Live-Frame atomar.
         // Ein echter Batterieübergang auf 0 W darf deshalb nicht mit einem
         // früheren Lade-/Entladewert vermischt werden: Sonst widersprechen sich
@@ -6630,6 +6691,8 @@ if (is_array($liveData) && isset($liveData['PV_Power'])) {
             liveOptionalFloatValue($liveData['grid_p2'] ?? null, 2),
             liveOptionalFloatValue($liveData['grid_p3'] ?? null, 2),
         ];
+        // Netzspannung vom selben Leistungsmesser, nur Anzeige: fehlt sie, bleibt sie null.
+        foreach (['grid_v1', 'grid_v2', 'grid_v3'] as $key) $data[$key] = liveOptionalFloatValue($liveData[$key] ?? null, 1);
         $gridPmFlagRaw = $liveData['grid_pm_available'] ?? ($liveData['Grid_PM_Available'] ?? null);
         $gridPhaseHasSignal = false;
         foreach ($gridPhaseValues as $phaseValue) {
@@ -6733,7 +6796,7 @@ $shellyWpIp = $confData['config']['heizstab_shelly_ip']
     ?? $confData['config']['shellyem_ip']
     ?? '';
 // Beim E3DC-Leistungsmesser (wp_type=6) ist der PM die gewählte Quelle; ein Shelly überschreibt ihn nicht.
-if (!empty($shellyWpIp) && $shellyWpIp !== '0.0.0.0' && !in_array($wpTypeCfg, [6, 7], true)) {
+if (!empty($shellyWpIp) && $shellyWpIp !== '0.0.0.0' && !in_array($wpTypeCfg, [6, 7, 8], true)) {
 // Nur für wp_type != 3 direkt abfragen: Bei wp_type=3 liefert heizstab_manager
     // den praeziseren Wert aus heizstab_data.json (wurde oben bereits gesetzt).
 // Für wp_type=2 und alte shellyem_ip-Konfiguration: Direktabfrage als Fallback.
@@ -6767,9 +6830,10 @@ $heatManagerSource = null;
 // wp_type=6 (E3DC-Leistungsmesser) hat keine Herstellerdatei; alte luxtronik.json- oder
 // waermepumpe.json-Reste dürfen den PM-Wert nicht überschreiben.
 $wpSeasonDecision = e3dcWpSeasonDecision();
+$outdoorSensor = e3dcOutdoorSensor($liveSourceFile);
 $data = array_replace($data, e3dcWpSeason([], $confData['config'] ?? [], $wpConfigured ? $wpSeasonDecision : []));
 
-if ($wpConfigured && $wpTypeCfg !== 3 && !in_array($wpTypeCfg, [6, 7], true)) {
+if ($wpConfigured && $wpTypeCfg !== 3 && !in_array($wpTypeCfg, [6, 7, 8], true)) {
     if ($wpTypeCfg === 4) {
         // Stiebel darf nur aus einem frischen, erfolgreichen und eindeutig
         // herstellergebundenen Vertrag stammen. Alte Luxtronik-Reste sind
@@ -6821,6 +6885,7 @@ if ($wpConfigured && $wpTypeCfg !== 3 && !in_array($wpTypeCfg, [6, 7], true)) {
     }
 }
 
+if (is_array($wpSourceJson)) $wpSourceJson = e3dcOutdoorSensorApply($wpSourceJson, $outdoorSensor);
 $wpSourceIsFresh = $wpSourceFile !== '' && (
     is_array($wpSourceJson)
     || (file_exists($wpSourceFile) && (time() - filemtime($wpSourceFile) < 150))
@@ -6830,6 +6895,7 @@ if ($wpSourceIsFresh) {
         ? $wpSourceJson
         : @json_decode(file_get_contents($wpSourceFile), true);
     if ($wpJson) {
+        $wpJson = e3dcOutdoorSensorApply($wpJson, $outdoorSensor);
         $heatManagerSource = $wpJson;
         if ($isIdm) {
             // IDM / Generisches Mapping (waermepumpe.json)
@@ -7361,10 +7427,10 @@ if (is_array($heatManagerSource)) {
     } elseif ($ownerKey !== 'none' && ($ownerInfo['kind'] ?? 'observe') !== 'observe') {
         $heatLabel = $ownerInfo['label'];
     } elseif ($budgetW > 0) {
-        $heatLabel = 'Budget bereit';
+        $heatLabel = 'Leistung frei';
         $ownerInfo = [
-            'label' => 'Budget bereit',
-            'reason' => 'Storage Manager bietet Wärmebudget an; die Wärmepumpe nimmt aktuell noch keine Leistung auf.',
+            'label' => 'Leistung frei',
+            'reason' => 'Für die Wärmepumpe ist Leistung frei; über den Start entscheidet der Energy Manager.',
             'kind' => 'budget_ready',
         ];
     } else {
@@ -7381,7 +7447,7 @@ if (is_array($heatManagerSource)) {
     $reasonParts[] = $ownerInfo['reason'];
     if (!empty($data['market_plan_heatpump_action'])) $reasonParts[] = 'Markt ' . $data['market_plan_heatpump_action'];
     if (!empty($data['market_plan_heatpump_reason'])) $reasonParts[] = $data['market_plan_heatpump_reason'];
-    if ($budgetW > 0) $reasonParts[] = 'Budget ' . $budgetW . ' W';
+    if ($budgetW > 0) $reasonParts[] = 'Frei ' . $budgetW . ' W';
     if (!empty($data['wp_mode_text'])) $reasonParts[] = 'WP ' . $data['wp_mode_text'];
     if (!empty($data['heat_manager_storage_state'])) $reasonParts[] = 'Speicher ' . $data['heat_manager_storage_state'];
     $data['heat_manager_reason'] = implode(' | ', $reasonParts);
@@ -8341,7 +8407,7 @@ if ($mqttHaInboundEnabled && file_exists($mqttHaInboundFile) && (time() - filemt
         };
 
         $haWp = (isset($sources['heatpump']) && is_array($sources['heatpump'])) ? $sources['heatpump'] : [];
-        if ($wpTypeCfg !== 7 && $haWp && $sourceFresh($haWp)) {
+        if (!e3dcHeatpumpDisplayOnly($wpTypeCfg) && $haWp && $sourceFresh($haWp)) {
             $haWpPowerRaw = $getHaValue($haWp, 'power_w');
             if ($haWpPowerRaw === null && $wpPowerTopic === '') $haWpPowerRaw = $getHaValue($haWp, 'electric_w');
             $haWpPower = is_numeric($haWpPowerRaw) ? e3dcMqttHeatpumpPowerValue($haWp, $confData['config']) : null;
@@ -8433,10 +8499,19 @@ if ($mqttHaInboundEnabled && file_exists($mqttHaInboundFile) && (time() - filemt
     }
 }
 
-if ($wpTypeCfg === 7) {
-    e3dcApplyMqttHeatpump($data, $confData['config']);
+if (e3dcHeatpumpDisplayOnly($wpTypeCfg)) {
+    e3dcApplyMqttHeatpump($data, $confData['config'], null, $liveSourceFile);
     // Die Hausaufteilung wird aus dem unveränderten Rohhaus genau einmal gebildet.
     $mqttHaAppliedConsumer = true;
+}
+
+// Eigener Außenfühler: vor Verlauf und Anzeige, damit beide dieselbe Außentemperatur tragen.
+if ($outdoorSensor !== null) {
+    $data['wp_outdoor_sensor'] = ['valid' => $outdoorSensor['valid'], 'text' => $outdoorSensor['text']];
+    if ($outdoorSensor['valid']) {
+        $data['wp_zuluft_temp'] = $data['Außentemperatur'] = $outdoorSensor['value_c'];
+        $data['Außentemperatur_Mittel'] = $outdoorSensor['mean_c'];
+    }
 }
 
 if ($wpPowerTopic !== '' && $data['mqtt_wp_power_w'] === null && $wpTypeCfg === 0
@@ -8502,7 +8577,7 @@ if ($validData && $historyFrameValid && (time() - $lastWrite) >= $liveHistoryMin
             if (($data['hs_source'] ?? '') === 'mqtt_ha') $hsPowerForStats = 0;
             if (($data['wp_source'] ?? '') === 'mqtt_ha') $wpOnlyForStats = 0;
         }
-        $wpPowerForStats = $wpTypeCfg === 7 && $data['wp'] === null && $hsPowerForStats == 0
+        $wpPowerForStats = e3dcHeatpumpDisplayOnly($wpTypeCfg) && $data['wp'] === null && $hsPowerForStats == 0
             ? null : $wpOnlyForStats + $hsPowerForStats;
         $climatePowerForStats = isset($data['climate_power_valid']) && !$data['climate_power_valid']
             ? null : max(0, (float)($data['climate_power_w'] ?? 0));
@@ -8622,8 +8697,8 @@ if ($validData && $historyFrameValid && (time() - $lastWrite) >= $liveHistoryMin
         'bat1_a' => $data['bat1_a'],
         'wb_locked' => $data['wb_locked'], // Status für Session-Berechnung
         'Wärmemenge Gesamt' => $data['Wärmemenge Gesamt'] ?? 0, // Für Tages-Arbeitszahl
-        'Heizleistung Ist' => $data['Heizleistung Ist'] ?? ($wpTypeCfg === 7 ? null : 0),
-        'Leistungsaufnahme' => in_array($wpTypeCfg, [4, 7], true) ? ($data['Leistungsaufnahme'] ?? null) : ($data['Leistungsaufnahme'] ?? 0),
+        'Heizleistung Ist' => $data['Heizleistung Ist'] ?? (e3dcHeatpumpDisplayOnly($wpTypeCfg) ? null : 0),
+        'Leistungsaufnahme' => in_array($wpTypeCfg, [4, 7, 8], true) ? ($data['Leistungsaufnahme'] ?? null) : ($data['Leistungsaufnahme'] ?? 0),
     ];
     foreach ([1 => 'wb', 2 => 'wb2'] as $slot => $prefix) {
         $record = $historyRecords[$slot] ?? null;
@@ -8674,6 +8749,10 @@ if ($validData && $historyFrameValid && (time() - $lastWrite) >= $liveHistoryMin
         foreach (liveExtInverterHistoryFields($data['ext_inverter']) as $extHistoryKey => $extHistoryValue) {
             $historyLine[$extHistoryKey] = $extHistoryValue;
         }
+    }
+    // Strings der Farmgeräte, nur für den PV-Verlauf: Gerätenummer => Leistung je String; ohne gültige Lesung kein Eintrag.
+    foreach ($data['farm_devices']['devices'] ?? [] as $farmDevice) {
+        if ($farmDevice['strings']) $historyLine['farm_strings_w'][$farmDevice['slot']] = array_column($farmDevice['strings'], 'w');
     }
 
     foreach ([
@@ -10169,12 +10248,12 @@ if (
             $data['wallbox_budget_w'] = (int)($consumerAlloc['wallbox'] ?? $data['wb_budget_w']);
             $data['heater_budget_w'] = (int)($consumerAlloc['heater'] ?? 0);
             if (($data['heat_manager_label'] ?? '') === 'Beobachtet' && (int)$data['heatpump_budget_w'] > 0) {
-                $data['heat_manager_label'] = 'Budget bereit';
+                $data['heat_manager_label'] = 'Leistung frei';
                 $data['heat_manager_owner_key'] = 'storage_budget_heatpump';
-                $data['heat_manager_owner_label'] = 'Budget bereit';
+                $data['heat_manager_owner_label'] = 'Leistung frei';
                 $data['heat_manager_owner_kind'] = 'budget_ready';
-                $data['heat_manager_owner_reason'] = 'Storage Manager bietet Wärmebudget an; die Wärmepumpe nimmt aktuell noch keine Leistung auf.';
-                $data['heat_manager_reason'] = $data['heat_manager_owner_reason'] . ' | Budget ' . (int)$data['heatpump_budget_w'] . ' W';
+                $data['heat_manager_owner_reason'] = 'Für die Wärmepumpe ist Leistung frei; über den Start entscheidet der Energy Manager.';
+                $data['heat_manager_reason'] = $data['heat_manager_owner_reason'] . ' | Frei ' . (int)$data['heatpump_budget_w'] . ' W';
             }
         }
         $data['heatpump_start_request_w'] = (int)($wbBudget['heatpump_start_request_w'] ?? 0);
@@ -10311,6 +10390,12 @@ if ($storagePlanFresh) {
     $storPlanRawJson = @file_get_contents($storagePlanFile);
     $storPlan = is_string($storPlanRawJson) ? @json_decode($storPlanRawJson, true) : null;
     if ($storPlan) {
+        $priceHold = $storPlan['target_curve_meta']['negative_price_hold'] ?? null;
+        if (is_array($data['storage_corridor_now']) && is_array($priceHold) && ($priceHold['active'] ?? null) === true
+            && is_string($priceHold['reason'] ?? null)
+            && (float)($priceHold['start_ts'] ?? 0) > microtime(true) * 1000) {
+            $data['storage_corridor_now']['price_hold_text'] = $priceHold['reason'];
+        }
         $storageActionProjectionFile = '/var/www/html/ramdisk/storage_plan_action_projection.json';
         $storageActionProjectionArtifact = liveReadStoragePlanActionProjectionArtifact($storageActionProjectionFile);
         $storageDispatchRuntimeFile = '/var/www/html/ramdisk/storage_dispatch_runtime.json';

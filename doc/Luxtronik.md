@@ -87,6 +87,13 @@ Wh-Kontingent sperrt die Akkubrücke, beendet den Boost aber nicht selbst.
 Ein verbrauchtes positives Netz-Wh-Kontingent merkt bei weiterem echten
 WP-Netzbezug die Rücknahme vor.
 
+Steht die Akku- oder Netzstützung auf 0, zählt ein Akku- oder Netzanteil der
+laufenden WP wie fehlende Sonne: Er beendet den PV-Boost erst nach der normalen
+Wolkenfrist (`wp_pv_boost_release_s`) und frühestens nach der Mindestlaufzeit.
+Kurze Wolken kosten so etwas Akku- oder Netzenergie, aber keinen Verdichterstopp.
+Nach 60 Sekunden durchgehender Deckung beginnt die Frist neu; bei leerem Akku
+kann wechselnde Bewölkung deshalb wiederholt Netzstrom kosten.
+
 **Im Messwertbetrieb schützt die Mindestlaufzeit den Verdichter beim Ende
 des Wh-Kontingents und auch bei gesperrter Unterstützung aus Netz oder Akku
 (0 W oder 0 Wh).** Das positive Netzkontingent beendet frühestens nach dieser
@@ -113,29 +120,30 @@ erneuert den Beleg. Danach wird der Auftrag zurückgenommen. Gerätefehler,
 EVU-Sperre, Inselbetrieb, Hausanschlussgrenze und Uhrfehler wirken weiterhin sofort.
 
 
-Bei Netzbezug wartet die WP auf eine von E3DC-Control abschaltbare Wallbox,
-während diese am Mindeststrom lädt oder einen Phasenwechsel bzw. Stopp bestätigt.
+Lädt eine von E3DC-Control geregelte Wallbox aus Sonne und kommt mehr als
+200 W Strom aus dem Netz, zählt der Netzanteil der WP zuerst bei der Wallbox:
+Sie nimmt mit ihrer eigenen Regelung zurück (Strom absenken, bei zu wenig
+Leistung nach drei Minuten und nach der Mindestladezeit stoppen). So lange
+läuft der PV-Boost weiter, und das Netz-Wh-Konto der WP bleibt stehen; jede
+Wattstunde zählt genau einmal. Danach zählt das Konto der WP.
 Das gilt unabhängig von der Verbraucherrangfolge, auch bei Netzunterstützung auf 0.
-Ein gesperrter Akkuanteil wird dadurch nicht freigegeben. Die Wolkenfrist der WP ruht
-während dieses Wartens. Ein fehlender Beleg wird höchstens 60 Sekunden überbrückt;
-ein bestätigter Ladestopp beendet das Warten mit der nächsten frischen Statusprobe.
-Die Frist folgt dem Fortschritt des Wallbox-Netzkontos, endet aber spätestens
-nach 30 Minuten je Ladevorgang, vom Beginn bis zum belegten Ladeende.
-Nur ein belegtes Ladeende erlaubt eine neue Frist desselben Ladepunkts. Ein Phasenwechsel oder ein neuer WP-Auftrag setzt
-die Frist nicht zurück. Zwei Ladepunkte werden getrennt verfolgt.
-Die Wallbox-Schwelle ist auf höchstens 40 Wh begrenzt. Für ihr Netzkonto gelten
-die eingestellte Netzbezugstoleranz und die laufende Verringerung des Kontostands
-(Standard: 200 W Toleranz und Verringerung entsprechend 80 W). Während des
-belegten Wallbox-Mindesthalts zählt auch die WP erst oberhalb ihrer Summe,
-standardmäßig 280 W, mindestens jedoch 200 W. Kleiner Netzbezug darunter wird
-auch bei einer Netzunterstützung von 0 W/0 Wh nicht gezählt.
-Ohne diesen Mindesthalt gilt für die WP weiterhin das 200-W-Band.
-Als Ladung gilt eine Wallbox-Aufnahme über 200 W, unabhängig von der Netztoleranz.
+Das Warten gilt auch, wenn der Akku einen Teil trägt; zusätzliche
+Stützung wird dadurch nicht frei. Die Wolkenfrist der WP ruht
+während dieses Wartens. Das Warten endet spätestens nach zusammen 30 Minuten je
+Ladevorgang; bei höchstens 2.500 W dauerndem WP-Netzanteil sind das höchstens
+1,25 kWh je Ladevorgang. Nur ein belegtes Ladeende erlaubt eine neue Frist
+desselben Ladepunkts, weder ein Phasenwechsel noch ein neuer WP-Auftrag. Zwei
+Ladepunkte werden getrennt verfolgt. Ein bestätigter Ladestopp beendet das
+Warten mit der nächsten frischen Statusprobe. Fehlt der frische Wallbox-Beleg,
+zählt der Netzanteil sofort im Konto der WP; der Boost bleibt dann noch
+höchstens 60 Sekunden stehen. Belegt eine frische Messung das Ende von Ladung
+oder Netzbezug, gibt es diesen Nachlauf nicht. Ein Wechsel des Auftrags, etwa
+durch den Komfort-Timer, wartet nie auf die Wallbox.
+Als Ladung gilt eine Wallbox-Aufnahme über 200 W; Standby zählt nicht.
 Wallboxen mit eigener Ladeentscheidung (etwa openWB als Hauptregler) sowie
-Sofort-, Netz- und Preisladung begründen kein
-Warten; Standby zählt nicht als Ladung. Die WP zählt ihren zugeordneten Anteil
-währenddessen weiter. Fehlt eine Einzelmessung, entsteht kein gemessenes
-Netzende; ohne gültigen Wallbox-Beleg gelten Bilanz und normale Wolkenfrist.
+Sofort-, Netz- und Preisladung begründen kein Warten. Fehlt eine
+Einzelmessung, entsteht kein gemessenes Netzende; ohne gültigen Wallbox-Beleg
+gelten Bilanz und normale Wolkenfrist.
 
 Bei Luxtronik im Messwertbetrieb kann der PV-Boost eine bereits laufende
 Warmwasserbereitung übernehmen und ihr Ziel anheben. Voraussetzung sind eine
@@ -395,10 +403,10 @@ Vorreservierung bei.
 | `wp_pv_control_mode` | `measured`: Istaufnahme und Wh-Kontingente; `reserved`: vollständige Vorreservierung. | `reserved` |
 | `wp_pv_start_power_w` | Erwartete elektrische Startleistung. `0` übernimmt den Betrag von `grid_start_limit`, ersatzweise 3.500 W; ein positiver Profilwert begrenzt den Startwert. | `0` |
 | `wp_pv_max_power_w` | Elektrischer Profilwert innerhalb der WP-Messgrenze. Im Messwertbetrieb optional; `0` bedeutet unbekannt. Bei Vorreservierung ist ein belegter Maximalwert erforderlich. | `0` |
-| `wp_pv_battery_max_w` | Erlaubte Akku-Überbrückungsleistung in W. `0` sperrt diese Quelle. | `0` |
-| `wp_pv_battery_limit_wh` | Akkuenergie für PV-Überbrückung in den jeweils letzten 24 Stunden. `0` sperrt diese Quelle. | `0` |
-| `wp_pv_grid_max_w` | Erlaubte Netz-Überbrückungsleistung in W. `0` sperrt diese Quelle. | `0` |
-| `wp_pv_grid_limit_wh` | Netzenergie für PV-Überbrückung in den jeweils letzten 24 Stunden. `0` sperrt diese Quelle. | `0` |
+| `wp_pv_battery_max_w` | Erlaubte Akku-Überbrückungsleistung in W. `0` gibt nichts frei; bei Wolken gilt nur die Wolkenfrist. | `0` |
+| `wp_pv_battery_limit_wh` | Akkuenergie für PV-Überbrückung in den jeweils letzten 24 Stunden. `0` gibt nichts frei; bei Wolken gilt nur die Wolkenfrist. | `0` |
+| `wp_pv_grid_max_w` | Erlaubte Netz-Überbrückungsleistung in W. `0` gibt nichts frei; bei Wolken gilt nur die Wolkenfrist. | `0` |
+| `wp_pv_grid_limit_wh` | Netzenergie für PV-Überbrückung in den jeweils letzten 24 Stunden. `0` gibt nichts frei; bei Wolken gilt nur die Wolkenfrist. | `0` |
 | `wp_min_runtime_min` | Geschützte Verdichterlaufzeit ab bestätigtem physischem Start. | `30` |
 | `wp_restart_block_min` | Wiedereinschaltsperre ab dem gemessenen Verdichterstillstand, für alle Startwege gleich; nach einem Neustart bis zum nächsten gemessenen Stillstand ab dem spätesten bekannten Zeitpunkt aus Rücknahme und gespeichertem Stillstand; ohne messbaren Verdichterzustand ab dem späteren Zeitpunkt aus Rücknahme und letztem bekanntem Stillstand. Zusätzlich sperrt jede Rücknahme den Kanal ab ihrem Zeitpunkt für diese Dauer, nach einem Schutzentzug mindestens 10 Minuten, auch bei `0`. Maßgeblich ist das spätere Ende. | `20` |
 | `pv_boost_delay` | Dauer der stabilen PV-Startqualifikation vor einer verbindlichen Startzuteilung in Sekunden. | `30` |
@@ -475,8 +483,9 @@ das Akkukonto beendet nichts. Bei PV-Deckung bleibt das Sollwertangebot stehen.
 Im Reservierungsbetrieb bleibt das bisherige Verhalten erhalten: Erreicht ein
 positives Wh-Kontingent seine Grenze, wird das Boost-Ende vorgemerkt und nach
 der geschützten Laufzeit ausgeführt. Die Wärmepumpe darf ihren Takt selbst beenden.
-Eine gesperrte Quelle (`0 W` oder `0 Wh`) erlaubt keine Unterstützung; ein
-laufender Verdichter behält im Messwertbetrieb trotzdem seinen Mindestlaufhalt.
+Eine Quelle auf `0 W` oder `0 Wh` gibt keine Unterstützung frei. Im
+Messwertbetrieb endet der Boost bei fehlender Sonne dann nach der Wolkenfrist,
+frühestens nach der Mindestlaufzeit.
 Die bestehenden Nutzer-, Geräte-, Reserve-, Daten- und Leistungsgrenzen bleiben
 unverändert. Insbesondere bleibt der entprellte Netzstopp über 2.500 W WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) unabhängig. Ein fehlender bestätigter
 Verdichterstart begründet keine unbegrenzte Verlängerung der Energiezusage.
@@ -559,7 +568,7 @@ Das Skript läuft als Systemd-Service (`energy_manager`) im Hintergrund.
     *   Bei WP-Vorrang erhält nutzbarer Wärmebedarf zuerst eine abgesicherte Freigabe; der Sollwert wartet nicht auf die Wallbox-Absenkung. Die Wallbox nutzt den tatsächlich nicht angenommenen Rest und passt ihren Ladestrom an. Führt die Wallbox den Speicherausgang (Ladegrenze), wird die Quellenbindung der WP als Entladegrenze in diesen Rahmen gelegt statt ihn durch einen IDLE-Ausgang zu verdrängen.
     *   Bei Wallbox-Vorrang beginnen neue optionale WP-Starts aus dem verbleibenden Rahmen. Ein bereits geschützter Verdichter behält seine gebundene Deckung.
     *   Fällt der Überschuss weg, tragen erlaubte Akku-/Netzquellen den geschützten Übergang. Die Rücknahme wartet auf das Ende der Mindestlaufzeit und der noch wirksamen Signalhaltezeit.
-    *   Wh-Kontingentende und Unterstützung auf 0 beenden im Messwertbetrieb erst nach der Mindestlaufzeit. Nutzer-Aus und Notstromreserve nehmen den Auftrag zurück, während die Mindestlaufzeit zu Ende läuft. Inselbetrieb, Hausanschlussgrenze, Gerätefehler und SoC-Sicherheitsabschaltung bleiben sofort wirksam. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) über 2.500 W (siehe „Messwertgeführter PV-Boost“).
+    *   Das Wh-Kontingentende beendet im Messwertbetrieb erst nach der Mindestlaufzeit; bei Unterstützung auf 0 gilt zusätzlich die Wolkenfrist. Nutzer-Aus und Notstromreserve nehmen den Auftrag zurück, während die Mindestlaufzeit zu Ende läuft. Inselbetrieb, Hausanschlussgrenze, Gerätefehler und SoC-Sicherheitsabschaltung bleiben sofort wirksam. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) über 2.500 W (siehe „Messwertgeführter PV-Boost“).
 
 Heizung und Warmwasser teilen sich denselben Verdichter und werden elektrisch
 nur einmal bilanziert. Ein zulässiges normales Warmwasser-Zeitfenster benötigt
@@ -823,6 +832,61 @@ erzeugt weder zusätzliche Sollwerte noch zusätzliche FC06-Schreibbefehle.
 ### Warmwasser-Sollwerte des Software-Timers
 
 Bei aktiviertem Software-Timer gilt innerhalb des Zeitfensters der Normal-Sollwert und außerhalb der Eco-Sollwert. Der Timer hält seinen Sollwert auch nach Erreichen der Temperatur aufrecht; die Wärmepumpe entscheidet mit ihrer eigenen Regelung über den Verdichterbetrieb. Ein freigegebener Boost kann den Sollwert vorübergehend anheben. Anschließend gilt wieder der zum Zeitfenster passende Timer-Sollwert. Eine Absenkung wartet bei einem noch laufenden Warmwasserzyklus auf dessen bestätigtes Ende; Schutzabschaltungen bleiben vorrangig.
+
+### Heizstab bei negativem Börsenpreis (experimentell)
+
+Mit „Warmwasser bei negativem Börsenpreis“ = „Heizstab der Wärmepumpe heizt im
+Fenster“ (`ww_negative_price_mode=2`) heizt E3DC-Control das Warmwasser im
+Preisfenster mit dem eingebauten Heizstab. Ab Werk ist die Auswahl aus.
+
+- **Schaltweg:** E3DC-Control stellt die Betriebsart Warmwasser am Regler von
+  „Automatik“ auf „zweiter Wärmeerzeuger“ und danach zurück. Der Hersteller
+  dokumentiert diesen Weg (Port 8889) nicht; eine neue Reglersoftware kann ihn
+  ändern.
+- **Dauerspeicher:** Der Regler speichert die Betriebsart dauerhaft.
+  E3DC-Control schaltet deshalb höchstens einmal je Tag ein und einmal zurück.
+  Bei Fehlern folgen Wiederholungen, zusammen höchstens sieben
+  Schreibvorgänge je Tag. Der Zähler steht auf der Wärmepumpenseite.
+- **Start:** Das Fenster und die Warmwasserzeit sind offen,
+  `ww_heater_power_w` ist eingetragen, der Verdichter steht, das Wasser liegt um
+  `wp_pv_ww_hysteresis_k` unter `ww_normal`, die gemessene Einspeisung deckt
+  `pv_boost_delay` lang die eingetragene Leistung, und am Regler steht
+  „Automatik“. Akkuentladung zählt nicht als Überschuss, und der Heizstab
+  verdrängt beim Start weder die Akkuladung noch die Wallbox. Bis dahin gilt
+  `ww_eco`. Ist das Wasser weniger weit abgekühlt, startet er nicht. Ist die
+  Warmwasserzeit höchstens zwei Stunden lang, kommt er nie zum Einsatz.
+- **Betrieb:** Der Heizstab steckt im gemessenen Hausverbrauch und wird nirgends
+  zusätzlich abgezogen. Bei Wolken laden zuerst Akku und Wallbox langsamer. Eine
+  Lücke bis `wp_pv_boost_release_s` überbrücken Akku oder Netz wie bei jedem
+  Hausverbrauch.
+- **Ende:** Das Wasser ist warm, das Fenster oder die Warmwasserzeit endet, der
+  Überschuss oder die Messwerte fehlen länger als `wp_pv_boost_release_s`, die
+  Automatik oder die Auswahl wird ausgeschaltet, „Warmwasser sofort“ oder ein
+  Boost wird angefordert, oder Notstrombetrieb beginnt.
+- **Danach:** Ist das Wasser nicht warm, lädt sofort die Wärmepumpe bis `wwbis`.
+  Läuft der Heizstab zwei Stunden vor `wwbis` noch nicht, übernimmt sie ebenfalls.
+  Ist das Wasser warm, gilt der PV-Boost für Warmwasser wieder wie eingestellt.
+- **Fremde Einstellung:** Steht am Regler eine andere Betriebsart als
+  „Automatik“ (etwa Party, Ferien oder Aus) oder ändert jemand sie während des
+  Betriebs, ändert E3DC-Control sie nicht.
+- **Regelmäßiger Verdichterlauf:** Lief der Verdichter
+  `ww_heater_wp_max_idle_days` Tage nicht (Vorgabe 30, `0` = aus, Heizen zählt
+  mit), lädt in diesem Fenster die Wärmepumpe. Ein unbekannter letzter Lauf zählt
+  als fällig; bekannt ist er, sobald der Verdichter nach dem Einschalten der
+  Auswahl einmal lief.
+  Braucht das Wasser keine Wärme, gibt es keinen erzwungenen Lauf.
+- **Neustart und Ausfall:** Beim Beenden und beim Start des Dienstes stellt
+  E3DC-Control die eigene Betriebsart zurück. Nach einem Neustart im Betrieb
+  bleibt der Heizstab für diesen Tag aus, und die Wärmepumpe lädt. Fällt der ganze Rechner im Fenster
+  aus, bleibt der Heizstab für Warmwasser gewählt. Der Sollwert von E3DC-Control
+  verfällt dann, und es gilt die am Regler eingestellte Warmwassertemperatur; ein
+  niedriger Wert dort begrenzt die Folge.
+- **Störung:** Gelingt das Zurückstellen fünfmal nicht, zeigt die
+  Wärmepumpenseite eine Störung. E3DC-Control liest den Regler weiter jede
+  Minute und schreibt innerhalb der Tagesgrenze.
+  Dann am Regler die Betriebsart Warmwasser auf „Automatik“ stellen.
+- **Rückkehr zu einer älteren Version:** Vorher die Auswahl auf „Wie gewohnt“
+  stellen. Eine Version ohne diese Funktion stellt die Betriebsart nicht zurück.
 
 
 ## Tariffenster-Heizen (experimentell)
@@ -1092,6 +1156,110 @@ PV-, Preis- und Hochpreis-Pausen mit abgesenktem Sollwert bleiben davon unberüh
 Sommer, wenn der Mittelwert über der Heizgrenze liegt; bei Gleichstand Winter.
 Dashboard, Wärmepumpenseite und Vorschau zeigen vorrangig die Saisonentscheidung des Energy Managers mit den dazugehörigen Temperaturen, etwa „gemittelt 15,0 °C, Heizgrenze 15 °C“.
 Ist die Entscheidung älter als 15 Minuten oder ungültig, berechnet die Anzeige die Saison mit derselben Regel aus den Wärmepumpendaten und der konfigurierten Heizgrenze. Der Mittelwert hat Vorrang; fehlt er, wird der vorhandene Momentanwert verwendet und als „Außen“ bezeichnet. Ohne gültige Temperatur oder Heizgrenze bleibt das Saisonabzeichen ausgeblendet. Die Regelung bleibt unverändert.
+
+## Eigener Außentemperaturfühler (experimentell)
+
+Bei Luft-Wasser-Wärmepumpen sitzt der Außenfühler oft am Außengerät. Beim Abtauen
+misst er falsch, und die Heizgrenze kann dadurch zwischen Sommer und Winter
+umspringen. E3DC-Control kann die Außentemperatur deshalb von einem eigenen Fühler
+nehmen. Ohne Eintrag bleibt alles wie bisher.
+
+Einrichten im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe ›
+Anbindung“, Feld „Eigener Außenfühler“ (`wp_outdoor_sensor`):
+
+- **Shelly mit Temperaturfühler:** zusätzlich die IP-Adresse des Shelly eintragen
+  (`wp_outdoor_sensor_ip`). Geeignet sind Geräte mit angeschlossenem
+  Temperaturfühler. Sind mehrere angeschlossen, gilt der mit der kleinsten Nummer.
+  Die Temperatur im Inneren eines Shelly verwendet E3DC-Control nicht. Ein Shelly
+  mit Passwort wird nicht gelesen.
+- **MQTT:** den Messwert in °C als Zahl an `e3dc/in/heatpump/outside_temp` senden
+  (`e3dc` ist das eingestellte Basis-Thema des MQTT-Hubs). Mindestens einmal je
+  Stunde senden, auch wenn sich der Wert nicht ändert. Ein im Broker gespeicherter
+  alter Wert zählt nicht. Batteriefühler schlafen meist und lassen sich nur auf
+  diesem Weg nutzen, zum Beispiel über Home Assistant oder ioBroker.
+
+**Einbauort:** im Schatten, am besten an der Nordseite, mit Abstand zu Fenstern und
+Lüftungen und nicht im Luftstrom des Außengeräts.
+
+Der Fühler gilt überall, wo sonst die Außentemperatur der Wärmepumpe steht:
+Sommer/Winter, Grenzen für Netz- und Tarifboost und für die Kühlung, Pausen,
+Verbrauchsprognose, Verlauf und Anzeige. Vorlauf, Rücklauf und Speicher kommen
+weiter von der Wärmepumpe, und deren eigene Heizkurve bleibt unberührt. Bei
+Wärmepumpen, deren Regler E3DC-Control nicht ausliest (zum Beispiel nur
+SG-Ready-Schaltung oder Leistungsmessung), wirkt der Fühler nur auf Anzeige,
+Verlauf und Prognose.
+
+E3DC-Control liest den Fühler einmal je Minute und bildet daraus ein gleitendes
+Mittel über rund 24 Stunden. Es beginnt mit dem Mittel der Wärmepumpe; liefert sie
+keines, mit dem ersten Messwert. Einen Neustart übersteht es. Nach einer Umstellung
+folgt das Mittel dem neuen Fühler im Lauf von ein bis zwei Tagen.
+
+Kommt länger als 3 Stunden kein brauchbarer Wert, gilt wieder die Wärmepumpe. Die
+Wärmepumpenseite nennt die Quelle und bei einem Ausfall den Grund. Zum Abschalten
+„Keiner“ wählen.
+
+## OVUM mit MIRA-Regler (nur Anzeige, experimentell)
+
+E3DC-Control liest eine OVUM-Wärmepumpe mit MIRA-Regler und zeigt ihre Messwerte
+an. Es sendet keine Befehle an die Wärmepumpe und verändert keine ihrer Einstellungen.
+
+**Voraussetzungen an der Wärmepumpe:**
+
+- MIRA-Regler ab Softwarestand 1.1.3, im selben Netzwerk erreichbar
+- Modbus TCP am Display unter „Einstellungen › Netzwerk“ eingeschaltet (ab Werk aus)
+- Modbus-Login-Code am Display ausgeschaltet. E3DC-Control fragt keinen Code ab
+  und speichert keinen; mit eingeschaltetem Code bleiben die Werte leer.
+
+**Einrichten:** Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe ›
+Anbindung“ (oder in der einfachen Ansicht unter „Wärmepumpe“) den Typ „OVUM MIRA
+(nur Anzeige)“ wählen, speichern und die IP-Adresse eintragen. Ein weiterer Dienst
+ist nicht nötig, ein Neustart ebenfalls nicht. Fehlt die Typauswahl in der vollen
+Ansicht, zuerst unter „Grundschalter und Automatik“ das WP-Logging einschalten.
+
+**Angezeigt werden:**
+
+| Wert | Hinweis |
+|---|---|
+| Status | zum Beispiel Bereit, Heizen, Warmwasser, Abtauen, Sperrzeit, Störung, Inverter offline |
+| Leistung | elektrische Leistung **ohne Heizstab** |
+| Wärmeleistung, Leistungszahl | vom Regler **berechnet, nicht geeicht** |
+| Vorlauf, Rücklauf, Warmwasser oben und Soll, Heizungspuffer unten, Außentemperatur | in °C |
+| Betriebszeit des Verdichters | in Stunden |
+| PV-Vorgabe | zeigt, ob ein anderes System die Wärmepumpe gerade zu mehr oder weniger Leistung auffordert |
+
+**Hausverbrauch:** Die Wärmepumpe steckt bereits im Hausverbrauch, den der E3DC
+misst. E3DC-Control rechnet ihre Leistung genau einmal heraus und führt sie wie bei
+jeder anderen Wärmepumpe getrennt: in der Anzeige, im Verlauf, in den Tageswerten und
+in der Verbrauchsprognose. Haus und Wärmepumpe ergeben zusammen immer den gemessenen
+Verbrauch. Speicher- und Wallboxregelung rechnen weiter mit diesem gemessenen
+Gesamtverbrauch und ziehen die Wärmepumpe nicht noch einmal ab.
+
+**Heizstab:** Die Leistung der OVUM enthält den Heizstab nicht. Sein Verbrauch bleibt
+deshalb Teil des Hausverbrauchs, auch im Verlauf und in den Tageswerten.
+
+**Ohne gültige Leistung** steht in der Anzeige „Haus inkl. Wärmepumpe“, und der
+Verbrauch bleibt für diese Zeit vollständig beim Haus. Mit einer in E3DC-Control
+eingerichteten Wallbox fällt der Tageswert der Wärmepumpe an solchen Tagen kleiner aus;
+fehlt die Leistung länger als fünf Minuten, bleiben für diesen Tag auch die Aufteilung
+nach Sonne, Speicher und Netz und der Autarkiewert leer. Ohne eingerichtete Wallbox
+fehlt der Tageswert der Wärmepumpe, und der Verbrauch des Tages steht beim Haus.
+
+**Die ersten vier Wochen:** Bis zum Umstieg kennt die Verbrauchsprognose nur den
+gemeinsamen Verbrauch. Sie lernt die Aufteilung in Haus und Wärmepumpe in rund vier
+Wochen; so lange zeigt sie der Wärmepumpe zu wenig und dem Haus zu viel zu. Die Summe,
+mit der der Speicherplan rechnet, passt in dieser Zeit weitgehend, kann an einzelnen
+Tagen aber um bis zu etwa ein Viertel danebenliegen. War die Wärmepumpe schon vorher über
+einen eigenen Zähler getrennt erfasst, entfällt diese Lernzeit.
+
+**Fehlende Werte:** E3DC-Control fragt alle 10 Sekunden ab, nach wiederholten
+Störungen in wachsenden Abständen bis 5 Minuten. Werte, die älter als 45 Sekunden
+sind, erscheinen als „unbekannt“ mit Grund, nie als 0. Meldet der Regler „Inverter
+offline“, bleiben Leistung und Wärmeleistung ebenfalls unbekannt.
+
+**Grenzen:** Die Auswahl „Warmwasser/Heizstab bei negativem Börsenpreis“, der
+PV-Boost und das Tariffenster wirken für diese Wärmepumpe nicht. Ein eigens
+eingerichteter SG-Ready-Kontakt über einen Shelly bleibt davon unberührt und
+schaltet weiter nach seinen eigenen Einstellungen.
 
 ## MQTT-Wärmepumpe (nur Anzeige)
 

@@ -131,6 +131,18 @@ except Exception:  # pragma: no cover - direct script execution fallback
         MAX_POLL_S as _EXT_INVERTER_MAX_POLL_S,
         ext_inverter_settings as _ext_inverter_settings,
     )
+try:
+    from .farm_devices import device_list as _farm_device_list
+except Exception:  # pragma: no cover - direct script execution fallback
+    from farm_devices import device_list as _farm_device_list  # type: ignore
+try:
+    from .ovum_live import configured_address as _ovum_configured_address
+except ImportError:  # pragma: no cover - Einzeldatei-Import
+    from ovum_live import configured_address as _ovum_configured_address  # type: ignore
+try:
+    from .outdoor_sensor import configured as _outdoor_sensor_configured
+except ImportError:  # pragma: no cover - Einzeldatei-Import
+    from outdoor_sensor import configured as _outdoor_sensor_configured  # type: ignore
 
 
 RAMDISK = "/var/www/html/ramdisk"
@@ -228,14 +240,6 @@ def _direct_marketing_aux_ac_mode(cfg: Dict[str, Any]) -> Tuple[str, str]:
         if "direct_marketing_aux_inverter_ac_storage_enable" in cfg
         else "default_off"
     )
-
-
-def _first_live_value(live: Dict[str, Any], keys: Iterable[str]) -> Tuple[Optional[float], Optional[str]]:
-    for key in keys:
-        value = safe_float(live.get(key), float("nan"))
-        if math.isfinite(value) and abs(value) > 0.0001:
-            return value, key
-    return None, None
 
 
 def _power_live_value(live: Dict[str, Any], keys: Iterable[str]) -> Tuple[Optional[float], Optional[str]]:
@@ -917,6 +921,38 @@ def validate_ext_inverter_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any
     return entries
 
 
+def validate_farm_devices_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Weitere E3DC einer Farm (nur Anzeige) beratend prüfen; Meldungen nennen Namen, nie Adressen."""
+    if not _has_user_value(cfg, "farm_devices_config"):
+        return {}
+    raw = cfg.get("farm_devices_config")
+    devices = _farm_device_list(raw)
+    if not devices and str(raw).strip() == "[]":
+        return {}
+    invalid = [device["name"] for device in devices if not device["address_valid"]]
+    addresses = [device["ip"] for device in devices if device["address_valid"]]
+    controller = str(cfg.get("server_ip") or "").strip()
+    place = 'Im Config-Editor unter „E3DC-Heimspeicher › Verbindung und Leistungsmesser“ die Liste „Weitere E3DC der Farm (nur Anzeige)“ prüfen.'
+    severity = "warning"
+    if not devices:
+        message = f"Die Liste der weiteren E3DC ist nicht lesbar; es wird kein weiteres Gerät angezeigt. {place}"
+    elif invalid:
+        message = f"Ohne gültige IPv4-Adresse werden nicht gelesen: {', '.join(invalid)}. {place}"
+    elif controller in addresses:
+        message = f"In der Liste steht auch die Adresse des Farm Controllers; dort gehören nur die einzelnen Geräte hinein. {place}"
+    elif len(set(addresses)) < len(addresses):
+        message = f"Eine Adresse ist in der Liste doppelt eingetragen; dasselbe Gerät erscheint mehrfach. {place}"
+    else:
+        severity = "info"
+        message = "Die eingetragenen Geräte werden nur gelesen und einzeln angezeigt. Summen und Regelung bleiben beim Farm Controller."
+    return {"farm_devices_config": _entry(
+        key="farm_devices_config", label="Weitere E3DC der Farm", unit="",
+        configured=f"{len(devices)} Geräte" if len(devices) != 1 else "1 Gerät", live_value=None, live_key=None,
+        effective=len(addresses), source="user" if devices else "invalid",
+        severity=severity, message=message,
+    )}
+
+
 _WP_BUFFER_SENSORS = {
     "none": None,
     "luxtronik_ruecklauf_extern": 0,
@@ -925,9 +961,41 @@ _WP_BUFFER_SENSORS = {
 
 
 def validate_heatpump_display_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Beratende Prüfung der neuen WP-Ansicht (nur Anzeige, keine Regelwirkung)."""
+    """Beratende Prüfung der WP-Anzeige (nur Anzeige, keine Regelwirkung)."""
     entries = {}
     wp_type = int(safe_float(cfg.get("wp_type"), -1.0))
+    if wp_type == 8:
+        address_ok = bool(_ovum_configured_address(cfg))
+        entries["ovum_ip"] = _entry(
+            key="ovum_ip", label="OVUM IP-Adresse", unit="",
+            configured="eingetragen" if _address_configured(cfg, "ovum_ip") else "", live_value=None, live_key=None,
+            effective="nur Anzeige" if address_ok else "", source="user" if address_ok else "invalid",
+            severity="info" if address_ok else "warning",
+            message=("Die OVUM-Wärmepumpe wird nur gelesen und angezeigt; E3DC-Control steuert sie nicht."
+                     if address_ok else
+                     'Die Adresse der OVUM-Wärmepumpe fehlt oder ist keine IPv4-Adresse; es werden keine Werte angezeigt. '
+                     'Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“ das Feld „OVUM IP-Adresse“ prüfen.'),
+        )
+    if str(cfg.get("wp_outdoor_sensor") or "none").strip().lower() not in {"none", "0"}:
+        source, address = _outdoor_sensor_configured(cfg) or ("", "")
+        place = 'Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“ '
+        severity, message = "info", (
+            "Die Außentemperatur für die Wärmepumpe kommt vom eigenen Fühler. Liefert er länger als 3 Stunden nichts, gilt wieder die Wärmepumpe.")
+        if not source:
+            severity, message = "warning", f'Die Auswahl „Eigener Außenfühler“ ist unbekannt; es gilt die Wärmepumpe. {place}das Feld prüfen.'
+        elif source == "shelly" and not address:
+            severity, message = "warning", (
+                f'Die Adresse des Außenfühlers fehlt oder ist keine IPv4-Adresse; es gilt die Wärmepumpe. {place}das Feld „IP-Adresse des Außenfühlers“ prüfen.')
+        elif source == "mqtt" and not (_address_configured(cfg, "mqtt_hub_ip") and _is_enabled({"mqtt_ha_inbound_enable": "1", **cfg}, "mqtt_ha_inbound_enable")):
+            severity, message = "warning", (
+                'Der Außenfühler über MQTT braucht den MQTT-Hub mit eingeschaltetem Empfang von Messwerten; bis dahin gilt die Wärmepumpe. '
+                'Im Config-Editor unter „System › Schnittstellen (MQTT, Home Assistant, Matter)“ prüfen.')
+        entries["wp_outdoor_sensor"] = _entry(
+            key="wp_outdoor_sensor", label="Eigener Außenfühler", unit="",
+            configured=source, live_value=None, live_key=None,
+            effective=source if severity == "info" else "none", source="user" if severity == "info" else "invalid",
+            severity=severity, message=message,
+        )
     if _has_user_value(cfg, "wp_buffer_sensor"):
         raw = str(cfg.get("wp_buffer_sensor")).strip().lower()
         if raw not in _WP_BUFFER_SENSORS:
@@ -1090,9 +1158,11 @@ def validate_climate_meter_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str, An
 
 
 try:
-    from .Storage import backup_hold
+    from .Storage import backup_hold, negative_price_hold
+    from .direct_marketing import _configured_pv_capacity_kwp
 except ImportError:
-    from Storage import backup_hold
+    from Storage import backup_hold, negative_price_hold
+    from direct_marketing import _configured_pv_capacity_kwp
 
 def validate_forecast_location_config(cfg):
     """Beratender Standortcheck ohne Koordinaten im Diagnosepaket."""
@@ -1188,6 +1258,7 @@ def validate_storage_config(
     forecast.update(validate_solcast_config(cfg))
     forecast.update(validate_pv_forecast_topology_config(cfg, live))
     forecast.update(validate_ext_inverter_config(cfg))
+    forecast.update(validate_farm_devices_config(cfg))
 
     power_rules = {
         "maximumladeleistung": {
@@ -1434,45 +1505,6 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "storage_dc_first_charge_limit_enable") else "default",
         severity=dc_first_severity,
         message=dc_first_message,
-    )
-    shortfall_aux_ac_enabled = _is_enabled(
-        cfg,
-        "storage_forecast_shortfall_aux_ac_charge_enable",
-    )
-    if not shortfall_aux_ac_enabled:
-        shortfall_aux_ac_severity = "info"
-        shortfall_aux_ac_message = (
-            'Die Speicherladung aus dem Zusatzwechselrichter ist aus und nicht freigegeben; auch bei zu wenig vorhergesagter PV-Energie wird sie nicht eingeplant.'
-        )
-    else:
-        shortfall_aux_ac_severity = "warning"
-        shortfall_aux_ac_message = (
-            f'Die angeforderte Speicherladung aus dem Zusatzwechselrichter ist nicht freigegeben, weil ein belastbarer gemeinsamer Prognosenachweis fehlt; nur E3DC-PV bleibt zulässig. Im Config-Editor unter „System › Sicherung und Werkzeuge“ das Feld „Nicht freigegeben: Zusatz-AC bei probabilistisch belegtem DC-Defizit“ prüfen.'
-        )
-    storage["storage_forecast_shortfall_aux_ac_charge_enable"] = _entry(
-        key="storage_forecast_shortfall_aux_ac_charge_enable",
-        label=(
-            'Zusatzwechselrichterladung bei Prognoseminderertrag (nicht freigegeben)'
-        ),
-        unit="",
-        configured=shortfall_aux_ac_enabled,
-        live_value=None,
-        live_key=None,
-        effective=False,
-        source=(
-            "evidence_limit"
-            if shortfall_aux_ac_enabled
-            else (
-                "user"
-                if _has_user_value(
-                    cfg,
-                    "storage_forecast_shortfall_aux_ac_charge_enable",
-                )
-                else "default"
-            )
-        ),
-        severity=shortfall_aux_ac_severity,
-        message=shortfall_aux_ac_message,
     )
 
     # Prognose-100 später Vollstand nur mit Grund; spiegelt storage_simulator._cfg_bool(v, True).
@@ -2385,12 +2417,83 @@ def validate_storage_config(
             severity='info' if backup['valid'] else 'warning',
             message=('Halten; nachts mehr Netzbezug möglich. Reserve-Netzladen kostet den Bezugspreis.' if backup['mode'] == 2 else 'Nur Beobachtung; Verluste und Notstromfähigkeit der Anlage prüft E3DC-Control nicht.') if backup['valid'] else f'Die Notstrom-Vorhaltung kann nicht verwendet werden: {backup_hold.reason_text(";".join(backup["reasons"]))}. Im Config-Editor unter „E3DC-Heimspeicher › Experimentelle Speicherregelung“ das Feld „{label}“ und die übrigen Angaben zur Notstrom-Vorhaltung prüfen.')
 
-    storage["storage_central_pv_split_enable"] = _entry(
-        key="storage_central_pv_split_enable",
-        label="Zentrale PV-Aufteilung Akku/Wallbox (experimentell)", unit="-",
-        configured=cfg.get("storage_central_pv_split_enable"), live_value=None, live_key=None,
-        effective=_is_enabled(cfg, "storage_central_pv_split_enable"), source="user" if _has_user_value(cfg, "storage_central_pv_split_enable") else "default",
-        severity="info", message='Die experimentelle gemeinsame PV-Aufteilung richtet den Speicheranteil nach der Ladekurve aus. Ladestrom, Phasenwechsel und Anhalten steuert weiterhin die Wallboxregelung.',
+    hold_on, hold_dv = _is_enabled(cfg, negative_price_hold.ENABLE_KEY), _is_enabled(cfg, "direct_marketing_enable")
+    hold_share = negative_price_hold.affected_share(
+        cfg, time.strftime("%Y-%m-%d", time.localtime(now)), _configured_pv_capacity_kwp(cfg)) if hold_on else None
+    storage[negative_price_hold.ENABLE_KEY] = _entry(
+        key=negative_price_hold.ENABLE_KEY,
+        label="Akkuplatz vor negativen Börsenpreisen freihalten (experimentell)", unit="-",
+        configured=cfg.get(negative_price_hold.ENABLE_KEY), live_value=None, live_key=None,
+        effective=bool(hold_on and not hold_dv and hold_share),
+        source="user" if _has_user_value(cfg, negative_price_hold.ENABLE_KEY) else "default",
+        severity="warning" if hold_on and not hold_dv and not hold_share else "info",
+        message=("Aus (Standard): Negative Börsenpreise ändern die Ladekurve nicht." if not hold_on
+                 else "Ohne Wirkung: Bei eingeschalteter Direktvermarktung plant diese den Akkuplatz selbst." if hold_dv
+                 else "Ohne Wirkung: Die Angaben zur Einspeisevergütung fehlen oder sind unvollständig. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Inbetriebnahme“ und die Vergütung prüfen, bei zwei Anlagenteilen auch, ob die Leistung des zweiten Teils zu den eingetragenen PV-Flächen passt." if hold_share is None
+                 else "Ohne Wirkung: Nach den Angaben zur Einspeisevergütung wird die Einspeisung auch bei negativem Börsenpreis vergütet. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Einbau des intelligenten Messsystems“ prüfen." if not hold_share
+                 else "Die Ladekurve hält vor negativen Börsenpreisen Akkuplatz frei. Bei schwächerer Sonne als vorhergesagt kann abends etwas Ladung fehlen."),
+    )
+
+    if str(cfg.get("hs_auto_mode", "")).strip() == "2":
+        heater_share = negative_price_hold.affected_share(
+            cfg, time.strftime("%Y-%m-%d", time.localtime(now)), _configured_pv_capacity_kwp(cfg))
+        storage["hs_auto_mode"] = _entry(
+            key="hs_auto_mode", label="Heizstab nur bei negativem Börsenpreis (experimentell)", unit="-",
+            configured=cfg.get("hs_auto_mode"), live_value=None, live_key=None, effective=bool(heater_share),
+            source="user", severity="info" if heater_share else "warning",
+            message=("Der Heizstab bleibt aus: Die Angaben zur Einspeisevergütung fehlen oder sind unvollständig. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Inbetriebnahme“ und die Vergütung prüfen." if heater_share is None
+                     else "Der Heizstab bleibt aus: Nach den Angaben zur Einspeisevergütung wird die Einspeisung auch bei negativem Börsenpreis vergütet. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Einbau des intelligenten Messsystems“ prüfen." if not heater_share
+                     else "Der Heizstab nutzt überschüssigen Solarstrom nur bei negativem Börsenpreis." if heater_share >= 1
+                     else "Der Heizstab nutzt überschüssigen Solarstrom nur bei negativem Börsenpreis. Weil nur ein Teil der Anlage betroffen ist, entgeht für den anderen Teil weiter Vergütung."),
+        )
+
+    grid_key = negative_price_hold.GRID_DISCHARGE_KEY
+    grid_on = _is_enabled(cfg, grid_key)
+    grid_blocked = ("" if not grid_on
+                    else "„Akkuplatz vor negativen Börsenpreisen freihalten“ ist aus oder ohne Wirkung." if hold_dv or not hold_share
+                    else "Pre-Dump ist ausgeschaltet." if not _is_enabled({"predump_enable": "1", **cfg}, "predump_enable")
+                    else "Eine andere Einstellung erlaubt das Laden des Speichers aus dem Netz. Entladene Energie soll nicht mit Netzstrom ersetzt werden." if negative_price_hold.grid_charging(cfg)
+                    else "")
+    storage[grid_key] = _entry(
+        key=grid_key, label="Dafür vorher ins Netz entladen (experimentell)", unit="-",
+        configured=cfg.get(grid_key), live_value=None, live_key=None,
+        effective=bool(grid_on and not grid_blocked), source="user" if _has_user_value(cfg, grid_key) else "default",
+        severity="warning" if grid_blocked else "info",
+        message=("Aus (Standard): Der Speicher wird vor negativen Börsenpreisen nicht ins Netz entladen." if not grid_on
+                 else "Ohne Wirkung: " + grid_blocked if grid_blocked
+                 else "Der Pre-Dump entlädt vor negativen Börsenpreisen bis zum fehlenden Platz. Jede Entladung lässt den Akku altern; scheint die Sonne schwächer als vorhergesagt, fehlt die Energie abends."),
+    )
+
+    ww_key = "ww_negative_price_mode"
+    ww_mode = str(cfg.get(ww_key) or "").strip()
+    ww_on = ww_mode in ("1", "2")
+    ww_share = negative_price_hold.affected_share(
+        cfg, time.strftime("%Y-%m-%d", time.localtime(now)), _configured_pv_capacity_kwp(cfg)) if ww_on else None
+    ww_blocked = ("" if not ww_on
+                  else "Der Software-Timer für Warmwasser ist ausgeschaltet." if not _is_enabled(cfg, "ww_timer_enable")
+                  else "Die Angaben zur Einspeisevergütung fehlen oder sind unvollständig. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Inbetriebnahme“ und die Vergütung prüfen." if ww_share is None
+                  else "Nach den Angaben zur Einspeisevergütung wird die Einspeisung auch bei negativem Börsenpreis vergütet. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Einbau des intelligenten Messsystems“ prüfen." if not ww_share
+                  else "")
+    # Auswahl 2 ohne passende Wärmepumpe oder ohne Leistung wirkt wie Auswahl 1.
+    ww_heater_blocked = ("" if ww_mode != "2" or ww_blocked
+                         else "Der Heizstab lässt sich nur bei einer Luxtronik-Wärmepumpe schalten. Für andere Wärmepumpen eignet sich ein eigener schaltbarer Heizstab mit „Nur bei negativem Börsenpreis“."
+                         if not _is_enabled(cfg, "luxtronik") or safe_float(cfg.get("wp_type"), -1.0) != 0
+                         else "Der Heizstab bleibt gesperrt, solange „Leistung des Heizstabs (W)“ leer ist." if safe_float(cfg.get("ww_heater_power_w"), 0.0) <= 0
+                         else "")
+    ww_heater_small = ww_mode == "2" and not ww_blocked and not ww_heater_blocked and safe_float(cfg.get("ww_heater_power_w"), 0.0) < 500
+    storage[ww_key] = _entry(
+        key=ww_key, label="Warmwasser bei negativem Börsenpreis (experimentell)", unit="-",
+        configured=cfg.get(ww_key), live_value=None, live_key=None,
+        effective=0 if not ww_on or ww_blocked else 1 if ww_heater_blocked else int(ww_mode),
+        source="user" if _has_user_value(cfg, ww_key) else "default",
+        severity="warning" if ww_blocked or ww_heater_blocked or ww_heater_small else "info",
+        message=("Wie gewohnt (Standard): Negative Börsenpreise ändern die Warmwasserzeit nicht." if not ww_on
+                 else "Ohne Wirkung: " + ww_blocked if ww_blocked
+                 else ww_heater_blocked + " Bis dahin wartet die Wärmepumpe auf das Preisfenster." if ww_heater_blocked
+                 else "„Leistung des Heizstabs (W)“ ist ungewöhnlich klein. Den Wert in Watt eintragen, zum Beispiel 6000 für 6 kW; sonst startet der Heizstab ohne genug eigenen Überschuss." if ww_heater_small
+                 else "Im Preisfenster heizt der Heizstab der Wärmepumpe das Warmwasser, sobald der eigene Überschuss reicht."
+                      + (" Ein Teil der Anlage wird auch bei negativem Börsenpreis vergütet; „Wärmepumpe wartet auf das Fenster“ ist dann günstiger." if ww_share < 0.999 else "") if ww_mode == "2"
+                 else "An Tagen mit negativem Börsenpreis beginnt die Warmwasserzeit erst mit dem Preisfenster. Bis dahin gilt „Temp Eco“."),
     )
 
     kern_ein = _is_enabled(cfg, "speicherkern_fuehrung_enable")
@@ -2571,7 +2674,7 @@ def validate_storage_config(
     order_raw = str(cfg.get("consumer_priority_order", "heatpump,wallbox,heater")).strip()
     order = [part.strip().lower() for part in order_raw.split(",") if part.strip()]
     active_consumers = []
-    if _is_enabled(cfg, "luxtronik") or (safe_float(cfg.get("wp_type"), -1.0) >= 0 and safe_float(cfg.get("wp_type"), -1.0) != 7):
+    if _is_enabled(cfg, "luxtronik") or (safe_float(cfg.get("wp_type"), -1.0) >= 0 and safe_float(cfg.get("wp_type"), -1.0) not in (7, 8)):
         active_consumers.append("heatpump")
     if _is_enabled(cfg, "wb_native_enable"):
         active_consumers.append("wallbox")
@@ -3758,7 +3861,7 @@ def validate_storage_config(
     eeg_archive_date_outside = bool(
         dm_eeg_rate_source == "bnetza_archive"
         and re.match(r"^\d{4}-\d{2}-\d{2}$", dm_eeg_commissioning)
-        and (dm_eeg_commissioning < "2018-01-01" or dm_eeg_commissioning > "2026-07-31")
+        and (dm_eeg_commissioning < "2018-01-01" or dm_eeg_commissioning > "2026-12-31")
     )
     price["direct_marketing_eeg_rate_source"] = _entry(
         key="direct_marketing_eeg_rate_source",
@@ -3813,6 +3916,44 @@ def validate_storage_config(
         ),
     )
     eeg_date_invalid = bool(dm_eeg_commissioning and not re.match(r"^\d{4}-\d{2}-\d{2}$", dm_eeg_commissioning))
+    # Zusatzangaben für die Kostenansicht bleiben immer beratend.
+    for key, label, unit in (
+        ("direct_marketing_eeg_smart_meter_date", "Einbau des intelligenten Messsystems", "-"),
+        ("direct_marketing_eeg_negative_price_voluntary", "Freiwilliger Wechsel", "-"),
+        ("direct_marketing_eeg_part2_commissioning_date", "Inbetriebnahme der Erweiterung", "-"),
+        ("direct_marketing_eeg_part2_kwp", "Leistung der Erweiterung", "kWp"),
+        ("direct_marketing_eeg_part2_tariff_ct", "Vergütung der Erweiterung", "ct/kWh"),
+        ("grid_base_fee_eur_month", "Monatlicher Grundpreis für Strombezug", "€"),
+    ):
+        raw = str(cfg.get(key, "") if cfg.get(key) is not None else "").strip()
+        warning = ""
+        value = raw or None
+        if key.endswith("_voluntary"):
+            value = _is_enabled(cfg, key)
+        elif raw and key.endswith("_date"):
+            try:
+                time.strptime(raw, "%Y-%m-%d")
+                if raw > time.strftime("%Y-%m-%d", time.localtime(now)):
+                    warning = "Das Datum liegt in der Zukunft."
+                elif "part2" in key and raw < dm_eeg_commissioning:
+                    warning = "Die Erweiterung liegt vor dem ersten Inbetriebnahmedatum."
+            except ValueError:
+                warning = "Das Datum ist ungültig."
+        elif raw:
+            value = safe_float(raw.replace(",", "."), float("nan"))
+            if not math.isfinite(value) or value < 0 or (key.endswith("_kwp") and value == 0):
+                value = None
+                warning = "Die Eingabe für die Kostenhistorie prüfen."
+        price[key] = _entry(key=key, label=label, unit=unit, configured=raw or None, live_value=None,
+                            live_key=None, effective=value, source="user" if raw else "default",
+                            severity="warning" if warning else "ok",
+                            message=warning or "Die Angabe ist optional und dient der Kostenanzeige.")
+    part2 = [price["direct_marketing_eeg_part2_" + name] for name in ("commissioning_date", "kwp")]
+    if any(str(cfg.get(key) or "").strip() for key in cfg if key.startswith("direct_marketing_eeg_part2_")):
+        for entry in part2:
+            if entry["configured"] is None:
+                entry.update(severity="warning", message="Für die Erweiterung sind Datum und Leistung nötig. "
+                             "Bis dahin zählt die Gesamtanlage mit der ersten Vergütung.")
     price["direct_marketing_eeg_commissioning_date"] = _entry(
         key="direct_marketing_eeg_commissioning_date",
         label='Inbetriebnahme',

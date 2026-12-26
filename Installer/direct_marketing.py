@@ -1624,26 +1624,6 @@ def _policy_export_start_allowed(profile, export_economics):
     return True, "Profit export start gates allowed"
 
 
-def _policy_export_allowed(profile, export_economics):
-    continuous_allowed, reason = _policy_export_continuous_allowed(
-        profile,
-        export_economics,
-    )
-    if not continuous_allowed:
-        return False, reason
-    start_allowed, reason = _policy_export_start_allowed(
-        profile,
-        export_economics,
-    )
-    if not start_allowed:
-        return False, reason
-    if profile == "expert":
-        return True, "Expert: margin check bypassed, hard reserve kept"
-    if profile == "aggressive":
-        return True, "Aggressive: positive net profit after efficiency"
-    return True, "Profit export allowed"
-
-
 def _policy_finite_contract_number(value):
     return bool(
         not isinstance(value, bool)
@@ -3483,34 +3463,6 @@ def _policy_target_soc_at(target_timeline, target_ts):
         fraction = _clamp((target_ts - left_ts) / span, 0.0, 1.0)
         return left_soc + (right_soc - left_soc) * fraction
     return None
-
-
-def _policy_projected_soc_for_window(window, target_timeline, current_soc, reserve, capacity_wh, now_ms):
-    start_ts = safe_float((window or {}).get("start_ts"), now_ms)
-    end_ts = safe_float((window or {}).get("end_ts"), start_ts + SLOT_MS)
-    if start_ts <= safe_float(now_ms, 0.0) < end_ts:
-        return _clamp(safe_float(current_soc, 0.0), 0.0, 100.0), "live"
-
-    projected_soc = _policy_target_soc_at(target_timeline, start_ts)
-    source = "target_timeline" if projected_soc is not None else "current_soc_fallback"
-    if projected_soc is None:
-        projected_soc = _clamp(safe_float(current_soc, 0.0), 0.0, 100.0)
-
-    action = str((window or {}).get("action") or "")
-    if action in {"eco_plus_export_candidate", "arbitrage_export_candidate"}:
-        segment_available_wh = _configured_optional_float(window or {}, "export_segment_available_wh")
-        if segment_available_wh is not None and safe_float(capacity_wh, 0.0) > 0.0:
-            reserve_floor_soc = _clamp(
-                safe_float((reserve or {}).get("effective_min_soc_pct"), 0.0),
-                0.0,
-                100.0,
-            )
-            segment_soc = reserve_floor_soc + (
-                max(0.0, segment_available_wh) / safe_float(capacity_wh, 1.0)
-            ) * 100.0
-            projected_soc = max(projected_soc, _clamp(segment_soc, 0.0, 100.0))
-            source = "%s+segment_budget" % source
-    return _clamp(projected_soc, 0.0, 100.0), source
 
 
 def _policy_projection_points(forecast_timeline, target_timeline):

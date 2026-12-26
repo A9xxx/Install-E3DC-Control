@@ -66,6 +66,7 @@
 !/Installer/Heat/tariff_runtime.py
 !/Installer/Heat/tariff_storage.py
 !/Installer/Heat/plan_forecast.py
+!/Installer/Heat/ww_price_window.py
 !/html/heat_tariff_diagnostics.php
 !/Installer/Storage/__init__.py
 !/Installer/Storage/backup_hold.py
@@ -166,6 +167,9 @@
 !/Installer/forecast_evidence_sidecar.py
 !/Installer/external_pv_topology.py
 !/Installer/ext_inverter_modbus.py
+!/Installer/farm_devices.py
+!/Installer/ovum_live.py
+!/Installer/outdoor_sensor.py
 !/Installer/e3dc_mqtt_hub.py
 !/Installer/emergency_mode.py
 !/Installer/emergency_release.py
@@ -253,7 +257,6 @@
 !/Installer/storage_dispatch_phase5.py
 !/Installer/storage_manager.py
 !/Installer/storage_owner_paths.py
-!/Installer/storage_manager_legacy.py
 !/Installer/storage_parallel_regulator.py
 !/Installer/storage_simulator.py
 !/Installer/strompreis_wizard.py
@@ -475,6 +478,7 @@
 !/Installer/Storage/kern_uebergabe.py
 !/Installer/Storage/kern_wiedergabe.py
 !/Installer/Storage/kurvenleser.py
+!/Installer/Storage/negative_price_hold.py
 !/Installer/Storage/ladepunkt_leser.py
 !/Installer/Storage/leistungsleser.py
 !/Installer/Storage/zyklus_leser.py

@@ -51,22 +51,6 @@ def _positive(value: Any) -> bool:
     return _safe_float(value, 0.0) > 0.0
 
 
-def sg_ready_for_target(target_state: str, *, fallback: int = SG_READY_NORMAL) -> int:
-    """Map the abstract heat target to the generic SG-Ready state."""
-
-    if target_state == TARGET_BLOCKED:
-        return SG_READY_BLOCKED
-    if target_state == TARGET_PV_SURPLUS:
-        return SG_READY_PV
-    if target_state in (TARGET_BOOST, TARGET_PRE_DUMP):
-        return SG_READY_BOOST
-    if target_state == TARGET_NORMAL:
-        return SG_READY_NORMAL
-    if target_state == TARGET_PROTECTED:
-        return int(fallback or SG_READY_NORMAL)
-    return SG_READY_NORMAL
-
-
 @dataclass(frozen=True)
 class HeatPolicyInput:
     """Input contract for one heat policy cycle.

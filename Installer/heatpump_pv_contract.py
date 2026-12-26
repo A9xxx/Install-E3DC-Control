@@ -20,6 +20,11 @@ REQUEST_WITHDRAWAL_DEBOUNCE_S = 45.0
 # Die unabhängige Netzschranke erhält diese feste, zusammenhängende Frist.
 GRID_STOP_DEBOUNCE_S = 30.0
 GRID_STOP_THRESHOLD_W = 2500.0
+# Netzbezug zählt zuerst bei der aus Sonne ladenden Wallbox (R-WP-02): höchstens
+# so lange je Ladevorgang, danach zählt das Konto der Wärmepumpe. Ein fehlender
+# Wallbox-Beleg wird beim Warten überbrückt, gezählt wird dann schon bei der WP.
+WALLBOX_GRID_WAIT_MAX_S = 1800.0
+WALLBOX_GRID_EVIDENCE_GRACE_S = 60.0
 # /proc/stat rundet auf Sekunden; 120 s lassen Ableseversatz und kleine
 # Uhrkorrekturen zu, aber keinen unbelegten Zeitsprung für die Kontoalterung.
 TIME_PROBE_TOLERANCE_S = 120.0
@@ -31,7 +36,6 @@ HARD_PROTECTIONS = frozenset({
     "user_off", "hardware_fault", "emergency_reserve", "bms_limit", "heat_source_limit",
     "house_connection_limit", "invalid_control_data", "electrical_profile_exceeded",
     "hard_battery_energy_limit", "hard_grid_energy_limit",
-    "bridge_source_disabled",
 })
 
 
@@ -388,10 +392,6 @@ def heatpump_pv_config(cfg):
         "boost_release_s": max(30.0, _number(cfg.get("wp_pv_boost_release_s"), 300.0)),
         "freshness_s": 45.0,
         "window_s": 86400.0,
-        "wallbox_grid_stop_wh": max(5.0, min(40.0, _number(cfg.get("wb_min_current_import_stop_wh"), 40.0))),
-        "wallbox_grid_band_w": max(0.0, _number(cfg.get("wb_min_current_import_tolerance_w"), 200.0, minimum=-math.inf)),
-        "wallbox_grid_leak_w": max(0.0, _number(cfg.get("wb_min_current_import_release_w"), 80.0, minimum=-math.inf)),
-        "wallbox_confirm_s": max(30.0, _number(cfg.get("wb_phase_confirm_timeout_s"), 240.0)),
         "battery_limit_wh": _number(cfg.get("wp_pv_battery_limit_wh"), 0.0),
         "grid_limit_wh": _number(cfg.get("wp_pv_grid_limit_wh"), 0.0),
         "battery_max_w": _number(cfg.get("wp_pv_battery_max_w"), 0.0),
@@ -444,17 +444,12 @@ def _rebase_heatpump_energy_clock(state, logical, clock_sample):
     shift = logical - state["last_ts"]
     for key in ("running_since_s", "last_stop_s", "issued_ts", "offered_ts",
                 "request_withdrawn_since_s", "request_returned_since_s",
-                "wallbox_grid_defer_since_s", "reservation_started_ts",
+                "reservation_started_ts",
                 "start_reservation_released_ts", "pv_unqualified_since_s",
                 "pv_covered_since_s", "stop_recheck_since_s"):
         value = _number(state.get(key))
         if value is not None:
             state[key] = max(0.0, value + shift)
-    for episode in _dict(state.get("wallbox_grid_episodes")).values():
-        for key in ("since_s", "last_progress_s", "progress_deadline_s"):
-            value = _number(_dict(episode).get(key))
-            if value is not None:
-                episode[key] = max(0.0, value + shift)
     marker = _dict(state.get("closed_command"))
     for key in ("own_running_since_s", "own_signal_since_s"):
         value = _number(marker.get(key))
@@ -485,7 +480,7 @@ def _charge_heatpump_recovery_gap(state, recovery, now, cfg):
         else:
             # Das bestehende Format erlaubt mehrere Teilbuchungen je Minute.
             # Alle belegten Wh erhalten, bevor neue Obergrenzen hinzukommen.
-            for key in ("battery_wh", "grid_wh", "battery_measured_wh", "grid_measured_wh"):
+            for key in ("battery_wh", "grid_wh", "battery_measured_wh", "grid_measured_wh", "grid_deferred_wh"):
                 if key in entry:
                     entries[until][key] = entries[until].get(key, 0.0) + entry[key]
     for source in ("battery", "grid"):
@@ -802,6 +797,8 @@ def validate_heatpump_pv_state(state):
             return {}
         for key in ("until_s", "battery_wh", "grid_wh"):
             entry[key] = _number(entry[key])
+        if "grid_deferred_wh" in entry and _number(entry["grid_deferred_wh"]) is None:
+            return {}
         for key in ("battery_measured_wh", "grid_measured_wh"):
             if key in entry:
                 value = _number(entry[key])
@@ -825,14 +822,14 @@ def validate_heatpump_pv_state(state):
         return {}
     if "withdrawal_reason" in result and not isinstance(result["withdrawal_reason"], str):
         return {}
-    for key in ("request_withdrawn_since_s", "request_returned_since_s", "first_withdrawal_ts", "withdrawal_healed_ts", "wallbox_grid_defer_since_s", "reservation_started_ts", "start_reservation_released_ts", "pv_unqualified_since_s", "pv_covered_since_s"):
+    for key in ("request_withdrawn_since_s", "request_returned_since_s", "first_withdrawal_ts", "withdrawal_healed_ts", "reservation_started_ts", "start_reservation_released_ts", "pv_unqualified_since_s", "pv_covered_since_s"):
         if key in result and result[key] is not None:
             if _number(result[key]) is None:
                 return {}
             result[key] = _number(result[key])
     if "start_reservation_released" in result and type(result["start_reservation_released"]) is not bool:
         return {}
-    for key in ("last_grid_measured_w", "last_battery_measured_w", "wallbox_grid_defer_wh", "last_valid_power_w", "last_valid_power_ts", "last_allocated_w"):
+    for key in ("last_grid_measured_w", "last_battery_measured_w", "last_grid_deferred_w", "last_valid_power_w", "last_valid_power_ts", "last_allocated_w"):
         if key in result and result[key] is not None and _number(result[key]) is None:
             return {}
     if "handoff_required" in result and type(result["handoff_required"]) is not bool:
@@ -897,14 +894,14 @@ def _empty_state(now, maximum):
 
 
 def _record_energy(state, now, battery_wh, grid_wh, window_s, *,
-                   battery_measured_wh=0.0, grid_measured_wh=0.0):
+                   battery_measured_wh=0.0, grid_measured_wh=0.0, grid_deferred_wh=0.0):
     for source, increment in (("battery", battery_wh), ("grid", grid_wh)):
         state[source + "_used_wh"] += increment
         state[source + "_reserved_wh"] = max(0.0, state[source + "_reserved_wh"] - increment)
     # Minutenweise konservativ am Intervallende ausbuchen; kein Reset um Mitternacht.
     entries = [entry for entry in state["energy_window"] if entry["until_s"] > now - window_s]
     until = math.ceil(now / 60.0) * 60.0
-    if battery_wh or grid_wh:
+    if battery_wh or grid_wh or grid_deferred_wh:
         if entries and entries[-1]["until_s"] == until:
             entries[-1]["battery_wh"] += battery_wh
             entries[-1]["grid_wh"] += grid_wh
@@ -913,6 +910,9 @@ def _record_energy(state, now, battery_wh, grid_wh, window_s, *,
         for name, increment in (("battery", battery_measured_wh), ("grid", grid_measured_wh)):
             key = name + "_measured_wh"
             entries[-1][key] = entries[-1].get(key, 0.0) + min(increment, battery_wh if name == "battery" else grid_wh)
+        if grid_deferred_wh:
+            # Der Wallbox zugerechnet: sichtbar, aber nie im WP-Konto.
+            entries[-1]["grid_deferred_wh"] = entries[-1].get("grid_deferred_wh", 0.0) + grid_deferred_wh
     state["energy_window"] = entries
 
 
@@ -1026,82 +1026,56 @@ def curve_forecast_hold_contract(plan, *, now_s, horizon_end_s, soc, capacity_kw
             "target_soc": target, "soc": current_soc, "capacity_kwh": capacity}
 
 
-def _wallbox_grid_wait(state, evidence, *, wall, now, cfg, enabled, grid_onset=False):
-    """Begrenztes Warten je Ladepunkt; nur ein bestätigtes Ende erneuert die Episode.
+def _wallbox_grid_wait(state, evidence, *, wall, dt, cfg, enabled, grid_import):
+    """Netzbezug zuerst der Wallbox zurechnen: begrenztes Warten je Ladevorgang (R-WP-02).
 
-    Der Anzeigevertrag exportiert keine interne Kontogeneration. Die lokale
-    Generation zählt deshalb ausschließlich frisch belegte Ladeenden. Weder
-    ein neuer WP-Auftrag noch eine Beleglücke oder ein Phasenwechsel setzt sie zurück.
+    Solange eine geregelte Wallbox aus Sonne lädt, nimmt ihre eigene Regelung
+    zuerst zurück (Netzkorrektur, dann Unterdeckungsstopp nach Mindestladezeit).
+    Gezählt wird die tatsächlich gewartete Zeit je Ladepunkt; nur ein frisch
+    belegtes Ladeende erneuert sie, weder ein neuer WP-Auftrag noch eine
+    Beleglücke oder ein Phasenwechsel. ``grid_import`` ist ohne frische Bilanz
+    ``None``. Rückgabe: Warten, Grund, und ob der Netzanteil dieses Takts der
+    Wallbox statt dem WP-Konto zugerechnet wird.
     """
     episodes = _dict(state.get("wallbox_grid_episodes"))
     state["wallbox_grid_episodes"] = episodes
+    for episode in episodes.values():
+        if episode.pop("waiting", False) is True:
+            episode["waited_s"] = _number(episode.get("waited_s"), 0.0) + dt
     fresh = _fresh(evidence, wall, _number(cfg.get("freshness_s"), 45.0))
+    holding = [str(cid) for cid in evidence.get("holding_owners") or []] if fresh and grid_import else []
+    excluded = {str(cid) for cid in evidence.get("excluded_owners") or []} if fresh else set()
     if fresh:
         for item in evidence.get("ended_owners") or []:
-            if not isinstance(item, dict):
-                continue
-            key = str(item.get("owner_wb_id"))
-            episode = _dict(episodes.get(key))
-            stamp = _number(item.get("sample_ts"))
+            episode = _dict(episodes.get(str(_dict(item).get("owner_wb_id"))))
+            stamp = _number(_dict(item).get("sample_ts"))
             if (episode and not episode.get("ended") and stamp is not None
                     and stamp > _number(episode.get("last_positive_wall_s"), math.inf)):
                 episode["ended"] = True
-                episode["end_wall_s"] = stamp
-    owner = evidence.get("owner_wb_id") if fresh else None
-    key = str(owner) if owner is not None else str(state.get("wallbox_grid_last_owner"))
-    episode = _dict(episodes.get(key))
-    positive = bool(fresh and owner is not None and (
-        evidence.get("active") is True or grid_onset and evidence.get("onset_ready") is True))
-    if positive:
+    for key in holding:
+        episode = _dict(episodes.get(key))
         if not episode or episode.get("ended"):
-            generation = int(_number(episode.get("generation"), 0.0)) + 1
-            episode = {"owner_wb_id": owner, "generation": generation, "ended": False,
-                       "since_s": now, "account_stage": "", "last_used_wh": 0.0,
-                       "progress_wh": 0.0, "last_progress_s": now}
+            episode = {"ended": False, "waited_s": 0.0}
             episodes[key] = episode
-        state["wallbox_grid_last_owner"] = owner
         episode["last_positive_wall_s"] = _number(evidence.get("sample_ts"), wall)
-        stage = str(evidence.get("stage") or "")
-        used = _number(evidence.get("used_wh"))
-        threshold = _number(cfg.get("wallbox_grid_stop_wh"), 40.0)
-        # Fortschritt folgt dem echten Konto; keine zweite Netzenergiebuchung.
-        account_stage = "three_phase" if stage in ("three_phase_min_watch", "phase_down_pending") else "one_phase"
-        changed_stage = account_stage != episode.get("account_stage")
-        if changed_stage or used is not None and used > _number(episode.get("last_used_wh"), 0.0):
-            if used is not None:
-                delta = used if changed_stage else max(0.0, used - _number(episode.get("last_used_wh"), 0.0))
-                episode["progress_wh"] = min(2.0 * threshold,
-                    _number(episode.get("progress_wh"), 0.0) + delta)
-            episode["last_progress_s"] = now
-        episode["account_stage"] = account_stage
-        episode["last_used_wh"] = used
-        pending = stage in ("phase_down_pending", "stop_pending")
-        confirm_s = _number(cfg.get("wallbox_confirm_s"), 240.0)
-        rate = _number(evidence.get("deficit_w"))
-        rate = max(0.0, rate - _number(cfg.get("wallbox_grid_leak_w"), 80.0)) if rate is not None else None
-        left = max(0.0, threshold - used) if used is not None else threshold
-        if pending:
-            duration = confirm_s
-        elif rate is not None and rate > 0:
-            duration = left * 3600.0 / rate + confirm_s
-        else:
-            duration = 60.0
-        episode["progress_deadline_s"] = _number(episode.get("last_progress_s"), now) + duration
-    since = _number(episode.get("since_s"))
-    last = _number(episode.get("last_positive_wall_s"))
-    # Ein frischer Ausschluss oder eine Stufe über Mindeststrom beendet den
-    # Nachlauf; reine Lücken belegen weder Ende noch eine neue Generation.
-    excluded = bool(fresh and evidence.get("eligible") is False)
-    recent = bool(last is not None and 0 <= wall - last <= 60.0)
-    bounded = bool(since is not None and 0 <= now - since < 1800.0
-                   and now <= _number(episode.get("progress_deadline_s"), now))
-    waiting = bool(enabled and episode and not episode.get("ended")
-                   and not excluded and recent and bounded)
-    state["wallbox_grid_defer_since_s"] = since
-    state["wallbox_grid_defer_wh"] = _number(episode.get("progress_wh"), 0.0)
+    waiting = []
+    exhausted = False
+    for key, episode in episodes.items():
+        last = _number(episode.get("last_positive_wall_s"))
+        # Nur ein fehlender Beleg wird kurz überbrückt; kein Netzbezug mehr oder
+        # ein frischer Ausschluss (Netzladung, Nutzer-Aus, nur beobachtet, keine
+        # Ladung) beendet das Warten sofort.
+        if (episode.get("ended") or grid_import is False or key in excluded or last is None
+                or not 0 <= wall - last <= WALLBOX_GRID_EVIDENCE_GRACE_S):
+            continue
+        if _number(episode.get("waited_s"), 0.0) >= WALLBOX_GRID_WAIT_MAX_S:
+            exhausted = True
+        elif enabled:
+            episode["waiting"] = True
+            waiting.append(key)
     reason = ("Wallbox im Netzhalt" if waiting else
-              "Wallbox-Rückstellungsgrenze erreicht" if episode and not bounded else "")
-    return waiting, reason
+              "Wallbox-Rückstellungsgrenze erreicht" if exhausted else "")
+    return bool(waiting), reason, any(key in waiting for key in holding)
 
 
 def evaluate_heatpump_pv_request(demand, observation, previous, source, *, clock_sample, config):
@@ -1260,23 +1234,8 @@ def evaluate_heatpump_pv_request(demand, observation, previous, source, *, clock
     measured_interval = bool(measured and active_before and not gap and clock_ok
                              and measured_observation_valid and balance_fresh)
     wb = _dict(demand.get("wallbox_grid_hold"))
-    wb_fresh = _fresh(wb, wall, _number(cfg.get("freshness_s"), 45.0))
-    episode = _dict(_dict(state.get("wallbox_grid_episodes")).get(
-        str(state.get("wallbox_grid_last_owner"))))
-    last_positive = _number(episode.get("last_positive_wall_s"))
-    # Das Leistungsband für die Wallbox bleibt 200 W. Nur die Netzbuchung
-    # übernimmt während ihres belegten Mindesthalts Toleranz plus Leck.
-    wb_minimum_hold = bool(
-        wb_fresh and (wb.get("active") is True or wb.get("onset_ready") is True)
-        or state.get("wallbox_waiting_previous") and not episode.get("ended")
-        and not (wb_fresh and wb.get("eligible") is False)
-        and last_positive is not None and 0 <= wall - last_positive <= 60.0)
-    grid_band_w = (max(GRID_MEASUREMENT_BAND_W,
-                       _number(cfg.get("wallbox_grid_band_w"), 200.0)
-                       + _number(cfg.get("wallbox_grid_leak_w"), 80.0))
-                   if wb_minimum_hold else GRID_MEASUREMENT_BAND_W)
     grid_counted_w = (min(_number(source.get("grid_actual_w"), 0.0), observed_w,
-                         max(0.0, balance_grid - grid_band_w))
+                         max(0.0, balance_grid - GRID_MEASUREMENT_BAND_W))
                       if measured_interval else None)
     battery_counted_w = (min(_number(source.get("battery_actual_w"), 0.0), observed_w,
                             max(0.0, -balance_battery)) if measured_interval else None)
@@ -1285,6 +1244,11 @@ def evaluate_heatpump_pv_request(demand, observation, previous, source, *, clock
     battery_measured_delta = (_number(state.get("last_battery_measured_w"), 0.0) * dt / 3600.0
                               if measured_interval else 0.0)
     battery_delta = state["last_battery_w"] * dt / 3600.0
+    grid_deferred_w = _number(state.get("last_grid_deferred_w"), 0.0)
+    if gap:
+        # Ein unbelegtes Intervall wird nicht zurückgestellt: Es zählt im WP-Konto.
+        state["last_grid_w"] += grid_deferred_w
+        grid_deferred_w = 0.0
     grid_delta = state["last_grid_w"] * dt / 3600.0
     state["measurement_gap_charged"] = False
     state["measurement_gap_battery_wh"] = 0.0
@@ -1338,7 +1302,8 @@ def evaluate_heatpump_pv_request(demand, observation, previous, source, *, clock
         state["measurement_gap_reason"] = gap_reason
     _record_energy(state, max(now, state["last_ts"]), battery_delta, grid_delta,
                    _number(cfg.get("window_s"), 86400.0),
-                   battery_measured_wh=battery_measured_delta, grid_measured_wh=grid_measured_delta)
+                   battery_measured_wh=battery_measured_delta, grid_measured_wh=grid_measured_delta,
+                   grid_deferred_wh=grid_deferred_w * dt / 3600.0)
     compressor_stopped = bool(physical is False and state["compressor_running"] is True)
     if measured and compressor_stopped and state["active_command"]:
         state["stop_recheck_since_s"] = now
@@ -1438,15 +1403,6 @@ def evaluate_heatpump_pv_request(demand, observation, previous, source, *, clock
         and _number(cfg.get(name + "_limit_wh"), 0.0) > 0
         for name in ("battery", "grid")
     }
-    if measured and state["cycle_owned"] and not protection:
-        # Die Akkusperre bleibt unverändert. Für das Netz zählt nur der
-        # aktuelle gültige WP-Anteil oberhalb desselben Messbandes.
-        battery_disabled = bool(not source_enabled["battery"] and (
-            state["battery_reserved_wh"] > 0 or state["last_battery_w"] > 0))
-        grid_disabled = bool(not source_enabled["grid"] and grid_counted_w is not None
-                             and grid_counted_w > 0)
-        if battery_disabled or grid_disabled:
-            protection = "bridge_source_disabled"
     if protection:
         blockers.append(protection)
     state["max_power_w"] = max(maximum, state["max_power_w"]) if state["active_command"] else maximum
@@ -1623,6 +1579,7 @@ def evaluate_heatpump_pv_request(demand, observation, previous, source, *, clock
                            and now - state["issued_ts"] >= _number(cfg.get("command_timeout_s"), 25.0))
     wallbox_deferred = False
     wallbox_defer_reason = ""
+    wallbox_pays_grid = False
     request_debounced = False
     if measured:
         # Ein einzelner Wert im Rauschband löscht keine Vormerkung. Das
@@ -1658,27 +1615,17 @@ def evaluate_heatpump_pv_request(demand, observation, previous, source, *, clock
         grid_exhausted = bool(state["active_command"] and physical is True
                               and "grid" in exhausted and grid_counted_w is not None
                               and grid_counted_w > 0)
-        grid_only_disabled = bool(protection == "bridge_source_disabled"
-            and not source_enabled["grid"]
-            and (not source_fresh or _number(source.get("battery_actual_w"), 0.0) <= 0)
-            and state["last_battery_w"] <= 0 and state["battery_reserved_wh"] <= 0)
-        # Erlaubte Akkustützung ändert den Mindestlaufhalt bei gesperrter
-        # Netzbrücke nicht. Wallbox-Warten gilt weiter nur bei reinem Netzanteil.
-        grid_disabled_reason = bool(protection == "bridge_source_disabled"
-            and not source_enabled["grid"]
-            and (source_enabled["battery"] or grid_only_disabled))
-        wait_protection = bool(protection and not grid_only_disabled)
         # Eine kurze Quellenlücke eröffnet keine Episode. Ein bereits
         # belegtes Warten behält den vorhandenen, begrenzten Nachlauf.
         wait_source = bool(source_fresh and balance_fresh
                            or state.get("wallbox_waiting_previous") and dt <= ttl
                            and not source.get("restart") and not clock_uncertain)
-        wallbox_deferred, wallbox_defer_reason = _wallbox_grid_wait(
-            state, wb if source_fresh and balance_fresh else dict(wb, active=False, onset_ready=False),
-            wall=wall, now=now, cfg=cfg,
+        wallbox_deferred, wallbox_defer_reason, wallbox_pays_grid = _wallbox_grid_wait(
+            state, wb, wall=wall, dt=dt, cfg=cfg,
             enabled=bool(state["active_command"] and demand_fresh and clock_ok
-                and wait_source and not wait_protection),
-            grid_onset=bool(measured_interval and balance_grid > grid_band_w))
+                and wait_source and not protection),
+            grid_import=(balance_grid > GRID_MEASUREMENT_BAND_W
+                         if source_fresh and balance_fresh else None))
         if wallbox_deferred and state.get("wallbox_waiting_previous"):
             if state.get("pv_unqualified_since_s") is not None:
                 state["pv_unqualified_since_s"] += dt
@@ -1733,8 +1680,8 @@ def evaluate_heatpump_pv_request(demand, observation, previous, source, *, clock
                 and measured_interval and "grid" not in exhausted)
             or (pending_reason == "pv_unqualified" and (qualified or compressor_stopped and standing_qualified))
             or (pending_reason == "wp_grid_energy_exhausted" and wallbox_deferred)
-            or (pending_reason == "bridge_source_disabled" and measured_interval
-                and not protection)))
+            # Vormerkung früherer Versionen; heute gilt nur die Wolkenfrist.
+            or pending_reason == "bridge_source_disabled"))
         if cancel_pending:
             if request_healed:
                 state["withdrawal_healed_ts"] = wall
@@ -1774,17 +1721,14 @@ def evaluate_heatpump_pv_request(demand, observation, previous, source, *, clock
         if state["active_command"] and (not qualified or battery_remaining + grid_remaining <= 0):
             # Eine normale Optimierungsgrenze ist kein vorzeitiger Schutzabbruch.
             state["withdrawal_pending"] = True
-    hold_required = bool(state["cycle_owned"] and protected > 0
-                         and (not protection or measured and grid_disabled_reason))
-    withdrawal_required = bool(state["withdrawal_pending"] and (protected <= 0 or protection)
+    hold_required = bool(state["cycle_owned"] and protected > 0 and not protection)
+    withdrawal_required = bool(state["withdrawal_pending"]
+        and (protected <= 0 or protection)
         and not (stop_recheck and not protection and state.get("withdrawal_reason") == "pv_unqualified")
         and not (measured and state.get("withdrawal_reason") == "wp_grid_energy_exhausted"
                  and not grid_exhausted)
-        and not (measured and state.get("withdrawal_reason") == "bridge_source_disabled"
-                 and (not protection or grid_disabled_reason
-                      and (protected > 0 or grid_counted_w is None or grid_counted_w <= 0)))
-        and not (wallbox_deferred and not wait_protection and state.get("withdrawal_reason") in (
-            "pv_unqualified", "wp_grid_energy_exhausted", "bridge_source_disabled")))
+        and not (wallbox_deferred and not protection and state.get("withdrawal_reason") in (
+            "pv_unqualified", "wp_grid_energy_exhausted")))
     if withdrawal_required and not state.get("first_withdrawal_reason"):
         state["first_withdrawal_reason"] = state.get("withdrawal_reason") or protection or "withdrawal_required"
         state["first_withdrawal_sources"] = (list(state.get("energy_guard_sources") or [])
@@ -1851,6 +1795,11 @@ def evaluate_heatpump_pv_request(demand, observation, previous, source, *, clock
         state["last_battery_w"] = state["last_grid_w"] = 0.0
     state["last_grid_measured_w"] = grid_counted_w or 0.0
     state["last_battery_measured_w"] = battery_counted_w or 0.0
+    state["last_grid_deferred_w"] = 0.0
+    if wallbox_pays_grid:
+        # Jede Wh genau einmal: bei der Wallbox oder im Konto der Wärmepumpe.
+        state["last_grid_deferred_w"] = state["last_grid_w"]
+        state["last_grid_w"] = state["last_grid_measured_w"] = 0.0
     state["last_ts"] = max(now, state["last_ts"])
     if current_clock is not None and not recovery_wait:
         state["clock"] = current_clock
@@ -1910,10 +1859,10 @@ def evaluate_heatpump_pv_request(demand, observation, previous, source, *, clock
         "window_battery_unmeasured_wh": max(0.0, window_battery - window_battery_measured),
         "grid_counted_w": grid_counted_w,
         "battery_counted_w": battery_counted_w,
-        "grid_measurement_band_w": grid_band_w,
+        "grid_measurement_band_w": GRID_MEASUREMENT_BAND_W,
         "grid_withdrawal_deferred": wallbox_deferred,
         "grid_withdrawal_defer_reason": wallbox_defer_reason,
-        "wallbox_grid_defer_wh": _number(state.get("wallbox_grid_defer_wh"), 0.0),
+        "wallbox_grid_defer_wh": sum(e.get("grid_deferred_wh", 0.0) for e in state["energy_window"]),
         "request_withdrawal_debounced": request_debounced,
         "minimum_runtime_reason": "Mindestlaufzeit schützt den Verdichter" if remaining > 0 else "",
         "withdrawal_reason": state.get("withdrawal_reason", ""),

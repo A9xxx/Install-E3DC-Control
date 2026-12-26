@@ -13,6 +13,10 @@ try:
     import control_time
 except ModuleNotFoundError:  # Aufruf als Paket
     from Installer import control_time
+try:
+    from Storage.negative_price_hold import active_window
+except ModuleNotFoundError:
+    from Installer.Storage.negative_price_hold import active_window
 
 CONSUMERS = ("heatpump", "wallbox", "heater")
 DEFAULT_CONSUMER_PRIORITY_ORDER = ("heatpump", "wallbox", "heater")
@@ -38,6 +42,23 @@ CONSUMER_ALIASES = {
 CONSUMER_BUDGET_SCHEMA = "flexible_consumer_budget_contract_v1"
 PRE_DUMP_DISCHARGE_ADD_SCHEMA = "predump_discharge_add_contract_v1"
 HEATPUMP_START_FUNDING_SCHEMA = "heatpump_start_funding_v1"
+
+
+def heater_price_window_only(cfg):
+    """Wahr bei der Auswahl „Nur bei negativem Börsenpreis“ der Heizstab-Automatik (``hs_auto_mode`` = 2)."""
+    return str((cfg or {}).get("hs_auto_mode", 1)).strip() == "2"
+
+
+def heater_automatic(cfg, plan, now_s):
+    """Lokale Heizstab-Automatik jetzt, für beide Speicherregler und den Heizstab-Dienst dieselbe Antwort.
+
+    0 „Manuell“ ist immer aus, 1 „Aktiviert“ immer ein. 2 „Nur bei negativem Börsenpreis“ ist im laufenden Fenster des
+    frischen Speicherplans wie 1 und sonst wie 0. Das Fenster gibt weder Netz- noch Akkustrom frei.
+    """
+    if heater_price_window_only(cfg):
+        return active_window(plan, int(now_s * 1000)) is not None
+    value = (cfg or {}).get("hs_auto_mode", True)
+    return value if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes", "on", "ja", "ein")
 
 
 def _strict_nonnegative_int(value):
@@ -530,8 +551,32 @@ def validate_consumer_budget_contract(contract):
     }
 
 
+COMMAND_LEVEL_CONSUMERS = ("heater", "heatpump")
+
+
+def _command_levels(data, minimums, limits):
+    """Befehlspegel der Wärme (``command_level_w``): Der Befehl darf über der Buchung liegen, gebucht ist nur die
+    Messung. Heizstab: ohne Last auf der Startschwelle, stufenlos bis zum Sonnenanteil nach dem Ladeanspruch des
+    Akkus. Wärmepumpe: der für sie freie Rahmen. Der Pegel liegt zwischen Vertragsminimum und Gerätegrenze. Fehlt das
+    Feld, gilt kein Pegel; jeder andere Verbraucher oder Wert ist ungültig (None)."""
+    raw = data.get("command_level_w", {})
+    if (not isinstance(raw, dict) or any(key not in COMMAND_LEVEL_CONSUMERS for key in raw)
+            or (raw and not isinstance(limits, dict))):
+        return None
+    levels = {}
+    for consumer, value in raw.items():
+        level_w = _strict_nonnegative_int(value)
+        limit_w = _strict_nonnegative_int(limits.get(consumer))
+        if level_w is None or limit_w is None or not minimums[consumer] <= level_w <= limit_w:
+            return None
+        levels[consumer] = level_w
+    return levels
+
+
 def validate_consumer_command_allocations(contract):
-    """Bindet Aktorbudgets strikt an Eligibility, ohne Accounting zu lösen."""
+    """Bindet Aktorbudgets strikt an Eligibility, ohne Accounting zu lösen. Ein Befehlspegel
+    (``command_level_w``) hebt den Befehl von Heizstab oder Wärmepumpe über die Buchung; die Buchung bleibt die
+    Messung, eine Kappe gilt weiter."""
 
     validation = validate_consumer_budget_contract(contract)
     result = {
@@ -561,8 +606,12 @@ def validate_consumer_command_allocations(contract):
         or any(consumer not in CONSUMERS for consumer in raw_caps)
     ):
         return result
+    levels = _command_levels(data, minimums, data.get("device_limits_w"))
+    if levels is None:
+        return {**result, "reason_code": "consumer_command_level_invalid"}
     for consumer in CONSUMERS:
-        cap_w = accounting[consumer]
+        level_w = levels.get(consumer, 0)
+        cap_w = max(accounting[consumer], level_w)
         if consumer in raw_caps:
             cap_w = _strict_nonnegative_int(raw_caps.get(consumer))
             if cap_w is None:
@@ -571,7 +620,7 @@ def validate_consumer_command_allocations(contract):
                     "reason_code": "consumer_runtime_cap_invalid",
                 }
         expected_w = (
-            min(accounting[consumer], cap_w)
+            min(max(accounting[consumer], level_w), cap_w)
             if command_eligible[consumer]
             else 0
         )
@@ -613,9 +662,10 @@ def cap_consumer_budget_contract(contract, caps_w):
             return _fail_closed_contract("consumer_budget_cap_type_invalid")
         applied_caps[consumer] = cap_w
     command_eligible = dict(result.get("command_eligible") or {})
+    levels = _command_levels(result, minimums, result.get("device_limits_w")) or {}
     command_allocations = {}
     for consumer in CONSUMERS:
-        capped = allocations[consumer]
+        capped = max(allocations[consumer], levels.get(consumer, 0))
         if consumer in applied_caps:
             capped = min(capped, applied_caps[consumer])
         if 0 < capped < minimums[consumer]:
@@ -735,68 +785,6 @@ def build_predump_discharge_add_contract(
     }
 
 
-def validate_predump_discharge_add_contract(contract):
-    """Validiert predump_discharge_add_contract_v1 fail-closed."""
-    if not isinstance(contract, dict):
-        return {
-            "valid": False,
-            "reason_code": "contract_not_dict",
-            "allocations_w": {c: 0 for c in CONSUMERS},
-        }
-    if contract.get("schema_version") != PRE_DUMP_DISCHARGE_ADD_SCHEMA:
-        return {
-            "valid": False,
-            "reason_code": "schema_invalid",
-            "allocations_w": {c: 0 for c in CONSUMERS},
-        }
-    if contract.get("owner") != "storage_manager":
-        return {
-            "valid": False,
-            "reason_code": "owner_invalid",
-            "allocations_w": {c: 0 for c in CONSUMERS},
-        }
-    if contract.get("effect") != "additional_battery_discharge_only":
-        return {
-            "valid": False,
-            "reason_code": "effect_invalid",
-            "allocations_w": {c: 0 for c in CONSUMERS},
-        }
-    if contract.get("valid") is not True:
-        return {
-            "valid": False,
-            "reason_code": str(contract.get("reason_code") or "contract_invalid"),
-            "allocations_w": {c: 0 for c in CONSUMERS},
-        }
-    if contract.get("grid_fallback") is True or contract.get("no_grid") is not True:
-        return {
-            "valid": False,
-            "reason_code": "grid_fallback_active",
-            "allocations_w": {c: 0 for c in CONSUMERS},
-        }
-
-    allocations = _strict_power_map(contract.get("allocations_w"))
-    if allocations is None:
-        return {
-            "valid": False,
-            "reason_code": "allocations_type_invalid",
-            "allocations_w": {c: 0 for c in CONSUMERS},
-        }
-    pool = _strict_nonnegative_int(contract.get("available_discharge_pool_w"))
-    if pool is None or sum(allocations.values()) > pool:
-        return {
-            "valid": False,
-            "reason_code": "allocations_exceed_pool",
-            "allocations_w": {c: 0 for c in CONSUMERS},
-        }
-
-    return {
-        "valid": True,
-        "reason_code": "predump_contract_valid",
-        "allocations_w": allocations,
-        "available_discharge_pool_w": pool,
-    }
-
-
 def build_heatpump_start_funding_contract(
     *,
     required_start_w,
@@ -831,16 +819,6 @@ def build_heatpump_start_funding_contract(
         "released_budget_w": clean_rel_w,
         "released_budget_allocations_w": clean_allocs,
     }
-
-
-def validate_heatpump_start_funding_contract(contract):
-    """Validiert heatpump_start_funding_v1."""
-    if not isinstance(contract, dict):
-        return {"valid": False, "reason_code": "contract_not_dict"}
-    if contract.get("schema_version") != HEATPUMP_START_FUNDING_SCHEMA:
-        return {"valid": False, "reason_code": "schema_invalid"}
-    return {"valid": True, "reason_code": "heatpump_start_funding_valid"}
-
 
 
 CONSUMER_PRIORITY_RUNON_GUARD_SCHEMA = "consumer_priority_runon_guard_v1"
@@ -969,51 +947,3 @@ def priority_runon_s_from_config(config, default=600.0):
         return max(0.0, min(7200.0, raw))
     except (TypeError, ValueError):
         return float(default)
-
-
-def allocate_consumer_budget(
-    available_w,
-    requests_w,
-    order=None,
-    *,
-    previous_active=None,
-    priority_changed_at_s=-999999.0,
-    now_s=0.0,
-    wp_runon_s=600.0,
-):
-    """Teilt einen freigegebenen Rahmen gemäß Verbraucherpriorität auf."""
-    parsed_order = parse_priority_order(order)
-    previous_active = previous_active or {}
-    requests = {name: max(0, int(float((requests_w or {}).get(name, 0) or 0))) for name in CONSUMERS}
-    wp_runon_active = bool(
-        previous_active.get("heatpump")
-        and requests.get("heatpump", 0) > 0
-        and (float(now_s or 0.0) - float(priority_changed_at_s or 0.0)) < float(wp_runon_s or 0.0)
-    )
-
-    effective_order = list(parsed_order)
-    if wp_runon_active and effective_order[0] != "heatpump":
-        effective_order = ["heatpump"] + [item for item in effective_order if item != "heatpump"]
-
-    remaining = max(0, int(float(available_w or 0)))
-    allocations = {name: 0 for name in CONSUMERS}
-    for name in effective_order:
-        request = requests.get(name, 0)
-        if request <= 0:
-            continue
-        minimum = CONSUMER_MIN_W[name]
-        if remaining >= minimum:
-            grant = min(request, remaining)
-            allocations[name] = grant
-            remaining -= grant
-
-    return {
-        "available_w": max(0, int(float(available_w or 0))),
-        "requests_w": requests,
-        "allocations": allocations,
-        "consumer_priority_order": parsed_order,
-        "consumer_priority_effective_order": effective_order,
-        "consumer_priority_wp_runon_s": float(wp_runon_s or 0.0),
-        "consumer_priority_wp_runon_active": wp_runon_active,
-        "remaining_w": remaining,
-    }

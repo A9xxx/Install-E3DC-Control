@@ -505,9 +505,9 @@ def phase5_eingriff(ergebnis):
 
 def budget_rechnen(u, e, r, vorzustand, *, jetzt, zeitprobe=None):
     """Verbraucherbudget des Kerns aus dem Ergebnis ``r`` genau eines Kernschritts, mit eigenem Budgetgedächtnis
-    (Reihenfolge, Startangebote, Vorvertrag). Eine Rechnung je Zyklus: im Führungsbetrieb vor dem Ausgang (Quelle des
-    veröffentlichten Budgets), sonst im Vergleich. Fehler gehen an den Aufrufer. Wärme-Nachlauf und Startangebote
-    laufen auf der gemeinsamen monotonen Wachuhr (zeitprobe des Dienstes)."""
+    (Reihenfolge, Vorvertrag). Eine Rechnung je Zyklus: im Führungsbetrieb vor dem Ausgang (Quelle des
+    veröffentlichten Budgets), sonst im Vergleich. Fehler gehen an den Aufrufer. Der Wärme-Nachlauf
+    läuft auf der gemeinsamen monotonen Wachuhr (zeitprobe des Dienstes)."""
     vorher = vorzustand if isinstance(vorzustand, dict) else {}
     # Die vor der Entscheidung gebundene Zeitprobe des Dienstes (wall, monotonic, Boot); nur ohne sie frisch.
     probe = zeitprobe if isinstance(zeitprobe, dict) else (auftauen(u.eingaenge.zeitprobe)
@@ -520,23 +520,14 @@ def budget_rechnen(u, e, r, vorzustand, *, jetzt, zeitprobe=None):
         or ""), configured_key=schluessel, duration_s=b.cp.priority_runon_s_from_config(cfg), current_sample=probe)
     intent = auftauen(u.eingaenge.wb_intent)
     phasen = auftauen(u.eingaenge.phasen)
-    dauern, warte_s = b.lease_regeln(cfg)
     # PV-Vertrag und PV-Pause der WP nur im Führungsbetrieb (Aufnahme gebunden); ohne Aufnahme bleibt alles wie bisher.
     waerme = auftauen(u.eingaenge.waerme_pv)
     if waerme.get("aufnahmefehler"):
         raise ValueError("Aufnahme PV-Vertrag der Wärmepumpe gescheitert")
-    pv_pfad = waerme.get("aktiv") is True and waerme.get("pfad") is True
-    alte_leases = vorher.get("leases")
-    if pv_pfad and isinstance(alte_leases, dict):
-        alte_leases = {name: lease for name, lease in alte_leases.items() if name != "heatpump"}
-    gebucht, wartend, leases = b.leases_pruefen(r.budget, alte_leases, probe, warte_s)
-    gesperrt = set(wartend)
-    if phasen.get("aktiv") is True and not any(a.verbraucher.laeuft for a in r.budget.verbraucher
-            if b._art(a.verbraucher) == "heatpump"):
-        gesperrt.add("heatpump")      # Wie im Produkt: kein neuer WP-Start während einer Phasenumschaltung.
-    reserviert = dict(gebucht)
-    for name, w in (b.reservierungen(phasen) or {}).items():
-        reserviert[name] = max(reserviert.get(name, 0), w)
+    # Wie im Produkt: kein neuer WP-Start während einer Phasenumschaltung.
+    gesperrt = ("heatpump",) if phasen.get("aktiv") is True and not any(a.verbraucher.laeuft
+        for a in r.budget.verbraucher if b._art(a.verbraucher) == "heatpump") else ()
+    reserviert = b.reservierungen(phasen) or {}
     # Laufender Heizstab: Befehl nach Sonnenanteil plus Wolkenpuffer, eigener Vorzustand im Budgetgedächtnis.
     # Speichergröße aus der gebundenen Speicherkonfiguration, hs_min_soc und Ausgangsart aus der Verbraucheraufnahme.
     heizstab = dict(soc=e.soc.zahl(jetzt, 0, 100), min_soc=b.heizstab_min_soc(cfg), sonnenrest_w=k.sonnenrest_w(e),
@@ -548,18 +539,15 @@ def budget_rechnen(u, e, r, vorzustand, *, jetzt, zeitprobe=None):
         wp_runon_s=b.cp.priority_runon_s_from_config(cfg), wp_runon_active=nachlauf["active"],
         reservations_w=reserviert or None, wartend=frozenset(gesperrt),
         gehalten=frozenset(name for name, w in reserviert.items() if w > 0), heizstab=heizstab)
-    # Im PV-Pfad der Luxtronik ersetzt der PV-Vertrag das Startangebot an die WP (R-SP-25).
-    leases = b.leases_anbieten(r.budget, zuteilung, leases, probe, dauern, ohne=("heatpump",) if pv_pfad else ())
     vertrag = dict(pause=waerme.get("pause")) if waerme else None
     if waerme.get("aktiv") is True:
         vertrag.update(b.pv_waermevertrag(r.budget, zuteilung, e, waerme, reihenfolge=reihenfolge, phasen=phasen,
                                           reserve=r.folgezustand.reserve_aktiv is True))
-    budget = b.projektion(r.budget, zuteilung, e, jetzt, intent=intent, leases=leases, wartend=wartend,
-        phasen=phasen, waerme=vertrag)
-    neu = dict(reihenfolge=schluessel, leases=leases, vertrag=dict(active=dict(zuteilung["contract"].get("active") or {}),
+    budget = b.projektion(r.budget, zuteilung, e, jetzt, intent=intent, phasen=phasen, waerme=vertrag)
+    neu = dict(reihenfolge=schluessel, vertrag=dict(active=dict(zuteilung["contract"].get("active") or {}),
         consumer_priority_runon_guard=nachlauf["guard"], consumer_priority_runon_guard_active=nachlauf["active"]),
         heizstab_puffer=zuteilung["contract"].get("heater_cloud_buffer"))
-    return dict(budget=budget, leases=leases, nachlauf=nachlauf["active"], gedaechtnis=neu)
+    return dict(budget=budget, nachlauf=nachlauf["active"], gedaechtnis=neu)
 
 
 def nebenprojektionen(u, e, r, vorzustand, *, jetzt, zeitprobe=None, vorab_budget=None):
@@ -568,12 +556,12 @@ def nebenprojektionen(u, e, r, vorzustand, *, jetzt, zeitprobe=None, vorab_budge
     Kein Produktfeld fließt in die eigenen Werte (keine Übernahme in die Budgetprojektion); das Produkt ist
     nur Vergleichsreferenz. Abweichungen sind Diagnosezähler, keine Vergleichsklasse. Im Führungsbetrieb kommt das
     Budget aus ``vorab_budget`` (vor dem Ausgang gerechnet und veröffentlicht); es wird nicht ein zweites Mal
-    gerechnet, damit Startangebote und Nachlauf nur einmal je Zyklus fortschreiten."""
+    gerechnet, damit der Nachlauf nur einmal je Zyklus fortschreitet."""
     vorher = vorzustand if isinstance(vorzustand, dict) else {}
     try:
         gerechnet = vorab_budget if vorab_budget is not None else budget_rechnen(u, e, r, vorher, jetzt=jetzt,
             zeitprobe=zeitprobe)
-        budget, leases, neu = gerechnet["budget"], gerechnet["leases"], gerechnet["gedaechtnis"]
+        budget, neu = gerechnet["budget"], gerechnet["gedaechtnis"]
         nachlauf = dict(active=gerechnet["nachlauf"])
         status = b.status_projektion(budget)
         waerme = p.waerme_vertrag(r, e, jetzt)
@@ -597,7 +585,6 @@ def nebenprojektionen(u, e, r, vorzustand, *, jetzt, zeitprobe=None, vorab_budge
         diagnose.append("UNWETTER_WIRKSAM")
     return dict(diagnose=diagnose, budget_w={key: eigen.get(key) for key in ("wallbox", "heatpump", "heater")},
         betriebsrecht=dict(budget["consumer_operating_rights"]), nachlauf=nachlauf["active"],
-        startangebote=sorted(name for name, lease in leases.items() if lease.get("art") == b.LEASE_ANGEBOT),
         budget_gueltig=budget["data_valid"], waerme_frei=waerme["safety_free"], waerme_aktiv=waerme["active"],
         unwetter_wirksam=unwetter["wirksam"]), neu
 

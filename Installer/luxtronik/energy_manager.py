@@ -51,6 +51,10 @@ try:
     from Installer.Heat import intent as heat_intent
     from Installer.Heat import policy as heat_policy
     from Installer.Heat import price_boost as heat_price_boost
+    from Installer.Heat import ww_price_window
+    from Installer import outdoor_sensor
+    from Installer.Storage.negative_price_hold import (active_window as negative_price_active_window,
+                                                       plan_windows as negative_price_plan_windows)
     from Installer import control_time
     from Installer.heatpump_pv_contract import (
         stiebel_sg_ready_output_contract,
@@ -103,6 +107,10 @@ except ModuleNotFoundError:
     from Heat import intent as heat_intent
     from Heat import policy as heat_policy
     from Heat import price_boost as heat_price_boost
+    from Heat import ww_price_window
+    import outdoor_sensor
+    from Storage.negative_price_hold import (active_window as negative_price_active_window,
+                                             plan_windows as negative_price_plan_windows)
     import control_time
     from heatpump_pv_contract import (
         stiebel_sg_ready_output_contract,
@@ -466,6 +474,15 @@ class SafeLuxtronik:
             self.last_channel_transport_sample = control_time.sample()
             self.close()
             return "write_failed"
+
+    def read_ww_operating_mode(self):
+        return self.wp.read_ww_operating_mode()
+
+    def write_ww_operating_mode(self, mode):
+        """Betriebsart Warmwasser im Dauerspeicher des Reglers; nur für HeaterControl, nie zyklisch."""
+        if not _authorize_heatpump_output(self, "luxtronik:write_ww_operating_mode"):
+            return False
+        return self.wp.write_ww_operating_mode(mode)
 
     def observe_shi_status(self, hz_mode, hz_setpoint, ww_mode, ww_setpoint):
         """Synchronisiert bestätigte SHI-Werte ohne Wiederholung durch Statuslatenz."""
@@ -3191,6 +3208,8 @@ SHELLY_HEATPUMP_STATE_FILE = "/var/www/html/data/shelly_heatpump_state.json"
 # persistenten Datenordner, damit auch nach einem Stromausfall nur der eigene
 # Eingang zurückgenommen wird; geschrieben wird nur bei Eigentumswechseln.
 STIEBEL_SG_READY_STATE_FILE = "/var/www/html/data/stiebel_sg_ready_state.json"
+# Besitzmerker, Schreibzähler und letzter Verdichterlauf für den Heizstab im Preisfenster (Auswahl 2).
+WW_HEATER_STATE_FILE = "/var/www/html/data/ww_heater_state.json"
 ENERGY_STATE_CHECKPOINT_ACTIVE_HEARTBEAT_S = 120.0
 ENERGY_STATE_CHECKPOINT_IDLE_HEARTBEAT_S = 900.0
 CAR_SESSION_CHECKPOINT_ACTIVE_HEARTBEAT_S = 120.0
@@ -4832,8 +4851,8 @@ def heatpump_positive_actuator_readback(ctx, now_ts=None):
     """Typisiert einen frischen positiven oder nichtpositiven Aktorzustand.
 
     Bewertet die im aktuellen Zyklus gebundene SG-/SHI-Rückmeldung. Für iDM
-    liest ausschließlich der Rücknahmepfad die bestehenden Anforderungsregister
-    direkt; der Helfer schreibt nichts. Lokale Sollcaches und
+    liest ausschließlich der Abgleich nach einem Neustart die bestehenden
+    Anforderungsregister direkt; der Helfer schreibt nichts. Lokale Sollcaches und
     Restart-Checkpoints sind ausdrücklich keine physische Evidenz.
     """
 
@@ -5127,7 +5146,7 @@ def heatpump_positive_actuator_readback(ctx, now_ts=None):
             reason="dimplex_sg_state_unknown",
         )
 
-    if isinstance(wp_obj, IDMHeatpump) and source.get("withdrawal_only") is True:
+    if isinstance(wp_obj, IDMHeatpump) and source.get("restart_readback") is True:
         # Bestehender Anforderungsvertrag: keine neuen Register und kein neuer
         # periodischer Schreibpfad.
         # Nur lesen: Ein Checkpoint allein beweist keinen gesetzten Ausgang.
@@ -5150,8 +5169,8 @@ def heatpump_positive_actuator_readback(ctx, now_ts=None):
 
     # iDM-Sollcaches werden beim Prozessstart initialisiert und sind damit
     # ausdrücklich kein frischer Register-Readback. Der direkte iDM-Lesepfad
-    # oben dient ausschließlich der Rücknahme. Eine positive Kante nach Neustart
-    # braucht weiterhin einen neuen zentralen Demand->Budget-Handshake.
+    # oben gilt nur für den Abgleich nach einem Neustart: Im laufenden Betrieb
+    # beendet der Speicherthermostat die Anforderung selbst, das ist keine Rücknahme.
     return result(
         provider="idm" if type(wp_type) is int and wp_type == 1 else "none",
         reason="positive_actuator_readback_evidence_limit",
@@ -5197,6 +5216,12 @@ def reconcile_heatpump_driver_cache_from_readback(wp_obj, wp_type, readback):
     if type(wp_type) is int and wp_type == 5 and type(state) is int:
         wp_obj.curr_sg_state = state
         wp_obj.last_sent_sg_state = state
+        return True
+    if isinstance(wp_obj, IDMHeatpump) and isinstance(state, dict):
+        # Der weitergeführte Auftrag behält seinen Hysteresezustand und wird nicht erneut geschrieben.
+        wp_obj.curr_ext_ww, wp_obj.curr_ext_hz, wp_obj.curr_ext_khl = (
+            bool(state["ww"]), bool(state["hz"]), bool(state["khl"]))
+        wp_obj.last_ext_states = (wp_obj.curr_ext_ww, wp_obj.curr_ext_hz, wp_obj.curr_ext_khl)
         return True
     return False
 
@@ -5548,26 +5573,6 @@ def wallbox_phase_transition_blocks_heatpump_start(budget_surface, now_ts=None):
     )
 
 
-def heatpump_surplus_budget_during_phase_transition(
-    free_for_limbs_w,
-    wallbox_phase_transition_active,
-    *,
-    heatpump_running=False,
-    heatpump_running_commitment_w=0,
-):
-    """Sperrt neue Starts, erhält aber eine bereits laufende Wärmepumpenfreigabe."""
-
-    if wallbox_phase_transition_active:
-        if heatpump_running:
-            return max(
-                0,
-                _safe_int(heatpump_running_commitment_w, 0),
-                _safe_int(free_for_limbs_w, 0),
-            )
-        return 0
-    return max(0, _safe_int(free_for_limbs_w, 0))
-
-
 def heatpump_takt_start_block(wp_takt_protect, last_stop_ts, restart_block_min, now_ts=None):
     """Return remaining restart-block seconds for a heat-pump boost start."""
     if not wp_takt_protect:
@@ -5724,84 +5729,64 @@ def luxtronik_pv_boost_active(*, measured, boost_latched, season_hz, season_ww,
 
 
 def read_wallbox_grid_hold(now_s, path="/var/www/html/ramdisk/wallbox_native.json", config=None):
-    """Prüft Erzeugerzeit am Lesen; danach bindet die Frische an diesen Bedarf."""
-    result = {"active": False, "sample_ts": None, "eligible": None,
-              "reason": "wallbox_grid_evidence_missing", "ended_owners": []}
+    """Welche geregelten Wallboxen laden gerade aus Sonne und tragen Netzbezug zuerst?
+
+    Quelle ist die laufende Wallbox-Regelung selbst (``simple_core_*`` je
+    Ladepunkt). Prüft die Erzeugerzeit am Lesen; danach bindet die Frische an
+    diesen Bedarf.
+    """
+    result = {"active": False, "sample_ts": None, "reason": "wallbox_grid_evidence_missing",
+              "holding_owners": [], "excluded_owners": [], "ended_owners": []}
     try:
         with open(path, "r", encoding="utf-8") as handle:
             native = json.load(handle)
-        cfg = heatpump_pv_config(config or {})
         band = 200.0  # Standby-Leistung, unabhängig von der Netzbezugstoleranz.
-        counter = native.get("wb_deficit_counter") or {}
-        stamp = _luxtronik_pv_number(counter.get("sample_ts"))
-        owner = counter.get("owner_wb_id")
-        stage = str(counter.get("stage") or "")
-        pending = stage in ("phase_down_pending", "stop_pending")
-        details = [d for d in native.get("wb_details", []) if isinstance(d, dict)]
         try:
             from Installer.data_models import wallbox_slot_measurement
         except ModuleNotFoundError:
             from data_models import wallbox_slot_measurement
-        measurements = {}
-        for detail in details:
-            cid = detail.get("id")
+        for detail in native.get("wb_details", []):
+            cid = detail.get("id") if isinstance(detail, dict) else None
             if type(cid) is not int:
                 continue
-            kind = (config or {}).get("wb_native_type" if cid == 1 else "wb_native_type2")
-            measurements[cid] = wallbox_slot_measurement(detail, now_s, kind=kind, cfg=config)
-        def fresh_detail(detail):
             sample = _luxtronik_pv_number(detail.get("driver_status_last_sample_ts"))
-            return bool(sample is not None and 0 <= now_s - sample <= 10.0
-                        and detail.get("driver_status_valid") is True
-                        and not any(detail.get(k) is True for k in (
-                            "driver_status_stale", "driver_status_degraded", "driver_status_glitch")))
-        # Auch wenn das Netzkonto nach dem Stop schon verschwunden ist, enthält
-        # die Statusdatei noch den frischen physischen Abschluss je Ladepunkt.
-        for detail in details:
-            measurement = measurements.get(detail.get("id")) or {}
+            if not (sample is not None and 0 <= now_s - sample <= 10.0
+                    and detail.get("driver_status_valid") is True
+                    and not any(detail.get(k) is True for k in (
+                        "driver_status_stale", "driver_status_degraded", "driver_status_glitch"))):
+                continue
+            kind = (config or {}).get("wb_native_type" if cid == 1 else "wb_native_type2")
+            measurement = wallbox_slot_measurement(detail, now_s, kind=kind, cfg=config)
             power = (measurement.get("values") or {}).get("power_w")
+            fresh_measurement = measurement.get("freshness") == "fresh" and power is not None
             transition = bool((detail.get("phase_transition_reservation") or {}).get("active") is True
                 or any(detail.get(key) is True for key in (
                     "cp_interrupt_isactive", "phase_switch_in_progress", "phase_switching", "phase_change_active"))
                 or detail.get("phase_transition_active") is True
-                or detail.get("openwb_pro_session_phase_wait_active") is True
-                or detail.get("id") == owner and stage == "phase_down_pending")
-            stopped = bool(detail.get("plug") is False or (
-                detail.get("charging") is False and detail.get("charge_truth") == "not_charging"
-                and measurement.get("freshness") == "fresh" and power is not None and power <= band and not transition))
-            if fresh_detail(detail) and stopped:
-                result["ended_owners"].append({"owner_wb_id": detail.get("id"),
-                    "sample_ts": detail.get("driver_status_last_sample_ts")})
-        # Der WP-Nachlauf zählt ab der Lesung (wie vor dem Messbeleg); die Gültigkeit
-        # der Wallbox-Evidenz hängt allein am Messbeleg (fresh_measurement).
-        result["sample_ts"] = now_s
-        selected = [d for d in details if d.get("id") == owner]
-        if len(selected) != 1 or stamp is None or not 0 <= now_s - stamp <= 10.0:
-            return result
-        detail = selected[0]
-        measurement = measurements.get(owner) or {}
-        power = (measurement.get("values") or {}).get("power_w")
-        fresh_measurement = measurement.get("valid") is True and measurement.get("freshness") == "fresh"
-        excluded = counter.get("excluded_reasons") or {}
-        eligible = bool(counter.get("schema_version") == "wallbox_deficit_counter_display_v1"
-            and counter.get("valid") is True and counter.get("binding_ready") is True
-            and owner in (counter.get("candidate_ids") or [])
-            and not excluded.get(str(owner)) and not excluded.get(owner)
-            and stage in ("three_phase_min_watch", "one_phase_min_watch", "phase_down_pending", "stop_pending"))
-        # Eine kurze fehlende Bindung ist noch kein frischer Ausschluss.
-        explicit_exclusion = bool(excluded.get(str(owner)) or excluded.get(owner)
-            or stage in ("three_phase_current", "one_phase_current"))
-        active = bool(eligible and fresh_measurement and fresh_detail(detail)
-            and not any(item["owner_wb_id"] == owner for item in result["ended_owners"]) and (
-            pending or counter.get("component") == "grid" and counter.get("accumulating") is True
-            and power is not None and power > band))
-        onset_ready = bool(eligible and fresh_measurement and fresh_detail(detail) and power is not None and power > band
-            and not any(item["owner_wb_id"] == owner for item in result["ended_owners"]))
-        result.update(active=active, onset_ready=onset_ready, owner_wb_id=owner, stage=stage, power_w=power,
-            source_sample_ts=measurement.get("sample_ts"), counter_sample_ts=stamp, used_wh=_luxtronik_pv_number(counter.get("used_wh")),
-            deficit_w=_luxtronik_pv_number(counter.get("deficit_w")),
-            eligible=False if explicit_exclusion else True if eligible else None,
-            reason="Wallbox im Netzhalt" if active else "wallbox_not_in_grid_hold")
+                or detail.get("openwb_pro_session_phase_wait_active") is True)
+            source = (detail.get("simple_core_data_diagnostics") or {}).get("source")
+            if detail.get("plug") is False or (
+                    detail.get("charging") is False and detail.get("charge_truth") == "not_charging"
+                    and fresh_measurement and power <= band and not transition):
+                result["ended_owners"].append({"owner_wb_id": cid, "sample_ts": sample})
+            elif (detail.get("simple_core_active") is False or source == "grid"
+                    or detail.get("simple_core_reason") in ("observe", "user_off")):
+                # Gewollter Netzstrom, Nutzer-Aus und reine Beobachtung: Diese
+                # Box nimmt bei Netzbezug nichts zurück.
+                result["excluded_owners"].append(cid)
+            elif (detail.get("simple_core_active") is True and source in ("pv", "battery")
+                    and detail.get("simple_core_state") in ("charging", "hold", "stop_wait")
+                    and (transition or measurement.get("valid") is True and fresh_measurement
+                         and power > band)):
+                result["holding_owners"].append(cid)
+            elif measurement.get("valid") is True and fresh_measurement and not transition:
+                # Frisch belegt ohne Ladung oder Haltezustand: kein Nachlauf.
+                result["excluded_owners"].append(cid)
+        # Der WP-Nachlauf zählt ab der Lesung; die Gültigkeit der
+        # Wallbox-Evidenz hängt allein am Messbeleg je Ladepunkt.
+        active = bool(result["holding_owners"])
+        result.update(active=active, sample_ts=now_s,
+                      reason="Wallbox im Netzhalt" if active else "wallbox_not_in_grid_hold")
         return result
     except (OSError, ValueError, TypeError, AttributeError):
         return result
@@ -6023,12 +6008,6 @@ def luxtronik_pv_contract_cycle(ctx, previous, *, clock_sample):
                           and grant.get("revision") == control_identity.get("revision")
                           or producer_budget_gap and grant_episode_bound)
                           and grant.get("protection_reason") in HARD_PROTECTIONS else "")
-    # Die Quelle bleibt im Speicher gesperrt. Nur ihre PV-Kanalrücknahme
-    # wartet bei reinem Netzanteil auf die belegte Wallbox-Abschaltung.
-    if (storage_protection == "bridge_source_disabled"
-            and (grant.get("grid_withdrawal_deferred") is True
-                 or grant.get("hold_required") is True and not grant.get("withdrawal_required"))):
-        storage_protection = ""
     output_protection = (storage_protection if producer_budget_gap and storage_protection
                          else protection or storage_protection)
     # Begründet allein die abgelaufene E3DC-Lücke den Schutz, gilt er nur für
@@ -6104,7 +6083,8 @@ def luxtronik_pv_contract_cycle(ctx, previous, *, clock_sample):
     season_hz = bool(not ww_takeover and allowed and not summer and outside is not None
                      and heating_limit is not None and baseline is not None)
     season_ww = bool(allowed and not (comfort["active"] and comfort["target_c"] is not None
-                                      and ww_target is not None and comfort["target_c"] >= ww_target))
+                                      and ww_target is not None and comfort["target_c"] >= ww_target)
+                     and not ctx.get("ww_price_waiting"))
     thermal_hz = bool(season_hz and thermal("hz", hz_actual, hz_target, hz_hysteresis_k))
     thermal_ww = bool(season_ww and thermal("ww", ww_actual, ww_target, ww_hysteresis_k))
     boost_latched = bool(command_outstanding
@@ -6333,7 +6313,6 @@ def luxtronik_pv_withdrawal_text(output):
             "electrical_profile_exceeded": "Elektrische Leistungsgrenze der Wärmepumpe überschritten",
             "hard_battery_energy_limit": "Harte Grenze der Akkuenergie erreicht",
             "hard_grid_energy_limit": "Harte Grenze der Netzenergie erreicht",
-            "bridge_source_disabled": "Benötigte Akku- oder Netzbrücke ausgeschaltet",
             "pv_unqualified": "PV-Deckung länger als die Überbrückungszeit nicht ausreichend",
             "request_withdrawn": "Wärmeanforderung beendet",
             "command_unconfirmed": "Sollwertübernahme nicht bestätigt",
@@ -6345,59 +6324,6 @@ def luxtronik_pv_withdrawal_text(output):
             "house_connection_limit": "Hausanschlussgrenze erreicht",
         }.get(reason, "Rücknahme durch die PV-Regelung")
     return "PV-Freigabe zurückgezogen: %s (%s)" % (text, reason)
-
-
-def luxtronik_pv_prepare_output(state, demand, output, *, now_s):
-    """Schreibt die mögliche Kanalwirkung dauerhaft vor einer positiven Flanke."""
-    command = copy.deepcopy(state.get("command") or {})
-    if output.get("start"):
-        command = {"schema": "heatpump_pv_command_state_v1",
-                   "request_id": demand["request_id"], "revision": demand["revision"],
-                   "prepared_ts": now_s, "issued_ts": None, "confirmed": False,
-                   "readback_confirmed": False,
-                   "withdrawal_confirmed": False, "withdrawal_requested": False,
-                   "channels": {name: copy.deepcopy(value) for name, value in
-                                (output.get("channels") or {}).items() if value.get("active")},
-                   "acknowledged_channels": {}}
-    elif output.get("withdraw") and command:
-        command["schema"] = "heatpump_pv_command_state_v1"
-        command.setdefault("prepared_ts", command.get("issued_ts"))
-        command["withdrawal_requested"] = True
-        command.setdefault("withdrawal_prepared_ts", now_s)
-    else:
-        return True
-    persisted = persist_heatpump_pv_command_checkpoint(command, now_s=now_s, force=True)
-    state["intent_persisted"] = bool(persisted)
-    if persisted:
-        state["command"] = command
-        demand["command"] = copy.deepcopy(command)
-    elif output.get("start"):
-        output["start"] = False
-        output["reason"] = "command_intent_not_durable"
-    # Ein freigegebener Safety-Entzug bleibt auch bei einem defekten Datenträger
-    # erlaubt. Lediglich eine neue positive Hardwarewirkung braucht den Beleg.
-    return bool(persisted)
-
-
-def luxtronik_pv_note_write(state, demand, channel, mode, target_c, *, now_s):
-    """Ein Schreib-ACK bestätigt den Transport; der vorbereitete Intent bleibt."""
-    if mode != 1:
-        return
-    command = state.setdefault("command", {})
-    if not command.get("prepared_ts") or command.get("withdrawal_confirmed"):
-        command.update({"schema": "heatpump_pv_command_state_v1",
-                        "request_id": demand["request_id"], "revision": demand["revision"],
-                        "prepared_ts": now_s, "issued_ts": None,
-                        "readback_confirmed": False,
-                        "confirmed": False, "withdrawal_confirmed": False,
-                        "withdrawal_requested": False, "channels": {}, "acknowledged_channels": {}})
-    if not command.get("issued_ts"):
-        command["issued_ts"] = now_s
-    value = {"active": True, "target_c": target_c}
-    command.setdefault("channels", {})[channel] = copy.deepcopy(value)
-    command.setdefault("acknowledged_channels", {})[channel] = copy.deepcopy(value)
-    demand["command"] = copy.deepcopy(command)
-    state["intent_persisted"] = bool(persist_heatpump_pv_command_checkpoint(command, now_s=now_s, force=True))
 
 
 def luxtronik_pv_ww_overlay(output, mode, target_c):
@@ -6935,50 +6861,6 @@ def cleanup_luxtronik_archives(
             os.remove(file_path)
             removed.append(file_path)
     return removed
-
-def write_manager_json_atomic(path, payload, mode=0o664):
-    tmp_path = f"{path}.tmp.{os.getpid()}"
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            f.write(json.dumps(payload, ensure_ascii=False))
-        try:
-            os.chmod(tmp_path, mode)
-        except Exception:
-            pass
-        os.replace(tmp_path, path)
-        try:
-            os.chmod(path, mode)
-        except Exception:
-            pass
-        return True
-    except Exception as exc:
-        try:
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
-        except Exception:
-            pass
-        logger.debug("Manager-JSON konnte nicht geschrieben werden (%s): %s", path, exc)
-        return False
-
-def _cleanup_energy_decision_history(retention_days):
-    global _energy_decision_history_state
-    today = datetime.now().date().isoformat()
-    if _energy_decision_history_state.get("legacy_cleanup_day") == today:
-        return
-    _energy_decision_history_state["legacy_cleanup_day"] = today
-    cutoff = time.time() - max(1, int(retention_days or 14)) * 86400
-    try:
-        for name in os.listdir(LOG_DIR):
-            if not name.startswith(ENERGY_DECISION_HISTORY_PREFIX):
-                continue
-            if not (name.endswith(".jsonl") or name.endswith(".jsonl.gz")):
-                continue
-            path = os.path.join(LOG_DIR, name)
-            if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
-                os.remove(path)
-    except Exception as exc:
-        logger.debug("Energy-Decision Cleanup übersprungen: %s", exc)
 
 def energy_history_critical_events(record):
     """Verdichtet nur sicherheits- und aktorrelevante Energy-Kanten."""
@@ -9733,145 +9615,6 @@ def _heat_contract_revision(value):
     return bool(re.fullmatch(r"sha256:[0-9a-f]{64}", text))
 
 
-def heat_price_boost_evidence_contract(
-    live_data,
-    forecast_result,
-    *,
-    now_ts=None,
-    horizon_h=24.0,
-):
-    """Bewertet die kanonische Wärme-/PV-Projektion rein diagnostisch.
-
-    PV wird mit P10, sonst 70 Prozent P50 oder frischer Punktprognose bewertet.
-    Lasten verwenden P50 oder gültige Punkte; die Diagnose erteilt keine Freigabe.
-    """
-
-    now_value = time.time() if now_ts is None else _safe_float(now_ts, time.time())
-    required_h = max(0.25, _safe_float(horizon_h, 24.0))
-    required_s = required_h * 3600.0
-    base = {
-        "schema_version": "heat_price_boost_evidence_v1",
-        "evidence_status": "EVIDENCE_LIMIT",
-        "eligible": False,
-        "selected": False,
-        "executable": False,
-        "confirmed": False,
-        "shadow_only": True,
-        "commands_allowed": False,
-        "heat_forecast_valid": False,
-        "heat_forecast_need_kwh": None,
-        "pv_coverage_valid": False,
-        "pv_coverage_kwh": None,
-        "pv_method": None,
-        "load_method": None,
-        "conservative_pv_coverage_valid": False,
-        "horizon_h": round(required_h, 3),
-        "plan_id": None,
-        "slot_id": None,
-        "input_revisions": None,
-    }
-    heat_need = _safe_float(getattr(forecast_result, "need_kwh", None), -1.0)
-    heat_coverage_h = _safe_float(getattr(forecast_result, "coverage_h", None), 0.0)
-    heat_horizon_h = _safe_float(getattr(forecast_result, "horizon_h", None), 0.0)
-    heat_valid = bool(
-        forecast_result is not None
-        and getattr(forecast_result, "valid", False)
-        and not getattr(forecast_result, "stale", False)
-        and str(getattr(forecast_result, "quality", "")) == "ml_prediction"
-        and heat_need >= 0.0
-        and heat_horizon_h + 1e-6 >= required_h
-        and heat_coverage_h + 1e-6 >= required_h
-    )
-    if not heat_valid:
-        reason = (
-            "heat_forecast_horizon_incomplete"
-            if forecast_result is not None
-            and heat_horizon_h + 1e-6 >= required_h
-            and heat_coverage_h + 1e-6 < required_h
-            else "heat_forecast_not_authoritative"
-        )
-        return {
-            **base,
-            "reason": reason,
-            "heat_forecast_need_kwh": heat_need if heat_need >= 0.0 else None,
-        }
-
-    payload = live_data if isinstance(live_data, dict) else {}
-    plan_meta = payload.get("storage_plan_meta") if isinstance(payload.get("storage_plan_meta"), dict) else {}
-    projection = (
-        payload.get("heat_price_boost_forecast")
-        if isinstance(payload.get("heat_price_boost_forecast"), dict)
-        else {}
-    )
-    plan_id = str(plan_meta.get("plan_id") or "")
-    projection_plan_id = str(projection.get("plan_id") or "")
-    input_revisions = (
-        plan_meta.get("input_revisions")
-        if isinstance(plan_meta.get("input_revisions"), dict)
-        else {}
-    )
-    required_revisions = ("pv_ensemble", "load_ensemble", "config")
-    binding_valid = bool(
-        _heat_contract_revision(plan_id)
-        and projection.get("schema_version") == "heat_price_boost_forecast_v1"
-        and projection_plan_id == plan_id
-        and all(_heat_contract_revision(input_revisions.get(key)) for key in required_revisions)
-    )
-    if not binding_valid:
-        return {
-            **base,
-            "reason": "storage_plan_binding_invalid",
-            "heat_forecast_valid": True,
-            "heat_forecast_need_kwh": heat_need,
-            "plan_id": plan_id or None,
-            "input_revisions": input_revisions or None,
-        }
-
-    valid_from = _heat_contract_ts(plan_meta.get("valid_from"))
-    valid_until = _heat_contract_ts(plan_meta.get("valid_until"))
-    horizon_end = _heat_contract_ts(plan_meta.get("horizon_end"))
-    generated_at = _heat_contract_ts(plan_meta.get("generated_at"))
-    plan_active = bool(
-        valid_from is not None
-        and valid_until is not None
-        and generated_at is not None
-        and valid_from <= now_value < valid_until + 300.0
-        and generated_at <= now_value + 60.0
-        and now_value - generated_at <= 30 * 60
-        and horizon_end is not None
-        and horizon_end + 1e-6 >= now_value + required_s
-    )
-    if not plan_active:
-        return {
-            **base,
-            "reason": "storage_plan_stale_or_inactive",
-            "heat_forecast_valid": True,
-            "heat_forecast_need_kwh": heat_need,
-            "plan_id": plan_id,
-            "input_revisions": input_revisions,
-        }
-
-    try:
-        from ..Heat.tariff_shift import forecast_contract
-    except ImportError:
-        from Heat.tariff_shift import forecast_contract
-    forecast = forecast_contract(payload, now_value, now_value + required_s)
-    return {
-        **base,
-        "reason": "forecast_evidence_limit" if forecast["valid"] else forecast["reason"],
-        "heat_forecast_valid": True,
-        "heat_forecast_need_kwh": round(max(0.0, heat_need), 4),
-        "pv_coverage_valid": forecast["valid"],
-        "pv_coverage_kwh": round(forecast["pv_cover_kwh"], 4) if forecast["valid"] else None,
-        "pv_method": forecast["pv_method"],
-        "load_method": forecast["load_method"],
-        "plan_id": plan_id,
-        "slot_id": next((row.get("slot_id") for row in (projection.get("slots") or [])
-                         if (_heat_contract_ts(row.get("end_ts_ms")) or 0) > now_value), None),
-        "input_revisions": input_revisions,
-    }
-
-
 def build_heat_intent_shadow_projection(
     live_data,
     *,
@@ -10403,6 +10146,7 @@ ENERGY_RESTART_CHECKPOINT_KEYS = (
     "heatpump_positive_signal_demand_class",
     "heatpump_positive_signal_hold_guard",
     "heatpump_user_stop",
+    "ww_price_window",
     "heatpump_soc_runtime_episodes",
     "luxtronik_ww_budget_loss_guard_state",
     "luxtronik_ww_budget_loss_blocked_until_fresh_budget",
@@ -10439,6 +10183,7 @@ ENERGY_RESTART_SEMANTIC_KEYS = (
     "pv_pause_active",
     "heatpump_positive_signal_started_ts",
     "heatpump_positive_signal_demand_class",
+    "ww_price_window",
     "heatpump_soc_runtime_episodes",
     "luxtronik_ww_budget_loss_blocked_until_fresh_budget",
     "wp_last_ww_cycle_start_ts",
@@ -10735,12 +10480,9 @@ def restored_heatpump_state_contract(
             "pv_surplus",
         }
     )
-    saved_checkpoint_ts = _strict_storage_budget_ts(
-        saved.get("checkpoint_ts")
-    )
     checkpoint_age_s = (
-        now_value - saved_checkpoint_ts
-        if saved_checkpoint_ts is not None
+        now_value - episode_checkpoint
+        if episode_checkpoint is not None
         else None
     )
     signal_timebase_valid = bool(
@@ -11351,7 +11093,7 @@ def main():
     elif has_shelly_heatpump:
         wp = ShellyHeatpump(shelly_sg_ip, shelly_pause_ip, SHELLY_HEATPUMP_STATE_FILE, bound=True)
         logger.info(f"Shelly SG-Ready WP-Steuerung aktiv (SG-Ready: {shelly_sg_ip}, EVU-Pause: {shelly_pause_ip}).")
-    elif wp_type < 0 or wp_type == 7:
+    elif wp_type < 0 or wp_type in (7, 8):
         logger.info("Keine native Wärmepumpe aktiv; Energy Manager läuft nur für Smart Charging/Heizstab.")
     if (
         wp_type == 4
@@ -11562,6 +11304,14 @@ def main():
     heatpump_user_stop = copy.deepcopy(((previous_state or {}).get("data") or {}).get("heatpump_user_stop") or {})
     if not isinstance(heatpump_user_stop, dict):
         heatpump_user_stop = {}
+    # Gehört zu genau einer Warmwasserzeit; ein Neustart im Fenster verschiebt deren Beginn nicht erneut.
+    ww_price_wait = copy.deepcopy(((previous_state or {}).get("data") or {}).get("ww_price_window") or {})
+
+    def ww_heater_device(host):
+        """Treiber für ``host``; nach einem Wechsel der Wärmepumpe weiter für die Rückstellung am alten Regler."""
+        return wp if isinstance(wp, SafeLuxtronik) and host in (None, wp.ip) else SafeLuxtronik(host)
+
+    ww_heater = ww_price_window.HeaterControl(WW_HEATER_STATE_FILE, ww_heater_device, logger)
     if wp is not None:
         wp.user_stop_states = heatpump_user_stop
         if isinstance(wp, IDMHeatpump):
@@ -11831,6 +11581,10 @@ def main():
                 wp.release_owned_input("sigterm")
             except Exception as release_exc:
                 logger.error("Stiebel-ISG SG Ready: Rücknahme beim Beenden fehlgeschlagen: %s", release_exc)
+        try:
+            ww_heater.release(time.time(), "restart")
+        except Exception as release_exc:
+            logger.error("Heizstab Warmwasser: Rückstellung beim Beenden fehlgeschlagen: %s", release_exc)
         # wp ist direkt aus dem aeusseren Scope (Closure) zugaenglich — kein globals() noetig!
         if wp is not None and hasattr(wp, 'close'):
             try:
@@ -11842,6 +11596,8 @@ def main():
 
     signal.signal(signal.SIGTERM, handle_sigterm)
     signal.signal(signal.SIGINT, handle_sigterm)
+    # Vor jeder Regelung: Ein Merker aus dem letzten Lauf wird zuerst zurückgestellt.
+    ww_heater.release(time.time(), "restart")
 
     while True:
         now = datetime.now()
@@ -11893,6 +11649,9 @@ def main():
         # Fehlende WP-Daten eröffnen weder Warmwasser- noch Kühlfreigaben.
         is_ww_timer_running = False
         ww_timer_target_c = None
+        WW_PRICE_MODE = 0
+        ww_price_waiting = False
+        ww_heater_window = ww_heater_end_ts = None
         cooling_boost_allowed = False
         cooling_boost_mode = 0
         heatpump_budget_demand_class = "none"
@@ -11975,6 +11734,7 @@ def main():
 
         if is_standby:
             if wp: wp.close() # Modbus-Schnittstelle sofort für den Master freigeben!
+            ww_heater.release(time.time(), "standby")
             # Im Standby beobachtet diese Instanz weder E3DC noch Wärmepumpe:
             # Danach ist der Beginn einer Datenlücke unbekannt (keine geschenkte
             # Toleranz) und ein eigener manueller Boost nicht mehr belegt.
@@ -12059,6 +11819,9 @@ def main():
             WW_BIS = get_cfg_value(current_config, 'wwbis', 24.0)
             WW_NORMAL = get_cfg_value(current_config, 'ww_normal', 45.0)
             WW_ECO = get_cfg_value(current_config, 'ww_eco', 35.0)
+            WW_PRICE_MODE = ww_price_window.price_mode(current_config)
+            WW_HEATER_POWER_W = ww_price_window.number((current_config or {}).get('ww_heater_power_w'), 0.0)
+            WW_HEATER_IDLE_DAYS = max(0.0, ww_price_window.number((current_config or {}).get('ww_heater_wp_max_idle_days'), 30.0))
             WW_CIRC_VON = get_cfg_value(current_config, 'ww_circ_von', 5.5)
             WW_CIRC_BIS = get_cfg_value(current_config, 'ww_circ_bis', 20.0)
             WW_CIRC_ON = get_cfg_int(current_config, 'ww_circ_on', 5)
@@ -12352,6 +12115,10 @@ def main():
                             if _v is not None and (wp_data.get(_k) is None or wp_data.get(_k) == ''):
                                 wp_data[_k] = _v
 
+                    # Einzige Übernahmestelle des eigenen Außenfühlers: Alle Regeln, der Verlauf und die
+                    # Prognose lesen danach dieselben Werte. Ohne gültigen Fühler bleibt alles unverändert.
+                    outdoor_sensor.apply(wp_data)
+
                     operating_mode_ws = normalize_luxtronik_operating_mode(ws_data.get('Betriebszustand'))
                     if operating_mode_ws is not None:
                         wp_data['Betriebsart'] = operating_mode_ws
@@ -12471,7 +12238,7 @@ def main():
                             "wp_status": wp_status,
                             "wp_data": wp_data,
                             "current_config": current_config,
-                            "withdrawal_only": AUTO_MODE == 0,
+                            "restart_readback": True,
                         },
                         now_ts=time.time(),
                     )
@@ -12704,6 +12471,30 @@ def main():
                             ww_timer_window_active = WW_VON <= cur_h < WW_BIS
                         else:
                             ww_timer_window_active = cur_h >= WW_VON or cur_h < WW_BIS
+                        if WW_PRICE_MODE and AUTO_MODE == 1:
+                            # Negativer Börsenpreis: Der Fensterbeginn ersetzt den Beginn der Warmwasserzeit.
+                            if wp_type == 0:
+                                ww_running = bool(not wp_compressor_observation_valid
+                                    or luxtronik_ww_runtime_state(wp_status, wp_data).get("state")
+                                    not in ("not_running", "other_domain"))
+                            else:
+                                ww_running = bool(wp_compressor_running_now if wp_compressor_observation_valid
+                                    else heatpump_positive_signal_started_ts > 0.0)
+                            ww_price_waiting, ww_price_wait = ww_price_window.wait_for_window(
+                                ww_price_wait, now_ts=time.time(), von_h=WW_VON, bis_h=WW_BIS,
+                                windows=negative_price_plan_windows(read_storage_market_plan()),
+                                ww_running=ww_running,
+                            )
+                            if ww_price_waiting:
+                                ww_timer_window_active = False
+                            elif WW_PRICE_MODE == 2 and isinstance(wp, SafeLuxtronik) and ww_timer_window_active:
+                                # Der Heizstab übernimmt das Fenster; ohne ihn gilt das Verhalten von Auswahl 1.
+                                ww_heater_window = negative_price_active_window(read_storage_market_plan(), time.time() * 1000)
+                                ww_heater_end_ts = ww_price_window.period_end(time.time(), WW_VON, WW_BIS)
+                                ww_timer_window_active, ww_price_waiting = ww_heater.gate(
+                                    time.time(), window=ww_heater_window, end_ts=ww_heater_end_ts,
+                                    power_w=WW_HEATER_POWER_W, idle_days=WW_HEATER_IDLE_DAYS, ww_running=ww_running,
+                                )
                         is_ww_timer_running = ww_timer_window_active
                         ww_timer_target_c = WW_NORMAL if ww_timer_window_active else WW_ECO
 
@@ -13404,25 +13195,8 @@ def main():
                     except (TypeError, ValueError):
                         return 0.0
 
-            def soc_source_uses_openwb_pro_anchor(source):
-                contract = vehicle_soc_source_contract(source)
-                return bool(
-                    contract
-                    and contract['base_source'] in (
-                        'openwb_pro_raw', 'openwb_pro_estimated',
-                    )
-                )
-
-            def soc_source_is_cloud(source):
-                contract = vehicle_soc_source_contract(source)
-                return bool(contract and contract['kind'] == 'cloud')
-
             def soc_source_is_untrusted(source):
                 return vehicle_soc_source_contract(source) is None
-
-            def soc_source_is_mqtt(source):
-                contract = vehicle_soc_source_contract(source)
-                return bool(contract and contract['base_source'] in ('mqtt', 'openwb_mqtt'))
 
             def soc_contract_flag_active(value):
                 if value is True:
@@ -14253,6 +14027,23 @@ def main():
                 and (manual_boost_command.get("action") == "off"
                     or time.time() - manual_boost_command.get("mtime", time.time()) > MANUAL_BOOST_MAX_DURATION * 60))
             user_stop_plans = {}
+            if WW_PRICE_MODE == 2 and isinstance(wp, SafeLuxtronik) and wp_compressor_observation_valid:
+                ww_heater.note_compressor(time.time(), wp_compressor_running_now)
+            ww_heater.step(
+                time.time(),
+                stop=("user_off" if user_stop_requested
+                      else "setting" if WW_PRICE_MODE != 2 or not WW_TIMER_ENABLE or not isinstance(wp, SafeLuxtronik)
+                      else "emergency" if heatpump_emergency_veto
+                      else "priority" if manual_ww_requested_before_io or manual_boost_command.get("valid") else ""),
+                window=ww_heater_window, end_ts=ww_heater_end_ts, power_w=WW_HEATER_POWER_W,
+                compressor_running=(wp_compressor_running_now if wp_compressor_observation_valid and wp_write_allowed
+                                    else None),
+                water_c=ww_price_window.number(wp_data.get("Warmwasser_Ist")) if wp_compressor_observation_valid else None,
+                target_c=WW_NORMAL, hysteresis_k=heatpump_pv_config(current_config or {})["ww_hysteresis_k"],
+                grid_w=ww_price_window.number(e3dc.get("grid")) if e3dc_valid else None,
+                bat_w=ww_price_window.number(e3dc.get("bat")) if e3dc_valid else None,
+                delay_s=PV_BOOST_DELAY, release_s=heatpump_pv_config(current_config or {})["boost_release_s"],
+            )
             if wp and not isinstance(wp, SafeLuxtronik):
                 device_owned = bool(boost_active or manual_direct_boost.get("state") == "running"
                     or getattr(wp, "owned", False)
@@ -15348,8 +15139,9 @@ def main():
                             )
                         )
                     )
+                    # Heizt der Heizstab, startet kein Verdichter: keine Startreserve neben der gemessenen Hauslast.
                     timer_ww_demand = bool(
-                        WW_TIMER_ENABLE
+                        WW_TIMER_ENABLE and not ww_heater.confirmed
                         and ww_timer_target_c is not None
                         and (
                             (
@@ -15457,6 +15249,10 @@ def main():
                         AUTO_MODE == 1
                         and not luxtronik_pv_direct
                         and pv_temperature_demand
+                        # Im Sommer ist der PV-Boost Warmwasser und wartet auf das Preisfenster; im Winter heizt er
+                        # weiter, und ein laufender Auftrag bleibt.
+                        and not (ww_price_waiting and at_mittel > HEIZGRENZE_TEMP
+                                 and not boost_active and heatpump_positive_signal_started_ts <= 0.0)
                     ):
                         heatpump_budget_demand_class = "pv_surplus"
                         heatpump_budget_demand_target_c = (
@@ -17093,7 +16889,9 @@ def main():
                         modbus_at = wp.keep_alive(force_open=force_socket_open)
 
                         # Health-Check: Nur wenn beide Quellen frische Werte haben
-                        ws_at = wp_data.get('Aussentemp') if wp_data else None
+                        # Verglichen werden zwei Wege zum Fühler der Wärmepumpe, nie der eigene Fühler.
+                        ws_at = (wp_data.get(outdoor_sensor.HEATPUMP_VALUE_KEY, wp_data.get('Aussentemp'))
+                                 if wp_data else None)
                         if modbus_at is not None and ws_at is not None:
                             diff = abs(modbus_at - float(ws_at))
                             if diff > 3.0:
@@ -18301,6 +18099,9 @@ def main():
                 "heatpump_positive_signal_demand_class": (
                     heatpump_positive_signal_demand_class
                 ),
+                # Auftragsbeginn für den Abgleich nach einem Neustart, siehe heatpump_positive_actuator_readback.
+                **({"heatpump_positive_signal_started_ts": heatpump_positive_signal_started_ts}
+                   if isinstance(wp, IDMHeatpump) else {}),
                 "heatpump_boost_permission_active": bool(
                     heatpump_boost_permission_active
                 ),
@@ -18385,6 +18186,10 @@ def main():
                 "wp_compressor_running": bool(wp_compressor_running_now) if (wp_type != 4 or wp_compressor_observation_valid) else None,
                 "wp_compressor_observation_valid": bool(wp_compressor_observation_valid),
                 "heatpump_user_stop": copy.deepcopy(heatpump_user_stop),
+                **({"ww_price_window": dict(ww_price_wait)} if WW_PRICE_MODE
+                   and (ww_price_waiting or ww_price_wait.get("state") == "released") else {}),
+                **({"ww_price_heater": ww_heater.status(time.time(), power_w=WW_HEATER_POWER_W)}
+                   if WW_PRICE_MODE == 2 and isinstance(wp, SafeLuxtronik) or ww_heater.state["owned"] else {}),
                 "wp_compressor_history_valid": bool(wp_compressor_history_valid),
                 "wp_compressor_last_start_ts": wp_compressor_last_start_ts,
                 "wp_compressor_last_stop_ts": wp_compressor_last_stop_ts,

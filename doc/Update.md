@@ -5,12 +5,19 @@ Updates werden ausschließlich über den Installer ausgeführt. Ein manuelles
 Nutzerinstallation ist für den regulären Ziel-Updater weder Voraussetzung noch
 Updateautorität.
 
-Der aktuelle Stable-Stand ist `v5.6.5`. Das Dashboard startet ausschließlich
+Der aktuelle Stable-Stand ist `v5.6.6`. Das Dashboard startet ausschließlich
 den root-eigenen Systemjob ohne freie Argumente. Die einzige Ausnahme ist
 die tokengebundene Driftfreigabe. Dieser installiert den neuesten
 veröffentlichten Stable-Stand oder repariert dieselbe Version. Der
 Stable-Versionscheck ist nur eine Anzeige und keine Startfreigabe. Freie Pfade,
 Release-Tags, Neuinstallationen und Rückfälle bleiben im Web gesperrt.
+
+5.6.6 ist ein Funktions- und Korrekturupdate zu 5.6.5 (Wallbox, Ladepläne,
+Web-PIN, negative Börsenpreise, neue Speicherregelung). Bestehende
+Installationen aktualisieren wie gewohnt über **System Update** bzw. das
+[Docker-Update](#docker-update). Während des Updates kein Fahrzeug anstecken.
+Ein fester Docker-Pin wird bewusst auf `E3DC_IMAGE_TAG=v5.6.6` geändert.
+Einzelheiten stehen in den [Release Notes](../RELEASE_NOTES.md).
 
 5.6.5 ist ein Funktions- und Korrekturupdate zu 5.6.4a (Börsenpreise des
 Folgetags, PV-Einstellungen, neue Speicherregelung). Bestehende Installationen
@@ -595,9 +602,8 @@ wird nur mit einem Hinweis zum manuellen Entfernen gemeldet. Ausgenommen ist
 ein venv, mit dem der Watchdog (`piguard`) eingerichtet wurde: Es bleibt
 erhalten und wird nicht als entfernbar gemeldet.
 
-War `piguard` vor dem Update aktiv und beim Systemstart aktiviert und nutzt er
-noch ein anderes venv, bindet
-das Update ihn nach dem bestätigten Start mit demselben transaktionalen
+Ist `piguard` beim Systemstart aktiviert und nutzt er noch ein anderes venv,
+bindet das Update ihn nach dem bestätigten Start mit demselben transaktionalen
 Installer wie Menü 15 an das neue aktive venv; Router-IP und
 Überwachungsdatei bleiben unverändert, der Benachrichtigungsdienst wird nicht
 angefasst. Erfolg heißt: `piguard` läuft, und seine Hashliste bindet das neue
@@ -605,7 +611,8 @@ venv. Scheitert die Neubindung, rollt der Installer auf den vorherigen
 Watchdog-Zustand zurück; gelingt auch das nicht, bleibt `piguard` gestoppt.
 Das Update meldet in beiden Fällen eine Warnung mit dem aktuellen
 `piguard`-Zustand, die neue Version bleibt aktiv, und das bisherige venv
-bleibt erhalten. Ein zuvor inaktiver oder beim Systemstart deaktivierter
+bleibt erhalten. War `piguard` nur angehalten, aber beim Systemstart weiter
+aktiviert, läuft er nach dem Update wieder. Ein beim Systemstart deaktivierter
 Watchdog bleibt unverändert; sein venv bleibt erhalten. Manuelles Umrichten
 auf die aktive Umgebung:
 `e3dc-setup`, Menü 15 „Watchdog & Telegram konfigurieren“ →

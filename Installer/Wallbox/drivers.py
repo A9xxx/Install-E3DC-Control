@@ -5735,13 +5735,6 @@ class E3DCCharger(WallboxDriver):
     def release_to_default(self, max_amp=16):
         return self.release_to_e3dc(max_amp=max_amp)
 
-    def _set_e3dc_max_charge_current(self, max_amp=16):
-        """Sperrt den persistenten, typinkonsistenten Maximalstrom-Setter hart."""
-        logger.error(
-            f"[WB{self.wb_id}] Direkter E3DC-Maximalstrom ist typ-/EEPROM-gesperrt; kein RSCP-Write."
-        )
-        return False
-
     def suspend_external_control(self, reason="Python stumm"):
         """Stoppt den E3DC-SET_EXTERN-Heartbeat und schliesst die RSCP-Verbindung."""
         with self.lock:
@@ -5970,10 +5963,6 @@ class E3DCMultiConnectCharger(E3DCCharger):
         self._last_extern_mode_ts = 0.0
         self._last_abort = None
         self._last_abort_ts = 0.0
-        self._last_sun_mode = None
-        self._last_sun_mode_ts = 0.0
-        self._last_auto_phase = None
-        self._last_auto_phase_ts = 0.0
         self._keepalive_interval_s = 10.0
         self._direct_index_checked = False
         self._detected_wb_index = self.wb_index
@@ -6492,21 +6481,6 @@ class E3DCMultiConnectCharger(E3DCCharger):
             self._direct_supported = False
         return self.wb_index
 
-    def _set_sun_mode(self, active, amp=None, force=False):
-        active = bool(active)
-        ok = self._transition_write_one('sun_mode', active)
-        if ok:
-            self.sonnenmodus = active
-            self._last_sun_mode = active
-        return ok
-
-    def _set_auto_phase_switch(self, active, force=False):
-        active = bool(active)
-        ok = self._transition_write_one('auto_phase', active)
-        if ok:
-            self._last_auto_phase = active
-        return ok
-
     def _efy_autonomous_solar_handoff_contract(self):
         """Prüft nur Identität, Protokollfähigkeit und ALG-Freshness.
 
@@ -6591,51 +6565,6 @@ class E3DCMultiConnectCharger(E3DCCharger):
             blocker,
         )
         return False
-
-    def _set_max_current(self, amp, force=False):
-        logger.error(f"[WB{self.wb_id}] Direkter Maximalstrom ist typ-/EEPROM-gesperrt.")
-        return False
-
-    def _set_extern_cxx(self, mode, amp, toggle=False):
-        """C++-konforme Multi-Connect-Freigabe über WBchar6/SET_EXTERN.
-
-        Die direkten Multi-Tags liefern saubere Statuswerte und setzen den
-        Stromdeckel, starten bestimmte Multi-Connect-Installationen aber nicht
-        zuverlässig. Das alte C++-Programm nutzt für Start/Stop WBchar6:
-        Byte 0 = Modus (1 Sonnenmodus, 2 Misch/Netz), Byte 1 = Ampere,
-        Byte 4 = Toggle. Der Toggle darf nur als Impuls gesendet werden.
-        """
-        if not command_gate.allow_command(
-            self,
-            action="e3dc_multi_set_extern_cxx",
-            payload={"mode": mode, "amp": amp, "toggle": bool(toggle)},
-            audit_allowed=False,
-        ):
-            return False
-        from rscp_client import RscpTag, RscpType
-        mode = 1 if int(mode) == 1 else 2
-        amp = int(max(
-            6,
-            min(float(getattr(self, "max_amp", 16.0)), amp or 6),
-        ))
-        wbchar6 = bytearray(6)
-        wbchar6[0] = mode
-        wbchar6[1] = amp
-        wbchar6[4] = 1 if toggle else 0
-        reqs = [
-            {'tag': RscpTag.WB_REQ_SET_EXTERN, 'type': RscpType.Container, 'value': [
-                {'tag': RscpTag.WB_EXTERN_DATA_LEN, 'type': RscpType.UChar8, 'value': 6},
-                {'tag': RscpTag.WB_EXTERN_DATA, 'type': RscpType.ByteArray, 'value': bytes(wbchar6)},
-            ]},
-        ]
-        logger.debug(
-            f"[WB{self.wb_id}] Multi Connect SET_EXTERN Mode={mode} Amp={amp} Toggle={int(toggle)}"
-        )
-        return self._wb_request(
-            reqs,
-            write_action="e3dc_multi_set_extern_cxx_wire",
-            write_payload={"mode": mode, "amp": amp, "toggle": bool(toggle)},
-        ) is not None
 
     def _send_command_internal(self, target_amp, force_state=None, is_heartbeat=False):
         """Führt exakt ein ausgewähltes Backend aus; versucht nie ein anderes."""

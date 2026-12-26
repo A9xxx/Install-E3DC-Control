@@ -44,6 +44,26 @@ ist nur Diagnose und liefert Phasen- und String-Daten in `live_data_py.json`;
 die Regelung nutzt weiterhin den E3DC-Messwert des externen Leistungsmessers.
 Details: [Zusatzwechselrichter](Zusatzwechselrichter.md).
 
+Bei einer E3DC-Farm liest der Live-Dienst auf Wunsch die einzelnen Geräte neben
+dem Farm Controller (`farm_devices_config`, experimentell, nur Anzeige). Ihre
+Werte stehen allein im Block `farm_devices` von `live_data_py.json` und gehen in
+keine Summe, kein Budget und keine Bilanz ein; geregelt und gemessen wird über
+den Farm Controller. Details: [Frontend-Ansichten](Frontend_Ansichten.md),
+Abschnitt „E3DC-Farm im Energiefluss“.
+
+Ein eigener Außentemperaturfühler (`wp_outdoor_sensor`, `wp_outdoor_sensor_ip`,
+experimentell, ab Werk aus) ersetzt die Außentemperatur der Wärmepumpe in Regelung,
+Prognose und Anzeige. Ohne brauchbaren Wert gilt nach 3 Stunden wieder die
+Wärmepumpe; siehe `Luxtronik.md`.
+
+Eine OVUM-Wärmepumpe mit MIRA-Regler (`wp_type=8`, `ovum_ip`, experimentell, nur
+Anzeige) liest ebenfalls der Live-Dienst. Die Werte stehen allein im Block
+`ovum_heatpump` von `live_data_py.json`. Anzeige, Verlauf, Tageswerte und
+Verbrauchsprognose führen die Wärmepumpe getrennt vom Haus. Speicher- und
+Wallboxregelung verwenden den Block nicht: Die Wärmepumpe bleibt für sie Teil des
+gemessenen Hausverbrauchs und wird nicht noch einmal abgezogen.
+Details: [Wärmepumpe](Luxtronik.md#ovum-mit-mira-regler-nur-anzeige-experimentell).
+
 ## Regelungsphilosophie (verbindlich)
 
 Dieser Abschnitt beschreibt die Grundsätze, nach denen E3DC-Control Speicher,
@@ -198,7 +218,7 @@ Ein neuer Plan beginnt beim dann gemessenen SoC.
   plus Gültigkeit und Quelle (`*_valid`, `*_source`). Fehlende Daten sind keine
   Freigabe: Ohne frische, gültige Live-Werte bleiben Budgets geschlossen,
   Konten eingefroren und Aktoren im sicheren Zustand.
-- Notstromschutz: An der Notstromreserve wird die Entladung sofort gesperrt. Ab 5.5.6 entfällt nur die zusätzliche EMS-Entladegrenze, wenn das Reservefeld leer oder 0 ist, die Gerätereserve frisch und gültig gelesen wird und sie den wirksamen Boden bildet: Der E3DC hält die Reserve selbst; eigene Entlade-, Verkaufs- und Exportbefehle bleiben bis zur bestehenden SoC-Erholung gesperrt. Leer bedeutet weiterhin 8 % Rückfallreserve; liegt diese über der Gerätereserve, bleibt die 0-W-Grenze aktiv. Ein gespeicherter Wert, auch 8,0, zählt als eigene Reserve. Für den Freilauf das Feld leeren oder 0 eintragen. Nach ungültigen oder veralteten Daten bleibt die 0-W-Grenze bis Reserve + 1,5 Prozentpunkte und 30 Sekunden stabilen Messwerten bestehen. Die Reserve sperrt nur die Akkuentladung: Laden aus PV und vom Speicherplan angeforderte Netzladungen bleiben möglich, Wallbox und Wärmepumpe werden weiter aus dem Netz versorgt, der Hausanschluss je Phase geht vor. Eine eigene Reserve über der Gerätereserve lädt E3DC-Control nicht nach: Ohne PV-Überschuss oder Netzladefenster sinkt der Akku durch den Eigenverbrauch des Speichers langsam darunter. Dauerhaft hält nur die Notstromreserve im E3DC, die der E3DC selbst nachlädt; für eine sichere Notstromreserve wird sie im Gerät eingestellt. Die Unwetter-Vorladung und das Komfort-Netzladen in günstigen Preisfenstern starten an der Reserve nicht.
+- Notstromschutz: An der Notstromreserve wird die Entladung sofort gesperrt. Ab 5.5.6 entfällt nur die zusätzliche EMS-Entladegrenze, wenn das Reservefeld leer oder 0 ist, die Gerätereserve frisch und gültig gelesen wird und sie den wirksamen Boden bildet: Der E3DC hält die Reserve selbst; eigene Entlade-, Verkaufs- und Exportbefehle bleiben bis zur bestehenden SoC-Erholung gesperrt. Leer bedeutet weiterhin 8 % Rückfallreserve; liegt diese über der Gerätereserve, bleibt die 0-W-Grenze aktiv. Ein gespeicherter Wert, auch 8,0, zählt als eigene Reserve. Für den Freilauf das Feld leeren oder 0 eintragen. Nach ungültigen oder veralteten Daten bleibt die 0-W-Grenze bis Reserve + 1,5 Prozentpunkte und 30 Sekunden stabilen Messwerten bestehen. Die Reserve sperrt nur die Akkuentladung: Laden aus PV und vom Speicherplan angeforderte Netzladungen bleiben möglich, Wallbox und Wärmepumpe werden weiter aus dem Netz versorgt, der Hausanschluss je Phase geht vor. Eine eigene Reserve über der Gerätereserve lädt E3DC-Control ohne Reserve-Netzladen (siehe Notstrom-Vorhaltung) nicht nach: Ohne PV-Überschuss oder Netzladefenster sinkt der Akku durch den Eigenverbrauch des Speichers langsam darunter. Dauerhaft hält nur die Notstromreserve im E3DC, die der E3DC selbst nachlädt; für eine sichere Notstromreserve wird sie im Gerät eingestellt. Die Unwetter-Vorladung und das Komfort-Netzladen in günstigen Preisfenstern starten an der Reserve nicht.
   Ein Export- oder Verkaufsbefehl (`FORCE_EXPORT`) endet an dieser Grenze
   beziehungsweise am Reserveboden der Direktvermarktung; der Speicher fällt in
   den normalen Betrieb zurück, unabhängig davon, was Preis- oder
@@ -252,6 +272,12 @@ Ein neuer Plan beginnt beim dann gemessenen SoC.
   `storage_backup_grid_price_limit_ct` liegen; bei Gleichpreis gilt die frühere
   Zeit. Nur für diesen Reservegrund entfallen Arbitrage-, Low-SoC- und
   5-%-Mindestmengenbedingungen. Fehlende Preise erlauben keine Netzladung.
+  Das Nachladen beginnt erst, wenn mindestens 3 % der Speicherkapazität fehlen,
+  und läuft dann bis zum Ziel; bis zu diesem Betrag kann der Vorhalt also
+  unterschritten sein. „Höchste Ladeleistung beim Reserve-Netzladen (W)“
+  (`storage_backup_grid_max_w`) begrenzt die Leistung, leer oder 0 bedeutet volle
+  Ladeleistung, kleinster Wert 500 W. Die Preisauswahl rechnet mit derselben
+  Grenze und belegt bei kleinerer Leistung mehr Viertelstunden.
   Dieselbe Ladung zählt für normale und Reserveaufträge einmal; Netzladung
   erzeugt kein PV-Wiederaufladekontingent. Quellenverbote werden nicht übergangen.
   **Kosten:** Halten bedeutet nachts mehr Netzbezug; Reserve-Netzladen kostet
@@ -351,24 +377,17 @@ Ein neuer Plan beginnt beim dann gemessenen SoC.
      Stop-Politik.
   3. **Verbraucher.** Was nach dem Laderahmen an PV übrig bleibt, geht als
      Budget an die Verbraucher. Jeder Verbraucher regelt nur seine eigene
-     Leistung am Budget, die Wallbox zum Beispiel ihren Ladestrom. Ein
-     einzelner Messwert einer externen Wallbox mit weniger Leistung je Ampere
-     oder weniger genutzten Phasen senkt ihr Budget erst, wenn die Folgeprobe
-     ihn bestätigt, und nur, wenn der E3DC-Hauswert (er enthält die externe
-     Wallbox) den Einbruch nicht schon zeigt. Sofort wirken: ein vom Hauswert
-     bestätigter Einbruch, Netzbezug, ein gesenkter ausgegebener oder von der
-     Wallbox bestätigter Ladestrom (der Deckel allein genügt nicht), ein
-     geändertes Phasenziel sowie ein laufender oder in den letzten 10 s
-     beendeter Phasenwechsel. Zeigt der Hauswert eine eigene Stromabsenkung
-     schon, die Wallboxprobe aber noch nicht, zählt das Budget die Leistung
-     nicht doppelt: Wallboxwert und E3DC-Rest stammen aus demselben
-     Probenpaar.
+     Leistung am Budget, die Wallbox zum Beispiel ihren Ladestrom. Die
+     Budgetbildung verwendet die gültige Einzelmessung der Wallbox aus dem
+     gemeinsamen Messbeleg direkt; ein zeitversetzter E3DC-Hauswert
+     entscheidet nicht über die Messwertwahl, und die Wallboxleistung zählt
+     genau einmal.
   4. **`PV + Akku bis Untergrenze`.** Die Stellgröße ist der Ladestrom der
      Wallbox. Reicht die PV für Hausakku und Auto nicht belegt aus, endet
      die normale Ladekurve bei `wbminsoc` (siehe Wallbox-Grundregeln).
      Der Speicher lädt weiter nach der Ladekurve mit `iFc` als
      Laderahmen, der PV-Rest geht als Budget an die Wallbox. Der Modus schaltet
-     den Speicher auch bei ausgeschalteter zentraler PV-Aufteilung unterhalb
+     den Speicher unterhalb
      der Haltezone nicht in den freien Automatikbetrieb. Oberhalb der Haltezone darf der
      Speicher die Wallbox bei Akku-Bezug unabhängig von der Kurvenlage bis
      `wbminsoc` stützen. In der Haltezone direkt über `wbminsoc` bekommt die
@@ -380,63 +399,13 @@ Ein neuer Plan beginnt beim dann gemessenen SoC.
      setzt keine eigene Entladekappe und führt kein Wh-Konto.
      Unterhalb von `wbminsoc` verhält sich der Modus wie `PV-Kurve ruhig`; an
      der Untergrenze senkt beziehungsweise stoppt der Wallbox Manager die
-     Ladung. Bei Akkustützung bleibt die Ladegrenze der Ladekurve auch bei
-     ausgeschalteter zentraler PV-Aufteilung erhalten; nur die Entladeseite
+     Ladung. Bei Akkustützung bleibt die Ladegrenze der Ladekurve
+     erhalten; nur die Entladeseite
      wird im zulässigen Rahmen freigegeben. Nötige Ladung zur Vermeidung von
      Abregelung hat weiterhin Vorrang. Eine geregelte Wallbox wird zuerst
      abgesenkt, und unterhalb der Untergrenze schaltet das Akku-Wh-Konto
      (Akkustützung, Punkt 4) sie bei
      Überschreiten seines Budgets ab. Die Notstromreserve bleibt vorrangig.
-
-### Zentrale PV-Aufteilung Akku/Wallbox (experimentell)
-
-Der Experten-Schalter `storage_central_pv_split_enable` ist standardmäßig aus.
-Ausgeschaltet gilt das bisherige Verhalten. Eingeschaltet bildet der
-Speicher-Manager bereits bei gestecktem Fahrzeug an einer geregelten Wallbox einen
-Akkuanteil und einen absoluten Gruppenrahmen: Kurvenbedarf `iFc` zuerst,
-Wallboxrahmen = PV minus Haus ohne geregelte Wallbox minus Akkuanteil.
-Wärmepumpe, Heizstab und beobachtete Wallboxen zählen in der Bilanz genau
-einmal. E3DC-Wallboxen werden getrennt vom Hauswert gemessen; externe
-geregelte Wallboxen werden mit ihrer frischen Eigenmessung aus dem Hauswert
-herausgerechnet. Ohne diese Messung ist der Rahmen unbekannt, kein Ersatzwert.
-
-Das gilt in `PV-Kurve ruhig` sowie unterhalb der Haltezone bei geschlossenem
-Tor in `PV + Akku bis Untergrenze` und `Sofort bis Preislimit`, jeweils ohne
-Preis-, Netz-, Slot- oder Boostfenster. Grundladung, `Akku bis Abfahrt`,
-Pre-Dump, Haltezone und die Stützung oberhalb des offenen Tors behalten ihr
-bisheriges Verhalten. Ein Rahmen unter der Mindestleistung verhindert einen
-Start, ohne bei ruhendem Fahrzeug eine zusätzliche Akkugrenze zu setzen.
-Ein ausreichender Kandidat darf den Akku zur Bestätigung des Startangebots
-begrenzen; ein Startangebot, das das Fahrzeug nicht abnimmt, endet dabei
-nicht von selbst.
-Eine Wärmepumpe allein ändert die Akkufreigabe nicht.
-
-Akkuanteil, flüchtiges AUTO-Limit und Budgetabzug sind dieselbe Zahl. Ein
-Totband von max(300 W, 10 % des bisherigen Akkuanteils) und mindestens
-240 Sekunden Abstand begrenzen Änderungen, die den Wallboxrahmen erhöhen.
-Ein höherer Akkuanteil, der den Wallboxrahmen senkt, wirkt sofort; ebenso
-harte Gerätegrenzen. Der Wallboxrahmen steigt gerampt;
-Senkungen wirken sofort. Ohne Bestätigung des AUTO-Limits steigt er zunächst
-nicht über den zuletzt veröffentlichten Rahmen. Ohne Vorwert gilt der
-kleinere Wert aus Kandidat und PV-Rest nach gemessener Akkuladung. Nach
-höchstens 60 Sekunden gilt nur dieser konservative Rest:
-`min(Kandidat, max(0, PV − feste Last − max(0, Akkuladung)))`.
-Fehlt die Batteriemessung, bleibt der konservative Rest unbekannt; daraus
-entsteht keine Anhebung. Harte Schutzgrenzen behalten Vorrang.
-
-Das Budget ist der Rahmen für die Wallboxen; Strom, Phasen und Stopp
-entscheidet der Wallbox Manager. Schutzstopps, Unterdeckungsregel, Datenfrist
-und Wiederanlauf wirken auch bei zentraler PV-Aufteilung wie ohne sie.
-Die Kurvenleistung ist daher ein Laderahmen und keine garantierte physische
-Akkuladeleistung. Im E3DC-Sonnenmodus begrenzt auch dieser Rahmen den
-Stromdeckel; Mindeststrom und Geräteverzögerungen bleiben wirksam.
-
-Kurzer Test: Auf einem eigenen System bei frischen Messwerten in
-`PV-Kurve ruhig` einschalten, Akkuanteil, AUTO-Readback, Wallboxrahmen und
-gemessene Leistungen beobachten. Eine Wolke muss den Rahmen sofort senken;
-nach Sonne steigt er schrittweise. Bei unerwartetem Netzbezug, fehlender
-Bestätigung oder unruhigen Ausgängen ausschalten und die Diagnose sichern.
-Das Feld `central_pv_split` steht im Speicherzustand und Wallboxbudget.
 
 ### Beobachtete Wallboxen
 
@@ -519,7 +488,8 @@ Datenwächter behalten Vorrang.
    den PV-Anteil. Eine PV-Box erhält nur den verbleibenden PV-Anteil nach
    den Akkuboxen. Die Korridorlage gibt ihr keine Akkuquelle für Anhebungen.
 4. **Kurzes Halten.** Das Wolken-Kontingent gilt nur in der PV-Kurve unter dem
-   Korridor. Es heißt
+   Korridor; unter `wbminsoc` trägt die neue Speicherregelung (experimentell)
+   eine laufende Ladung ohne Kontingent (Punkt 5). Es heißt
    `wb_curve_floor_support_wh` und beträgt automatisch 0,5 % der Kapazität,
    mindestens 50 Wh; ein Handwert gilt absolut, ebenfalls mindestens 50 Wh.
    Es zählt nur den tatsächlich aus dem Akku gestützten Anteil der PV-Boxen.
@@ -541,10 +511,16 @@ Datenwächter behalten Vorrang.
    SoC-Hysterese und Speicher-Haltezone bleiben erhalten. Netzladen im
    freigegebenen Netzfenster und Netzangebote bleiben an der Notstromreserve
    zulässig; der Speicherregler sperrt die Akkuentladung, die Akkustützung
-   der Wallbox endet an der Reserve. „PV + Akku bis
+   der Wallbox endet an der Reserve. In `PV-Kurve ruhig` trägt der Akku unter
+   der neuen Speicherregelung (experimentell) eine laufende Ladung unter
+   `wbminsoc` bei Wolken ohne Kontingent bis zum regulären Unterdeckungsstopp
+   der Box (Punkt 4); die Notstromreserve geht vor. Der Wallbox-Dienst meldet
+   dort kein „nur PV“. Mit der bestehenden Speicherregelung nutzt die Wallbox
+   in `PV-Kurve ruhig` unter `wbminsoc` nur den PV-Anteil. „PV + Akku bis
    Untergrenze“, „Sofort bis Preislimit“ ohne Netzfenster und „Akku bis Abfahrt“
    im Abfahrtsfenster nutzen oberhalb der offenen Untergrenze das Gesamtbudget;
-   darunter nur den PV-Anteil. „Grundladung stabil“ hält Mindeststrom nur,
+   darunter nur den PV-Anteil. Mit der neuen Speicherregelung lädt „Sofort bis
+   Preislimit“ ohne Netzfenster dagegen wie `PV-Kurve ruhig` (Punkt 9). „Grundladung stabil“ hält Mindeststrom nur,
    solange seine bestehende Grundladungsbedingung gilt. Keine fehlende
    SoC-Messung öffnet eine Akkuquelle.
 6. **Ein Entscheider.** Der Haltezonenvertrag führt keine Brücke. Ob und wie viel
@@ -576,12 +552,29 @@ Datenwächter behalten Vorrang.
    `null` mit Gültigkeit und Quelle. Fehlt nur der gültige PV-Teil, erhalten
    PV-Boxen weder Start noch Anhebung; ein gültiges Gesamtbudget bleibt für
    Akkuboxen nutzbar.
+9. **Akkurecht je Box (neue Speicherregelung, experimentell).** Führt die neue
+   Speicherregelung, gilt das Akkurecht jeder Box nach ihrem eigenen Modus. Eine
+   Box in „Sofort bis Preislimit“ ohne eigenes Netzrecht (kein offenes
+   Preisfenster, kein Ladeplan-Slot, keine Marktfreigabe, kein Boost) lädt beim
+   Akku wie `PV-Kurve ruhig`: kein Akkustart, auch nicht über der
+   Korridor-Oberkante, in der Wolke unter dem Korridor das Wolkenkontingent,
+   im und über dem Korridor trägt der Akku eine laufende Ladung wie in
+   `PV-Kurve ruhig`, abends ohne gültige
+   Ladekurve kein Akku, unter `wbminsoc` wie Punkt 5. Im Netzfenster, am
+   Fensterende, bei Ladeplänen, Marktfreigaben, Boost und Pre-Dump bleibt
+   alles wie beschrieben. Neben einer Box in „PV + Akku bis Untergrenze“ oder
+   „Akku bis Abfahrt“ behält diese ihr Akkurecht bis `wbminsoc`, die Box in
+   `PV-Kurve ruhig` bzw. „Sofort bis Preislimit“ ohne Netzrecht lädt aus PV
+   und dem Wolkenkontingent; jede Box zählt in Budget und Bilanz genau
+   einmal. Haltezone und Korridorrest gelten für die Anlage; sie lesen
+   `PV-Kurve ruhig` nur, wenn alle gesteckten geregelten Boxen so laden.
+   Fehlt die Modus- oder Netzrechtsangabe einer Box, gilt das bisherige
+   Verhalten. Mit der bestehenden Speicherregelung bleibt alles wie bisher:
+   „Sofort bis Preislimit“ ohne Netzfenster nutzt Akku bis `wbminsoc`, das
+   Akkurecht gilt für die Gruppe.
 
 ### Wallbox-Grundregeln
 
-- Auch bei eingeschalteter zentraler PV-Aufteilung liest der Kern den
-  veröffentlichten Rahmen über denselben Budgetvertrag. Harte Schranken
-  bleiben vorrangig.
 - Ein Auto, das nicht lädt, gilt wie eine Box ohne gestecktes Auto, an jedem
   Wallbox-Typ: E3DC-Control erkennt kein „Fahrzeug voll“, sperrt nicht und senkt
   das Angebot nicht ab. Vom gemeinsamen Hausanschluss belegt jede Box, was sie
@@ -768,6 +761,10 @@ Datenwächter behalten Vorrang.
   Istleistung die Startreserve. Läuft die Frist ohne Start ab, wird die
   Reserve frei; derselbe Bedarf verdrängt die Wallbox nicht erneut.
   Nicht angenommene freigegebene Leistung kann die Wallbox erhalten.
+  Führt die neue Speicherregelung (experimentell) den Speicher, gibt es keine
+  Startreserve: Eine stehende Wärmepumpe bucht nichts, eine laufende nur ihre
+  gemessene Leistung. Steht sie in der Reihenfolge vor der Wallbox, gilt die
+  Leistung eines ladenden Autos für sie als frei.
   Mindestlaufzeiten werden nur durch benannte Schutzfälle verkürzt; ein
   gewöhnlicher Budget- oder Prioritätswechsel genügt nicht. Im Luxtronik-
   Messwertbetrieb schützt die Mindestlaufzeit auch beim Wh-Kontingentende
@@ -871,6 +868,104 @@ die E3/DC-Statussignale `Laden gesperrt` und `Warten auf Sonnenschein`, wird die
 Kurvenladung als extern zurückgehalten angezeigt. Die Geräteeinstellung wird
 weder automatisch noch zyklisch über RSCP verändert.
 
+### Akkuplatz vor negativen Börsenpreisen (experimentell)
+
+Neuere Photovoltaikanlagen erhalten für eingespeisten Strom keine Vergütung,
+solange der Börsenpreis negativ ist. Der Schalter „Akkuplatz vor negativen
+Börsenpreisen freihalten“ (`storage_negative_price_hold_enable`, ab Werk aus)
+schiebt das Laden des Speichers in diese Zeiten. Er steht im Config-Editor bei
+der Ladekurve.
+
+- Der Speicherplan zählt die kommenden Viertelstunden mit negativem Börsenpreis
+  und den dort erwarteten PV-Überschuss, höchstens die Ladeleistung des
+  Speichers. Um diese Energie senkt er davor die Ladekurve. Mit dem Beginn des
+  Fensters gilt wieder die normale Kurve.
+- Das Tagesziel, ein selbst eingestelltes Zwischenziel bis zu seiner Uhrzeit und
+  der erste Punkt der Ladekurve bleiben bestehen. Der Schalter entlädt den
+  Speicher nicht; ist er morgens schon voll, entsteht kein zusätzlicher Platz.
+- Beide Speicherregelungen lesen dieselbe Ladekurve. Notstromreserve,
+  Hausanschluss, Einspeisegrenze und Pre-Dump ändern sich nicht.
+- Der Schalter wirkt nur, wenn die Vergütung nach den Angaben unter „Netz &
+  Tarif › Einspeisevergütung (EEG)“ bei negativem Börsenpreis für mindestens
+  einen Teil der Anlage entfällt. Unvollständige Angaben meldet der
+  Config-Editor.
+- Ein fehlender oder veralteter Börsenpreis gilt nicht als negativ. Null ist
+  nicht negativ.
+- Bei eingeschalteter Direktvermarktung bleibt der Schalter ohne Wirkung; sie
+  plant den Akkuplatz selbst.
+- Vorrang haben Unwetterschutz, Schlechtwetterreserve und ein manueller
+  Ladeanker. Ohne verlässliche PV-Prognose oder bei einem laut Prognose nicht
+  erreichbaren Tagesziel bleibt die normale Kurve.
+
+Der zweite Schalter „Dafür vorher ins Netz entladen“
+(`storage_negative_price_grid_discharge_enable`, ab Werk aus) erscheint, wenn der
+erste eingeschaltet ist. Fehlt trotz der gesenkten Ladekurve Platz, entlädt der
+Pre-Dump den Speicher vorher bis zu diesem Platz.
+
+- Der fehlende Platz ist die im Fenster ladbare Energie abzüglich des Platzes,
+  der bis zum Ende des Entladefensters ohnehin frei ist; der bis dahin erwartete
+  Hausverbrauch zählt genau einmal mit. Verlangt der Abregelschutz mehr, gilt
+  dessen Bedarf; beide werden nicht addiert.
+- Es gelten die Pre-Dump-Regeln: Untergrenze, Startfenster, Ende vor dem
+  Kurvenstart, Morgenpuffer, Notstromreserve und Einspeisegrenze. Statt des
+  ersten Kurvenpunkts begrenzen Pre-Dump-Untergrenze und Morgenpuffer die
+  gesenkte Ladekurve.
+- Entladen wird nur, wenn der Börsenpreis im ganzen Entladefenster bekannt und
+  nicht negativ ist.
+- Erlaubt eine Einstellung das Laden des Speichers aus dem Netz (Marktladen,
+  Preis-Boost, Unwetterschutz, Notstromvorhaltung, Lastspitzen), entfällt das
+  vorherige Entladen. Entladene Energie wird so nicht mit Netzstrom ersetzt.
+
+Jede zusätzliche Entladung lässt den Akku altern. Scheint die Sonne schwächer als
+vorhergesagt, fehlt die entladene Energie abends und wird aus dem Netz bezogen.
+
+Statuszeile, Speicherplan und Log nennen Grund und Zeit, zum Beispiel
+„Ladekurve hält Platz für negativen Börsenpreis 11:00–15:00“. Fällt die Sonne im
+Fenster schwächer aus als vorhergesagt, kann abends Ladung fehlen. Lädt täglich
+ein Auto mit Sonnenstrom, vermeidet das Freihalten geschätzt nur etwa die Hälfte
+der Einspeisung wie ohne Auto, weil das Auto einen Teil davon selbst aufnimmt.
+Wartet mit der neuen Speicherregelung ein Auto in `PV-Kurve ruhig`, ohne schon zu
+laden, lädt der Akku bis zum Beginn des Fensters trotzdem nur nach der Ladekurve,
+auch wenn sie ohne Absenkung genug Platz lässt. Der übrige Überschuss steht dem
+Auto zu oder geht ins Netz.
+
+### Heizstab nur bei negativem Börsenpreis (experimentell)
+
+Das Feld „PV-Auto“ des Heizstabs (`hs_auto_mode`) kennt drei Werte. Es steht im
+Config-Editor unter „Peripherie › Verbraucher › Heizstab und
+Warmwasser-Wärmepumpe“. Ist der Heizstab als Wärmepumpen-Typ eingetragen, steht
+es bei der Wärmepumpe unter „Anbindung“ und heißt „PV-Auto-Modus“.
+
+| Auswahl | Verhalten |
+|---|---|
+| `Aktiviert` (1, ab Werk) | Der Heizstab nutzt überschüssigen Solarstrom, sobald er reicht. |
+| `Manuell` (0) | Die Automatik schaltet den Heizstab nie ein. |
+| `Nur bei negativem Börsenpreis` (2) | Bei negativem Börsenpreis wie `Aktiviert`, sonst wie `Manuell`. |
+
+- Die Zeiten stehen im Speicherplan. Eine Viertelstunde zählt nur, wenn ihr
+  Börsenpreis bekannt und negativ ist und an diesem Tag für mindestens einen Teil
+  der Anlage die Einspeisevergütung entfällt. Maßgeblich sind die Angaben unter
+  „Netz & Tarif › Einspeisevergütung (EEG)“.
+- Ist die ganze Anlage betroffen, kostet der Strom für den Heizstab in dieser Zeit
+  keine Vergütung. Ist nur ein Teil betroffen, entgeht für den anderen Teil weiter
+  Vergütung. Unter 100 kW gilt die Regel erst ab dem 1. Januar nach dem Einbau des
+  intelligenten Messsystems.
+- Der Heizstab nutzt nur eigenen Überschuss. Die Auswahl gibt keinen zusätzlichen
+  Netz- oder Akkustrom frei; Wolkenpuffer, Reihenfolge der Verbraucher,
+  Mindestüberschuss, Mindest-SoC, Notstromreserve und Hausanschluss gelten wie bei
+  `Aktiviert`.
+- Am Ende der Zeit schaltet der Heizstab-Dienst mit seinem nächsten Regeltakt aus.
+  Fehlt der Speicherplan oder ist er älter als 30 Minuten, bleibt der Heizstab aus.
+- Die Auswahl gilt für ELWA, Modbus-Heizstäbe und Shelly-Relais. So lässt sich auch
+  ohne unterstützte Wärmepumpe ein eigener Heizstab nutzen.
+- Ein manuelles Vollgas führt der Heizstab-Dienst unabhängig davon aus. Die globale
+  Automatik geht immer vor.
+- Auf der Heizstab-Seite stehen dieselben drei Werte im Auswahlfeld: „PV-AUTO AN“,
+  „PV-AUTO AUS“ und „NUR BEI NEGATIVPREIS“ (nur bei negativem Börsenpreis).
+
+Außerhalb dieser Zeiten nennt der Status des Heizstabs den Grund, zum Beispiel
+„Wartet auf negativen Börsenpreis - Heizstab aus, nächster ab 11:00“.
+
 ## Wallbox-Regelung
 
 Die Wallbox-Regelung arbeitet pro Wallbox mit Modus, Mindest-SoC, Budget und
@@ -879,10 +974,10 @@ Hysterese. Die sichtbaren Nutzer-Modi sind bewusst klein gehalten:
 | UI-Modus | Bedeutung |
 |---|---|
 | `Beobachten` (intern `Aus`) | E3DC-Control beobachtet, die Wallbox bzw. der E3DC regelt selbst. Beim bewussten Wechsel und beim Fortsetzen einer Pause in diesem Modus wird einmalig die Grundeinstellung freigegeben. Pause und Not-Aus stoppen weiterhin sofort. Geplantes Netzladen bleibt gesperrt. |
-| `PV-Kurve ruhig` | E3DC-Control lädt aus PV-Überschuss entlang der Speicher-Ladekurve mit Hysterese. Das Wolkenkontingent gilt nur unterhalb des Kurvenkorridors. Unter dem Korridor erhält die Wallbox bei ausgeschalteter zentraler PV-Aufteilung den reinen PV-Überschuss. Mit experimenteller zentraler PV-Aufteilung wird der Kurvenbedarf zuerst vom absoluten Wallboxrahmen abgezogen (Abschnitt „Akkustützung der Wallbox in `PV-Kurve ruhig` nach Korridorlage“). |
+| `PV-Kurve ruhig` | E3DC-Control lädt aus PV-Überschuss entlang der Speicher-Ladekurve mit Hysterese. Das Wolkenkontingent gilt nur unterhalb des Kurvenkorridors. Unter dem Korridor erhält die Wallbox den reinen PV-Überschuss (Abschnitt „Akkustützung der Wallbox in `PV-Kurve ruhig` nach Korridorlage“). |
 | `Grundladung stabil` | Wie PV-Kurve ruhig, aber mit stabiler 1p/3p-Grundladung, solange `wbminSoc` laut Planung erreichbar bleibt. |
-| `PV + Akku bis Untergrenze` | Das Auto darf PV plus Hausspeicher oberhalb der Hausakku-Untergrenze nutzen. In der Haltezone direkt über der Untergrenze folgt die Wallbox dem PV-Rahmen des Speichers; der Akku überbrückt bis zum normalen Unterdeckungsstopp ohne eigenes Energiekonto. Oberhalb der Haltezone ist die Entladestützung freigegeben; die Ladegrenze folgt weiter der Ladekurve, einschließlich nötiger Ladung zur Vermeidung von Abregelung. Mit experimenteller zentraler PV-Aufteilung führt unterhalb der Haltezone bei geschlossenem Tor der Kurvenbedarf den Akkuanteil. Unterhalb der Grenze lädt das Auto wie in `PV-Kurve ruhig` nur aus PV-Überschuss, der Speicher stützt nur Hausverbrauch und Wärmepumpe, Netz bleibt außen vor. |
-| `Sofort bis Preislimit` | E3DC-Control bietet bei ausreichender Leistung sofort PV und Hausspeicher bis zur Hausakku-Untergrenze an. Der aktuelle Preis begrenzt spontanen Netzstrom. Echte Ladepläne und bestätigte Marktfreigaben können Netzstrom unabhängig davon freigeben. |
+| `PV + Akku bis Untergrenze` | Das Auto darf PV plus Hausspeicher oberhalb der Hausakku-Untergrenze nutzen. In der Haltezone direkt über der Untergrenze folgt die Wallbox dem PV-Rahmen des Speichers; der Akku überbrückt bis zum normalen Unterdeckungsstopp ohne eigenes Energiekonto. Oberhalb der Haltezone ist die Entladestützung freigegeben; die Ladegrenze folgt weiter der Ladekurve, einschließlich nötiger Ladung zur Vermeidung von Abregelung. Unterhalb der Grenze lädt das Auto wie in `PV-Kurve ruhig` nur aus PV-Überschuss, der Speicher stützt nur Hausverbrauch und Wärmepumpe, Netz bleibt außen vor. |
+| `Sofort bis Preislimit` | E3DC-Control bietet bei ausreichender Leistung sofort PV und Hausspeicher bis zur Hausakku-Untergrenze an. Der aktuelle Preis begrenzt spontanen Netzstrom. Echte Ladepläne und bestätigte Marktfreigaben können Netzstrom unabhängig davon freigeben. Mit der neuen Speicherregelung (experimentell) lädt die Box außerhalb ihres Netzfensters beim Hausspeicher wie `PV-Kurve ruhig` (nur PV und Wolkenkontingent, kein Akkustart); im Netzfenster und mit der bestehenden Speicherregelung bleibt es wie beschrieben (Abschnitt „Akkustützung der Wallbox in `PV-Kurve ruhig` nach Korridorlage“, Punkt 9). |
 | `Akku bis Abfahrt` | Lädt im Freigabefenster vor der Abfahrtszeit aus PV und Hausspeicher bis zur Hausakku-Untergrenze `wbminsoc`; Netzladen bleibt gesperrt. Außerhalb des Fensters, zur Abfahrtszeit und bei erreichtem Fahrzeugziel wird gestoppt; an der Untergrenze kann mit ausreichendem PV-Anteil weitergeladen werden (`wb<n>_battery_departure_time`, `wb<n>_battery_departure_window_h`). |
 
 Geplantes Netzladen per Zeitfenster/Slot darf in allen aktiven Modi laden und
@@ -1159,29 +1254,38 @@ EVU-Sperre, Inselbetrieb, Hausanschlussgrenze, eine zu kalte Wärmequelle und Uh
 
 Im Inselbetrieb werden alle Kanalbesitzer sofort zurückgenommen, auch Preis- und
 Prognosepausen; die Wärmepumpe übernimmt wieder ihre eigene Regelung.
-Bei Netzbezug wartet die WP auf eine von E3DC-Control abschaltbare Wallbox,
-während diese am Mindeststrom lädt oder einen Phasenwechsel bzw. Stopp bestätigt.
+
+Steht die Akku- oder Netzstützung auf 0, zählt ein Akku- oder Netzanteil der
+laufenden WP wie fehlende Sonne: Er beendet den PV-Boost erst nach der normalen
+Wolkenfrist (`wp_pv_boost_release_s`) und frühestens nach der Mindestlaufzeit.
+Kurze Wolken kosten so etwas Akku- oder Netzenergie, aber keinen Verdichterstopp.
+Nach 60 Sekunden durchgehender Deckung beginnt die Frist neu; bei leerem Akku
+kann wechselnde Bewölkung deshalb wiederholt Netzstrom kosten.
+
+Lädt eine von E3DC-Control geregelte Wallbox aus Sonne und kommt mehr als
+200 W Strom aus dem Netz, zählt der Netzanteil der WP zuerst bei der Wallbox:
+Sie nimmt mit ihrer eigenen Regelung zurück (Strom absenken, bei zu wenig
+Leistung nach drei Minuten und nach der Mindestladezeit stoppen). So lange
+läuft der PV-Boost weiter, und das Netz-Wh-Konto der WP bleibt stehen; jede
+Wattstunde zählt genau einmal. Danach zählt das Konto der WP.
 Das gilt unabhängig von der Verbraucherrangfolge, auch bei Netzunterstützung auf 0.
-Ein gesperrter Akkuanteil wird dadurch nicht freigegeben. Die Wolkenfrist der WP ruht
-während dieses Wartens. Ein fehlender Beleg wird höchstens 60 Sekunden überbrückt;
-ein bestätigter Ladestopp beendet das Warten mit der nächsten frischen Statusprobe.
-Die Frist folgt dem Fortschritt des Wallbox-Netzkontos, endet aber spätestens
-nach 30 Minuten je Ladevorgang, vom Beginn bis zum belegten Ladeende.
-Nur ein belegtes Ladeende erlaubt eine neue Frist desselben Ladepunkts. Ein Phasenwechsel oder ein neuer WP-Auftrag setzt
-die Frist nicht zurück. Zwei Ladepunkte werden getrennt verfolgt.
-Die Wallbox-Schwelle ist auf höchstens 40 Wh begrenzt. Für ihr Netzkonto gelten
-die eingestellte Netzbezugstoleranz und die laufende Verringerung des Kontostands
-(Standard: 200 W Toleranz und Verringerung entsprechend 80 W). Während des
-belegten Wallbox-Mindesthalts zählt auch die WP erst oberhalb ihrer Summe,
-standardmäßig 280 W, mindestens jedoch 200 W. Kleiner Netzbezug darunter wird
-auch bei einer Netzunterstützung von 0 W/0 Wh nicht gezählt.
-Ohne diesen Mindesthalt gilt für die WP weiterhin das 200-W-Band.
-Als Ladung gilt eine Wallbox-Aufnahme über 200 W, unabhängig von der Netztoleranz.
+Das Warten gilt auch, wenn der Akku einen Teil trägt; zusätzliche
+Stützung wird dadurch nicht frei. Die Wolkenfrist der WP ruht
+während dieses Wartens. Das Warten endet spätestens nach zusammen 30 Minuten je
+Ladevorgang; bei höchstens 2.500 W dauerndem WP-Netzanteil sind das höchstens
+1,25 kWh je Ladevorgang. Nur ein belegtes Ladeende erlaubt eine neue Frist
+desselben Ladepunkts, weder ein Phasenwechsel noch ein neuer WP-Auftrag. Zwei
+Ladepunkte werden getrennt verfolgt. Ein bestätigter Ladestopp beendet das
+Warten mit der nächsten frischen Statusprobe. Fehlt der frische Wallbox-Beleg,
+zählt der Netzanteil sofort im Konto der WP; der Boost bleibt dann noch
+höchstens 60 Sekunden stehen. Belegt eine frische Messung das Ende von Ladung
+oder Netzbezug, gibt es diesen Nachlauf nicht. Ein Wechsel des Auftrags, etwa
+durch den Komfort-Timer, wartet nie auf die Wallbox.
+Als Ladung gilt eine Wallbox-Aufnahme über 200 W; Standby zählt nicht.
 Wallboxen mit eigener Ladeentscheidung (etwa openWB als Hauptregler) sowie
-Sofort-, Netz- und Preisladung begründen kein
-Warten; Standby zählt nicht als Ladung. Die WP zählt ihren zugeordneten Anteil
-währenddessen weiter. Fehlt eine Einzelmessung, entsteht kein gemessenes
-Netzende; ohne gültigen Wallbox-Beleg gelten Bilanz und normale Wolkenfrist.
+Sofort-, Netz- und Preisladung begründen kein Warten. Fehlt eine
+Einzelmessung, entsteht kein gemessenes Netzende; ohne gültigen Wallbox-Beleg
+gelten Bilanz und normale Wolkenfrist.
 
 Bei Luxtronik im Messwertbetrieb kann der PV-Boost eine bereits laufende
 Warmwasserbereitung übernehmen und ihr Ziel anheben. Voraussetzung sind eine
@@ -1266,6 +1370,48 @@ Bei ausgeschaltetem Timer gilt ganztägig `ww_eco` als Voreinstellung.
 Dieser Grund-Sollwert bleibt auch bei niedrigem SoC, Notstromreserve,
 Nutzer-`Aus` und wirtschaftlichen Sperren erhalten. Geschrieben wird nur bei
 Änderung oder abweichender gültiger Rücklesung.
+
+#### Warmwasser bei negativem Börsenpreis (experimentell)
+
+Die Auswahl „Warmwasser bei negativem Börsenpreis“ (`ww_negative_price_mode`, ab
+Werk „Wie gewohnt“) steht im Config-Editor bei der Warmwasserzeit und gilt für
+alle Wärmepumpen, die diese Warmwasserzeit nutzen.
+
+- „Wärmepumpe wartet auf das Fenster“ (`1`): Liegt an einem Tag ein Fenster mit
+  negativem Börsenpreis in der Warmwasserzeit, beginnt die Warmwasserzeit erst
+  mit dem Fenster. Bis dahin gilt `ww_eco`, und der PV-Boost für Warmwasser
+  wartet mit. Beginnt die Warmwasserzeit früh am Morgen, ist das Wasser an
+  solchen Tagen auch morgens kühler.
+- Ab dem Fensterbeginn gilt `ww_normal` wie gewohnt bis `wwbis`, auch wenn das
+  Fenster nicht reicht. Ändert sich der Plan danach, springt der Beginn nicht
+  zurück, auch nicht nach einem Neustart.
+- Eine schon laufende Warmwasserladung und die Mindestlaufzeit bleiben erhalten.
+  „Warmwasser sofort“ hat Vorrang. Heizung, Pre-Dump und Preis-Boost ändern sich
+  nicht.
+- Im Winter heizt der PV-Boost anderer Wärmepumpen als Luxtronik Heizung und
+  Warmwasser mit einem gemeinsamen Signal; er wartet dann nicht.
+- Lücken bis zu einer Stunde, in denen der Börsenpreis nicht negativ ist, zählen
+  zum Fenster. Das gilt auch für den Heizstab mit „Nur bei negativem
+  Börsenpreis“: Er schaltet dafür nicht aus und wieder ein.
+- Ein Fenster zählt nur bei bekanntem negativem Börsenpreis und nur, wenn die
+  Vergütung nach den Angaben unter „Netz & Tarif › Einspeisevergütung (EEG)“ für
+  mindestens einen Teil der Anlage entfällt. Ohne Fenster, ohne Speicherplan der
+  letzten 30 Minuten, bei ausgeschaltetem Software-Timer und bei ausgeschalteter
+  Automatik gilt die eingestellte Warmwasserzeit.
+- Das Fenster gibt weder Netzstrom noch Akkustrom frei.
+- „Heizstab der Wärmepumpe heizt im Fenster“ (`2`, nur Luxtronik): Zusätzlich
+  heizt im Fenster der Heizstab der Wärmepumpe, siehe `doc/Luxtronik.md`,
+  Abschnitt „Heizstab bei negativem Börsenpreis“. Bei anderen Wärmepumpen wirkt
+  die Auswahl wie `1`.
+
+Welche Auswahl passt:
+
+| Anlage | Auswahl |
+|---|---|
+| Vergütung entfällt für die ganze Anlage | „Heizstab der Wärmepumpe heizt im Fenster“ (nur Luxtronik): Er kostet im Fenster keine Vergütung und spart Verdichterläufe. |
+| Vergütung entfällt nur für einen Teil | „Wärmepumpe wartet“ ist günstiger, weil der ältere Teil weiter vergütet wird. |
+| Regel gilt noch nicht (kein intelligentes Messsystem oder erstes Kalenderjahr) | „Wie gewohnt“: Jede kWh wird voll vergütet; der Heizstab kostet entsprechend mehr. |
+| Wärmepumpe ohne Luxtronik | Eigener schaltbarer Heizstab mit „Nur bei negativem Börsenpreis“. |
 
 Auch während einer E3DC-Datenlücke folgt der Warmwasser-Grundwert dem
 Timerfenster. Voraussetzung ist eine frische, gültige Rücklesung der
@@ -1617,6 +1763,9 @@ Je Ladepunkt und Zyklus gilt eine Anteilsquelle: Netz bei ausdrücklicher
 Netzfreigabe; Akku in „PV + Akku bis Untergrenze“, außerhalb des Netzfensters
 in „Sofort bis Preislimit“ und im Abfahrtsfenster in „Akku bis Abfahrt“, jeweils
 mit gültigem SoC, offener Untergrenze und Speicherautorisierung; sonst PV.
+Führt die neue Speicherregelung, ist die Anteilsquelle von „Sofort bis
+Preislimit“ außerhalb des Netzfensters PV, außer im Pre-Dump (Akkurecht je Box,
+Abschnitt Akkustützung nach Korridorlage, Punkt 9).
 Netzboxen erhalten ihren zulässigen Höchststrom ohne Verbrauch des
 Speicherbudgets. Die frisch gemessene Netzboxleistung wird genau einmal vom Gesamtbudget
 abgezogen. Bei unbekannter oder mehr als 15 Sekunden alter Netzboxmessung
@@ -1633,9 +1782,9 @@ direkt dem Anteil, abwärts auf das Geräteraster gerundet. Ein Totband von 1 A
 verhindert Änderungen bei kleinen Budgetschwankungen; es gibt keine
 Anhebungstreppe und keine zusätzliche Bestätigungszeit.
 
-Ein PV- oder Akkustart braucht 60 Sekunden ausreichenden Anteil; eine freigegebene Netzquelle startet ohne diese Wartezeit. Kurze Unterdeckung führt
-zum Mindeststrom, solange Stützung autorisiert ist: bei „PV-Kurve ruhig“ nur
-aus dem Wolken-Kontingent, bei „Grundladung stabil“ nur solange die bestehende
+Ein PV- oder Akkustart braucht 60 Sekunden ausreichenden Anteil; führt die neue Speicherregelung (experimentell), braucht ein Start aus Sonne mindestens das 1,1-Fache der Mindestladeleistung (liegt der Höchststrom der Wallbox darunter, genügt ihre Höchstleistung). Eine freigegebene Netzquelle startet ohne diese Wartezeit. Kurze Unterdeckung führt
+zum Mindeststrom, solange Stützung autorisiert ist: bei „PV-Kurve ruhig“
+unter dem Korridor nur aus dem Wolken-Kontingent, bei „Grundladung stabil“ nur solange die bestehende
 Grundladungsbedingung gilt, bei Akkubetriebsarten nur oberhalb der Untergrenze.
 Haltestützung erlaubt keinen Start aus fehlender Quelle. Nach drei Minuten
 Unterdeckung und mindestens fünf Minuten Ladung endet die Sitzung regulär;
@@ -1746,6 +1895,10 @@ Mindeststrom und nach 60 Sekunden ein Stopp über den bestehenden Befehlsweg.
 
 „Sofort bis Preislimit“ startet im freigegebenen Netzfenster ohne Wartezeit. Das Ende des
 Netzfensters stoppt im ersten Zyklus. Ein späterer Start mit anderer freigegebener Quelle benötigt erneut 60 Sekunden ausreichenden Anteil.
+Mit der neuen Speicherregelung (experimentell) ist diese andere Quelle außerhalb des Netzfensters
+nur PV: Die Box startet dann nicht aus dem Hausspeicher und erhält bei Wolken dieselbe Akkuhilfe
+wie `PV-Kurve ruhig` (unter dem Korridor nur das Wolkenkontingent). Mit der bestehenden Speicherregelung bleibt der Hausspeicher bis zur
+Untergrenze als Quelle.
 „Akku bis Abfahrt“ startet nur im Abfahrtsfenster, stoppt am Fensterende,
 zur Abfahrtszeit und bei erreichtem Fahrzeugziel. An der Hausakku-Untergrenze
 kann es mit ausreichendem PV-Anteil weiterladen. Die Speicherentscheidung bei
@@ -1951,7 +2104,7 @@ bestehenden Regelung. Sie berechnet selbst:
   PV-Überschuss der Wärme zuteilen.
 - **Verbraucherbudget:** Betriebsrecht und Zusatzbudget getrennt (laufende Wärme
   ohne eigenen Akkuvertrag darf weiterlaufen, bekommt aber kein zweites Budget),
-  Startangebote mit Annahme über die Messung und Wartezeit, Wärme-Nachlauf nach
+  freie Leistung für den Start der Wärmepumpe ohne Buchung, Wärme-Nachlauf nach
   einem Prioritätswechsel auf monotoner Uhr, Phasenumschaltungen und
   Datenausfälle der Wallbox mit eigenem Gedächtnis. Bei „Automatik aus“ zieht
   die Vergleichsrechnung die automatische Wärmefreigabe zurück. Die
@@ -1969,8 +2122,8 @@ beginnt ohne altes Reservegedächtnis. Stunden- und Tageswerte bleiben höchsten
 vierzehn Tage erhalten. Feste Stundenzeilen enthalten Klassen, Abdeckung,
 Laufzeit, unerklärte Episoden, verdeckte Schrankenkonflikte, fehlende
 Teilfunktionen und Diagnosezähler; Zähler ersetzen einzelne Ereignisse.
-Gedächtnisse der neuen Regelung (Viertelstunde der Lastspitzen, Startangebote,
-Nachlauf, Datenausfall) bleiben bei einem Dienstneustart im selben Boot erhalten.
+Gedächtnisse der neuen Regelung (Viertelstunde der Lastspitzen, Nachlauf,
+Datenausfall) bleiben bei einem Dienstneustart im selben Boot erhalten.
 Die Diagnose enthält keine dauerhafte Aufzeichnung einzelner Regelzyklen.
 
 Das Diagnosepaket „Forum kompakt“ enthält den Vergleichsstand
@@ -2059,6 +2212,56 @@ ist der Rückweg; je Zyklus gibt es einen Entscheider und einen Ausgang.
   für ein späteres teureres Preisfenster zurück (Markt-Entladesperre), lädt die
   PV nur innerhalb der Ladekurve. „Speicherladung auf E3DC-DC begrenzen“ gilt in
   beiden Fällen.
+- **Tagesziel laut Prognose nicht erreichbar:** Meldet die Planung, dass das
+  Tagesziel mit der erwarteten PV nicht erreichbar ist, lädt der Speicher, was
+  die Sonne bringt: Die Ladegrenze ist bis zur Gerätegrenze offen, auch über dem
+  Korridor der Ladekurve, wie bei der bestehenden Regelung. Die Aufteilung mit
+  der Wallbox bleibt wie eingestellt: Vom PV-Budget der Verbraucher zieht der
+  Speicher weiter nur den Bedarf der Ladekurve ab, PV, die das Auto nicht nimmt,
+  lädt den Akku statt ins Netz zu gehen. Unverändert gelten Halte- und
+  Ladeaufträge (auch der feste Ladewert, während das Auto gewollt aus dem Netz
+  lädt), die Ladesperre, die Ladereservierung der Direktvermarktung und
+  „Speicherladung auf E3DC-DC begrenzen“; mit dieser Einstellung bleibt es bei
+  der Ladekurve.
+- **Nach dem Ende der Ladekurve:** Das Tagesziel ist ein Mindeststand. Ist das
+  Ende der Ladekurve vorbei, begrenzt sie das Laden nicht mehr: Der Speicher lädt
+  mit der restlichen Sonne bis zur Gerätegrenze, auch über das Tagesziel hinaus,
+  wie bei der bestehenden Regelung im Freilauf. Ein ladendes Auto behält seinen
+  Anteil; der Speicher nimmt, was Haus und Verbraucher übrig lassen. Unverändert
+  gelten die Notstromreserve, Halte- und Ladeaufträge, die Ladesperre, die
+  Ladereservierung der Direktvermarktung, „Speicherladung auf E3DC-DC begrenzen“
+  (dann höchstens die E3/DC-PV-Leistung) und das Freihalten von Akkuplatz vor
+  einem noch kommenden Fenster mit negativem Börsenpreis. Hält der Speicher
+  Energie für ein teureres Preisfenster zurück, gilt die Ladekurve, bis ihre
+  Punkte eine Stunde nach dem Ende auslaufen.
+- **Wartendes Auto in „PV-Kurve ruhig“ (Korridorrest):** Steht an einer
+  geregelten Wallbox ein gestecktes Auto, das laden darf, aber nicht lädt (auch
+  ein volles), und liegt der Speicher im Korridor der Ladekurve, lädt der
+  Speicher den Überschuss frei bis zur Korridor-Obergrenze, statt ihn ins Netz
+  zu speisen. Vom PV-Budget des Autos zieht er in dieser Zeit die Steigung der
+  Korridor-Untergrenze ab, unabhängig vom Ladestand; das Auto startet nach der
+  Startschwelle der neuen Regelung (nächster Punkt).
+  Mit dem Start des Autos, am Deckel oder beim Verlassen des Korridors gilt
+  wieder die Ladekurve; der Wechsel folgt der vorhandenen Zeit- und
+  Energiehysterese des Speichers. Ausgenommen sind beobachtete oder unbekannte
+  Wallboxen an der Anlage, jedes Ausschalten durch den Nutzer (Pause, Not-Aus,
+  Sperre des Ladepunkts, Modus „Beobachten“), die aktive Notstromreserve,
+  veraltete Messwerte (Wallbox, PV oder Hausverbrauch), Aufträge an den Speicher,
+  die Ladereservierung der Direktvermarktung und das Freihalten von Akkuplatz vor
+  negativen Börsenpreisen bis zum Beginn des Fensters. „Speicherladung auf E3DC-DC
+  begrenzen“ gilt weiter. Die bestehende Speicherregelung bleibt unverändert.
+- **Startschwelle der Wallbox:** Führt die neue Speicherregelung, startet ein
+  Auto aus Sonne erst, wenn sein Budget 60 Sekunden lang das 1,1-Fache der
+  Mindestladeleistung trägt (liegt der Höchststrom der Wallbox darunter, genügt
+  ihre Höchstleistung); gestoppt wird weiter erst unter dem einfachen, nach drei
+  Minuten Unterdeckung und der Mindestladezeit. Die Lücke dazwischen verhindert,
+  dass das Auto bei knapper Sonne mehrmals in der Stunde startet und stoppt.
+  Starts mit Netzfreigabe (Netzladen, Ladepläne, das freigegebene Netzfenster
+  von „Sofort bis Preislimit“) und Starts mit Akkuanteil (Pre-Dump, „PV + Akku“)
+  starten beim einfachen Wert; startet ein Modus aus Sonne, etwa „Sofort bis
+  Preislimit“ außerhalb des Netzfensters, gilt die Schwelle. Die Wallbox erkennt die Führung am frischen
+  Budget der neuen Regelung; fehlt es oder ist es nicht frisch, gilt wie unter
+  der bestehenden Speicherregelung der einfache Wert.
 - **Anzeige und Diagnose:** Die Installationszentrale zeigt unter „Neue
   Speicherregelung“, welche Regelung führt, Code und Satz des letzten Schritts,
   nach einem Rückweg den Grund im Klartext mit Zeitpunkt und festem Code (etwa

@@ -69,7 +69,9 @@ Seit 5.2.2a trennt die Anzeige drei Werte bewusst:
   historischen PV-Spitzen, Kaltwind-/Temperaturfaktor und Live-Cloud-Edge
   plausibel vorhalten kann. Das ist kein offener Entladeauftrag.
 - `Pre-Dump-Bedarf`: die tatsächlich geplante Vorab-Entladeenergie bis zum
-  Kurvenstart. Nur dieser Wert darf einen aktiven Pre-Dump auslösen.
+  Kurvenstart. Nur dieser Wert darf einen aktiven Pre-Dump auslösen. Der bis
+  dahin erwartete Hausverbrauch leert den Akku ohnehin: Er zählt im Zielladestand
+  genau einmal, auch wenn die Planung schon vor dem Entladefenster entsteht.
 
 Ein Header wie `6,4 kWh frei / Reserve max 10,7 kWh` bedeutet daher nicht, dass
 noch 4,3 kWh fehlen. Er bedeutet: aktuell sind 6,4 kWh Speicherplatz frei, und
@@ -152,6 +154,12 @@ Regelaufträge verwendet werden. Eine maximale Headroom-Reserve ist dagegen ein
 Diagnosewert für den ungünstigsten plausiblen Tagesverlauf, nicht automatisch
 Energie, die morgens heraus muss.
 
+Das Freihalten vor negativen Börsenpreisen (experimentell, ab Werk aus) senkt nur
+die Ladekurve. Es erzeugt weder Abregeldruck noch Pre-Dump-Bedarf. Erst der eigene
+Schalter „Dafür vorher ins Netz entladen“ (experimentell, ab Werk aus) lässt den
+Pre-Dump den dort fehlenden Platz schaffen, mit denselben Grenzen wie beim
+Abregelschutz.
+
 ## Punktlandung statt Pulver verschießen
 
 Der Manager entlädt nicht am Anfang des erlaubten Fensters sofort mit maximaler
@@ -202,6 +210,13 @@ Aktuell gilt:
   Fahrzeug. Beim Entladen und späteren Wiederaufladen des Speichers gehen dabei
   zusammen grob 10 % verloren, und der Speicher durchläuft einen zusätzlichen
   Teilzyklus.
+  Führt die neue Speicherregelung (experimentell) den Speicher, lädt das Auto
+  im Pre-Dump mit vollem Strom: Sein Akkuanteil ist die maximale
+  Entladeleistung abzüglich des Hausbedarfs, nicht die geplante mittlere
+  Entladung. Das Pre-Dump-Ziel bleibt gleich und wird früher erreicht; es geht
+  mehr Energie ins Auto und weniger ins Netz. Wärmepumpe, Heizstab und die
+  Entladung ins Netz folgen weiter der geplanten Leistung. Unter der
+  bestehenden Speicherregelung bleibt das Budget unverändert.
 - Wärmepumpe: Der Energy Manager meldet die echte elektrische Leistung in die
   Ramdisk. Der Storage Manager übernimmt diese Leistung als `WP_Power` und
   zieht sie aus dem reinen Hausverbrauch heraus, damit sie im Pre-Dump nicht

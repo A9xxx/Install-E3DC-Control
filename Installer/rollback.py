@@ -101,7 +101,11 @@ def _bind_current_restore_helpers():
         ),
         "run_argv": _run_argv,
         "run_permissions": run_permissions_wizard,
-        "verify_transition_state": _verify_transition_state,
+        # Liefert den Zustand mit den Einstellungen aus dem Backup zurück.
+        "verify_transition_state": (
+            lambda state, verify=_verify_transition_state:
+            verify(state, restored_config=True)
+        ),
     }
 
 
@@ -146,7 +150,7 @@ def _restore_safety_backup(safety_backup: str, state, *, restore_helpers=None) -
         # Das verifizierte Sicherheitsbackup besitzt bereits seinen eigenen
         # Datei-, Owner- und Modusvertrag. Der aktuelle Git-Index kann zu
         # diesem älteren Backup gehören und darf ihn nicht neu interpretieren.
-        helpers["verify_transition_state"](state)
+        state = helpers["verify_transition_state"](state)
         return start_e3dc(state) and _boot_gate()
     except Exception as exc:
         rollback_logger.error(f"Sicherheitsbackup konnte nicht wiederhergestellt werden: {exc}")
@@ -199,8 +203,8 @@ def rollback(backup_dir, *, confirmed: bool = False) -> bool:
         # diesen expliziten Datei-Rückfall keine Autorität.
         if not _post_restore_storage_writer_gate(restore_helpers):
             raise RuntimeError("Storage-Migrations-/Berechtigungs-Gate fehlgeschlagen")
-        restore_helpers["verify_transition_state"](state)
-        if not start_e3dc(state):
+        restored_state = restore_helpers["verify_transition_state"](state)
+        if not start_e3dc(restored_state):
             raise RuntimeError("Dienst-/HTTP-/HA-Gate fehlgeschlagen")
         if not _boot_gate():
             hard_stop_e3dc()

@@ -34,6 +34,8 @@ from .secure_file_transaction import (
 )
 
 
+_MEMINFO = "/proc/meminfo"
+_MIN_ARBEITSSPEICHER_MB = 700
 _MAX_LEGACY_CONFIG_BYTES = 4 * 1024 * 1024
 _MAX_WEB_FILE_BYTES = 16 * 1024 * 1024
 _MAX_WEB_TREE_BYTES = 128 * 1024 * 1024
@@ -1024,6 +1026,26 @@ def _abschluss_speicherregelung(neue_konfiguration):
     print("  → Einschalten im Browser: Zahnrad öffnen, oben den Schalter „Speicherregelung aktiv“ einschalten.\n")
     return True
 
+def _arbeitsspeicher_hinweis():
+    """Hinweistext bei deutlich weniger als 1 GB Arbeitsspeicher, sonst leer.
+
+    Ein Gerät mit 1 GB meldet wegen des Grafikspeichers weniger, deshalb liegt die Schwelle bei 700 MB. Lässt sich
+    der Wert nicht lesen, gibt es keinen Hinweis; die Installation läuft in jedem Fall weiter.
+    """
+    try:
+        with open(_MEMINFO, encoding="utf-8") as datei:
+            zeile = next(z for z in datei if z.startswith("MemTotal:"))
+        megabyte = int(zeile.split()[1]) // 1024
+    except (OSError, ValueError, IndexError, StopIteration):
+        return ""
+    if megabyte >= _MIN_ARBEITSSPEICHER_MB:
+        return ""
+    return (
+        f"⚠ Dieses Gerät hat nur {megabyte} MB Arbeitsspeicher. Empfohlen ist mindestens 1 GB, zum Beispiel ein "
+        "Raspberry Pi 3 oder neuer.\n  Die Installation kann abbrechen und der Betrieb instabil sein."
+    )
+
+
 def install_all_main(headless=False, *, bind_first_install_role=False):
     """Komplette Installation mit korrekter Reihenfolge."""
     install_user = get_install_user()
@@ -1151,7 +1173,9 @@ def install_all_main(headless=False, *, bind_first_install_role=False):
         print(f"✗ Installationskontext ist nicht vertrauenswürdig: {exc}")
         return False
 
-
+    speicherhinweis = _arbeitsspeicher_hinweis()
+    if speicherhinweis:
+        print("\n" + speicherhinweis)
 
     if not headless:
         confirm = input("\nAlle Schritte ausführen? (j/n): ").strip().lower()
@@ -1558,7 +1582,7 @@ def install_all_main(headless=False, *, bind_first_install_role=False):
     print("  2. Oben rechts auf das Zahnrad tippen und „Einfache Ansicht“ wählen:")
     print("     → dort Speicher, PV-Anlage, Wallbox, Wärmepumpe und Tarif prüfen bzw. einrichten.\n")
     print("  3. Dokumentation:")
-    print("     → Weitere Infos findest du im Ordner 'Install/doc'.\n")
+    print("     → Weitere Infos stehen im Ordner 'Install/doc'.\n")
     _abschluss_speicherregelung(not use_custom_config)
 
     if failed_steps:

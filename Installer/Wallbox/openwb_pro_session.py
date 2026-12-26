@@ -195,21 +195,6 @@ def _explicit_numeric_bool(value: Any) -> Optional[bool]:
     return numeric != 0.0
 
 
-def _current_step(value: Any, default: float = 1.0) -> float:
-    step = _safe_float(value, default)
-    if step <= 0.11:
-        return 0.1
-    if step <= 0.51:
-        return 0.5
-    return 1.0
-
-
-def _round_to_step(value: float, step: float) -> float:
-    step = _current_step(step)
-    rounded = math.floor((max(0.0, float(value or 0.0)) + 1e-9) / step) * step
-    return float(int(round(rounded))) if step >= 0.99 else round(rounded, 1)
-
-
 def _state_label(state: str) -> str:
     return _STATE_LABELS.get(state, _STATE_LABELS[STATE_IDLE])[0]
 
@@ -5455,58 +5440,6 @@ def phase_wait_active(
     if actual == target or in_use == target or measured_power_w > 500.0 or min_settle_active:
         return True
     return True
-
-
-def direct_bulk_ready(
-    status: Optional[Dict[str, Any]] = None,
-    *,
-    hw_charging: bool = False,
-    stable_hw_power_w: Any = 0.0,
-) -> bool:
-    """Return True once openWB Pro/BEV confirmed that a start or phase switch is real."""
-
-    if hw_charging:
-        return True
-    st = status or {}
-    measured_power_w = max(
-        _safe_float(st.get("real_power_w", st.get("power_w", 0.0)), 0.0),
-        _safe_float(st.get("phase_power_sum_w", 0.0), 0.0),
-        _safe_float(stable_hw_power_w, 0.0),
-    )
-    return bool(measured_power_w > 500.0)
-
-
-def direct_target_amp(
-    current_amp: Any,
-    direct_amp: Any,
-    direct_direction: Any,
-    *,
-    bulk_ready: bool = False,
-    start_amp: Any = 6,
-    down_step_a: Any = 2,
-    current_step_amp: Any = 1.0,
-) -> float:
-    """Calculate openWB Pro PV-curve setpoint without slow +1A ramps after confirmation."""
-
-    step = _current_step(current_step_amp, 1.0)
-    current_value = max(0.0, _safe_float(current_amp, 0.0))
-    direct_value = max(0.0, _safe_float(direct_amp, 0.0))
-    start_value = max(6.0, _safe_float(start_amp, 6.0))
-    down_step = max(step, _safe_float(down_step_a, 2.0))
-
-    if _safe_int(direct_direction, 0) < 0:
-        if direct_value <= 0:
-            return 0.0
-        return _round_to_step(max(direct_value, current_value - down_step, 6.0), step)
-    if _safe_int(direct_direction, 0) > 0:
-        if direct_value <= 0:
-            return 0.0
-        if current_value <= 0:
-            return _round_to_step(min(direct_value, start_value), step)
-        if bulk_ready:
-            return _round_to_step(direct_value, step)
-        return _round_to_step(min(direct_value, current_value + max(1.0, step)), step)
-    return _round_to_step(current_value, step)
 
 
 def evaluate_session(

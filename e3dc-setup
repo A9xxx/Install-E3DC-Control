@@ -143,13 +143,16 @@ import sys
 
 root = os.path.realpath(sys.argv[1])
 sys.path.insert(0, root)
-from Installer.transition_context import get_transition_context
+from Installer.transition_context import get_transition_context, TransitionContextError
 
-context = get_transition_context(
-    explicit_install_path=root,
-    explicit_install_user=os.environ.get("E3DC_BOOTSTRAP_USER") or None,
-    require_trusted=True,
-)
+try:
+    context = get_transition_context(
+        explicit_install_path=root,
+        explicit_install_user=os.environ.get("E3DC_BOOTSTRAP_USER") or None,
+        require_trusted=True,
+    )
+except TransitionContextError as exc:
+    sys.exit(f"Setup abgebrochen: {exc}")
 candidate = context.venv_python
 if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
     print(candidate)

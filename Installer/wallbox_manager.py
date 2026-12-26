@@ -23,7 +23,6 @@ import os
 import sys
 import time
 import json
-import copy
 import hashlib
 import logging
 import math
@@ -240,6 +239,8 @@ def _simple_core_detail_fields(c_data):
                 **{key: inputs.get(key) for key in (
                     "live_valid", "status_valid", "budget_valid", "budget_stale",
                     "budget_timeout", "source", "share_w", "peak_w", "soc_valid", "mode")}},
+            # Letztes Anstecken für den Ladeplan; übersteht damit einen Dienstneustart.
+            "plugged_since_ts": (c_data or {}).get("_plugged_since_ts"),
             "simple_core_active": active,
             "simple_core_sentence": sentence,
             "simple_core_reason": str(simple_core.limit_display_reason(status) or "cycle_pending") if active else None,
@@ -620,63 +621,6 @@ def write_status(state_dict):
     return _write_status_raw(payload)
 
 
-def _central_wallbox_frame(budget, *, enabled=True, now_ts=None):
-    """Liest den Zentralvertrag getrennt vom bisherigen Zahlenbudget."""
-    data = budget if isinstance(budget, dict) else {}
-    split = data.get("central_pv_split")
-    now = time.time() if now_ts is None else float(now_ts)
-    ts = _wallbox_live_finite(data.get("ts"))
-    if not (enabled and isinstance(split, dict) and ts is not None and -2.0 <= now-ts < 15.0):
-        return {"active": False, "frame_w": None, "reason": "central_contract_missing_or_stale"}
-    if _wallbox_storage_budget_identity_contract(data).get("valid") is not True:
-        return {"active": False, "frame_w": None, "reason": "central_identity_invalid"}
-    value = _wallbox_live_finite(split.get("frame_w"))
-    result = {"active": True, "frame_w": max(0.0, value) if value is not None else None,
-              "reason": "central_frame_unknown" if value is None else "central_frame", "ts": ts}
-    contract = data.get("consumer_budget_contract")
-    contract = contract if isinstance(contract, dict) else {}
-    source_w = _wallbox_live_finite(contract.get("fixed_start_shared_available_w"))
-    if (contract.get("valid") is True
-            and contract.get("fixed_start_shared_source_invariant") is True
-            and contract.get("fixed_start_shared_source_blocked") == []
-            and all(_wallbox_live_finite(contract.get(key)) == 0.0 for key in (
-                "wallbox_exclusive_start_support_w", "wallbox_running_hold_support_w"))
-            and source_w is not None and source_w >= 0.0):
-        # Bereits im Verbrauchervertrag nach festen Ansprüchen gebildet;
-        # keine zweite Bruttorechnung und keine zusätzliche Ausgangsfreigabe.
-        result["restart_source_w"] = source_w
-    return result
-
-
-def _bind_central_wallbox_frames(chargers, frame, *, controlled_ids=None):
-    """Übernimmt die vorhandene Einzelzuteilung ohne erneuten Eigenlastabzug."""
-    for box in chargers:
-        box["_central_contract_invalid"] = frame.get("reason") == "central_identity_invalid"
-        if not frame.get("active") or (controlled_ids is not None and box.get("id") not in controlled_ids):
-            box.pop("_central_wallbox_frame", None)
-            continue
-        source = box.get("_session_source_watt_cap") or {}
-        value = frame.get("frame_w")
-        if source.get("public_mode") == MODE_OFF:
-            box.pop("_central_wallbox_frame", None)
-            continue
-        cap = _wallbox_live_finite(source.get("cap_w"))
-        single = min(value, cap) if value is not None and cap is not None else None
-        restart_frame = single
-        context = _wallbox_source_session_context(box)
-        restart_source = _wallbox_live_finite(frame.get("restart_source_w"))
-        if (source.get("valid") is True and source.get("allocation_scope") == "single"
-                and source.get("cycle_token") == box.get("_wallbox_cycle_token")
-                and context.get("valid") is True
-                and source.get("session_context_key") == context.get("session_context_key")
-                and restart_source is not None):
-            restart_frame = restart_source
-        box["_central_wallbox_frame"] = dict(frame, frame_w=single,
-            restart_frame_w=restart_frame,
-            cycle_token=box.get("_wallbox_cycle_token"),
-            plug_session_id=_wallbox_group_deficit_current_session_id(box))
-
-
 def _bind_prospective_one_phase_points(chargers, statuses, budget, modes, *, now_ts, valid):
     """Bindet ausschließlich den aktuellen individuellen Verbrauchervertrag."""
     source = ((budget.get("consumer_budget_contract") or {}).get("prospective_one_phase") or {})
@@ -701,63 +645,6 @@ def _bind_prospective_one_phase_points(chargers, statuses, budget, modes, *, now
             cycle_token=str(box.get("_wallbox_cycle_token") or ""))
 
 
-def _central_curve_backlog_inputs(boxes, statuses, *, config, now_ts):
-    by_id = {item.get("id"): item.get("status") or {} for item in statuses or []}
-    inputs = {}
-    for box in boxes:
-        frame = box.get("_central_wallbox_frame") or {}
-        old = box.get("_curve_backlog") or {}
-        if not frame and not old:
-            continue
-        st = by_id.get(box.get("id"), {})
-        minimum = _charger_min_amp(config, box.get("id"), 6)
-        phases = wallbox_decision.valid_phase_count(st.get("phases_actual", st.get("phases_in_use")), 0)
-        offered = _fresh_wallbox_reported_current_amp(st)
-        fresh = _wallbox_status_fresh_at(st, now_ts=now_ts, max_age_s=15.0)
-        phase = _wallbox_group_deficit_phase_progress_contract(box, st, now_ts=now_ts)
-        point = box.get("_prospective_one_phase") or {}
-        accountable_frame = frame.get("frame_w")
-        if (accountable_frame is not None and point.get("authorized") is True
-                and point.get("cycle_token") == str(box.get("_wallbox_cycle_token") or "")):
-            # Für das Defizitkonto zählt ausschließlich der frisch gebundene
-            # individuelle Wattanteil. Weder ein 3p-Nullslot noch der größere
-            # Gruppenrahmen ersetzt die Deckung des eigenen 1p-Wiederanlaufs.
-            accountable_frame = float(point["share_w"])
-        inputs[str(box.get("id"))] = dict(
-            central_active=frame.get("active") is True,
-            applicable=bool(frame.get("active") and (accountable_frame is None
-                or accountable_frame < minimum*230.0*phases)),
-            plug_session_id=_wallbox_group_deficit_current_session_id(box),
-            frame_w=accountable_frame, measured_power_w=_wb_status_real_power(st) if fresh else None,
-            measurement_valid=bool(fresh and not box.get("_central_contract_invalid")), actual_phases=phases,
-            real_charging=bool(fresh and _wb_status_real_charging(st) and _wb_status_real_power(st)>250),
-            minimum_confirmed=bool(fresh and offered is not None and abs(offered-minimum)<=0.051),
-            minimum_w=minimum*230.0*phases, minimum_amp=minimum,
-            limit_wh=wallbox_decision.curve_floor_support_wh_limit(config.get("wb_curve_floor_support_wh"), config.get("speichergroesse")),
-            sequence_active=phase.get("sequence_active") is True,
-            phase_switch_confirmed=_wallbox_group_deficit_phase_switch_confirmed(box, st),
-            phase_down_surface=_wallbox_group_deficit_phase_down_surface(box.get("charger"),
-                {"supports_phase_switch": st.get("supports_phase_switch", True),
-                 "prevent_phase_switch": box.get("prevent_phase_switch", False)}),
-            phase_down_required_w=wallbox_phase_transition.planned_reservation_power_w(
-                from_phases=phases or 3, target_phases=1, restart_amp=minimum,
-                current_step_amp=_current_step_amp_for_charger(box.get("charger"), default=1.0)))
-    return inputs
-
-
-def _store_curve_backlogs(boxes, states):
-    changed = []
-    for box in boxes:
-        value = (states or {}).get(str(box.get("id")))
-        if isinstance(value, dict) and value != box.get("_curve_backlog"):
-            box["_curve_backlog"] = copy.deepcopy(value)
-            changed.append(box)
-    # Crashfeste vorhandene Zustandsdatei; keine Geräte- oder EEPROM-Schreibzugriffe.
-    if changed:
-        return _save_wallbox_phase_state(changed)
-    return True
-
-
 def _wallbox_storage_budget_identity_contract(
     budget: Any, *, allow_pm_zero_envelope: bool = False,
 ) -> Dict[str, Any]:
@@ -766,12 +653,6 @@ def _wallbox_storage_budget_identity_contract(
 
     budget_w = budget.get("budget_w")
     ts = budget.get("ts")
-    central_unknown = bool(isinstance(budget.get("central_pv_split"), dict)
-                           and budget["central_pv_split"].get("frame_w") is None
-                           and budget_w is None)
-    if central_unknown:
-        # Die intakten Allokations-/Identitätsbindungen bleiben Pflicht.
-        budget_w = (budget.get("producer_identity") or {}).get("authorized_wallbox_budget_w")
     if type(budget_w) is not int or type(ts) is not int:
         return {"valid": False, "reason": "producer_identity_decision_type_or_budget_mismatch"}
 
@@ -893,7 +774,7 @@ def _wallbox_storage_budget_identity_contract(
 
     return {
         "valid": True,
-        "reason": "central_frame_unknown" if central_unknown else "pm_zero_envelope_only" if pm_zero_envelope else "valid",
+        "reason": "pm_zero_envelope_only" if pm_zero_envelope else "valid",
         "decision_generation": identity.get("decision_generation"),
         "producer_identity": dict(identity),
     }
@@ -991,13 +872,12 @@ def _wallbox_storage_power_budget_contract(
             "decision_generation": identity_result.get("decision_generation"),
         }
 
-    central_unknown = identity_result.get("reason") == "central_frame_unknown"
-    budget_w = float((budget.get("producer_identity") or {}).get("authorized_wallbox_budget_w", 0)) if central_unknown else float(budget.get("budget_w", 0))
+    budget_w = float(budget.get("budget_w", 0))
     pv_w, battery_w = budget.get("budget_pv_w"), budget.get("budget_battery_w")
     pv_valid = bool(budget.get("budget_pv_valid") is True
         and type(pv_w) is int and type(battery_w) is int
         and pv_w >= 0 and battery_w >= 0 and pv_w+battery_w == budget_w
-        and not freshness.get("stale") and not central_unknown)
+        and not freshness.get("stale"))
     parts = {"budget_pv_w": min(pv_w, budget_w) if pv_valid else None,
              "budget_battery_w": battery_w if pv_valid else None,
              "budget_pv_valid": pv_valid,
@@ -1025,8 +905,7 @@ def _wallbox_storage_power_budget_contract(
         "continuation_only": False,
         "stale": False,
         "source": "fresh_control_v2",
-        "reason": "central_frame_unknown" if central_unknown else "valid",
-        "central_frame_unknown": central_unknown,
+        "reason": "valid",
         "owner": "storage_manager",
         "producer_identity": identity_result.get("producer_identity"),
         "decision_generation": identity_result.get("decision_generation"),
@@ -1754,75 +1633,6 @@ def _wallbox_transient_grid_pm_output_hold_contract(
     })
     box["_transient_grid_pm_output_hold_contract"] = dict(result)
     return result
-
-
-def _fresh_storage_wallbox_budget_w(
-    budget_contract,
-    *,
-    effective_budget_w=0.0,
-    budget_ok=True,
-    live_sample_invalid=False,
-    ifc_readback_blocked=False,
-    max_age_s=10.0,
-    now_ts=0.0,
-) -> float:
-    if not budget_ok or live_sample_invalid or ifc_readback_blocked:
-        return 0.0
-    if not isinstance(budget_contract, dict) or not budget_contract:
-        return 0.0
-    schema = budget_contract.get("schema_version")
-    if schema != "wb_pv_budget_control_v2":
-        return 0.0
-    ts = budget_contract.get("ts")
-    if not isinstance(ts, (int, float)) or ts <= 0:
-        return 0.0
-    now = float(now_ts or time.time())
-    age = now - float(ts)
-    if age < 0.0 or age > float(max_age_s):
-        return 0.0
-    if budget_contract.get("force_wallbox_stop") or budget_contract.get("predump_floor_hold"):
-        return 0.0
-    try:
-        val = float(effective_budget_w)
-        if math.isnan(val) or math.isinf(val):
-            return 0.0
-        bw = float(budget_contract.get("budget_w", 0.0))
-        if math.isnan(bw) or math.isinf(bw):
-            return 0.0
-        return max(0.0, val)
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def _storage_wallbox_budget_minimum_w(budget_payload: dict = None, config_dict: dict = None) -> float:
-    if not isinstance(budget_payload, dict):
-        budget_payload = {}
-    if not isinstance(config_dict, dict):
-        config_dict = {}
-
-    for key in ("wb_min_required_w", "min_required_w"):
-        val = budget_payload.get(key)
-        if val is not None:
-            try:
-                num = float(val)
-                if num > 0.0:
-                    return num
-            except (TypeError, ValueError):
-                pass
-
-    min_amp = config_dict.get("wbminladestrom", 6)
-    try:
-        min_amp = float(min_amp)
-    except (TypeError, ValueError):
-        min_amp = 6.0
-
-    phases = budget_payload.get("phases", config_dict.get("phases", 1))
-    try:
-        phases = int(phases)
-    except (TypeError, ValueError):
-        phases = 1
-
-    return max(1380.0, min_amp * 230.0 * max(1, phases))
 
 
 def _wallbox_primary_observe_only_by_id(chargers, effective_modes):
@@ -3988,7 +3798,6 @@ def wallbox_loop_sleep_s(
     budget_stale=False,
     budget_timeout=False,
     storage_state="",
-    central_pv_split_active=False,
 ):
     """Return the next manager-loop sleep time without changing control rules."""
 
@@ -4013,8 +3822,6 @@ def wallbox_loop_sleep_s(
         if isinstance(detail, dict)
     )
     active_edge = bool(
-        central_pv_split_active
-        or
         made_changes
         or any_connected
         or any_charging
@@ -5173,6 +4980,21 @@ def _wbminsoc_floor_support_contract(
         floor_mode=storage_floor_mode(effective_public_wb_mode),
         wbminsoc_gate_open=wbminsoc_gate_open,
     )
+    # Klasse nach Korridorlage ohne Untergrenzenmodus für Boxen, die wie „PV-Kurve ruhig“ laden (Akkurecht je
+    # Box); ohne Untergrenzenmodus dieselbe Klasse.
+    curve_support_corridor = (
+        wallbox_decision.curve_battery_support_contract(
+            relation=curve_relation,
+            support_wh_used=curve_support_wh_used,
+            support_wh_limit=curve_support_wh_limit,
+            wallbox_charging=bool(wallbox_charging),
+            runtime_raise_active=False,
+            floor_mode=False,
+            wbminsoc_gate_open=wbminsoc_gate_open,
+        )
+        if storage_floor_mode(effective_public_wb_mode)
+        else curve_support
+    )
     # Grundladung stabil behält ihre kurvenunabhängige Mindeststützung.
     if (effective_public_wb_mode == MODE_BASE
             and curve_support.get("reason") == "curve_relation_missing_pv_only"):
@@ -5190,6 +5012,7 @@ def _wbminsoc_floor_support_contract(
         "wbminsoc_gate_open": wbminsoc_gate_open,
         "wbminsoc_restart_above_pct": restart_above_pct,
         "curve_support": curve_support,
+        "curve_support_corridor": curve_support_corridor,
         "floor_gate_closed": floor_gate_closed,
         "target_floor_closed": bool(
             floor_gate_closed and effective_public_wb_mode == MODE_TARGET
@@ -6059,8 +5882,6 @@ def _curve_forecast_priority_stop_contract(
     status_fresh=False,
     budget_fresh=False,
     safety_clear=False,
-    central_frame=None,
-    curve_backlog=None,
 ):
     """Trennt Prognose-Akkuvorrang von belegtem Pro-PV-Export.
 
@@ -6093,20 +5914,10 @@ def _curve_forecast_priority_stop_contract(
             if name != "forecast_stop_active"
         )
     )
-    # Nur der aktive zentrale Rahmen übergibt an das bestehende Wh-Konto.
-    # Auch dessen Endaktion bleibt beim Defizitentscheider, statt hier einen
-    # zweiten Stoppgrund vor die gebundene Aktion zu setzen.
-    account = curve_backlog or {}
-    backlog_owns_stop = bool(
-        (central_frame or {}).get("active") is True
-        and (account.get("hold_allowed") is True
-             or account.get("action_pending") in ("stop", "phase_down"))
-    )
     stop_required = bool(
         checks["forecast_stop_active"]
         and checks["curve_mode"]
         and not direct_pv_exempt
-        and not backlog_owns_stop
     )
     return {
         "contract": "curve_forecast_priority_stop_v1",
@@ -9102,22 +8913,6 @@ def _wb_timing(config, charger_id, charger_class_name=""):
 def _load_saved_car_profiles():
     return VehicleManager.load_saved_car_profiles()
 
-def _manual_soc_vehicle_identity(charger_id, max_age_s=12 * 3600):
-    """Liefere frische SoC-/Profilmetadaten ohne Sitzungsbeweis."""
-    return VehicleManager.manual_soc_vehicle_identity(
-        charger_id,
-        max_age_s=max_age_s,
-        ramdisk_dir=RAMDISK_DIR,
-        now_ts=time.time(),
-    )
-
-def _session_vehicle_key_from_status(charger_id, status=None):
-    return VehicleManager.session_vehicle_key_from_status(
-        charger_id,
-        status=status,
-    )
-
-
 def _confirmed_session_vehicle_identity(status=None):
     return VehicleManager.confirmed_session_vehicle_identity(status)
 
@@ -10033,6 +9828,43 @@ def _wallbox_disconnect_runtime_reset_authorized(c_data, status):
                 and not data.get("_openwb_pro_plug_session_id")))
         )
     return data.get("_wallbox_disconnect_confirmed") is True
+
+
+def _observe_wallbox_plugged_since(c_data, status, *, now_ts):
+    """Merkt das letzte Anstecken für den Ladeplan: 0 = nicht angesteckt, None = noch unbekannt.
+
+    Maßgeblich ist die vorhandene bestätigte Trennung je Wallbox-Typ. Statuslücken,
+    Phasenwechsel und Aufweckimpulse ändern den Zeitpunkt deshalb nicht.
+    """
+
+    since = c_data.get("_plugged_since_ts")
+    if (c_data.get("_openwb_pro_start_session_edge_contract") or {}).get("rotated") is True:
+        # openWB Pro: Ein zurückgesetzter Sitzungszähler belegt neues Anstecken auch ohne gesehene Trennung.
+        c_data["_plugged_since_ts"] = now_ts
+    elif not (
+        status.get("driver_status_valid") is True
+        and not status.get("driver_status_stale")
+        and not status.get("driver_status_glitch")
+    ):
+        return
+    elif _wb_status_connected(status):
+        c_data["_plugged_since_ts"] = since or now_ts
+    elif since is None or _wallbox_disconnect_runtime_reset_authorized(c_data, status):
+        c_data["_plugged_since_ts"] = 0
+
+
+def _restored_plugged_since_fields(charger_id, *, max_age_s=300.0):
+    """Letztes Anstecken aus dem Status des Vorlaufs; ein älterer Status belegt es nicht mehr."""
+
+    try:
+        if time.time() - os.path.getmtime(STATUS_OUTPUT_FILE) > max_age_s:
+            return {}
+        with open(STATUS_OUTPUT_FILE, encoding="utf-8") as status_file:
+            details = json.load(status_file)["wb_details"]
+        since = next(item["plugged_since_ts"] for item in details if item["id"] == charger_id)
+        return {} if since is None else {"_plugged_since_ts": float(since)}
+    except (OSError, ValueError, TypeError, KeyError, StopIteration):
+        return {}
 
 
 def _reset_wallbox_confirmed_disconnect_runtime(c_data):
@@ -11221,7 +11053,7 @@ def _openwb_pro_budget_stop_anchor_matches(c_data):
         and gate.get("blocked") is False
         and anchor.get("contract") == "wallbox_manager_zero_anchor_v1"
         and anchor.get("owner") == "wallbox_manager" and anchor.get("class") == "hard_stop"
-        and anchor.get("reason_code") in ("group_deficit_minimum_stop", "curve_backlog_stop")
+        and anchor.get("reason_code") == "group_deficit_minimum_stop"
         and anchor.get("plug_session_id") == stopped["plug_session_id"]
         and _cfg_float(completed.get("pre_stop_status_sample_ts"), 0.0)
             < _cfg_float(anchor.get("created_ts"), -1.0)
@@ -11299,13 +11131,6 @@ def _openwb_pro_standby_budget_bind(c_data, status, *, pv_source_w, allowed_w,
     phases = max(_wallbox_allocation_phase_count(c_data, st),
                  wallbox_decision.valid_phase_count((phase_contract or {}).get("effective_phases"), 0))
     required = max(6.0, float(min_amp)) * 230.0 * phases
-    central = c_data.get("_central_wallbox_frame") or {}
-    if central.get("active"):
-        # Die Gruppenzuteilung hat Fremdlast bereits berücksichtigt.
-        # Der Einzelrahmen ist hier die einzige Quelle, ohne zweiten Abzug.
-        pv_source_w = central.get("frame_w")
-        allowed_w = central.get("frame_w")
-        other_commitment_w = 0.0
     pv = _cfg_float(pv_source_w, float("nan"))
     frame = _cfg_float(allowed_w, float("nan"))
     other = _cfg_float(other_commitment_w, float("nan"))
@@ -11854,18 +11679,6 @@ def _wallbox_phase_transition_grace_active(c_data, status=None, *, now_ts=None, 
     return bool(contract.get("phase_transition_grace_active", False))
 
 
-def _openwb_phase_command_grace_active(c_data, status=None, *, now_ts=None, grace_s=120.0):
-    """Return true shortly after an openWB phase command was sent."""
-    contract = _wallbox_transient_hold_contract(
-        c_data,
-        status,
-        now_ts=now_ts,
-        phase_grace_s=grace_s,
-        openwb_phase_capable=True,
-    )
-    return bool(contract.get("phase_transition_offer_active", False))
-
-
 def _apply_running_ramp_contract(
     c_data,
     start_stop_decision,
@@ -12258,7 +12071,6 @@ def _wallbox_deficit_restart_gate_bind(
     nach dem Anstecken (kein Marker) bleibt unverändert.
     """
 
-    incoming_budget_valid = budget_valid
     box = c_data if isinstance(c_data, dict) else {}
     physical = physical_budget if isinstance(physical_budget, dict) else {}
     cfg = config if isinstance(config, dict) else {}
@@ -12348,16 +12160,6 @@ def _wallbox_deficit_restart_gate_bind(
         if source_bound:
             phases = source_phases
             required_w = source_required_w
-    central = box.get("_central_wallbox_frame") or {}
-    if central.get("active"):
-        budget_w = central.get("frame_w")
-        if budget_w is not None and required_w > 0.0 and budget_w >= required_w:
-            budget_w = central.get("restart_frame_w", budget_w)
-        pv_budget_known = budget_w is not None
-        source_hard_blocked = bool(isinstance(restart_source_budget, dict)
-                                   and restart_source_budget.get("hard_cap_blocked") is True)
-        budget_valid = bool(incoming_budget_valid and pv_budget_known and not source_hard_blocked)
-        required_w += max(230.0, 0.1*required_w)
     gate = wallbox_decision.deficit_restart_budget_stable_gate(
         previous=box.get("_wallbox_deficit_restart_budget_stable"),
         stop_completion=box.get("_wallbox_group_deficit_stop_completion"),
@@ -13412,8 +13214,6 @@ def _build_wallbox_detail_list(
                 "_vehicle_current_output_gate",
                 "vehicle_current_output_gate",
             ),
-            ("_curve_backlog", "curve_backlog"),
-            ("_central_wallbox_frame", "central_frame"),
             # Akku-Wh-Konto des Gruppen-Defizitreglers.
             (
                 "_wallbox_group_deficit_battery_support",
@@ -26114,7 +25914,7 @@ def _set_command_gate_observe_only(chargers, observe_only=False):
 _NATIVE_E3DC_STOP_EFFECT_WINDOW_S = e3dc_session._NATIVE_E3DC_STOP_EFFECT_WINDOW_S
 _NATIVE_E3DC_PROTECTION_STOP_REASON_PREFIXES = (
     "wbminsoc_", "post_policy_wbminsoc_", "native_battery_drain_", "group_deficit_",
-    "curve_backlog_", "curve_floor_", "hold_target_below_minimum", "zero_budget_stop",
+    "curve_floor_", "hold_target_below_minimum", "zero_budget_stop",
 )
 
 _NATIVE_E3DC_HARD_STOP_REASON_PREFIXES = (
@@ -26138,7 +25938,6 @@ _NATIVE_E3DC_HARD_STOP_REASON_PREFIXES = (
     "wbminsoc_floor_pause",
     "curve_floor_contingent_end_stop",
     "group_deficit_minimum_stop",
-    "curve_backlog_stop",
     "wbminsoc_floor_battery_stop",
     "wbminsoc_floor_cloud_stop",
     "wbminsoc_floor_grid_stop",
@@ -28879,9 +28678,7 @@ def _advance_wallbox_group_deficit_action(
                     data,
                     c_id=wb_id,
                     reason=(
-                        "curve_backlog_stop"
-                        if str(binding.get("reason") or "") == "curve_backlog_stop"
-                        else "curve_floor_contingent_end_stop"
+                        "curve_floor_contingent_end_stop"
                         if str(binding.get("reason") or "") == "curve_floor_contingent_end"
                         else str(binding.get("reason"))
                         if str(binding.get("reason") or "").startswith("phase_down_no_output_")
@@ -29438,19 +29235,6 @@ def _wallbox_grid_import_settle_inputs(curve_support, budget):
     }
 
 
-def _wallbox_grid_import_settle_max_w(config, live, inputs=None):
-    """Bezug, den der Speicher innerhalb der Frist höchstens ausgleichen kann.
-
-    Kurzform von ``_wallbox_grid_import_settle_reach``: ``None`` bei
-    unbekannter Reichweite oder gesperrter Frist.
-    """
-
-    reach = _wallbox_grid_import_settle_reach(config, live, inputs)
-    if reach.get("blocker"):
-        return None
-    return reach.get("reach_w")
-
-
 def _wallbox_grid_import_phase_limits(config):
     """Betriebsgrenze je Netzphase (Hausanschluss minus Wallbox-Reserve).
 
@@ -29679,10 +29463,6 @@ def _run_wallbox_group_deficit_cutover(
         item["_central_deficit_current_down_settle_active"] = False
         item["_central_deficit_current_down_settle_cycle_token"] = ""
         item.pop("_wallbox_group_deficit_downward_authority", None)
-
-    curve_inputs = _central_curve_backlog_inputs(boxes, statuses, config=config, now_ts=now_ts)
-    curve_previous = {str(box.get("id")): box["_curve_backlog"]
-                      for box in boxes if isinstance(box.get("_curve_backlog"), dict)}
 
     stop_completion = _wallbox_group_deficit_complete_confirmed_stop(
         runtime,
@@ -30010,10 +29790,6 @@ def _run_wallbox_group_deficit_cutover(
         and not live_sample_invalid
     )
     if not ready:
-        frozen = wallbox_deficit_control.advance_curve_backlogs(curve_previous, curve_inputs,
-            now_ts=now_ts, sample_valid=bool(live_snapshot_fresh and not live_sample_invalid),
-            counted_component="grid")
-        _store_curve_backlogs(boxes, frozen)
         # Schon der erste eindeutige, frische Armierungszyklus übernimmt die
         # Defizitdomäne output-fail-closed. Die zentrale Zustandsmaschine darf
         # erst im Folgetakt ausgeben; konkurrierende Legacy-Strom-, Phasen-
@@ -30059,10 +29835,6 @@ def _run_wallbox_group_deficit_cutover(
 
     previous = getattr(runtime, "group_deficit_state", None)
     previous = previous if isinstance(previous, dict) else {}
-    if curve_inputs:
-        previous = copy.deepcopy(previous)
-        previous.setdefault("schema_version", wallbox_deficit_control.STATE_SCHEMA)
-        previous.setdefault("ledger", wallbox_deficit_control._empty_ledger())["curve_backlog_by_wb"] = curve_previous
     snapshot_id = str(snapshot.get("snapshot_id") or "")
     owner_box_for_phase = next(
         (
@@ -30329,7 +30101,6 @@ def _run_wallbox_group_deficit_cutover(
                 ),
                 battery_threshold_wh=battery_support.get("threshold_wh"),
                 curve_floor_end=_floor_end,
-                curve_backlog_inputs=curve_inputs if curve_inputs else None,
                 # Ruhezustand des Budget-Kontos bei Export.
                 export_rest_contract_valid=_export_rest_live_valid,
                 battery_not_discharging=_export_rest_battery_not_discharging,
@@ -30455,7 +30226,6 @@ def _run_wallbox_group_deficit_cutover(
                 item["_wallbox_group_deficit_cutover"] = dict(result)
             return result
         runtime.group_deficit_state = decision
-        _store_curve_backlogs(boxes, (decision.get("ledger") or {}).get("curve_backlog_by_wb", {}))
         if (_floor_end.get("end_ts") is not None
                 and (decision.get("cascade") or {}).get("curve_floor_end_handled_ts") == _floor_end["end_ts"]
                 and _CURVE_FLOOR_SUPPORT.get("end_ts") == _floor_end["end_ts"]):
@@ -30668,8 +30438,6 @@ def _run_wallbox_group_deficit_cutover(
     action = decision.get("action") if isinstance(decision, dict) else {}
     action = action if isinstance(action, dict) else {}
     sequence_active = bool(
-        any(v.get("applicable") for v in curve_inputs.values())
-        or
         _cfg_float(ledger.get("grid_deficit_w"), 0.0) > 0.0
         or _cfg_float(ledger.get("grid_bucket_wh"), 0.0) > 0.0
         or _cfg_float(
@@ -34231,33 +33999,6 @@ def _openwb_pro_phase_wait_active(c_data, status=None, now_ts=None, *, stable_hw
         status,
         now_ts,
         stable_hw_power_w=stable_hw_power_w,
-    )
-
-def _openwb_pro_direct_bulk_ready(status=None, *, hw_charging=False, stable_hw_power_w=0.0):
-    return openwb_pro_session.direct_bulk_ready(
-        status,
-        hw_charging=hw_charging,
-        stable_hw_power_w=stable_hw_power_w,
-    )
-
-def _openwb_pro_direct_target_amp(
-    current_amp,
-    direct_amp,
-    direct_direction,
-    *,
-    bulk_ready=False,
-    start_amp=6,
-    down_step_a=2,
-    current_step_amp=1.0,
-):
-    return openwb_pro_session.direct_target_amp(
-        current_amp,
-        direct_amp,
-        direct_direction,
-        bulk_ready=bulk_ready,
-        start_amp=start_amp,
-        down_step_a=down_step_a,
-        current_step_amp=current_step_amp,
     )
 
 def _grid_window_stop_downgraded_for_idle_offer(c_data, *, now_ts=None, max_age_s=10.0):
@@ -38542,7 +38283,6 @@ def _phase_state_entry(c_data, now):
         ),
     }
     for source_key, target_key in (
-        ("_curve_backlog", "curve_backlog"),
         ("_wallbox_phase_transition_reservation", "phase_transition_reservation"),
         ("_openwb_pro_phase_sequence", "openwb_pro_phase_sequence"),
         ("_openwb_pro_phase_output_intent", "openwb_pro_phase_output_intent"),
@@ -38573,8 +38313,6 @@ def _phase_state_entry(c_data, now):
                     and _phase_transition_preoutput_evidence(c_data, value).get("eligible") is True):
                 continue
             entry[target_key] = value
-    if "curve_backlog" in entry and isinstance(c_data.get("_wallbox_group_deficit_stop_completion"), dict):
-        entry["curve_backlog_stop_completion"] = dict(c_data["_wallbox_group_deficit_stop_completion"])
     native_switch = _native_phase_switch_entry(c_data)
     if native_switch and (c_data.get("_native_phase_switch_restore")
                           or native_switch["last_switch_ts"] + 480.0 > now):
@@ -38588,7 +38326,6 @@ def _phase_state_entry(c_data, now):
     active = bool(
         "simple_core" in entry
         or "native_phase_switch" in entry
-        or "curve_backlog" in entry
         or
         entry["phase_3p_block_until"] > now
         or entry["openwb_pro_phase_retry_block_until"] > now
@@ -39139,9 +38876,6 @@ def _save_wallbox_phase_state(chargers):
                             )
                         else:
                             reboot_fields = _phase_passive_reboot_fields(value, now)
-                        if isinstance(value.get("curve_backlog"), dict):
-                            reboot_fields["_curve_backlog"] = value["curve_backlog"]
-                            reboot_fields["_wallbox_group_deficit_stop_completion"] = value.get("curve_backlog_stop_completion", {})
                         native_switch = value.get("native_phase_switch")
                         if isinstance(native_switch, dict) and native_switch:
                             reboot_fields["_native_phase_switch_restore"] = {
@@ -39191,12 +38925,6 @@ def _save_wallbox_phase_state(chargers):
                     item["simple_core"] = {name: round(stamp-age, 6)
                         for name, age in saved.items() if name.endswith("_age_s")
                         and stamp is not None and simple_core.number(age) is not None}
-                backlog = item.get("curve_backlog")
-                if isinstance(backlog, dict):
-                    # Den Probenzeitpunkt des Rückstandskontos verwirft das Laden (_restored_phase_fields setzt
-                    # last_sample_ts=None); er allein erneuert die Datei deshalb nicht.
-                    item["curve_backlog"] = {name: field for name, field in backlog.items()
-                        if name != "last_sample_ts"}
                 result[key] = item
             return result
         if (isinstance(existing, dict) and not existing.get("__load_error__")
@@ -39557,15 +39285,6 @@ def _restored_phase_fields(phase_state, charger_id):
                     _cfg_float(fields.get("_openwb_pro_phase_change_block_until"), 0.0))
         if duration > 0.0 and until > time.time():
             fields["_last_phase_switch_ts"] = until - duration
-    account = raw.get("curve_backlog") if isinstance(raw, dict) else None
-    if isinstance(account, dict) and account.get("schema") == wallbox_deficit_control.CURVE_BACKLOG_SCHEMA:
-        fields["_curve_backlog"] = dict(account, last_sample_ts=None, inactive_valid_s=0.0)
-        if account.get("action_pending") == "stop" and not raw.get("curve_backlog_stop_completion"):
-            fields["_curve_backlog"]["action_pending"] = ""
-        fields.setdefault("_wallbox_plug_episode_id", account.get("plug_session_id"))
-        marker = raw.get("curve_backlog_stop_completion")
-        if isinstance(marker, dict):
-            fields["_wallbox_group_deficit_stop_completion"] = dict(marker)
     native_switch = raw.get("native_phase_switch") if isinstance(raw, dict) else None
     if isinstance(native_switch, dict) and native_switch:
         fields["_native_phase_switch_restore"] = {
@@ -42150,68 +41869,6 @@ def _native_e3dc_floor_start_edge_revalidation_contract(
     return result
 
 
-def _native_e3dc_stop_latch_retry_due(
-    c_data,
-    *,
-    now_ts=None,
-    export_w=0.0,
-    grid_start_allowed=False,
-    cap_amp=0,
-    budget_ready=False,
-    charger_connected=False,
-    hw_charging=False,
-    hw_power_w=0.0,
-    priority_forced_stop=False,
-    min_amp=6,
-    retry_s=300.0,
-    soft_gap_s=60.0,
-    strong_export_w=1800.0,
-):
-    """Return true when an old native E3DC stop latch may be released for retry."""
-
-    if not isinstance(c_data, dict) or not bool(c_data.get("_wb_stop_sent_active", False)):
-        return False
-    if _native_e3dc_floor_zero_anchor_active(c_data):
-        # Grid-/Preis-/Export-Retry besitzt keine Autorität über einen
-        # typisierten wbminSoC-Floor-Hardstop.
-        return False
-    if bool(priority_forced_stop) or bool(c_data.get("_bev_full_blocked", False)):
-        return False
-    try:
-        now_value = time.time() if now_ts is None else float(now_ts)
-    except (TypeError, ValueError):
-        now_value = time.time()
-    try:
-        export_value = max(0.0, float(export_w or 0.0))
-        grid_allowed = bool(grid_start_allowed)
-        power_value = max(0.0, float(hw_power_w or 0.0))
-        cap_value = int(round(float(cap_amp or 0)))
-        min_value = max(1, int(round(float(min_amp or 6))))
-        retry_value = max(30.0, float(retry_s or 300.0))
-        soft_value = max(30.0, float(soft_gap_s or 60.0))
-        strong_value = max(800.0, float(strong_export_w or 1800.0))
-        last_stop = float(c_data.get("_last_manager_stop_request_ts", 0.0) or 0.0)
-        last_start = float(c_data.get("last_start_ts", 0.0) or 0.0)
-        last_retry = float(c_data.get("_native_last_start_retry_ts", 0.0) or 0.0)
-    except (TypeError, ValueError):
-        return False
-    if not bool(charger_connected) or not bool(budget_ready) or cap_value < min_value:
-        return False
-    if bool(hw_charging) or power_value > 500.0:
-        return False
-    if not grid_allowed and export_value < 800.0:
-        return False
-    required_stop_gap_s = soft_value if (grid_allowed or export_value >= strong_value) else retry_value
-    if last_stop > 0.0 and now_value - last_stop < required_stop_gap_s:
-        return False
-    if last_start > 0.0 and now_value - last_start < soft_value:
-        return False
-    if last_retry > 0.0 and now_value - last_retry < soft_value:
-        return False
-    return True
-
-
-
 def _wallbox_phase_rotation(config, charger_id, phases=None):
     """Binde die lokale Wallboxphase an die PCC-Phasen, falls konfiguriert."""
 
@@ -42669,145 +42326,6 @@ def _simple_core_house_phase_limits(config, live, grid_power_w, boxes, statuses,
         for limit, maximum, house in zip(limits, grid_max, held))
 
 
-def _wallbox_house_fuse_cap_amp(
-    live,
-    chargers,
-    valid_chargers_status,
-    wb_charge_mode,
-    effective_wb_mode,
-    grid_power_raw,
-    grid_max_amps,
-    wb_max_amp,
-    price_optimizing_active,
-    price_boost_wallbox_active,
-    effective_allow_grid,
-    grid_wallbox_reserve_amps=2.0,
-    config=None,
-):
-    """Deckelt aktiv geregelte Wallbox-Modi gegen die Hausabsicherung."""
-    del live, grid_power_raw, price_optimizing_active, price_boost_wallbox_active, effective_allow_grid
-    cfg = dict(config or {})
-    if "grid_max_amps" in cfg and cfg["grid_max_amps"] is not None and str(cfg["grid_max_amps"]).strip() != "":
-        scalar_grid = cfg["grid_max_amps"]
-    else:
-        scalar_grid = grid_max_amps
-
-    if "grid_wallbox_reserve_amps" in cfg and cfg["grid_wallbox_reserve_amps"] is not None and str(cfg["grid_wallbox_reserve_amps"]).strip() != "":
-        pass
-    elif grid_wallbox_reserve_amps is not None:
-        cfg["grid_wallbox_reserve_amps"] = grid_wallbox_reserve_amps
-
-    limit_vector = _phase_operating_limit_vector(cfg, scalar_grid_limit=scalar_grid)
-    if not limit_vector or all(v <= 0.0 for v in limit_vector) or any(v <= 0.0 for v in limit_vector):
-        return 0, True, 0.0, 0, 0.0
-
-    status_by_id = {
-        int(v.get("id", 0) or 0): v.get("status")
-        for v in (valid_chargers_status or [])
-    }
-    phase_load_counts = {1: 0, 2: 0, 3: 0}
-    active_wb_count = 0
-    current_wb_phase_amps = [0.0, 0.0, 0.0]
-    for c_data in chargers:
-        c_id = int(c_data.get("id", 0) or 0)
-        c_mode = int(wb_charge_mode.get(c_id, effective_wb_mode) or 0)
-        if c_mode == 0:
-            continue
-        status = status_by_id.get(c_id)
-        if not _wb_status_connected(status):
-            continue
-        active_wb_count += 1
-        phases = 1
-        if isinstance(status, dict):
-            phases = int(status.get("phases_in_use", status.get("phases", 1)) or 1)
-        charger = c_data.get("charger")
-        charger_class = (
-            charger.__class__.__name__
-            if charger is not None
-            else str(c_data.get("_charger_class_name", "") or "")
-        )
-        phase_capability = _wallbox_phase_switch_capability(
-            charger_class,
-            status,
-            cfg,
-        )
-        autonomous_efy = bool(
-            phase_capability.get("autonomous_can_switch") is True
-            and phase_capability.get("autonomous_source")
-            in wallbox_decision.E3DC_AUTONOMOUS_SOLAR_SOURCES
-            and phase_capability.get("autonomous_provenance")
-            in wallbox_decision.E3DC_AUTONOMOUS_SOLAR_PROVENANCES
-            and phase_capability.get("autonomous_handoff_method")
-            == "set_amp_autonomous_solar"
-            and phase_capability.get("autonomous_protocol_mode")
-            == "wbchar6_solar_mode"
-        )
-        electrical_phases = 3 if autonomous_efy else phases
-        grid_phase = None
-        if electrical_phases >= 3:
-            phase_load_counts[1] += 1
-            phase_load_counts[2] += 1
-            phase_load_counts[3] += 1
-        else:
-            grid_phase = cfg.get(f"wb{c_id}_grid_phase")
-            try:
-                grid_phase = int(grid_phase) if grid_phase is not None else None
-            except (TypeError, ValueError):
-                grid_phase = None
-            if grid_phase in (1, 2, 3):
-                phase_load_counts[grid_phase] += 1
-            else:
-                phase_load_counts[1] += 1
-                phase_load_counts[2] += 1
-                phase_load_counts[3] += 1
-
-        status_fresh = bool(
-            isinstance(status, dict)
-            and status.get("driver_status_valid") is not False
-            and status.get("driver_status_stale") is not True
-            and status.get("driver_status_glitch") is not True
-            and status.get("stale") is not True
-        )
-        if status_fresh and _wb_status_real_charging(status):
-            try:
-                amp = int(status.get("amp", 0) or 0)
-            except Exception:
-                amp = 0
-            if amp <= 0:
-                amp = int(c_data.get("current_set_amp", 0) or 0)
-            amp = max(0, amp)
-            if electrical_phases >= 3:
-                for phase_index in range(3):
-                    current_wb_phase_amps[phase_index] += amp
-            elif grid_phase in (1, 2, 3):
-                current_wb_phase_amps[grid_phase - 1] += amp
-            else:
-                # Unbekannte einphasige Zuordnung: für die Diagnose jede
-                # Netzphase als mögliche Zielphase reservieren.
-                for phase_index in range(3):
-                    current_wb_phase_amps[phase_index] += amp
-
-    if active_wb_count <= 0:
-        return int(wb_max_amp), False, 0.0, 0, 0.0
-
-    caps_on_phases = []
-    for idx, phase_idx in enumerate((1, 2, 3)):
-        count = phase_load_counts[phase_idx]
-        if count > 0:
-            phase_budget = limit_vector[idx]
-            caps_on_phases.append(phase_budget / count)
-
-    if not caps_on_phases:
-        min_room_amp = min(limit_vector)
-    else:
-        min_room_amp = min(caps_on_phases)
-
-    cap_amp = int(math.floor(max(0.0, min_room_amp)))
-    cap_amp = max(0, min(int(wb_max_amp), cap_amp))
-    current_wb_amp = max(current_wb_phase_amps or [0.0])
-    return cap_amp, cap_amp < int(wb_max_amp), 0.0, active_wb_count, current_wb_amp
-
-
 WALLBOX_LOOP_FAULT_FAILSAFE_S = 30.0
 WALLBOX_LOOP_FAULT_LOG_INTERVAL_S = 60.0
 WALLBOX_LOOP_FAULT_FAILSAFE_REPEAT_S = 60.0
@@ -43175,6 +42693,7 @@ def run():
                                         '_effective_wallbox_type': config.get('wb_native_type'), 'is_charging': False, 'current_set_amp': 0,
                                         'iAvalPower': _aval_restore, 'ramp_amp': 6, 'last_ramp_ts': 0.0,
                                         '_real_charge_since': 0.0,
+                                        **_restored_plugged_since_fields(1),
                                         **_restored_abort_fields(abort_restore_state, 1),
                                         **_restored_phase_fields(phase_restore_state, 1),
                                         **_restored_phase_mapping_fields(phase_mapping_restore_state, 1)})
@@ -43189,6 +42708,7 @@ def run():
                                         '_effective_wallbox_type': config.get('wb_native_type2'), 'is_charging': False, 'current_set_amp': 0,
                                         'iAvalPower': 0.0, 'ramp_amp': 6, 'last_ramp_ts': 0.0,
                                         '_real_charge_since': 0.0,
+                                        **_restored_plugged_since_fields(2),
                                         **_restored_abort_fields(abort_restore_state, 2),
                                         **_restored_phase_fields(phase_restore_state, 2),
                                         **_restored_phase_mapping_fields(phase_mapping_restore_state, 2)})
@@ -43346,8 +42866,10 @@ def run():
 
                     # Native Ladeplanung auf Basis EPEX-Preisen generieren (Ersatz fuer C++ wallbox.out wenn wallbox=-1)
                     try:
-                        # Der nicht persistierte openWB-Discovery-Vertrag lebt
-                        # ausschließlich in dieser gebundenen Runtime-Config.
+                        # Der nicht persistierte openWB-Discovery-Vertrag und das
+                        # letzte Anstecken leben nur in dieser Runtime-Config.
+                        for c_data in chargers:
+                            config["_wb%s_plugged_since_ts" % c_data["id"]] = c_data.get("_plugged_since_ts")
                         schedule_service.refresh(config)
                     except Exception as e:
                         logger.error(f"Fehler bei Ladeplanung: {e}")
@@ -43851,6 +43373,7 @@ def run():
                                     chargers=chargers,
                                 )
                             )
+                            _observe_wallbox_plugged_since(c_data, st, now_ts=_status_now)
                             # Beim Modul-Start oder Neustart den echten Ladestatus aus der Hardware uebernehmen!
                             # Ansonsten denkt Python, die Wallbox waere aus, obwohl sie real laedt (was Timer unwirksam macht!)
                             if not c_data.get('state_synced', False):
@@ -44606,8 +44129,6 @@ def run():
                                 )
                     except Exception: pass
 
-                    _central_frame = _central_wallbox_frame(_budget,
-                        enabled=_truthy_config(config.get("storage_central_pv_split_enable", 0)), now_ts=time.time())
                     _budget_ok      = _budget_age_s < 15.0   # Fresh: < 15s
                     _budget_stale   = 15.0 <= _budget_age_s < 45.0  # Stale: 15-45s
                     # Ab 45 s gilt der alte Budgetstand für die Budgetverträge nicht mehr.
@@ -45344,6 +44865,47 @@ def run():
                     elif market_wallbox_grid_active:
                         price_optimized_charger_ids.update(_market_wallbox_grid_ids)
                     price_optimizing_active = bool(price_optimized_charger_ids or mode5_grid_allowed)
+                    # Netzrecht je Box (Boost, Ladeplan, Marktfreigabe oder offenes Preisfenster dieser Box); alle
+                    # Eingänge stehen hier fest.
+                    _storage_grid_ids = {
+                        int(cd["id"]) for cd in chargers
+                        if (price_boost_wallbox_active or int(cd["id"]) in price_optimized_charger_ids
+                            or _wallbox_price_mode_grid_allowed_for_charger(
+                                wb_charge_mode, int(cd["id"]), mode5_grid_allowed,
+                                plan_bound_ids=_plan_bound_price_mode_ids))
+                    }
+                    # Führt die neue Speicherregelung (Quellenkennung des frischen, gültigen Speicherbudgets wie bei
+                    # der Startschwelle), gilt das Akkurecht je Box nach ihrem eigenen Modus:
+                    # „Sofort bis Preislimit“ ohne Netzrecht der Box lädt beim Akku wie „PV-Kurve ruhig“. Laden alle
+                    # gesteckten, geregelten Boxen so, meldet die Absicht wie in „PV-Kurve ruhig“.
+                    _kern_fuehrt_akkurecht = bool(
+                        _budget_ok
+                        and _budget_stale is False
+                        and _storage_wallbox_budget_contract.get("valid") is True
+                        and _storage_wallbox_budget_contract.get("budget_pv_source")
+                        == simple_core.STORAGE_CORE_BUDGET_SOURCE
+                    )
+                    _preis_kurve_ids = {
+                        int(cd["id"]) for cd in chargers
+                        if _kern_fuehrt_akkurecht
+                        and normalize_wb_mode(wb_charge_mode.get(int(cd["id"]), MODE_OFF)) == MODE_PRICE
+                        and int(cd["id"]) not in _storage_grid_ids
+                        and int(cd["id"]) not in scheduled_slot_charger_ids
+                    }
+                    _kurvenartig_ids = _preis_kurve_ids | {
+                        int(cd["id"]) for cd in chargers
+                        if _kern_fuehrt_akkurecht
+                        and normalize_wb_mode(wb_charge_mode.get(int(cd["id"]), MODE_OFF)) == MODE_CURVE
+                    }
+                    _geregelt_gesteckt_ids = {
+                        _cid for _cid in connected_charger_ids
+                        if normalize_wb_mode(wb_charge_mode.get(_cid, MODE_OFF)) != MODE_OFF
+                        and _cid not in battery_departure_blocked_ids
+                    }
+                    alle_kurvenartig = bool(
+                        _preis_kurve_ids & _geregelt_gesteckt_ids
+                        and _geregelt_gesteckt_ids <= _kurvenartig_ids
+                    )
                     if mode5_grid_allowed:
                         price_plan_storage_protect_active = True
                     grid_unlocked_all_controllable = bool(
@@ -45812,9 +45374,6 @@ def run():
                         if pv_power_raw is not None and home_w is not None else 0.0)
                     if pv_power_raw is None or home_w is None:
                         pv_only_allowed_w = _authorized_wallbox_budget_w if _fresh_wallbox_budget_authorized else 0.0
-                    if _central_frame.get("active"):
-                        pv_only_allowed_w = float(_central_frame.get("frame_w") or 0.0)
-                        pv_surplus_ex_wb_w = pv_only_allowed_w
                     openwb_pro_curve_direct_start_min_w = 6.0 * 230.0
                     bat_assist_allowed_w = (max(0.0, pv_power_raw + bat_discharge_w - home_w - grid_reserve_w)
                         if pv_power_raw is not None and home_w is not None and battery_power_raw is not None else 0.0)
@@ -45826,7 +45385,8 @@ def run():
                     # geschlossenes wbminSoC-Tor keine Stützung mehr.
                     _curve_support_wallbox_charging = bool(float(wb_actual_power or 0.0) > 250.0)
                     _wbminsoc_floor_support = _wbminsoc_floor_support_contract(
-                        effective_public_wb_mode=effective_public_wb_mode,
+                        # Laden alle Boxen wie „PV-Kurve ruhig“, gilt deren Klasse nach Korridorlage.
+                        effective_public_wb_mode=MODE_CURVE if alle_kurvenartig else effective_public_wb_mode,
                         effective_wb_mode=effective_wb_mode,
                         effective_allow_grid=effective_allow_grid,
                         wbmin_mode4_gate_open=wbmin_mode4_gate_open,
@@ -45860,6 +45420,7 @@ def run():
                         _wbminsoc_floor_support["wbminsoc_gate_open"]
                     )
                     _curve_support = _wbminsoc_floor_support["curve_support"]
+                    _curve_support_corridor = _wbminsoc_floor_support.get("curve_support_corridor", _curve_support)
                     # Haltezone an wbminSoC: Im Band einschließlich der
                     # Untergrenze ist der vom Speicher veröffentlichte
                     # Haltezonen-Rahmen das PV-Budget der Wallbox; sie
@@ -45909,6 +45470,9 @@ def run():
                             curve_wbminsoc_restart_above_pct,
                             0.0,
                         )
+                    # Führt die neue Speicherregelung (Quellenkennung des frischen, gültigen Speicherbudgets wie bei
+                    # der Startschwelle), meldet „PV-Kurve ruhig“ unter wbminSoC kein „nur PV“ (R-WB-31): Der Kern
+                    # trägt eine laufende Ladung dort in der Wolke bis zum Unterdeckungsstopp, die Reserve geht vor.
                     curve_wbminsoc_floor_guard_active = bool(
                         effective_public_wb_mode == MODE_CURVE
                         and effective_wb_mode > 0
@@ -45917,6 +45481,13 @@ def run():
                         and not price_optimizing_active
                         and not predump_wallbox_active
                         and not curve_wbminsoc_gate_open
+                        and not (
+                            _budget_ok
+                            and _budget_stale is False
+                            and _storage_wallbox_budget_contract.get("valid") is True
+                            and _storage_wallbox_budget_contract.get("budget_pv_source")
+                            == simple_core.STORAGE_CORE_BUDGET_SOURCE
+                        )
                     )
                     _runtime_wbminsoc_gate_open = bool(
                         curve_wbminsoc_gate_open
@@ -46166,6 +45737,7 @@ def run():
                     forecast_auto_battery_assist = bool(
                         forecast_auto_relief_active
                         and effective_public_wb_mode != MODE_CURVE
+                        and not alle_kurvenartig
                     )
                     if not all(box.get("_simple_core_enabled") for box in chargers):
                         _curve_support = _curve_floor_support_cycle(
@@ -46398,7 +45970,6 @@ def run():
                     )
                     energy_policy = wallbox_policy.decide_energy_policy(
                         wallbox_policy.EnergyPolicyInput(
-                            central_pv_split=_central_frame if _central_frame.get("active") else None,
                             effective_wb_mode=effective_wb_mode,
                             effective_public_wb_mode=effective_public_wb_mode,
                             params=params,
@@ -47010,6 +46581,10 @@ def run():
                             if _predump_support:
                                 _support = (_budget.get("battery_support_authorized")
                                     if _budget_ok and _storage_wallbox_budget_contract.get("valid") is True else None)
+                            elif _id in _kurvenartig_ids:
+                                # Akkurecht je Box: Eine Box, die wie „PV-Kurve ruhig“ lädt, bekommt ihren Anteil aus
+                                # PV, auch wenn der Kern eine Nachbarbox aus dem Akku stützt.
+                                _support = False
                             # Ein Messbeleg je Ladepunkt: Leistung, Phasenkanäle und
                             # Messalter kommen allein aus ihm (10-s-Frist ab Originalzeit).
                             _measurement_now = time.time()
@@ -47373,7 +46948,8 @@ def run():
                         # Dasselbe Wolkenkonto zählt nur die PV-Boxen. Akku- und
                         # Netzboxen verbrauchen weder ihr Kontingent noch ihre Freigabe.
                         _core_curve_ids = {row["id"] for row in _core_energy_boxes
-                            if row["mode"] == MODE_CURVE and _core_energy[row["id"]]["source"] == "pv"
+                            if (row["mode"] == MODE_CURVE or row["id"] in _preis_kurve_ids)
+                            and _core_energy[row["id"]]["source"] == "pv"
                             and not row["observe_only"]}
                         _core_curve_statuses = [entry for entry in valid_chargers_status if entry.get("id") in _core_curve_ids]
                         _core_curve_pv = sum(simple_core.number(_core_energy[cid]["share_w"]) or 0.0 for cid in _core_curve_ids)
@@ -48022,14 +47598,12 @@ def run():
                                 1.0,
                             )
                         )
-                        _cd["_central_pv_frame_active"] = _central_frame.get("active") is True
                         _hold_blockers = []
                         _hold_public_mode = normalize_wb_mode(
                             wb_charge_mode.get(_cid, MODE_OFF)
                         )
                         if _hold_public_mode != MODE_CURVE:
-                            if not _cd.get("_central_pv_frame_active", False):
-                                _hold_blockers.append("public_mode_not_curve")
+                            _hold_blockers.append("public_mode_not_curve")
                         if int(_alloc_modes.get(_cid, 0) or 0) == 0:
                             _hold_blockers.append("wallbox_off_or_locked")
                         if not _group_allocation_ready:
@@ -48094,9 +47668,9 @@ def run():
                         # keine laufende Ladung.
                         _running_minimum_hold = (
                             wallbox_decision.pv_only_running_minimum_hold_contract(
-                                pv_only_class=bool(_curve_pv_only_class or _central_frame.get("active")),
+                                pv_only_class=bool(_curve_pv_only_class),
                                 running=bool(
-                                    (_hold_multi_scope or _central_frame.get("active"))
+                                    _hold_multi_scope
                                     and _wallbox_status_fresh_real_charging(
                                         _hold_status
                                     )
@@ -49144,13 +48718,6 @@ def run():
                             or (manual_pause_visible and not unpaused_visible)
                         )
                     )
-                    _storage_grid_ids = {
-                        int(cd["id"]) for cd in chargers
-                        if (price_boost_wallbox_active or int(cd["id"]) in price_optimized_charger_ids
-                            or _wallbox_price_mode_grid_allowed_for_charger(
-                                wb_charge_mode, int(cd["id"]), mode5_grid_allowed,
-                                plan_bound_ids=_plan_bound_price_mode_ids))
-                    }
                     wallbox_storage_points = _wallbox_intent_storage_points(
                         config, chargers, valid_chargers_status, wb_charge_mode,
                         grid_ids=_storage_grid_ids, slot_ids=scheduled_slot_charger_ids,
@@ -49414,6 +48981,8 @@ def run():
                     elif (
                         effective_wb_mode in (4, 9, 10, 11)
                         and wbminsoc_gate_open
+                        # Laden alle Boxen wie „PV-Kurve ruhig“, meldet die Absicht keine Akkustützung.
+                        and not alle_kurvenartig
                         and (
                             wb_real_charging_for_intent
                             or wb_start_requested
@@ -49445,8 +49014,6 @@ def run():
                     _source_cap_materialization = (
                         _materialize_pending_source_watt_caps(chargers)
                     )
-                    _bind_central_wallbox_frames(chargers, _central_frame,
-                        controlled_ids={cid for cid, control in _alloc_modes.items() if int(control or 0) > 0})
                     _bind_prospective_one_phase_points(
                         chargers, valid_chargers_status, _budget, wb_charge_mode,
                         now_ts=intent_now, valid=bool(_fresh_wallbox_budget_authorized
@@ -49499,6 +49066,10 @@ def run():
                             runtime_raise_guard_active=(
                                 wbminsoc_floor_raise_guard_active
                             ),
+                        ),
+                        # Klasse nach Korridorlage für Boxen, die wie „PV-Kurve ruhig“ laden (Akkurecht je Box).
+                        "curve_corridor_class": str(
+                            (_curve_support_corridor or {}).get("budget_class") or ""
                         ),
                         # home_w ist der Hausverbrauch ohne Wallboxbezug; fehlt ein externer
                         # Messanteil, ist die Hausbasis unbekannt (null, R-SP-14).
@@ -50211,14 +49782,11 @@ def run():
                         ):
                             _group_deficit_excluded_ids.add(_deficit_id)
                     for _deficit_box in chargers:
-                        # Der zentrale Rahmen hält die Box im Kontolesepfad.
-                        # Alle anderen Ausschlüsse bleiben auch dort vorrangig.
                         _group_deficit_global_exclusion = (
                             _wallbox_group_deficit_global_exclusion_contract(
                                 price_boost_wallbox_active=price_boost_wallbox_active,
                                 curve_forecast_wallbox_stop_active=bool(
                                     curve_forecast_wallbox_stop_active
-                                    and not (_deficit_box.get("_central_wallbox_frame") or {}).get("active")
                                 ),
                                 house_fuse_limited=house_fuse_limited,
                                 force_wallbox_stop=_budget.get("force_wallbox_stop"),
@@ -50607,8 +50175,6 @@ def run():
                                 forecast_stop_active=(
                                     curve_forecast_wallbox_stop_active
                                 ),
-                                central_frame=c_data.get("_central_wallbox_frame"),
-                                curve_backlog=c_data.get("_curve_backlog"),
                                 public_mode=_fast_public_mode,
                                 openwb_pro=(
                                     charger_class_name == "OpenWBProCharger"
@@ -51983,8 +51549,6 @@ def run():
                                 forecast_stop_active=(
                                     curve_forecast_wallbox_stop_active
                                 ),
-                                central_frame=c_data.get("_central_wallbox_frame"),
-                                curve_backlog=c_data.get("_curve_backlog"),
                                 public_mode=c_public_mode,
                                 openwb_pro=(
                                     charger_class_name == "OpenWBProCharger"
@@ -52427,13 +51991,22 @@ def run():
                                 "soc_valid": battery_soc is not None,
                                 "budget_valid": bool(_budget_ok and _storage_wallbox_budget_contract.get("valid") is True),
                                 "budget_stale": _budget_stale, "budget_timeout": bool(_budget_timeout and not local_grid_allowed),
+                                # Quellenkennung der vorhandenen Budgetdatei: Führt die neue Speicherregelung, gilt
+                                # ihre Startschwelle (R-WB-31); sonst bleibt der Start aus Sonne beim 1,0-Fachen.
+                                "budget_pv_source": _storage_wallbox_budget_contract.get("budget_pv_source"),
                                 "source": _core_energy_row.get("source"),
                                 "local_grid_allowed": _core_energy_row.get("source") == "grid",
                                 "observe_only": next((row["observe_only"] for row in _core_energy_boxes if row["id"] == c_id), True),
                                 "departure_blocked": bool(c_public_mode == MODE_BATTERY_DEPARTURE and _battery_departure_state(config, c_id, c_public_mode, now_ts).get("blocked")),
-                                "battery_support_authorized": _budget.get("battery_support_authorized") if _budget_ok else None,
+                                # Akkurecht je Box: Eine Box, die wie „PV-Kurve ruhig“ lädt, hat außer im Pre-Dump
+                                # kein Akkurecht aus der Gruppe und dasselbe Wolkenkonto wie „PV-Kurve ruhig“.
+                                "battery_support_authorized": (False if c_id in _kurvenartig_ids and not (
+                                    predump_wallbox_active and predump_wallbox_gate_open
+                                    and c_id in predump_charger_ids and predump_wallbox_floor_soc is not None)
+                                    else _budget.get("battery_support_authorized") if _budget_ok else None),
                                 "battery_support_reason": _budget.get("battery_support_reason") if _budget_ok else None,
-                                "curve_support": _core_curve_support if c_public_mode == MODE_CURVE else _curve_support,
+                                "curve_support": (_core_curve_support
+                                    if c_public_mode == MODE_CURVE or c_id in _preis_kurve_ids else _curve_support),
                                 "predump_active": bool(predump_wallbox_active and predump_wallbox_gate_open
                                     and c_id in predump_charger_ids and predump_wallbox_floor_soc is not None
                                     and _budget.get("battery_support_authorized") is True),
@@ -52776,9 +52349,6 @@ def run():
                             )
                         )
                         c_allowed_w = float(allowed_w or 0.0)
-                        _central_individual = c_data.get("_central_wallbox_frame") or {}
-                        if _central_individual.get("active"):
-                            c_allowed_w = float(_central_individual.get("frame_w") or 0.0)
                         _one_phase_source = ((_budget.get("consumer_budget_contract") or {})
                             .get("prospective_one_phase") or {})
                         _one_phase_point = (_one_phase_source.get("points") or {}).get(str(c_id)) or {}
@@ -53241,8 +52811,7 @@ def run():
                             phase_down_forecast_hold_s = min(phase_down_forecast_hold_s, _floor_pv_only_hold_s)
                             phase_forecast_zero_hold_s = min(phase_forecast_zero_hold_s, _floor_pv_only_hold_s)
                         if (
-                            _central_individual.get("active")
-                            or external_target_soft_cap_w is not None
+                            external_target_soft_cap_w is not None
                             or floor_pv_only_guard_for_wb
                         ):
                             phase_budget_w = float(c_allowed_w or 0.0)
@@ -54269,11 +53838,6 @@ def run():
                             _priority_stop_edge
                         )
                         c_data["_priority_forced_stop_output_latch"] = {
-                            # Verteilungs- und Prioritätsstopps bleiben sofort wirksam.
-                            "curve_backlog_bound": bool(
-                                (c_data.get("_central_wallbox_frame") or {}).get("active")
-                                and int(wb_dist_mode) not in (1, 2)
-                            ),
                             "active": bool(
                                 _priority_stop_edge.get("active", False)
                             ),
@@ -56713,14 +56277,6 @@ def run():
                         # ersten möglichen Phasenausgang. Der normale Pfad
                         # behält seine Werte; ein Prioritätsstopp neutralisiert
                         # zusätzlich jede vorfinale Phasenempfehlung.
-                        if _central_individual.get("active"):
-                            _central_w = _central_individual.get("frame_w")
-                            _central_hold = c_data.get("_curve_backlog") or {}
-                            _central_amp = 0.0 if _central_w is None else max(0.0, _central_w)/(230.0*max(1, int(_physical_budget.get("phases") or 3)))
-                            if hw_charging and _central_hold.get("hold_allowed") and _central_w is not None:
-                                _central_amp = max(float(wb_min_amp_cfg), _central_amp)
-                            cap_amp = min(float(cap_amp), _central_amp)
-                            c_allowed_w = min(float(c_allowed_w), float(_central_w or 0.0))
                         if (
                             cap_amp > 0
                             and not hw_charging
@@ -56783,7 +56339,7 @@ def run():
                             "Schutzstopp bleibt aktiv."
                             if c_data.get("_manager_zero_anchor_active")
                                and (c_data.get("_manager_zero_anchor_contract") or {}).get("reason_code")
-                                   not in ("zero_budget_stop", "hold_target_below_minimum", "group_deficit_minimum_stop", "curve_backlog_stop") else "")
+                                   not in ("zero_budget_stop", "hold_target_below_minimum", "group_deficit_minimum_stop") else "")
                         _idle_result = _apply_openwb_pro_vehicle_idle_offer(
                             c_data, charger_status, cap_amp=cap_amp, allowed_w=c_allowed_w,
                             min_amp=wb_min_amp_cfg, restart_delay_s=restart_delay_s, now_ts=now_ts,
@@ -57072,11 +56628,7 @@ def run():
                         c_data[
                             "_openwb_pro_granted_preoutput_phase_resume_contract"
                         ] = _granted_phase_resume
-                        if (_granted_phase_resume.get("resume") is True
-                                and not (phase_forecast_hold_for_wb
-                                         and (c_data.get("_central_wallbox_frame") or {}).get("active")
-                                         and (c_data.get("_wallbox_phase_transition_reservation") or {}).get("reason_code")
-                                         == "openwb_pro_cold_start_1p")):
+                        if _granted_phase_resume.get("resume") is True:
                             _resume_target = int(
                                 _granted_phase_resume["target_phases"]
                             )
@@ -59000,8 +58552,6 @@ def run():
                             float(c_allowed_w or 0.0),
                             float(cap_amp or 0) * 230.0 * float(_gate_phases),
                         )
-                        if _central_individual.get("active"):
-                            _gate_budget_w = float(_central_individual.get("frame_w") or 0.0)
                         _pv_hybrid_gate_enabled = bool(
                             c_public_mode != MODE_OFF
                             and c_control_mode > 0
@@ -59085,13 +58635,6 @@ def run():
                             ),
                         )
                         c_data["_pv_hybrid_hold_action"] = _pv_hybrid_action
-                        if _central_individual.get("active"):
-                            _backlog = c_data.get("_curve_backlog") or {}
-                            if hw_charging and _backlog.get("hold_allowed"):
-                                _pv_hybrid_action = dict(_pv_hybrid_action, action="HOLD_STOP_PV_HYBRID",
-                                    target_amp=float(wb_min_amp_cfg), allowed_w=float(_central_individual.get("frame_w") or 0.0))
-                            elif _central_individual.get("frame_w") is None:
-                                _pv_hybrid_action = dict(_pv_hybrid_action, action="ALLOW_PV_HYBRID")
                         _pv_hybrid_action_name = str(_pv_hybrid_action.get("action", "ALLOW_PV_HYBRID") or "")
                         if _pv_hybrid_action_name == "HOLD_START_PV_HYBRID":
                             cap_amp = float(_pv_hybrid_action.get("target_amp", 0) or 0)
@@ -60904,15 +60447,10 @@ def run():
                             30.0,
                             _sf(config.get("wb_openwb_start_retry_s", 45), 45.0),
                         )
-                        if _central_individual.get("active") and not hw_charging:
-                            _central_start_w = float(wb_min_amp_cfg)*230.0*_gate_phases
-                            if (_central_individual.get("frame_w") is None
-                                    or float(_central_individual["frame_w"]) < _central_start_w):
-                                cap_amp = 0
                         openwb_start_budget_ready = bool(
                             cap_amp > 0
                             and (
-                                (grid_power_raw < -800.0 and not _central_individual.get("active"))
+                                grid_power_raw < -800.0
                                 or local_grid_allowed
                                 or local_price_optimizing_active
                                 or price_boost_wallbox_active
@@ -61851,7 +61389,6 @@ def run():
                         budget_stale=_budget_stale,
                         budget_timeout=_budget_timeout,
                         storage_state=_budget_state,
-                        central_pv_split_active=_central_frame.get("active") is True,
                     )
                     ui_state["loop_sleep_s"] = loop_sleep
                     ui_state["loop_sleep_reason"] = "idle_backoff" if loop_sleep > 2.0 else "active_edge"

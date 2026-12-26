@@ -595,7 +595,7 @@ def configure_luxtronik(wp_type=0, headless=False, *, explicit_install_path=None
     """Erfasst die Sollwerte; geschrieben werden sie erst in der Unit-Transaktion."""
     print("\n=== Energy Manager (Wärmepumpe & Lademanagement) ===\n")
 
-    if wp_type not in {-1, 0, 1, 2, 3, 4, 5, 6, 7}:
+    if wp_type not in {-1, 0, 1, 2, 3, 4, 5, 6, 7, 8}:
         print(f"✗ Nicht unterstützter Wärmepumpentyp: {wp_type}")
         return False
 
@@ -641,6 +641,10 @@ def configure_luxtronik(wp_type=0, headless=False, *, explicit_install_path=None
             dimplex_ip = input("\nWie lautet die IP-Adresse der Dimplex WPM Touch / NWPM?: ").strip()
             if dimplex_ip:
                 replacements["dimplex_ip"] = f"dimplex_ip = {dimplex_ip}"
+        elif wp_type == 8:
+            ovum_ip = input("\nIP-Adresse der OVUM-Wärmepumpe (MIRA-Regler, nur Anzeige): ").strip()
+            if ovum_ip:
+                replacements["ovum_ip"] = f"ovum_ip = {ovum_ip}"
         elif wp_type == 2:
             hs_ip = input("\nIP-Adresse des Heizstabs (Modbus-TCP) [0.0.0.0]: ").strip() or "0.0.0.0"
             sh_ip = input("IP-Adresse des Shelly-Heizlüfters HTTP [0.0.0.0]: ").strip() or "0.0.0.0"
@@ -653,12 +657,6 @@ def configure_luxtronik(wp_type=0, headless=False, *, explicit_install_path=None
         input("Zum Fortfahren Enter drücken...")
     return replacements
 
-def cleanup_old_service():
-    """Kompatibilitätshinweis: Legacy-Bereinigung ist Teil von setup_service()."""
-
-    print("→ Legacy-Dienstbereinigung wird gemeinsam mit Config und Units ausgeführt.")
-    return True
-
 def setup_service(
     wp_type=0,
     config_updates=None,
@@ -670,7 +668,7 @@ def setup_service(
     """Projiziert Config, Units und Dienstzustände als eine Transaktion."""
 
     print("\n→ Richte Services ein…")
-    if wp_type not in {-1, 0, 1, 2, 3, 4, 5, 6, 7}:
+    if wp_type not in {-1, 0, 1, 2, 3, 4, 5, 6, 7, 8}:
         print(f"✗ Nicht unterstützter Wärmepumpentyp: {wp_type}")
         return False
 
@@ -740,7 +738,7 @@ def setup_service(
                 (),
             )
         ]
-    elif wp_type in {-1, 6, 7}:
+    elif wp_type in {-1, 6, 7, 8}:
         service_specs = [
             (
                 SERVICE_NAME,
@@ -789,7 +787,7 @@ def setup_service(
     else:
         replacements.setdefault("wp_type", f"wp_type = {wp_type}")
     from .web_installer import heat_source_allowed_companions, has_shelly_sgready_config
-    if wp_type in {0, 1, 4, 5} or (wp_type in {-1, 6, 7} and has_shelly_sgready_config(selected_config)):
+    if wp_type in {0, 1, 4, 5} or (wp_type in {-1, 6, 7, 8} and has_shelly_sgready_config(selected_config)):
         replacements.setdefault("luxtronik", "luxtronik = 1")
 
     for key, replacement in replacements.items():
@@ -1194,6 +1192,7 @@ def install_luxtronik_menu(
         5: "Dimplex WPM Touch / NWPM",
         6: "E3DC Leistungsmesser (PM)",
         7: "MQTT-Wärmepumpe (nur Anzeige)",
+        8: "OVUM MIRA (nur Anzeige)",
     }
     if headless:
         try:

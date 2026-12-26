@@ -2,8 +2,8 @@
 
 Veröffentlichte Images entstehen ausschließlich aus einem versionierten stabilen Release-Tag. `latest` verweist damit auf die zuletzt veröffentlichte stabile Version.
 
-Der aktuelle Stable-Stand ist `v5.6.5`. Die Tags `latest`, `v5.6.5` und
-`5.6.5` bezeichnen denselben Stable-Stand.
+Der aktuelle Stable-Stand ist `v5.6.6`. Die Tags `latest`, `v5.6.6` und
+`5.6.6` bezeichnen denselben Stable-Stand.
 
 **Updates im Überblick:** Der Knopf **System Update** in der Weboberfläche und
 das **Auto-Update** im Config-Editor geben dem optionalen Watchtower-Dienst das
@@ -131,14 +131,14 @@ installieren, anschließend das Ziel ausdrücklich wählen:
 
 ```bash
 curl -q -fsS --proto '=https' --tlsv1.2 \
-  -o ./docker_compose_update-5.6.5.py \
-  https://raw.githubusercontent.com/A9xxx/Install-E3DC-Control/v5.6.5/Installer/docker_compose_update.py
+  -o ./docker_compose_update-5.6.6.py \
+  https://raw.githubusercontent.com/A9xxx/Install-E3DC-Control/v5.6.6/Installer/docker_compose_update.py
 if [ ! -d ./Installer ]; then
   sudo install -d -m 0755 ./Installer
 fi
-sudo install -m 0644 ./docker_compose_update-5.6.5.py ./Installer/docker_compose_update.py
+sudo install -m 0644 ./docker_compose_update-5.6.6.py ./Installer/docker_compose_update.py
 sudo python3 ./Installer/docker_compose_update.py \
-  --compose-dir . --sudo --image-tag v5.6.5
+  --compose-dir . --sudo --image-tag v5.6.6
 ```
 
 Der aktuelle Helfer akzeptiert die gebundene gestoppte Altinstanz, ergänzt bei
@@ -693,7 +693,7 @@ Ohne ausdrücklichen Tag verwendet der Helfer das Image des ausgewählten Dienst
 Die mitgelieferte variable Zeile folgt ohne `E3DC_IMAGE_TAG` dem geprüften Stable-Tag
 `latest`. Ein vorhandener fester Tag bleibt absichtlich bestehen.
 
-`--image-tag v5.6.5` funktioniert auch bei einer fest eingetragenen OMV-Imagezeile.
+`--image-tag v5.6.6` funktioniert auch bei einer fest eingetragenen OMV-Imagezeile.
 Der Helfer schreibt diese Auswahl dauerhaft nur in das `image:`-Feld des
 Zieldienstes. Die `.env` und das Image anderer E3DC-Dienste bleiben unverändert.
 Bei einem gescheiterten Update wird die vorherige Zeile im Rahmen des verifizierten
@@ -715,7 +715,7 @@ sudo docker compose config --images e3dc-control
 
 Gezielte Rückfallversion:
 
-Den Stable-Container `v5.6.5` auf den veröffentlichten Rollback-Root
+Den Stable-Container `v5.6.6` auf den veröffentlichten Rollback-Root
 `v5.3.2b` zurücksetzen:
 
 ```bash
@@ -1000,7 +1000,7 @@ Port, etwa `E3DC_PUBLISH_BIND=192.0.2.20` und `E3DC_PUBLISH_PORT=8085`.
 Verwende denselben Compose-Ordner und Projektnamen. Sichere vorher die
 funktionierende `docker-compose.yml` als `docker-compose.host.bak`, die
 vorhandene `.env` und die persistenten Daten. Halte den aktuell eingesetzten
-versionierten Runtime-Image-Tag für den Rückweg fest, beispielsweise `v5.6.5`.
+versionierten Runtime-Image-Tag für den Rückweg fest, beispielsweise `v5.6.6`.
 Ein älterer Root-Tag eignet sich nicht für diesen ersten Netzwerk-Rückweg.
 Prüfe eine administrativ zugängliche Kopie der aktuellen
 Konfiguration, ohne ihren Inhalt auszugeben:
@@ -1098,7 +1098,7 @@ Bei unveränderter Startzeit ist die Ausführung noch unbestätigt. Meldet Docke
 
 ### Aktive Hintergrunddienste im Container
 
-Die 19 EMS-Python-Dienste und die ML-Startaufträge laufen unter dem festen
+Die 18 EMS-Python-Dienste und die ML-Startaufträge laufen unter dem festen
 Systemkonto `e3dc-runtime` mit UID/GID `991`, ohne Login und ohne
 administrative Rechte. Die zusätzliche Gruppe `www-data` ermöglicht den
 vorgesehenen Zugriff auf gemeinsame Konfigurations-, Ramdisk- und Logdateien.
@@ -1232,6 +1232,10 @@ aus der `entrypoint.sh`.
 Im Docker wird kein `systemctl` verwendet. Der MQTT-Hub ist daher nicht als
 klassischer Linux-Dienst zu installieren. Er startet automatisch, sobald in der
 E3DC-Control-Konfiguration ein MQTT-Broker eingetragen ist.
+
+Ausnahme: Steht als Broker die Vorgabe `127.0.0.1` (oder `localhost`), startet
+der Hub nur, wenn zusätzlich mindestens ein Eingangsthema eingetragen ist. Läuft
+der Broker auf dem Docker-Host selbst, dessen Adresse im Heimnetz eintragen.
 
 Vorgehen:
 
@@ -1367,7 +1371,7 @@ ihre Weboberfläche nennt höchstens die Host-Befehle.
    beschrieben: die unveränderte mitgelieferte Datei ersetzen; eine vom
    Installer erzeugte Datei mit `./data`- und `./logs`-Ordnern sowie OMV- und
    eigene Dateien nicht ersetzen, sondern die Änderungen übertragen.
-2. Einen festen Pin in `.env` gegebenenfalls bewusst auf `v5.6.5` ändern.
+2. Einen festen Pin in `.env` gegebenenfalls bewusst auf `v5.6.6` ändern.
    Wer noch kein Watchtower-Token hat (`grep -c '^E3DC_WATCHTOWER_API_TOKEN=.' .env`
    zählt nicht leere Einträge, ohne das Token auszugeben; `0` bedeutet kein Eintrag), trägt es jetzt mit dem zweiten Befehl aus
    „Watchtower einmalig freischalten“ in `.env` ein. Dann erstellt der

@@ -26,6 +26,7 @@ except Exception:
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from Installer.core import CAT_ENV, register_command
+    from Installer import utils as _utils
     from Installer.utils import run_command
     from Installer.installer_config import CONFIG_FILE, get_install_path, get_install_user, get_home_dir, get_venv_path, get_www_data_gid, load_config
     from Installer.logging_manager import get_or_create_logger, log_task_completed, log_error, log_warning
@@ -44,6 +45,7 @@ if __package__ in (None, ""):
     from Installer import backup_integrity as _backup_integrity
 else:
     from .core import CAT_ENV, register_command
+    from . import utils as _utils
     from .utils import run_command
     from .installer_config import CONFIG_FILE, get_install_path, get_install_user, get_home_dir, get_venv_path, get_www_data_gid, load_config
     from .logging_manager import get_or_create_logger, log_task_completed, log_error, log_warning
@@ -61,6 +63,10 @@ else:
     from .ramdisk_guard import probe_ramdisk_tmpfs
     from . import backup_integrity as _backup_integrity
 
+# Beim Self-Update aus älteren Releases kann ``utils`` noch aus der alten Generation im Modulcache liegen;
+# dort fehlen diese Paketwerte.
+APT_OPTIONS = getattr(_utils, "APT_OPTIONS", "")
+PACKAGE_TIMEOUT_S = getattr(_utils, "PACKAGE_TIMEOUT_S", 1800)
 BackupIntegrityError = _backup_integrity.BackupIntegrityError
 PRIVATE_ML_ROOT = _backup_integrity.PRIVATE_ML_ROOT
 _open_regular_file_nofollow = _backup_integrity._open_regular_file_nofollow
@@ -2012,7 +2018,6 @@ FILE_DEFINITIONS = [
     {"path": f"{INSTALL_PATH}/e3dc.strompreise.txt", "mode": "640", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     {"path": f"{INSTALLER_DIR}/wallbox_manager.py", "mode": "755", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": True},
     {"path": f"{INSTALLER_DIR}/storage_manager.py", "mode": "755", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": True},
-    {"path": f"{INSTALLER_DIR}/storage_manager_legacy.py", "mode": "644", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     {"path": f"{INSTALLER_DIR}/storage_simulator.py", "mode": "755", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": True},
     {"path": f"{INSTALLER_DIR}/direct_marketing.py", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     {"path": f"{INSTALLER_DIR}/direct_marketing_dispatch_planner.py", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
@@ -3385,8 +3390,8 @@ def fix_permissions(issues):
         success = False
     if "apache_php_module" in issues:
         print("  → Repariere Apache PHP-Modul…")
-        run_command("sudo apt-get update", timeout=120)
-        run_command("sudo apt-get install -y php php-cli libapache2-mod-php php-curl php-sqlite3 php-mbstring", timeout=300)
+        run_command(f"sudo apt-get update {APT_OPTIONS}", timeout=PACKAGE_TIMEOUT_S)
+        run_command(f"sudo apt-get install {APT_OPTIONS} -y php php-cli libapache2-mod-php php-curl php-sqlite3 php-mbstring", timeout=PACKAGE_TIMEOUT_S)
         run_command("sudo a2dismod mpm_event mpm_worker >/dev/null 2>&1 || true", timeout=30)
         run_command("sudo a2enmod mpm_prefork", timeout=30)
         php_cmd = (
@@ -3461,8 +3466,8 @@ def fix_webportal_permissions(issues):
         success = False
     if "apache_php_module" in issues:
         print("  -> Repariere Apache PHP-Modul")
-        run_command("sudo apt-get update", timeout=120)
-        run_command("sudo apt-get install -y php php-cli libapache2-mod-php php-curl php-sqlite3 php-mbstring", timeout=300)
+        run_command(f"sudo apt-get update {APT_OPTIONS}", timeout=PACKAGE_TIMEOUT_S)
+        run_command(f"sudo apt-get install {APT_OPTIONS} -y php php-cli libapache2-mod-php php-curl php-sqlite3 php-mbstring", timeout=PACKAGE_TIMEOUT_S)
         run_command("sudo a2dismod mpm_event mpm_worker >/dev/null 2>&1 || true", timeout=30)
         run_command("sudo a2enmod mpm_prefork", timeout=30)
         php_cmd = (
@@ -4324,6 +4329,13 @@ def check_wrapper_integrity(*, release_authority_bound=False):
     return issues
 
 
+def _sudoers_rules(content):
+    """Wirksame Zeilen ohne Kommentare und Reihenfolge; Updater und Web-Installer schreiben dieselben Regeln verschieden."""
+    lines = (line.strip() for line in str(content or "").splitlines())
+    # Nur "# " ist sicher ein Kommentar: "#include" und "#1000 ALL=…" sind wirksame Zeilen.
+    return sorted(line for line in lines if line and not line.startswith("# "))
+
+
 def check_sudoers_permissions():
     """Prüft, ob www-data die notwendigen Sudo-Rechte für Web-Funktionen hat."""
     print("\n=== Sudoers-Prüfung (Web-Funktionen) ===\n")
@@ -4387,7 +4399,7 @@ def check_sudoers_permissions():
                 with open(sudoers_file, "r") as f:
                     content = f.read().strip()
                 
-                content_ok = (content == expected_content)
+                content_ok = (_sudoers_rules(content) == _sudoers_rules(expected_content))
                 owner_ok = (owner == "root")
                 group_ok = (group == "root")
                 mode_ok = (mode == "0440")

@@ -841,6 +841,26 @@ function e3dcWbTxManualPlanRequired(array $flat, $wbId, $runtimeWb2 = null) {
     return $hours > 0 && $hours < 99;
 }
 
+/**
+ * Alles außer „plan“ läuft ohne Planer; Pause, Sperre, Not-Aus und Umstellen können deshalb nicht an ihm scheitern.
+ * „preserve“ lässt alle Ladepläne liegen, „clear“ entfernt sie, mit $planBox nur den Plan dieser Wallbox.
+ * Einen weiterhin gewünschten Plan rechnet die Wallbox-Regelung im nächsten Takt neu.
+ */
+function e3dcWbTxWithoutPlanner($jobDir, $operation, $planBox) {
+    $other = $jobDir . '/native_wallbox_schedule_wb' . (3 - $planBox) . '.json';
+    foreach ($operation === 'clear' ? E3DC_WB_TX_PLAN_FILES : [] as $filename) {
+        $path = $jobDir . '/' . $filename;
+        if (!is_file($path) || ($planBox > 0 && $path === $other)) continue;
+        $combinedOfOther = $planBox > 0 && $filename === 'native_wallbox_schedule.json' && is_file($other);
+        if (!($combinedOfOther ? @copy($other, $path) : @unlink($path))) throw new RuntimeException('Ladeplan nicht entfernbar.');
+    }
+    $configHash = @hash_file('sha256', $jobDir . '/candidate_config.json');
+    if ($configHash === false || !e3dcWbTxPrivateJson($jobDir . '/planner_result.json', [
+        'schema' => E3DC_WB_TX_RESULT_SCHEMA, 'success' => true, 'config_sha256' => $configHash, 'plans' => [],
+    ])) throw new RuntimeException('Übernahme ohne Planer konnte nicht vorbereitet werden.');
+    return ['success' => true, 'exit_code' => 0, 'timed_out' => false];
+}
+
 function e3dcWbTxValidateUpdates(array $updates) {
     $clean = [];
     foreach ($updates as $key => $value) {
@@ -1257,7 +1277,8 @@ function e3dcWallboxPlanTransaction(array $updates, array $options = []) {
         }
 
         $operation = (string)($options['operation'] ?? 'plan');
-        if (!in_array($operation, ['plan', 'clear', 'preserve'], true)) {
+        $planBox = (int)($options['plan_box'] ?? 0);
+        if (!in_array($operation, ['plan', 'clear', 'preserve'], true) || !in_array($planBox, [0, 1, 2], true)) {
             throw new InvalidArgumentException('Ungültige Wallbox-Transaktionsart.');
         }
         $abortAction = (string)($options['abort_flag'] ?? 'preserve');
@@ -1449,6 +1470,7 @@ function e3dcWallboxPlanTransaction(array $updates, array $options = []) {
         $candidateRequest = [
             'schema' => E3DC_WB_TX_SCHEMA,
             'operation' => $operation,
+            'plan_box' => $planBox,
             'require_plan' => $required,
         ];
         if (is_array($runtimeWb2)) {
@@ -1460,7 +1482,7 @@ function e3dcWallboxPlanTransaction(array $updates, array $options = []) {
         }
 
         $plannerTimeout = max(1.0, min(120.0, (float)($options['planner_timeout'] ?? 20.0)));
-        $planner = e3dcRunArgvProcess(
+        $planner = $operation !== 'plan' ? e3dcWbTxWithoutPlanner($jobDir, $operation, $planBox) : e3dcRunArgvProcess(
             [$context['python'], $context['planner_script'], '--candidate-dir', $jobDir],
             $plannerTimeout,
             ['cwd' => dirname($context['planner_script']), 'max_output_bytes' => 65536]

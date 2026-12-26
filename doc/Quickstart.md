@@ -2,7 +2,7 @@
 
 Diese Anleitung fasst die schnellsten Schritte zusammen, um E3DC-Control auf einem frischen Raspberry Pi OS (oder ähnlichem Debian-System) zu installieren.
 
-Aktueller Stable-Stand: `v5.6.5`.
+Aktueller Stable-Stand: `v5.6.6`.
 
 Was sich in den einzelnen Versionen geändert hat, steht in den
 [Release Notes](../RELEASE_NOTES.md) und im [Changelog](../CHANGELOG.md).
@@ -118,6 +118,8 @@ tatsächlich benötigen.
 ```bash
 bash "$E3DC_INSTALL_PATH/e3dc-setup"
 ```
+
+Nach einem Abbruch E3DC-Control nicht neu herunterladen, sondern das Skript im selben Ordner mit demselben Benutzer erneut starten.
 
 Das flache Hauptmenü zeigt nur noch die direkt benötigten Aktionen. Erweiterungen und Spezialfälle liegen gesammelt im Expertenmenü.
 
@@ -344,7 +346,7 @@ Hauptcontainer auch bei laufendem Watchtower ausgenommen. Einzelheiten stehen
 in der [Docker-Dokumentation](Docker_Dokumentation.md), Abschnitt „Updates:
 Weboberfläche, Host und Watchtower“.
 
-**Docker-Rückfall von v5.6.5 auf den veröffentlichten Docker-Rollback-Root:**
+**Docker-Rückfall von v5.6.6 auf den veröffentlichten Docker-Rollback-Root:**
 
 Der aktuelle Host-Updater ist für die private Rückmigration zwingend. Aus
 Bridge zuerst dieselbe aktuelle Runtime-Version im Hostprofil neu aufbauen

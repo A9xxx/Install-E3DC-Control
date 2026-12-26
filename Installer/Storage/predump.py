@@ -90,59 +90,6 @@ def configured_export_target_w(cfg: Dict[str, Any], live: Dict[str, Any]) -> int
     return 0
 
 
-def augment_consumer_live(
-    live: Dict[str, Any],
-    energy_decision: Dict[str, Any],
-    cfg: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    if not isinstance(live, dict) or not isinstance(energy_decision, dict):
-        return live
-    cfg = cfg if isinstance(cfg, dict) else {}
-    heatpump = energy_decision.get("heatpump") if isinstance(energy_decision.get("heatpump"), dict) else {}
-    if not heatpump:
-        return live
-    wp_power_w = max(0, safe_int(heatpump.get("wp_power_w"), 0))
-    if wp_power_w <= 0:
-        return live
-    merged = dict(live)
-    raw_home_w = safe_int(merged.get("Home_Power"), 0)
-    split_mode = str(cfg.get("storage_home_wp_split", "auto") or "auto").strip().lower()
-    if split_mode in ("1", "true", "yes", "on", "include", "included", "home_includes_wp"):
-        home_includes_wp = True
-    elif split_mode in ("0", "false", "no", "off", "separate", "excluded", "home_excludes_wp"):
-        home_includes_wp = False
-    else:
-        home_includes_wp = True
-    merged["WP_Power"] = wp_power_w
-    merged["WP_Power_Source"] = "energy_decision"
-    if home_includes_wp:
-        merged["Home_Power_Raw"] = raw_home_w
-        merged["Home_Power"] = raw_home_w - wp_power_w
-        merged["Home_Includes_WP"] = True
-    else:
-        merged.setdefault("Home_Power_Raw", raw_home_w)
-        merged["Home_Includes_WP"] = False
-    if bool(heatpump.get("predump_active")):
-        merged["Predump_Heatpump_Power"] = wp_power_w
-        merged["Predump_Heatpump_Source"] = "energy_decision"
-    return merged
-
-
-def _raw_total_load_from_balance_w(live: Dict[str, Any]) -> Optional[float]:
-    has_grid = "Wallbox_Grid_Power_Raw" in live
-    has_bat = "Wallbox_Battery_Power_Raw" in live
-    if not has_grid and not has_bat:
-        return None
-    snapshot = LiveDataSnapshot.from_dict(live)
-    if not (snapshot.pv_valid and snapshot.grid_valid and snapshot.battery_valid):
-        return None
-    pv_w = max(0.0, snapshot.pv_w)
-    grid_w = safe_float(live.get("Wallbox_Grid_Power_Raw"), snapshot.grid_w)
-    bat_w = safe_float(live.get("Wallbox_Battery_Power_Raw"), snapshot.battery_w)
-    total_w = pv_w + max(grid_w, 0.0) + max(-bat_w, 0.0) - max(-grid_w, 0.0) - max(bat_w, 0.0)
-    return max(0.0, total_w)
-
-
 def house_power_excluding_wallbox_w(live: Dict[str, Any], wallbox_w: float) -> float:
     home_w = safe_float(live.get("Home_Power"), 0.0)
     external_w = live.get("Wallbox_External_Power")
@@ -289,10 +236,6 @@ def hard_predump_grid_limit_w(cfg: Dict[str, Any], max_discharge_w: int) -> int:
     if configured_w <= 0:
         configured_w = 3000
     return max(300, min(max(300, int(max_discharge_w or 0)), configured_w))
-
-
-def augment_predump_consumer_live(live: Dict[str, Any], energy_decision: Dict[str, Any]) -> Dict[str, Any]:
-    return augment_consumer_live(live, energy_decision, {})
 
 
 def explicit_mode5_grid_slot_active(

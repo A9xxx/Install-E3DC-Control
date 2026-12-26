@@ -14,9 +14,9 @@ parallel storage regulator.
 from __future__ import annotations
 
 try:
-    from Installer.Storage.ladepunkt_leser import (belege_am_eingang, frische_absicht, cfg_bool, runtime_input_age_s, live_with_managed_vehicle_phases, _wallbox_status_sample_fresh, wallbox_data_outage_context, read_storage_wallbox_points, storage_inputs_without_failed_wallboxes, _wallbox_detail_power_w, _wallbox_slot_types, _wallbox_detail_measurement, _external_wallbox_power_snapshot, wallbox_actual_power_snapshot as _wallbox_actual_power_snapshot, wallbox_possible_power)
+    from Installer.Storage.ladepunkt_leser import (belege_am_eingang, frische_absicht, cfg_bool, runtime_input_age_s, live_with_managed_vehicle_phases, _wallbox_status_sample_fresh, wallbox_data_outage_context, read_storage_wallbox_points, storage_inputs_without_failed_wallboxes, _wallbox_detail_power_w, _wallbox_slot_types, wallbox_actual_power_snapshot as _wallbox_actual_power_snapshot, wallbox_possible_power)
 except ModuleNotFoundError:
-    from Storage.ladepunkt_leser import (belege_am_eingang, frische_absicht, cfg_bool, runtime_input_age_s, live_with_managed_vehicle_phases, _wallbox_status_sample_fresh, wallbox_data_outage_context, read_storage_wallbox_points, storage_inputs_without_failed_wallboxes, _wallbox_detail_power_w, _wallbox_slot_types, _wallbox_detail_measurement, _external_wallbox_power_snapshot, wallbox_actual_power_snapshot as _wallbox_actual_power_snapshot, wallbox_possible_power)
+    from Storage.ladepunkt_leser import (belege_am_eingang, frische_absicht, cfg_bool, runtime_input_age_s, live_with_managed_vehicle_phases, _wallbox_status_sample_fresh, wallbox_data_outage_context, read_storage_wallbox_points, storage_inputs_without_failed_wallboxes, _wallbox_detail_power_w, _wallbox_slot_types, wallbox_actual_power_snapshot as _wallbox_actual_power_snapshot, wallbox_possible_power)
 
 
 try:
@@ -97,7 +97,6 @@ from Wallbox import decision as wallbox_decision  # noqa: E402
 import consumer_priority  # noqa: E402
 import heatpump_pv_contract as heatpump_pv_policy  # noqa: E402
 import heatpump_pv_state as heatpump_pv_checkpoint  # noqa: E402
-from Storage.regulation_switch import central_pv_split_scope  # noqa: E402
 from Storage.power_limits import (  # noqa: E402
     _configured_power_limit_w,
     _rscp_power_limit_w,
@@ -118,6 +117,7 @@ from consumer_priority import (  # noqa: E402
     consumer_priority_runon_guard,
     allocate_consumer_budget_contract,
     cap_consumer_budget_contract,
+    heater_automatic,
     parse_priority_order,
     priority_order_from_config,
     priority_order_key,
@@ -173,9 +173,6 @@ except ImportError:
 try:
     from Installer.storage_dispatch_contract import (  # noqa: E402
         build_runtime_overlay,
-        FORECAST_SHORTFALL_AUX_AC_ACTION_MATERIAL_KEYS,
-        FORECAST_SHORTFALL_AUX_AC_RELEASED,
-        forecast_shortfall_joint_horizon_contract,
         load_validated_canonical_plan_snapshot,
         revision_hash,
         ValidatedCanonicalPlanSnapshot,
@@ -184,9 +181,6 @@ try:
 except ModuleNotFoundError:
     from storage_dispatch_contract import (  # type: ignore  # noqa: E402
         build_runtime_overlay,
-        FORECAST_SHORTFALL_AUX_AC_ACTION_MATERIAL_KEYS,
-        FORECAST_SHORTFALL_AUX_AC_RELEASED,
-        forecast_shortfall_joint_horizon_contract,
         load_validated_canonical_plan_snapshot,
         revision_hash,
         ValidatedCanonicalPlanSnapshot,
@@ -276,7 +270,6 @@ except ModuleNotFoundError:
     )
 try:
     from Installer.Storage.predump import (  # noqa: E402
-        augment_predump_consumer_live,
         native_total_power_w,
         house_heatpump_discharge_cap_w,
         house_heatpump_load_w,
@@ -309,7 +302,6 @@ try:
     )
 except ModuleNotFoundError:
     from Storage.predump import (  # type: ignore  # noqa: E402
-        augment_predump_consumer_live,
         native_total_power_w,
         house_heatpump_discharge_cap_w,
         house_heatpump_load_w,
@@ -462,8 +454,6 @@ WALLBOX_CURVE_PV_ONLY_DISCHARGE_IDLE_HOLD_S = 45.0
 # Der Messbeleg trägt seine Originalzeit; die gemeinsame Messfrist beträgt zehn Sekunden.
 WALLBOX_STATUS_SAMPLE_MAX_AGE_S = 10.0
 WALLBOX_CURVE_PV_ONLY_DISCHARGE_EVIDENCE_MAX_AGE_S = WALLBOX_STATUS_SAMPLE_MAX_AGE_S
-# E3DC-Messdaten haben dieselbe Messfrist.
-WALLBOX_EVIDENCE_LIVE_MAX_AGE_S = 10.0
 # Größere Lücke zum Vorzyklus: keine durchgehende Beobachtung, neu bewerten.
 WALLBOX_CURVE_PV_ONLY_DISCHARGE_LATCH_MAX_GAP_S = 10.0
 WALLBOX_CURVE_PV_ONLY_DISCHARGE_LATCH_SCHEMA = "wallbox_pv_only_discharge_cap_latch_v1"
@@ -494,32 +484,10 @@ DIRECT_MARKETING_POLICY_EXPORT_STATES = {
     if (direct_marketing_action_contract(target) or {}).get("direction")
     == "discharge"
 }
-DIRECT_MARKETING_POLICY_CHARGE_STATES = {
-    target
-    for target in DIRECT_MARKETING_ACTIVE_TARGETS
-    if (direct_marketing_action_contract(target) or {}).get("direction")
-    in {"charge", "hold"}
-}
 DIRECT_MARKETING_POLICY_PASSIVE_STATES = {"HOLD", "NORMAL"}
 DIRECT_MARKETING_POLICY_ACTIVE_STATES = set(DIRECT_MARKETING_ACTIVE_TARGETS)
 DIRECT_MARKETING_EXPORT_EXECUTION_SCHEMA = "direct_marketing_export_execution_v1"
 STORAGE_DC_FIRST_CHARGE_LIMIT_CONTRACT_VERSION = DC_QUELLENVERTRAG_VERSION
-STORAGE_FORECAST_SHORTFALL_AUX_AC_CONTRACT_VERSION = 1
-STORAGE_FORECAST_SHORTFALL_AUX_AC_ACTION_SCHEMA = (
-    "storage_forecast_shortfall_aux_ac_action_v1"
-)
-STORAGE_FORECAST_SHORTFALL_AUX_AC_RUNTIME_BINDING_SCHEMA = (
-    "storage_forecast_shortfall_aux_ac_runtime_binding_v1"
-)
-STORAGE_FORECAST_SHORTFALL_OPTIMISTIC_HORIZON_SCHEMA = (
-    "storage_forecast_shortfall_optimistic_horizon_v1"
-)
-STORAGE_FORECAST_SHORTFALL_AUX_AC_ACTION_MATERIAL_KEYS = (
-    FORECAST_SHORTFALL_AUX_AC_ACTION_MATERIAL_KEYS
-)
-STORAGE_FORECAST_SHORTFALL_AUX_AC_RELEASED = (
-    FORECAST_SHORTFALL_AUX_AC_RELEASED
-)
 EP_RESERVE_VETO_SIGNATURE = "STORAGE_EP_RESERVE_VETO"
 PREDUMP_PATH_CONTRACT_VERSION = 1
 PROTECTION_PATH_CONTRACT_VERSION = 2
@@ -3391,18 +3359,6 @@ def read_json_any(path: str, max_age_s: Optional[float] = None) -> Any:
         return None
 
 
-def _boolish_direct_marketing_shelly_override(value: Any) -> bool:
-    return str(value or "0").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-        "ein",
-        "central",
-        "zentral",
-    }
-
-
 def _valid_ipv4(value: Any) -> bool:
     text = str(value or "").strip()
     parts = text.split(".")
@@ -4956,6 +4912,7 @@ def augment_consumer_live(
             "Heater_Start_Ready",
             "Heater_Running_Reclaimable",
             "Heater_Start_Request_W",
+            "Heater_Output_On",
             "hs_manual_override",
             "Heizstab_Power",
         ):
@@ -5003,6 +4960,18 @@ def augment_consumer_live(
             if heater.get("hs_manual_override") == "full":
                 merged["hs_manual_override"] = "full"
             merged["Heizstab_Power"] = heater_power_w
+            # Ausgangszustand laut Heizstab-Dienst (Relais-Rücklesung bzw. bestätigter Sollwert), keine Leistung;
+            # nur mit gültiger, frischer Messung.
+            heater_target_w = heater.get("hs_target_w")
+            merged["Heater_Output_On"] = bool(
+                heater.get("shelly_heiz_on") is True
+                or (
+                    isinstance(heater_target_w, (int, float))
+                    and not isinstance(heater_target_w, bool)
+                    and math.isfinite(float(heater_target_w))
+                    and float(heater_target_w) > 0.0
+                )
+            )
     return merged
 
 
@@ -6788,26 +6757,6 @@ def build_decision_history_record_with_context(
         "direct_marketing": direct_monitor or None,
         "trace": _compact_storage_trace(payload),
     }
-
-
-def _cleanup_decision_history(retention_days: int) -> None:
-    global _decision_history_state
-    today = datetime.date.today().isoformat()
-    if _decision_history_state.get("legacy_cleanup_day") == today:
-        return
-    _decision_history_state["legacy_cleanup_day"] = today
-    cutoff = time.time() - max(1, retention_days) * 86400
-    try:
-        for name in os.listdir(LOG_DIR):
-            if not name.startswith(DECISION_HISTORY_PREFIX):
-                continue
-            if not (name.endswith(".jsonl") or name.endswith(".jsonl.gz")):
-                continue
-            path = os.path.join(LOG_DIR, name)
-            if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
-                os.remove(path)
-    except Exception as exc:
-        log.debug("Decision-History Cleanup übersprungen: %s", exc)
 
 
 def _update_budget_runtime_shadow_states_from_suite(runtime_suite: Dict[str, Any]) -> None:
@@ -8642,16 +8591,9 @@ def build_display(payload: Dict[str, Any], *, now_s: Optional[float] = None) -> 
             and safe_int(payload.get("mode"), MODE_AUTO) == MODE_AUTO
         ):
             source_valid = payload.get("storage_dc_first_charge_limit_source_valid") is True
-            auxiliary_allowed = payload.get("storage_forecast_shortfall_aux_ac_charge_allowed") is True
             if not source_valid:
                 label = "E3DC führt: PV-Daten fehlen"
                 reason = "Die Aufteilung der PV-Leistung ist nicht ausreichend bestätigt."
-            elif auxiliary_allowed:
-                label = "E3DC führt: DC + Zusatz-PV"
-                reason = (
-                    "E3DC regelt autonom. E3DC-Control begrenzt den Laderahmen; "
-                    "zusätzlich zur E3DC-PV ist auch Überschuss des Zusatzwechselrichters freigegeben."
-                )
             else:
                 label = "E3DC führt: DC only"
                 reason = (
@@ -8959,15 +8901,6 @@ def build_display(payload: Dict[str, Any], *, now_s: Optional[float] = None) -> 
         reason = str(
             smartcharge_veto.get("display_text")
             or "E3DC-Wetterladen hält die Batterieladung zurück."
-        )
-    central = payload.get("central_pv_split")
-    if isinstance(central, dict):
-        control_owner = "Speicher-Manager"
-        label = "Zentrale PV-Aufteilung (experimentell)"
-        frame = central.get("frame_w")
-        reason = "Kurve zuerst: Akku %d W, Wallbox %s" % (
-            safe_int(central.get("battery_share_w"), 0),
-            "%d W" % frame if frame is not None else "unbekannt (Messung fehlt)",
         )
     display = {
         "manager_title": "Speicher-Regelung",
@@ -9466,1279 +9399,27 @@ def storage_dc_first_live_source_contract(cfg, live, now_s=None):
     return dc_quellenvertrag(cfg, live, time.time() if now_s is None else now_s)
 
 
-def storage_forecast_shortfall_marginal_horizon_diagnostic(
-    plan: Optional[Dict[str, Any]],
-    *,
-    horizon_start_ts_ms: int,
-    horizon_end_ts_ms: int,
-    max_charge_power_w: float,
-    charge_efficiency_pct: float,
-    topology_revision: str,
-) -> Dict[str, Any]:
-    """Berechnet nur eine nicht autorisierende marginale Randdiagnose.
-
-    P90 der E3DC-DC-Erzeugung minus P10 der Last ist bei
-    Nichtüberschreitungsquantilen eine optimistische Randkombination. Sie ist
-    ausdrücklich kein P90 des Nettoüberschusses. Wegen Abhängigkeiten zwischen
-    Quellen, Last und Zeitschritten darf daraus weder ein Beweis noch eine
-    Aktivfreigabe abgeleitet werden.
-    """
-
-    blockers: List[str] = []
-
-    def block(condition: bool, code: str) -> None:
-        if condition and code not in blockers:
-            blockers.append(code)
-
-    def finite_number(value: Any) -> bool:
-        return bool(
-            not isinstance(value, bool)
-            and isinstance(value, (int, float))
-            and math.isfinite(float(value))
-        )
-
-    plan_data = plan if isinstance(plan, dict) else {}
-    start_ms = safe_int(horizon_start_ts_ms, 0)
-    end_ms = safe_int(horizon_end_ts_ms, 0)
-    max_charge_w = (
-        float(max_charge_power_w)
-        if finite_number(max_charge_power_w)
-        else 0.0
-    )
-    efficiency_pct = (
-        float(charge_efficiency_pct)
-        if finite_number(charge_efficiency_pct)
-        else 0.0
-    )
-    expected_topology_revision = str(topology_revision or "")
-    block(
-        start_ms < 10_000_000_000
-        or end_ms <= start_ms
-        or end_ms > safe_int(plan_data.get("horizon_end_ts_ms"), 0),
-        "optimistic_horizon_bounds_invalid",
-    )
-    block(
-        max_charge_w <= 0.0
-        or not (0.0 < efficiency_pct <= 100.0),
-        "optimistic_horizon_charge_assumption_invalid",
-    )
-    block(
-        not expected_topology_revision,
-        "optimistic_horizon_topology_revision_missing",
-    )
-
-    horizon_slots = sorted(
-        (
-            item
-            for item in (
-                plan_data.get("slots")
-                if isinstance(plan_data.get("slots"), list)
-                else []
-            )
-            if (
-                isinstance(item, dict)
-                and safe_int(item.get("start_ts_ms"), 0) >= start_ms
-                and safe_int(item.get("end_ts_ms"), 0) <= end_ms
-            )
-        ),
-        key=lambda item: safe_int(item.get("start_ts_ms"), 0),
-    )
-    cursor_ms = start_ms
-    optimistic_chargeable_wh = 0.0
-    horizon_material: List[Dict[str, Any]] = []
-    dc_revision_material: List[Dict[str, Any]] = []
-    for item in horizon_slots:
-        slot_start_ms = safe_int(item.get("start_ts_ms"), 0)
-        slot_end_ms = safe_int(item.get("end_ts_ms"), 0)
-        block(
-            slot_start_ms != cursor_ms or slot_end_ms <= slot_start_ms,
-            "optimistic_horizon_slots_not_contiguous",
-        )
-        cursor_ms = slot_end_ms
-        forecast = (
-            item.get("forecast_w")
-            if isinstance(item.get("forecast_w"), dict)
-            else {}
-        )
-        dc_pv = (
-            forecast.get("e3dc_dc_pv")
-            if isinstance(forecast.get("e3dc_dc_pv"), dict)
-            else {}
-        )
-        load = (
-            forecast.get("load")
-            if isinstance(forecast.get("load"), dict)
-            else {}
-        )
-        quantiles = (
-            forecast.get("quantile_contract")
-            if isinstance(forecast.get("quantile_contract"), dict)
-            else {}
-        )
-        dc_axis = (
-            quantiles.get("e3dc_dc_pv")
-            if isinstance(quantiles.get("e3dc_dc_pv"), dict)
-            else {}
-        )
-        load_axis = (
-            quantiles.get("load")
-            if isinstance(quantiles.get("load"), dict)
-            else {}
-        )
-        evidence = (
-            forecast.get("evidence")
-            if isinstance(forecast.get("evidence"), dict)
-            else {}
-        )
-        slot_topology = (
-            forecast.get("topology")
-            if isinstance(forecast.get("topology"), dict)
-            else {}
-        )
-        dc_values = (
-            dc_pv.get("p10"),
-            dc_pv.get("p50"),
-            dc_pv.get("p90"),
-        )
-        load_values = (
-            load.get("p10"),
-            load.get("p50"),
-            load.get("p90"),
-        )
-        axes_complete = bool(
-            quantiles.get("status") == "complete"
-            and quantiles.get("canonical_convention")
-            == "cdf_non_exceedance"
-            and dc_axis.get("status") == "complete"
-            and dc_axis.get("canonical_convention")
-            == "cdf_non_exceedance"
-            and load_axis.get("status") == "complete"
-            and load_axis.get("canonical_convention")
-            == "cdf_non_exceedance"
-            and all(finite_number(value) for value in dc_values)
-            and all(finite_number(value) for value in load_values)
-            and 0.0
-            <= float(dc_values[0])
-            <= float(dc_values[1])
-            <= float(dc_values[2])
-            and 0.0
-            <= float(load_values[0])
-            <= float(load_values[1])
-            <= float(load_values[2])
-        )
-        block(
-            not axes_complete,
-            "optimistic_horizon_source_quantiles_incomplete",
-        )
-        block(
-            not (
-                evidence.get("pv_fresh") is True
-                and evidence.get("load_valid") is True
-            ),
-            "optimistic_horizon_forecast_not_fresh",
-        )
-        block(
-            not (
-                slot_topology.get("status") == "bound"
-                and slot_topology.get("revision")
-                == expected_topology_revision
-            ),
-            "optimistic_horizon_topology_revision_mismatch",
-        )
-        dc_p90_w = (
-            float(dc_values[2]) if axes_complete else 0.0
-        )
-        load_p10_w = (
-            float(load_values[0]) if axes_complete else 0.0
-        )
-        duration_h = max(
-            0.0,
-            (slot_end_ms - slot_start_ms) / 3_600_000.0,
-        )
-        optimistic_charge_w = max(
-            0.0,
-            min(max_charge_w, dc_p90_w - load_p10_w),
-        )
-        optimistic_slot_wh = (
-            optimistic_charge_w
-            * duration_h
-            * efficiency_pct
-            / 100.0
-        )
-        optimistic_chargeable_wh += optimistic_slot_wh
-        dc_revision_material.append({
-            "start_ts_ms": slot_start_ms,
-            "end_ts_ms": slot_end_ms,
-            "p10_w": (
-                round(float(dc_values[0]), 3)
-                if axes_complete
-                else None
-            ),
-            "p50_w": (
-                round(float(dc_values[1]), 3)
-                if axes_complete
-                else None
-            ),
-            "p90_w": round(dc_p90_w, 3) if axes_complete else None,
-            "topology_revision": slot_topology.get("revision"),
-            "fresh": evidence.get("pv_fresh"),
-        })
-        horizon_material.append({
-            "start_ts_ms": slot_start_ms,
-            "end_ts_ms": slot_end_ms,
-            "e3dc_dc_p90_w": round(dc_p90_w, 3),
-            "load_p10_w": round(load_p10_w, 3),
-            "max_charge_power_w": round(max_charge_w, 3),
-            "charge_efficiency_pct": round(efficiency_pct, 4),
-            "optimistic_chargeable_wh": round(
-                optimistic_slot_wh,
-                3,
-            ),
-        })
-
-    block(
-        not horizon_slots or cursor_ms != end_ms,
-        "optimistic_horizon_coverage_incomplete",
-    )
-    dc_forecast_revision = revision_hash(dc_revision_material)
-    horizon_revision = revision_hash({
-        "schema_version": (
-            STORAGE_FORECAST_SHORTFALL_OPTIMISTIC_HORIZON_SCHEMA
-        ),
-        "start_ts_ms": start_ms,
-        "end_ts_ms": end_ms,
-        "topology_revision": expected_topology_revision,
-        "slots": horizon_material,
-    })
-    return {
-        "valid": not blockers,
-        "evidence_status": (
-            "MARGINAL_DIAGNOSTIC_ONLY"
-            if not blockers
-            else "EVIDENCE_LIMIT"
-        ),
-        "blocker": blockers[0] if blockers else "",
-        "blockers": blockers,
-        "schema_version": (
-            STORAGE_FORECAST_SHORTFALL_OPTIMISTIC_HORIZON_SCHEMA
-        ),
-        "start_ts_ms": start_ms if start_ms > 0 else None,
-        "end_ts_ms": end_ms if end_ms > 0 else None,
-        "slot_count": len(horizon_slots),
-        "dc_forecast_revision": dc_forecast_revision,
-        "revision": horizon_revision,
-        "optimistic_chargeable_wh": round(
-            optimistic_chargeable_wh,
-            3,
-        ),
-        "decision_use_allowed": False,
-        "shortfall_claim": "none_marginal_quantiles_not_joint",
-    }
-
-
-def storage_forecast_shortfall_optimistic_horizon_contract(
-    plan: Optional[Dict[str, Any]],
-    *,
-    horizon_start_ts_ms: int,
-    horizon_end_ts_ms: int,
-    max_charge_power_w: float,
-    charge_efficiency_pct: float,
-    topology_revision: str,
-) -> Dict[str, Any]:
-    """Liefert ausschließlich den joint-horizon-kalibrierten Risikovertrag."""
-
-    plan_data = plan if isinstance(plan, dict) else {}
-    config = (
-        plan_data.get("forecast_shortfall_aux_ac_config")
-        if isinstance(
-            plan_data.get("forecast_shortfall_aux_ac_config"),
-            dict,
-        )
-        else {}
-    )
-    result = forecast_shortfall_joint_horizon_contract(
-        plan_data,
-        horizon_start_ts_ms=horizon_start_ts_ms,
-        horizon_end_ts_ms=horizon_end_ts_ms,
-        risk_threshold_pct=safe_float(
-            config.get("risk_threshold_pct"),
-            0.0,
-        ),
-        topology_revision=topology_revision,
-    )
-    assumptions_valid = bool(
-        not isinstance(max_charge_power_w, bool)
-        and isinstance(max_charge_power_w, (int, float))
-        and math.isfinite(float(max_charge_power_w))
-        and float(max_charge_power_w) > 0.0
-        and not isinstance(charge_efficiency_pct, bool)
-        and isinstance(charge_efficiency_pct, (int, float))
-        and math.isfinite(float(charge_efficiency_pct))
-        and abs(float(charge_efficiency_pct) - 100.0) <= 1e-9
-    )
-    if not assumptions_valid:
-        blockers = list(result.get("blockers") or [])
-        if "joint_horizon_charge_assumption_invalid" not in blockers:
-            blockers.append("joint_horizon_charge_assumption_invalid")
-        result.update({
-            "valid": False,
-            "evidence_status": "EVIDENCE_LIMIT",
-            "blocker": blockers[0],
-            "blockers": blockers,
-        })
-    result["max_charge_power_w"] = (
-        round(float(max_charge_power_w), 3)
-        if isinstance(max_charge_power_w, (int, float))
-        and not isinstance(max_charge_power_w, bool)
-        and math.isfinite(float(max_charge_power_w))
-        else None
-    )
-    result["charge_efficiency_pct"] = (
-        round(float(charge_efficiency_pct), 4)
-        if isinstance(charge_efficiency_pct, (int, float))
-        and not isinstance(charge_efficiency_pct, bool)
-        and math.isfinite(float(charge_efficiency_pct))
-        else None
-    )
-    return result
-
-
-def storage_forecast_shortfall_aux_ac_action_id(
-    contract: Dict[str, Any],
-) -> str:
-    """Gibt ohne freigegebenen Action-Produzenten keine Action-ID aus."""
-
-    return ""
-
-
-def storage_forecast_shortfall_aux_ac_action_contract(
-    plan: Optional[Dict[str, Any]],
-    now_s: float,
-    *,
-    max_age_s: float = 1200.0,
-) -> Dict[str, Any]:
-    """Validiert den gehashten Planslot für die optionale AC-Ausnahme."""
-
-    if not STORAGE_FORECAST_SHORTFALL_AUX_AC_RELEASED:
-        return {
-            "valid": False,
-            "evidence_status": "EVIDENCE_LIMIT",
-            "blocker": "joint_horizon_producer_not_released",
-            "blockers": ["joint_horizon_producer_not_released"],
-            "released": False,
-            "decision_use_allowed": False,
-            "marginal_quantile_arithmetic_allowed": False,
-            "action_materializable": False,
-            "plan_id": None,
-            "slot_id": None,
-            "action_id": None,
-            "expected_action_id": None,
-            "evaluated_ts_ms": None,
-            "valid_until_ts_ms": None,
-            "topology_revision": None,
-            "forecast_revision": None,
-            "dc_forecast_revision": None,
-            "external_ac_forecast_revision": None,
-            "load_forecast_revision": None,
-            "calibration_revision": None,
-            "joint_horizon_evidence_revision": None,
-            "shortfall_claim": "none_joint_horizon_producer_not_released",
-            "modeled_shortfall_probability_floor_pct": None,
-            "risk_threshold_pct": None,
-            "optimistic_horizon": {},
-            "chargeable_energy_quantile_wh": None,
-            "shortfall_wh": None,
-            "control_effect": False,
-        }
-
-    blockers: List[str] = []
-
-    def block(condition: bool, code: str) -> None:
-        if condition and code not in blockers:
-            blockers.append(code)
-
-    plan_data = plan if isinstance(plan, dict) else {}
-    now_ms = int(round(float(now_s) * 1000.0))
-    bounded_max_age_s = max(60.0, min(3600.0, float(max_age_s)))
-    canonical = validate_canonical_plan(
-        plan_data,
-        now_ms,
-        max_age_s=max(1, int(math.ceil(bounded_max_age_s))),
-    )
-    block(
-        canonical.get("valid") is not True,
-        "canonical_plan_%s"
-        % str(
-            canonical.get("block_reason_code")
-            or "invalid"
-        ).lower(),
-    )
-    slot = (
-        canonical.get("slot")
-        if isinstance(canonical.get("slot"), dict)
-        else {}
-    )
-    current_slots = [
-        item
-        for item in (
-            plan_data.get("slots")
-            if isinstance(plan_data.get("slots"), list)
-            else []
-        )
-        if (
-            isinstance(item, dict)
-            and safe_int(item.get("start_ts_ms"), 0)
-            <= now_ms
-            < safe_int(item.get("end_ts_ms"), 0)
-        )
-    ]
-    block(
-        len(current_slots) != 1,
-        (
-            "current_plan_slot_ambiguous"
-            if len(current_slots) > 1
-            else "current_plan_slot_missing"
-        ),
-    )
-    block(
-        len(current_slots) == 1
-        and (
-            current_slots[0] != slot
-            or current_slots[0].get("slot_id")
-            != canonical.get("slot_id")
-        ),
-        "current_plan_slot_identity_mismatch",
-    )
-    projection = (
-        slot.get("projection")
-        if isinstance(slot.get("projection"), dict)
-        else {}
-    )
-    contract = (
-        projection.get(
-            STORAGE_FORECAST_SHORTFALL_AUX_AC_ACTION_SCHEMA
-        )
-        if isinstance(
-            projection.get(
-                STORAGE_FORECAST_SHORTFALL_AUX_AC_ACTION_SCHEMA
-            ),
-            dict,
-        )
-        else {}
-    )
-    expected_action_id = (
-        storage_forecast_shortfall_aux_ac_action_id(contract)
-        if contract
-        else None
-    )
-    action_id = str(contract.get("action_id") or "")
-    block(
-        not contract,
-        "slot_action_contract_missing",
-    )
-    block(
-        not (
-            contract.get("schema_version")
-            == STORAGE_FORECAST_SHORTFALL_AUX_AC_ACTION_SCHEMA
-            and type(contract.get("contract_version")) is int
-            and contract.get("contract_version") == 1
-            and contract.get("status") == "complete"
-            and contract.get("action")
-            == "AUX_AC_ON_E3DC_DC_SHORTFALL"
-            and contract.get("priority") == "forecast_shortfall"
-            and contract.get("source_scope") == "E3DC_DC_ONLY"
-        ),
-        "slot_action_contract_identity_invalid",
-    )
-    block(
-        not action_id
-        or action_id != expected_action_id,
-        "slot_action_id_mismatch",
-    )
-
-    evaluated_ts_ms = safe_int(
-        contract.get("evaluated_ts_ms"),
-        0,
-    )
-    valid_until_ts_ms = safe_int(
-        contract.get("valid_until_ts_ms"),
-        0,
-    )
-    max_age_ms = int(round(bounded_max_age_s * 1000.0))
-    block(
-        evaluated_ts_ms < 10_000_000_000
-        or evaluated_ts_ms > now_ms + 5_000
-        or now_ms - evaluated_ts_ms > max_age_ms
-        or valid_until_ts_ms <= now_ms
-        or valid_until_ts_ms <= evaluated_ts_ms
-        or valid_until_ts_ms - evaluated_ts_ms > max_age_ms
-        or valid_until_ts_ms
-        > safe_int(slot.get("end_ts_ms"), 0),
-        "slot_action_contract_stale_or_ttl_unbounded",
-    )
-
-    def finite_number(value: Any) -> bool:
-        return bool(
-            not isinstance(value, bool)
-            and isinstance(value, (int, float))
-            and math.isfinite(float(value))
-        )
-
-    block(
-        not (
-            contract.get("forecast_fresh") is True
-            and contract.get("quantile_convention")
-            == "cdf_non_exceedance"
-            and contract.get("shortfall_proof_scenario")
-            == "JOINT_HORIZON_E3DC_DC_CHARGEABLE_ENERGY_QUANTILE"
-            and contract.get("optimistic_supply_upper_bound") is False
-            and contract.get(
-                "shortfall_even_in_optimistic_scenario"
-            )
-            is False
-            and contract.get("charge_acceptance_bound") is True
-            and contract.get("latest_start_bound") is True
-            and contract.get("decision_use_allowed") is True
-            and contract.get("aux_ac_allowed") is True
-            and contract.get("dc_shortfall_risk_bounded") is True
-            and contract.get("shortfall_proven") is False
-            and contract.get("shortfall_claim")
-            == "probabilistic_lower_bound_not_guarantee"
-            and contract.get("risk_threshold_met") is True
-            and finite_number(
-                contract.get("modeled_shortfall_probability_floor_pct")
-            )
-            and finite_number(contract.get("risk_threshold_pct"))
-            and float(
-                contract.get("modeled_shortfall_probability_floor_pct")
-            )
-            >= float(contract.get("risk_threshold_pct"))
-            and contract.get("latest_start_use")
-            == "diagnostic_only_no_delay_authority"
-        ),
-        "slot_action_shortfall_evidence_incomplete",
-    )
-
-    revisions = (
-        plan_data.get("input_revisions")
-        if isinstance(plan_data.get("input_revisions"), dict)
-        else {}
-    )
-    topology = (
-        plan_data.get("pv_topology")
-        if isinstance(plan_data.get("pv_topology"), dict)
-        else {}
-    )
-
-    def sha256_revision(value: Any) -> bool:
-        text = str(value or "")
-        return bool(
-            text.startswith("sha256:")
-            and len(text) == 71
-            and all(
-                character in "0123456789abcdef"
-                for character in text[7:]
-            )
-        )
-
-    calibration_revision = contract.get("calibration_revision")
-    revision_bindings = {
-        "forecast_revision": "pv_ensemble",
-        "dc_forecast_revision": "pv_e3dc_dc_ensemble",
-        "external_ac_forecast_revision": "pv_external_ac_ensemble",
-        "load_forecast_revision": "load_ensemble",
-        "state_revision": "state",
-        "hardware_limits_revision": "hardware_limits",
-        "config_revision": "config",
-        "calibration_revision": "forecast_calibration",
-    }
-    block(
-        not all(
-            sha256_revision(contract.get(contract_key))
-            and contract.get(contract_key)
-            == revisions.get(revision_key)
-            for contract_key, revision_key
-            in revision_bindings.items()
-        ),
-        "slot_action_forecast_revision_mismatch",
-    )
-    block(
-        not (
-            topology.get("status") == "bound"
-            and topology.get("e3dc_dc_bound") is True
-            and topology.get("external_ac_bound") is True
-            and topology.get("split_usable") is True
-            and sha256_revision(topology.get("revision"))
-            and contract.get("topology_revision")
-            == topology.get("revision")
-        ),
-        "slot_action_topology_revision_mismatch",
-    )
-
-    current_soc_pct = contract.get("current_soc_pct")
-    target_soc_pct = contract.get("target_soc_pct")
-    battery_capacity_wh = contract.get("battery_capacity_wh")
-    charge_efficiency_pct = contract.get(
-        "charge_efficiency_pct"
-    )
-    max_charge_power_w = contract.get("max_charge_power_w")
-    latest_charge_start_ts_ms = safe_int(
-        contract.get("latest_charge_start_ts_ms"),
-        0,
-    )
-    optimistic_horizon = (
-        contract.get("optimistic_horizon")
-        if isinstance(contract.get("optimistic_horizon"), dict)
-        else {}
-    )
-    recomputed_horizon = (
-        storage_forecast_shortfall_optimistic_horizon_contract(
-            plan_data,
-            horizon_start_ts_ms=safe_int(
-                optimistic_horizon.get("start_ts_ms"),
-                0,
-            ),
-            horizon_end_ts_ms=safe_int(
-                optimistic_horizon.get("end_ts_ms"),
-                0,
-            ),
-            max_charge_power_w=max_charge_power_w,
-            charge_efficiency_pct=charge_efficiency_pct,
-            topology_revision=str(
-                contract.get("topology_revision") or ""
-            ),
-        )
-    )
-    block(
-        not (
-            optimistic_horizon.get("schema_version")
-            == STORAGE_FORECAST_SHORTFALL_OPTIMISTIC_HORIZON_SCHEMA
-            and recomputed_horizon.get("valid") is True
-            and optimistic_horizon.get("revision")
-            == recomputed_horizon.get("revision")
-            and safe_int(optimistic_horizon.get("slot_count"), -1)
-            == safe_int(recomputed_horizon.get("slot_count"), -2)
-            and safe_int(
-                optimistic_horizon.get("start_ts_ms"),
-                0,
-            )
-            == safe_int(slot.get("start_ts_ms"), 0)
-            and safe_int(
-                optimistic_horizon.get("end_ts_ms"),
-                0,
-            )
-            == safe_int(contract.get("deadline_ts_ms"), 0)
-            and contract.get("dc_forecast_revision")
-            == recomputed_horizon.get("dc_forecast_revision")
-            and contract.get("external_ac_forecast_revision")
-            == recomputed_horizon.get("external_ac_forecast_revision")
-            and contract.get("load_forecast_revision")
-            == recomputed_horizon.get("load_forecast_revision")
-            and contract.get("joint_horizon_evidence_revision")
-            == recomputed_horizon.get(
-                "joint_horizon_evidence_revision"
-            )
-            and contract.get("taper_model")
-            == recomputed_horizon.get("taper_model")
-            and contract.get("taper_revision")
-            == recomputed_horizon.get("taper_revision")
-            and safe_float(
-                contract.get(
-                    "modeled_shortfall_probability_floor_pct"
-                ),
-                -1.0,
-            )
-            == safe_float(
-                recomputed_horizon.get(
-                    "modeled_shortfall_probability_floor_pct"
-                ),
-                -2.0,
-            )
-            and safe_float(contract.get("risk_threshold_pct"), -1.0)
-            == safe_float(
-                recomputed_horizon.get("risk_threshold_pct"),
-                -2.0,
-            )
-        ),
-        str(
-            recomputed_horizon.get("blocker")
-            or "slot_action_optimistic_horizon_mismatch"
-        ),
-    )
-    required_charge_wh = contract.get("required_charge_wh")
-    optimistic_chargeable_wh = contract.get(
-        "optimistic_chargeable_wh"
-    )
-    chargeable_energy_quantile_wh = contract.get(
-        "chargeable_energy_quantile_wh"
-    )
-    shortfall_wh = contract.get("shortfall_wh")
-    energy_values_valid = bool(
-        finite_number(current_soc_pct)
-        and 0.0 <= float(current_soc_pct) < 100.0
-        and finite_number(target_soc_pct)
-        and float(current_soc_pct)
-        < float(target_soc_pct)
-        <= 100.0
-        and finite_number(battery_capacity_wh)
-        and float(battery_capacity_wh) > 0.0
-        and finite_number(charge_efficiency_pct)
-        and 0.0 < float(charge_efficiency_pct) <= 100.0
-        and finite_number(max_charge_power_w)
-        and float(max_charge_power_w) > 0.0
-        and finite_number(required_charge_wh)
-        and float(required_charge_wh) > 0.0
-        and finite_number(optimistic_chargeable_wh)
-        and float(optimistic_chargeable_wh) >= 0.0
-        and finite_number(chargeable_energy_quantile_wh)
-        and float(chargeable_energy_quantile_wh) >= 0.0
-        and finite_number(shortfall_wh)
-        and float(shortfall_wh) > 0.0
-    )
-    expected_required_charge_wh = (
-        float(battery_capacity_wh or 0.0)
-        * (
-            float(target_soc_pct or 0.0)
-            - float(current_soc_pct or 0.0)
-        )
-        / 100.0
-    )
-    expected_optimistic_chargeable_wh = safe_float(
-        recomputed_horizon.get("optimistic_chargeable_wh"),
-        -1.0,
-    )
-    expected_shortfall_wh = (
-        expected_required_charge_wh
-        - expected_optimistic_chargeable_wh
-    )
-    deadline_ts_ms = safe_int(contract.get("deadline_ts_ms"), 0)
-    expected_latest_start_ts_ms = deadline_ts_ms - int(math.ceil(
-        expected_required_charge_wh
-        / max(1.0, float(max_charge_power_w or 0.0))
-        * 3_600_000.0
-    ))
-    plan_current_soc = plan_data.get("current_soc")
-    block(
-        not energy_values_valid
-        or not finite_number(plan_current_soc)
-        or abs(float(plan_current_soc) - float(current_soc_pct or 0.0))
-        > 0.01
-        or deadline_ts_ms <= safe_int(slot.get("start_ts_ms"), 0)
-        or latest_charge_start_ts_ms != expected_latest_start_ts_ms
-        or abs(
-            float(required_charge_wh or 0.0)
-            - expected_required_charge_wh
-        )
-        > 1.0
-        or abs(
-            float(optimistic_chargeable_wh or 0.0)
-            - expected_optimistic_chargeable_wh
-        )
-        > 1.0
-        or abs(
-            float(chargeable_energy_quantile_wh or 0.0)
-            - expected_optimistic_chargeable_wh
-        )
-        > 1.0
-        or expected_shortfall_wh <= 0.0
-        or abs(
-            float(shortfall_wh or 0.0)
-            - expected_shortfall_wh
-        )
-        > 1.0,
-        "slot_action_shortfall_energy_invalid",
-    )
-    return {
-        "valid": not blockers,
-        "evidence_status": (
-            "COMPLETE_RISK_BOUNDED"
-            if not blockers
-            else "EVIDENCE_LIMIT"
-        ),
-        "blocker": blockers[0] if blockers else "",
-        "blockers": blockers,
-        "plan_id": canonical.get("plan_id"),
-        "slot_id": canonical.get("slot_id"),
-        "action_id": action_id or None,
-        "expected_action_id": expected_action_id,
-        "evaluated_ts_ms": (
-            evaluated_ts_ms if evaluated_ts_ms > 0 else None
-        ),
-        "valid_until_ts_ms": (
-            valid_until_ts_ms if valid_until_ts_ms > 0 else None
-        ),
-        "topology_revision": (
-            contract.get("topology_revision")
-            if contract
-            else None
-        ),
-        "forecast_revision": (
-            contract.get("forecast_revision")
-            if contract
-            else None
-        ),
-        "dc_forecast_revision": (
-            contract.get("dc_forecast_revision")
-            if contract
-            else None
-        ),
-        "external_ac_forecast_revision": (
-            contract.get("external_ac_forecast_revision")
-            if contract
-            else None
-        ),
-        "load_forecast_revision": (
-            contract.get("load_forecast_revision")
-            if contract
-            else None
-        ),
-        "calibration_revision": calibration_revision,
-        "joint_horizon_evidence_revision": contract.get(
-            "joint_horizon_evidence_revision"
-        ),
-        "shortfall_claim": contract.get("shortfall_claim"),
-        "modeled_shortfall_probability_floor_pct": contract.get(
-            "modeled_shortfall_probability_floor_pct"
-        ),
-        "risk_threshold_pct": contract.get("risk_threshold_pct"),
-        "optimistic_horizon": recomputed_horizon,
-        "chargeable_energy_quantile_wh": (
-            round(float(chargeable_energy_quantile_wh), 3)
-            if finite_number(chargeable_energy_quantile_wh)
-            else None
-        ),
-        "shortfall_wh": (
-            round(float(shortfall_wh), 3)
-            if finite_number(shortfall_wh)
-            else None
-        ),
-        "control_effect": False,
-    }
-
-
-def storage_forecast_shortfall_aux_ac_contract(
-    cfg: Dict[str, Any],
-    live_source: Dict[str, Any],
-    plan: Optional[Dict[str, Any]],
-    now_s: float,
-    decision: Optional[Dict[str, Any]] = None,
-    *,
-    action_validation: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """Prüft die optionale AC-Freigabe bei belastbarem E3DC-DC-Defizit.
-
-    Ein geringer prognostizierter DC-Ertrag ist nur dann eine Freigabe, wenn
-    eine vollständig kalibrierte gemeinsame Horizonverteilung der tatsächlich
-    speicherwirksamen E3DC-DC-Energie das SoC-Ziel mit dem ausdrücklich
-    gewählten Risiko unterschreitet. Marginale PV-/Lastquantile werden dabei
-    niemals zu einem Nettoquantil verrechnet. Der Nachweis bleibt an
-    Topologie, Batterieannahme, Taper und Deadline gebunden. Schlechte
-    Datenqualität ist ausdrücklich *kein* Prognosedefizit.
-    """
-
-    requested = bool(
-        cfg_bool(
-            cfg,
-            "storage_forecast_shortfall_aux_ac_charge_enable",
-            False,
-        )
-        and cfg_bool(cfg, "storage_dc_first_charge_limit_enable", False)
-    )
-    source = live_source if isinstance(live_source, dict) else {}
-    max_age_s = max(
-        60.0,
-        min(
-            3600.0,
-            safe_float(
-                cfg.get("storage_forecast_shortfall_max_age_s"),
-                1200.0,
-            ),
-        ),
-    )
-    if not requested or not STORAGE_FORECAST_SHORTFALL_AUX_AC_RELEASED:
-        unreleased = bool(
-            requested
-            and not STORAGE_FORECAST_SHORTFALL_AUX_AC_RELEASED
-        )
-        unavailable_action = (
-            storage_forecast_shortfall_aux_ac_action_contract(
-                plan,
-                now_s,
-                max_age_s=max_age_s,
-            )
-            if unreleased
-            else {}
-        )
-        return {
-            "contract_version": (
-                STORAGE_FORECAST_SHORTFALL_AUX_AC_CONTRACT_VERSION
-            ),
-            "requested": requested,
-            "allowed": False,
-            "blocker": (
-                "joint_horizon_producer_not_released"
-                if unreleased
-                else "disabled"
-            ),
-            "evidence_complete": False,
-            "slot_action_contract": unavailable_action,
-            "chargeability_schema": (
-                STORAGE_FORECAST_SHORTFALL_AUX_AC_ACTION_SCHEMA
-            ),
-            "chargeability_status": (
-                "EVIDENCE_LIMIT" if unreleased else "DISABLED"
-            ),
-            "released": STORAGE_FORECAST_SHORTFALL_AUX_AC_RELEASED,
-            "decision_use_allowed": False,
-            "marginal_quantile_arithmetic_allowed": False,
-            "action_materializable": False,
-            "chargeability_plan_id": None,
-            "plan_id": None,
-            "slot_id": None,
-            "action_id": None,
-            "chargeability_valid_until_ts": None,
-            "shortfall_proven": False,
-            "shortfall_risk_bounded": False,
-            "shortfall_claim": (
-                "none_joint_horizon_producer_not_released"
-                if unreleased
-                else None
-            ),
-            "modeled_shortfall_probability_floor_pct": None,
-            "risk_threshold_pct": None,
-            "forecast_fresh": False,
-            "runtime_action_bound": False,
-            "runtime_binding_schema": None,
-            "runtime_plan_id": None,
-            "runtime_slot_id": None,
-            "runtime_action_id": None,
-            "runtime_state": None,
-            "runtime_priority": None,
-            "evaluated_ts": None,
-            "age_s": None,
-            "max_age_s": max_age_s,
-            "topology_bound": False,
-            "topology_revision": None,
-            "expected_topology_revision": None,
-            "live_complete": False,
-            "external_ac_pv_w": max(
-                0,
-                safe_int(source.get("external_ac_pv_w"), 0),
-            ),
-            "no_import_cap_w": max(
-                0,
-                safe_int(source.get("no_import_cap_w"), 0),
-            ),
-        }
-    slot_action = (
-        action_validation
-        if isinstance(action_validation, dict)
-        else storage_forecast_shortfall_aux_ac_action_contract(
-            plan,
-            now_s,
-            max_age_s=max_age_s,
-        )
-    )
-    evaluated_ts_ms = safe_int(
-        slot_action.get("evaluated_ts_ms"),
-        0,
-    )
-    evaluated_ts = (
-        evaluated_ts_ms / 1000.0
-        if evaluated_ts_ms > 0
-        else 0.0
-    )
-    age_s = (
-        float(now_s) - evaluated_ts
-        if evaluated_ts > 0.0
-        else None
-    )
-    decision_data = decision if isinstance(decision, dict) else {}
-    decision_state = str(decision_data.get("state") or "")
-    decision_priority = str(
-        decision_data.get("priority") or ""
-    ).strip().lower()
-    runtime_binding = (
-        decision_data.get(
-            "storage_forecast_shortfall_aux_ac_binding"
-        )
-        if isinstance(
-            decision_data.get(
-                "storage_forecast_shortfall_aux_ac_binding"
-            ),
-            dict,
-        )
-        else {}
-    )
-    runtime_action_bound = bool(
-        decision_priority == "forecast_shortfall"
-        and decision_state in {
-            "parallel_auto",
-            "parallel_curve_auto_charge",
-            "parallel_curve_charge",
-            "parallel_curve_charge_cap",
-        }
-        and runtime_binding.get("schema_version")
-        == STORAGE_FORECAST_SHORTFALL_AUX_AC_RUNTIME_BINDING_SCHEMA
-        and type(runtime_binding.get("contract_version")) is int
-        and runtime_binding.get("contract_version") == 1
-        and runtime_binding.get("plan_id")
-        == slot_action.get("plan_id")
-        and runtime_binding.get("slot_id")
-        == slot_action.get("slot_id")
-        and runtime_binding.get("action_id")
-        == slot_action.get("action_id")
-    )
-    try:
-        topology = build_pv_forecast_topology(cfg or {})
-    except Exception:
-        topology = {}
-    expected_revision = str(topology.get("revision") or "")
-    plan_revision = str(slot_action.get("topology_revision") or "")
-    topology_bound = bool(
-        topology.get("status") == "bound"
-        and topology.get("e3dc_dc_bound") is True
-        and topology.get("external_ac_bound") is True
-        and topology.get("split_usable") is True
-        and expected_revision
-        and plan_revision == expected_revision
-    )
-    evidence_complete = slot_action.get("valid") is True
-    forecast_fresh = evidence_complete
-    shortfall_risk_bounded = bool(
-        evidence_complete
-        and safe_float(slot_action.get("shortfall_wh"), 0.0) > 0.0
-        and slot_action.get("shortfall_claim")
-        == "probabilistic_lower_bound_not_guarantee"
-        and safe_float(
-            slot_action.get("modeled_shortfall_probability_floor_pct"),
-            0.0,
-        )
-        >= safe_float(slot_action.get("risk_threshold_pct"), 101.0)
-    )
-    live_complete = bool(
-        source.get("valid") is True
-        and safe_int(source.get("external_ac_pv_w"), 0) > 0
-        and safe_int(source.get("no_import_cap_w"), 0) >= 300
-    )
-    allowed = bool(
-        requested
-        and runtime_action_bound
-        and evidence_complete
-        and shortfall_risk_bounded
-        and topology_bound
-        and live_complete
-    )
-    if not requested:
-        blocker = "disabled"
-    elif not evidence_complete:
-        blocker = "forecast_chargeability_evidence_limit"
-    elif not runtime_action_bound:
-        blocker = "forecast_shortfall_runtime_action_mismatch"
-    elif not shortfall_risk_bounded:
-        blocker = "e3dc_dc_shortfall_risk_not_bounded"
-    elif not forecast_fresh:
-        blocker = "forecast_shortfall_stale"
-    elif not topology_bound:
-        blocker = "forecast_topology_revision_mismatch"
-    elif not live_complete:
-        blocker = str(source.get("blocker") or "live_ac_surplus_unproven")
-    else:
-        blocker = ""
-    return {
-        "contract_version": (
-            STORAGE_FORECAST_SHORTFALL_AUX_AC_CONTRACT_VERSION
-        ),
-        "requested": requested,
-        "allowed": allowed,
-        "blocker": blocker,
-        "evidence_complete": evidence_complete,
-        "slot_action_contract": slot_action,
-        "chargeability_schema": (
-            STORAGE_FORECAST_SHORTFALL_AUX_AC_ACTION_SCHEMA
-        ),
-        "chargeability_status": slot_action.get("evidence_status"),
-        "chargeability_plan_id": slot_action.get("plan_id"),
-        "plan_id": slot_action.get("plan_id"),
-        "slot_id": slot_action.get("slot_id"),
-        "action_id": slot_action.get("action_id"),
-        "chargeability_valid_until_ts": (
-            safe_int(slot_action.get("valid_until_ts_ms"), 0)
-            / 1000.0
-            if safe_int(
-                slot_action.get("valid_until_ts_ms"),
-                0,
-            )
-            > 0
-            else None
-        ),
-        "shortfall_proven": False,
-        "shortfall_risk_bounded": shortfall_risk_bounded,
-        "shortfall_claim": slot_action.get("shortfall_claim"),
-        "modeled_shortfall_probability_floor_pct": slot_action.get(
-            "modeled_shortfall_probability_floor_pct"
-        ),
-        "risk_threshold_pct": slot_action.get("risk_threshold_pct"),
-        "forecast_fresh": forecast_fresh,
-        "runtime_action_bound": runtime_action_bound,
-        "runtime_binding_schema": (
-            runtime_binding.get("schema_version") or None
-        ),
-        "runtime_plan_id": runtime_binding.get("plan_id"),
-        "runtime_slot_id": runtime_binding.get("slot_id"),
-        "runtime_action_id": runtime_binding.get("action_id"),
-        "runtime_state": decision_state or None,
-        "runtime_priority": decision_priority or None,
-        "evaluated_ts": evaluated_ts if evaluated_ts > 0.0 else None,
-        "age_s": round(age_s, 3) if age_s is not None else None,
-        "max_age_s": max_age_s,
-        "topology_bound": topology_bound,
-        "topology_revision": plan_revision or None,
-        "expected_topology_revision": expected_revision or None,
-        "live_complete": live_complete,
-        "external_ac_pv_w": max(
-            0,
-            safe_int(source.get("external_ac_pv_w"), 0),
-        ),
-        "no_import_cap_w": max(
-            0,
-            safe_int(source.get("no_import_cap_w"), 0),
-        ),
-    }
-
-
 def bind_storage_forecast_shortfall_aux_ac_action(
-    cfg: Dict[str, Any],
     decision: Dict[str, Any],
-    plan: Optional[Dict[str, Any]],
-    now_s: float,
-    *,
-    action_validation: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Bindet eine versiegelte Risiko-Action an genau den Kurvenpfad.
+    """Führt die Priorität ``forecast_shortfall`` auf den Kurvenpfad zurück.
 
-    Die Bindung ändert weder Modus noch Leistung. Sie erlaubt dem nachfolgenden
-    DC-first-Limiter nur, bereits gemessenen externen AC-PV-Überschuss in sein
-    Ladebudget einzubeziehen. DV-, Schutz- und Fremdprioritäten bleiben außen.
+    Modus und Leistung bleiben unverändert. Außerhalb der Kurvenzustände
+    entfällt die Priorität; andere Prioritäten bleiben, wie sie sind.
     """
 
-    if not STORAGE_FORECAST_SHORTFALL_AUX_AC_RELEASED:
-        result = dict(decision) if isinstance(decision, dict) else {}
-        requested = bool(
-            cfg_bool(
-                cfg,
-                "storage_forecast_shortfall_aux_ac_charge_enable",
-                False,
-            )
-            and cfg_bool(
-                cfg,
-                "storage_dc_first_charge_limit_enable",
-                False,
-            )
+    result = dict(decision) if isinstance(decision, dict) else {}
+    if str(result.get("priority") or "").strip().lower() == "forecast_shortfall":
+        result["priority"] = (
+            "curve"
+            if str(result.get("state") or "") in {
+                "parallel_auto",
+                "parallel_curve_auto_charge",
+                "parallel_curve_charge",
+                "parallel_curve_charge_cap",
+            }
+            else ""
         )
-        stale_binding = isinstance(
-            result.get("storage_forecast_shortfall_aux_ac_binding"),
-            dict,
-        )
-        stale_priority = bool(
-            str(result.get("priority") or "").strip().lower()
-            == "forecast_shortfall"
-        )
-        result.pop("storage_forecast_shortfall_aux_ac_binding", None)
-        if stale_priority:
-            result["priority"] = (
-                "curve"
-                if str(result.get("state") or "") in {
-                    "parallel_auto",
-                    "parallel_curve_auto_charge",
-                    "parallel_curve_charge",
-                    "parallel_curve_charge_cap",
-                }
-                else ""
-            )
-        if requested or stale_binding or stale_priority:
-            result[
-                "storage_forecast_shortfall_aux_ac_binding_blocker"
-            ] = "joint_horizon_producer_not_released"
-        else:
-            result.pop(
-                "storage_forecast_shortfall_aux_ac_binding_blocker",
-                None,
-            )
-        return result
-
-    if not bool(
-        cfg_bool(
-            cfg,
-            "storage_forecast_shortfall_aux_ac_charge_enable",
-            False,
-        )
-        and cfg_bool(cfg, "storage_dc_first_charge_limit_enable", False)
-    ):
-        return decision
-    source_decision = decision if isinstance(decision, dict) else {}
-    state = str(source_decision.get("state") or "")
-    priority = str(source_decision.get("priority") or "").strip().lower()
-    eligible = bool(
-        state in {
-            "parallel_auto",
-            "parallel_curve_auto_charge",
-            "parallel_curve_charge",
-            "parallel_curve_charge_cap",
-        }
-        and priority in {"", "curve", "forecast_shortfall"}
-        and source_decision.get("protected") is not True
-        and not source_decision.get(
-            "direct_marketing_post_final_pv_store_auto_active"
-        )
-    )
-    if not eligible:
-        return decision
-    result = dict(source_decision)
-    action = (
-        action_validation
-        if isinstance(action_validation, dict)
-        else storage_forecast_shortfall_aux_ac_action_contract(
-            plan,
-            now_s,
-            max_age_s=safe_float(
-                cfg.get("storage_forecast_shortfall_max_age_s"),
-                1200.0,
-            ),
-        )
-    )
-    existing = (
-        result.get("storage_forecast_shortfall_aux_ac_binding")
-        if isinstance(
-            result.get("storage_forecast_shortfall_aux_ac_binding"),
-            dict,
-        )
-        else {}
-    )
-    expected = {
-        "schema_version": (
-            STORAGE_FORECAST_SHORTFALL_AUX_AC_RUNTIME_BINDING_SCHEMA
-        ),
-        "contract_version": 1,
-        "plan_id": action.get("plan_id"),
-        "slot_id": action.get("slot_id"),
-        "action_id": action.get("action_id"),
-    }
-    if existing and existing != expected:
-        result[
-            "storage_forecast_shortfall_aux_ac_binding_blocker"
-        ] = "existing_runtime_binding_mismatch"
-        return result
-    if action.get("valid") is not True:
-        result[
-            "storage_forecast_shortfall_aux_ac_binding_blocker"
-        ] = str(action.get("blocker") or "action_evidence_limit")
-        return result
-    result["priority"] = "forecast_shortfall"
-    result["storage_forecast_shortfall_aux_ac_binding"] = expected
-    result[
-        "storage_forecast_shortfall_aux_ac_binding_blocker"
-    ] = ""
     return result
 
 
@@ -11194,7 +9875,6 @@ def apply_storage_dc_first_charge_limit(
     max_discharge_w: int,
     previous_state: Optional[Dict[str, Any]] = None,
     now_s: Optional[float] = None,
-    plan: Optional[Dict[str, Any]] = None,
     time_sample: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Setzt einen MAX_CHARGE_POWER-Rahmen; E3DC-AUTO und Entladung bleiben frei."""
@@ -11202,29 +9882,7 @@ def apply_storage_dc_first_charge_limit(
     if not cfg_bool(cfg, "storage_dc_first_charge_limit_enable", False):
         return decision
     now_value = time.time() if now_s is None else float(now_s)
-    slot_action_validation = (
-        storage_forecast_shortfall_aux_ac_action_contract(
-            plan,
-            now_value,
-            max_age_s=safe_float(
-                cfg.get("storage_forecast_shortfall_max_age_s"),
-                1200.0,
-            ),
-        )
-        if cfg_bool(
-            cfg,
-            "storage_forecast_shortfall_aux_ac_charge_enable",
-            False,
-        )
-        else None
-    )
-    bound_decision = bind_storage_forecast_shortfall_aux_ac_action(
-        cfg,
-        decision,
-        plan,
-        now_value,
-        action_validation=slot_action_validation,
-    )
+    bound_decision = bind_storage_forecast_shortfall_aux_ac_action(decision)
     if not storage_dc_first_charge_candidate(bound_decision):
         return bound_decision
 
@@ -11276,14 +9934,6 @@ def apply_storage_dc_first_charge_limit(
             safe_int(result.get("storage_req_w"), 0),
         )
     planner_limit_w = min(max(0, safe_int(max_charge_w, 0)), planner_limit_w)
-    aux_ac = storage_forecast_shortfall_aux_ac_contract(
-        cfg,
-        source,
-        plan,
-        now_value,
-        result,
-        action_validation=slot_action_validation,
-    )
     # ``MAX_CHARGE_POWER`` ist beim E3DC nur die obere Batterie-Ladegrenze,
     # kein Ladebefehl. Der Wechselrichter bedient Haus und Netzpunkt weiterhin
     # autonom. Würden wir diese Grenze aus der *bereits gemessenen*
@@ -11291,19 +9941,12 @@ def apply_storage_dc_first_charge_limit(
     # der Regler selbst: Ein alter kleiner Rahmen erzeugt eine kleine Istladung
     # und diese wiederum erneut einen kleinen Rahmen. Für den reinen DC-Pfad
     # darf deshalb die volle frische E3DC-PV-Leistung den Laderahmen bilden.
-    # Zusatz-AC-PV bleibt ausgeschlossen; dessen gesonderter Vertrag behält
-    # weiter die Netzpunkt-/Importgrenze.
+    # Zusatz-AC-PV bleibt ausgeschlossen.
     dc_target_limit_w = min(
         planner_limit_w,
         max(0, safe_int(source.get("e3dc_pv_w"), 0)),
     )
     target_limit_w = dc_target_limit_w
-    if aux_ac.get("allowed"):
-        target_limit_w = min(
-            planner_limit_w,
-            max(0, safe_int(source.get("total_pv_w"), 0)),
-            max(0, safe_int(source.get("no_import_cap_w"), 0)),
-        )
     previous_active = bool(previous_state.get("storage_dc_first_charge_limit_active"))
     previous_limit_w = (
         max(0, safe_int(previous_state.get("storage_dc_first_charge_limit_w"), 0))
@@ -11337,14 +9980,7 @@ def apply_storage_dc_first_charge_limit(
     # Einschaltschwelle 300 W (aus Zustand 0 W), Ausschaltschwelle 150 W (aus aktivem Zustand >0 W)
     turn_on_w = 300
     turn_off_w = 150
-    source_offer_w = (
-        min(
-            max(0, safe_int(source.get("total_pv_w"), 0)),
-            max(0, safe_int(source.get("no_import_cap_w"), 0)),
-        )
-        if aux_ac.get("allowed")
-        else max(0, safe_int(source.get("e3dc_pv_w"), 0))
-    )
+    source_offer_w = max(0, safe_int(source.get("e3dc_pv_w"), 0))
     # Vorrang des Ladeziels: gefährdetes Ladeziel aus den vorhandenen Kurvenflags (Rückstand unter der
     # Korridor-Untergrenze, Abendziel-Aufholen, spätester Ladebeginn, harter Anker). Einspeisedruck
     # (curve_cap_hard_pressure_active) zählt nicht: kein Ladeziel-Rückstand und am Netzpunkt gemessen,
@@ -11370,10 +10006,8 @@ def apply_storage_dc_first_charge_limit(
         turn_on_w=turn_on_w,
         turn_off_w=turn_off_w,
         now_s=now_value,
-        # Belegte Zusatz-AC-PV sperrt Halten/Freigabe (ohne freigegebene Aux-AC-Route).
-        external_ac_w=(
-            0 if aux_ac.get("allowed") else max(0, safe_int(source.get("external_ac_pv_w"), 0))
-        ),
+        # Belegte Zusatz-AC-PV sperrt Halten/Freigabe.
+        external_ac_w=max(0, safe_int(source.get("external_ac_pv_w"), 0)),
         target_at_risk=dc_first_target_at_risk,
     )
     if str(low_offer.get("phase") or "") in ("release", "return_wait"):
@@ -11432,14 +10066,7 @@ def apply_storage_dc_first_charge_limit(
     applied_limit_w = opening["requested_w"]
     ramp_phase = opening["phase"]
     deadband_w = opening["event_delta_w"]
-    source_offer_w = (
-        min(
-            max(0, safe_int(source.get("total_pv_w"), 0)),
-            max(0, safe_int(source.get("no_import_cap_w"), 0)),
-        )
-        if aux_ac.get("allowed")
-        else max(0, safe_int(source.get("e3dc_pv_w"), 0))
-    )
+    source_offer_w = max(0, safe_int(source.get("e3dc_pv_w"), 0))
     cutoff_active = False
     effective_cutoff_w = turn_off_w if previous_limit_w > 0 else turn_on_w
     if (
@@ -11453,11 +10080,7 @@ def apply_storage_dc_first_charge_limit(
     applied_limit_w = min(applied_limit_w, target_limit_w, planner_limit_w)
 
     if source.get("valid"):
-        source_label = (
-            "E3DC-DC plus belegter Zusatz-AC-Überschuss"
-            if aux_ac.get("allowed")
-            else "E3DC-DC"
-        )
+        source_label = "E3DC-DC"
         if cutoff_active:
             reason = (
                 f"{source_label}-Laderahmen: Plan {planner_limit_w}W, "
@@ -11638,16 +10261,6 @@ def apply_storage_dc_first_charge_limit(
         recovery_anchor.get("remaining_s"),
         0.0,
     )
-    result["storage_forecast_shortfall_aux_ac_charge_requested"] = bool(
-        aux_ac.get("requested")
-    )
-    result["storage_forecast_shortfall_aux_ac_charge_allowed"] = bool(
-        aux_ac.get("allowed")
-    )
-    result["storage_forecast_shortfall_aux_ac_charge_blocker"] = str(
-        aux_ac.get("blocker") or ""
-    )
-    result["storage_forecast_shortfall_aux_ac_charge_contract"] = aux_ac
     if str(result.get("state") or "").startswith("direct_marketing_"):
         result["direct_marketing_pv_store_execution"] = "auto_limit_dc_first"
         result["direct_marketing_pv_store_auto_limit_active"] = True
@@ -13260,75 +11873,6 @@ def direct_marketing_policy_state(target_state: str, mode: str = "") -> str:
     return ""
 
 
-def direct_marketing_policy_window(policy_ctx: Dict[str, Any], now_s: float) -> Dict[str, Any]:
-    """Build a stable diagnostic window from a policy decision."""
-    policy = policy_ctx.get("policy") if isinstance(policy_ctx.get("policy"), dict) else {}
-    selected = policy.get("selected_window") if isinstance(policy.get("selected_window"), dict) else {}
-    target_state = str(policy_ctx.get("target_state") or "")
-    action = direct_marketing_policy_action(target_state)
-    window = {
-        "start_ts": safe_int(selected.get("start_ts"), 0),
-        "end_ts": safe_int(selected.get("end_ts"), 0),
-        "action": action,
-        "reason": str(selected.get("reason") or policy_ctx.get("block_reason") or target_state.lower()),
-        "policy_target_state": target_state,
-        "max_power_w": safe_int(
-            policy_ctx.get("charge_budget_w") if target_state == "FORCE_CHARGE_PV" else policy_ctx.get("export_budget_w"),
-            0,
-        ),
-    }
-    for key in (
-        "next_charge_window_start_ts",
-        "storage_action",
-        "export_constraint_class",
-        "hard_export_limit_active",
-        "hard_export_limit_w",
-        "export_constraint_scope",
-        "pv_export_allowed",
-        "export_constraint_enforcement",
-        "export_constraint_execution_owner",
-        "pv_store_source_contract",
-        "pv_store_dc_only_enable",
-        "pv_store_aux_ac_storage_enable",
-        "pv_store_aux_ac_storage_allowed",
-        "pv_store_aux_ac_mode",
-        "pv_store_aux_ac_mode_source",
-        "pv_store_aux_ac_house_supply_evidence_status",
-        "pv_store_aux_ac_house_supply_evidence_revision",
-        "pv_store_topology_revision",
-        "pv_store_dc_forecast_complete",
-        "pv_store_forecast_fresh",
-        "pv_store_forecast_freshness_source",
-        "pv_store_dc_forecast_requested_wh",
-        "pv_store_dc_forecast_selected_wh",
-        "pv_store_dc_forecast_conservative_selected_wh",
-        "pv_store_dc_forecast_deficit_wh",
-        "pv_store_aux_ac_deadband_wh",
-        "pv_store_aux_ac_protected_target_soc_pct",
-        "pv_store_aux_ac_forecast_confidence_pct",
-        "pv_store_dc_charge_efficiency_pct",
-        "pv_store_aux_ac_charge_efficiency_pct",
-        "pv_store_discharge_efficiency_pct",
-        "pv_store_aux_ac_route_margin_ct_per_kwh",
-        "pv_store_dc_route_margin_ct_per_kwh",
-        "pv_store_aux_ac_min_margin_ct_per_kwh",
-    ):
-        if selected.get(key) is not None:
-            window[key] = selected.get(key)
-    policy_constraint = policy_ctx.get("export_constraint") if isinstance(policy_ctx.get("export_constraint"), dict) else {}
-    if "export_constraint_class" not in window and policy_constraint:
-        window.update({
-            "export_constraint_class": policy_constraint.get("class"),
-            "hard_export_limit_active": bool(policy_constraint.get("hard")),
-            "hard_export_limit_w": policy_constraint.get("limit_w"),
-            "export_constraint_scope": policy_constraint.get("scope"),
-            "pv_export_allowed": bool(policy_constraint.get("pv_export_allowed", True)),
-            "export_constraint_enforcement": policy_constraint.get("enforcement"),
-            "export_constraint_execution_owner": policy_constraint.get("execution_owner"),
-        })
-    return window
-
-
 def direct_marketing_current_window(direct: Dict[str, Any], now_s: float) -> Optional[Dict[str, Any]]:
     windows = direct.get("windows") if isinstance(direct.get("windows"), list) else []
     now_ms = int(float(now_s) * 1000.0)
@@ -14434,31 +12978,6 @@ def direct_marketing_contract_warnings(
     return sorted(set(warnings))
 
 
-def direct_marketing_ramped_power_w(
-    cfg: Dict[str, Any],
-    live: Dict[str, Any],
-    previous_state: Dict[str, Any],
-    target_w: int,
-) -> Tuple[int, bool, int, int]:
-    target = max(0, int(target_w or 0))
-    prev_state = str((previous_state or {}).get("state") or "")
-    if prev_state.startswith("direct_marketing_"):
-        previous_w = max(0, safe_int((previous_state or {}).get("val"), 0))
-    else:
-        previous_w = max(0, -safe_int((live or {}).get("Battery_Power"), 0))
-        if previous_w < 250:
-            previous_w = 0
-        previous_w = min(previous_w, target)
-    if target <= previous_w:
-        return target, False, previous_w, 0
-    step_w = max(100, safe_int(cfg.get("direct_marketing_ramp_step_w"), safe_int(cfg.get("predump_grid_ramp_up_w"), 300)))
-    ramped = min(target, previous_w + step_w)
-    if 0 < ramped < 300:
-        ramped = min(target, 300)
-    ramped = min(target, predump_round_budget_w(cfg, ramped))
-    return ramped, ramped < target, previous_w, step_w
-
-
 def direct_marketing_previous_state_age_s(previous_state: Optional[Dict[str, Any]], now_s: float) -> float:
     previous_state = previous_state or {}
     since_ts = safe_float(previous_state.get("parallel_state_since_ts"), 0.0)
@@ -14758,84 +13277,6 @@ def direct_marketing_pv_store_release_hold_w(
         "estimated_offer_w": safe_int(control.get("estimated_offer_w"), 0),
         "grid_import_w": grid_import_w,
         "import_guard_w": import_guard_w,
-    }
-
-
-def direct_marketing_export_hold_context(
-    cfg: Dict[str, Any],
-    direct: Dict[str, Any],
-    window: Dict[str, Any],
-    previous_state: Optional[Dict[str, Any]],
-) -> Dict[str, Any]:
-    """Allow a running export window to survive tiny profitability replans."""
-    previous_state = previous_state or {}
-    previous_name = str(previous_state.get("state") or "")
-    if previous_name != "direct_marketing_eco_plus_export":
-        return {"allowed": False}
-
-    mode = str(direct.get("mode") or "").strip().lower()
-    if mode != "eco_plus":
-        return {"allowed": False}
-
-    flags = direct.get("flags") if isinstance(direct.get("flags"), dict) else {}
-    if not bool(flags.get("export_enable")) or safe_int(flags.get("max_export_w"), 0) <= 0:
-        return {"allowed": False}
-
-    action = str((window or {}).get("action") or "")
-    if action not in {"eco_plus_house_supply", "eco_plus_export_candidate"}:
-        return {"allowed": False}
-
-    economics = direct.get("economics") if isinstance(direct.get("economics"), dict) else {}
-    if bool(economics.get("pv_shift_profit_ok")):
-        return {"allowed": False}
-
-    min_profit_ct = max(
-        0.0,
-        safe_float(
-            economics.get("min_profit_ct_per_kwh"),
-            safe_float(cfg.get("direct_marketing_min_profit_ct_per_kwh"), 0.0),
-        ),
-    )
-    min_margin_pct = max(
-        0.0,
-        safe_float(
-            economics.get("min_margin_pct"),
-            safe_float(cfg.get("direct_marketing_min_margin_pct"), 10.0),
-        ),
-    )
-    profit_hold_ct = max(0.0, safe_float(cfg.get("direct_marketing_profit_hold_ct_per_kwh"), 0.5))
-    margin_hold_pct = max(0.0, safe_float(cfg.get("direct_marketing_margin_hold_pct"), 5.0))
-    profit_floor_ct = max(0.0, min_profit_ct - profit_hold_ct)
-    margin_floor_pct = max(0.0, min_margin_pct - margin_hold_pct)
-    spread_ct = safe_float(economics.get("pv_shift_spread_ct_per_kwh"), -999.0)
-    margin_pct = safe_float(economics.get("pv_shift_margin_pct"), -999.0)
-    if spread_ct < profit_floor_ct or margin_pct < margin_floor_pct:
-        return {
-            "allowed": False,
-            "spread_ct": round(spread_ct, 2),
-            "margin_pct": round(margin_pct, 1),
-            "profit_floor_ct": round(profit_floor_ct, 2),
-            "margin_floor_pct": round(margin_floor_pct, 1),
-        }
-
-    hold_window = dict(window or {})
-    hold_window.update({
-        "action": "eco_plus_export_candidate",
-        "reason": "profit_hold_hysteresis",
-        "max_power_w": safe_int(flags.get("max_export_w"), 0),
-        "economic_basis": "pv_shift",
-    })
-    return {
-        "allowed": True,
-        "window": hold_window,
-        "action": "eco_plus_export_candidate",
-        "state": "direct_marketing_eco_plus_export",
-        "spread_ct": round(spread_ct, 2),
-        "margin_pct": round(margin_pct, 1),
-        "profit_hold_ct": round(profit_hold_ct, 2),
-        "margin_hold_pct": round(margin_hold_pct, 1),
-        "profit_floor_ct": round(profit_floor_ct, 2),
-        "margin_floor_pct": round(margin_floor_pct, 1),
     }
 
 
@@ -18569,7 +17010,6 @@ def ep_reserve_wallbox_running_minimum_contract(
     *,
     power_evidence: Dict[str, Any],
     now_s: float,
-    max_age_s: float,
 ) -> Dict[str, Any]:
     """Bindet den Reserveboden lesend an laufende, frische Sitzungen.
 
@@ -18581,7 +17021,6 @@ def ep_reserve_wallbox_running_minimum_contract(
     """
 
     observed_w = max(0, safe_int(power_evidence.get("power_w"), 0))
-    source = str(power_evidence.get("source") or "unknown")
     details = (wb_native or {}).get("wb_details")
     detail_items = details if isinstance(details, list) else []
     running_details: List[Dict[str, Any]] = []
@@ -18667,11 +17106,6 @@ def ep_reserve_wallbox_running_minimum_contract(
         return blocked("running_wallbox_detail_invalid_or_stale")
     if running_phase_unbound:
         return blocked("running_wallbox_actual_phases_unbound")
-    if source == "live_data" and not running_details:
-        # Die gleichzyklische Summenleistung ist ein eigenständiger
-        # Leistungsbeleg. Ohne zugleich frisch gebundene laufende Sitzung
-        # liefert sie jedoch weder Ladepunkt- noch Phasenevidenz.
-        return blocked("live_running_session_unbound")
     if len(detail_items) > 1 and len(running_details) != len(detail_items):
         # Der Storage-Ausgang ist aktuell ein Gruppen-Wattdeckel. Solange der
         # Wallbox-Consumer keine per-ID-Fortsetzungsmaske verarbeitet, darf
@@ -18716,9 +17150,6 @@ def ep_reserve_wallbox_running_minimum_contract(
             },
             "source": "predump_wallbox_minimum_power_w",
         }
-
-    if source == "wallbox_native" and len(running_details) != 1:
-        return blocked("native_running_session_unbound")
 
     if len(running_details) == 1:
         minimum_native = {"wb_details": [running_details[0]]}
@@ -18772,7 +17203,6 @@ def ep_reserve_wallbox_pv_continuation_contract(
     running_charger_ids: List[int],
     configured_charger_ids: List[int],
     running_actual_phases: Dict[str, int],
-    evidence_max_age_s: float,
     external_wallbox_manager_active: bool,
     manual_pause: bool,
     force_wallbox_stop: bool,
@@ -18901,7 +17331,6 @@ def ep_reserve_wallbox_pv_continuation_contract(
         "consumer_running_id_gate_bound": bool(
             consumer_running_id_gate_bound
         ),
-        "evidence_max_age_s": float(evidence_max_age_s),
         "observed_wallbox_w": int(observed_w),
         "pv_after_fixed_signed_w": int(pv_after_fixed_signed_w),
         "grid_w": int(grid_w),
@@ -18913,56 +17342,6 @@ def ep_reserve_wallbox_pv_continuation_contract(
         "source": "fresh_physical_pv_balance",
         "blockers": blockers,
     }
-
-
-def controlled_wallbox_start_pending(
-    wb_intent: Dict[str, Any],
-    wb_mode: int,
-    *,
-    wb_intent_fresh: bool,
-    real_power_active: bool,
-    measurement_valid: bool,
-) -> bool:
-    # Jeder geregelte Ladepunkt liest den absoluten Speicherrahmen.
-    return False
-    """Ein autorisierter Start ohne Messleistung ist noch kein Storage-Owner."""
-
-    if (
-        not measurement_valid
-        or not wb_intent_fresh
-        or real_power_active
-        or wb_mode == MODE_OFF
-    ):
-        return False
-    if str(wb_intent.get("battery_request", "") or "").strip().lower() != "allow_discharge":
-        return False
-    if (
-        wallbox_intent_external_manager(wb_intent)
-        or wb_intent.get("scheduled_slot_active")
-        or wb_intent.get("price_boost_active")
-        or wb_intent.get("price_plan_storage_protect")
-        or wb_intent.get("price_opt_active")
-        or wb_intent.get("battery_departure_active")
-        or wb_intent.get("bev_full_blocked")
-    ):
-        return False
-    if "wbminsoc_gate_open" in wb_intent and not bool(wb_intent.get("wbminsoc_gate_open")):
-        return False
-    cap_amp = safe_float(wb_intent.get("cap_amp", wb_intent.get("set_amp")), 0.0)
-    car_present = bool(
-        wb_intent.get("active")
-        or wb_intent.get("car_active")
-        or wb_intent.get("connected")
-        or wb_intent.get("plugged")
-    )
-    return bool(
-        car_present
-        and cap_amp > 0.0
-        and wb_intent.get("start_requested")
-        and wb_intent.get("start_request_authorized")
-        and str(wb_intent.get("start_request_contract_version") or "")
-        == "wallbox_start_v1"
-    )
 
 
 def controlled_wallbox_predump_release_requested(
@@ -19042,111 +17421,6 @@ def controlled_wallbox_start_support_limit_w(
         pull_limit_w,
         taper_limit_w,
     )
-
-
-def apply_controlled_wallbox_start_pending_storage_cap(
-    cfg: Dict[str, Any],
-    decision: Dict[str, Any],
-    *,
-    start_pending: bool,
-    i_fc_w: int,
-    max_charge_w: int,
-    max_discharge_w: int,
-    pv_after_fixed_w: int,
-    raw_soc: float,
-    adaptive_curve_relation: str,
-    adaptive_floor_soc: Optional[float],
-) -> Dict[str, Any]:
-    """Hält passive AUTO-Pfade bis zur realen Fahrzeuglast auf der Kurve."""
-
-    if not start_pending or bool(decision.get("protected")):
-        return decision
-    state = str(decision.get("state") or "")
-    if state not in {
-        "parallel_auto",
-        "parallel_curve_auto_hold",
-        "parallel_curve_auto_no_surplus",
-        "parallel_curve_charge",
-        "parallel_wb_auto",
-    }:
-        return decision
-    if safe_int(decision.get("mode"), MODE_AUTO) != MODE_AUTO:
-        return decision
-
-    curve_cap_w = max(0, min(max_charge_w, safe_int(i_fc_w, 0)))
-    if 0 < curve_cap_w < EMS_POWER_SETTINGS_NONZERO_MIN_W:
-        curve_cap_w = 0
-    current_auto = (
-        decision.get("auto_limit")
-        if isinstance(decision.get("auto_limit"), dict)
-        else {}
-    )
-    if current_auto.get("enabled") is True and current_auto.get("release") is False:
-        current_cap_w = max(
-            0,
-            safe_int(current_auto.get("max_charge_w"), curve_cap_w),
-        )
-        floor_soc = safe_float(adaptive_floor_soc, float("nan"))
-        live_soc = safe_float(raw_soc, float("nan"))
-        canonical_floor_shortfall = bool(
-            state == "parallel_curve_auto_hold"
-            and str(adaptive_curve_relation or "") == "below_floor"
-            and math.isfinite(floor_soc)
-            and math.isfinite(live_soc)
-            and 0.0 <= live_soc <= 100.0
-            and 0.0 <= floor_soc <= 100.0
-            and live_soc < floor_soc
-        )
-        higher_priority_zero_cap = bool(
-            decision.get("direct_marketing_future_pv_store_reservation_active")
-            or decision.get("direct_marketing_passive_normal_reservation_cap_active")
-            or decision.get("direct_marketing_pv_store_auto_limit_active")
-            or decision.get("storage_dc_first_charge_limit_active")
-        )
-        restore_ifc_from_curve_hold = bool(
-            canonical_floor_shortfall
-            and curve_cap_w >= EMS_POWER_SETTINGS_NONZERO_MIN_W
-            and current_cap_w == 0
-            and not higher_priority_zero_cap
-        )
-        if not restore_ifc_from_curve_hold:
-            curve_cap_w = min(curve_cap_w, current_cap_w)
-    discharge_cap_w = max(
-        0,
-        min(
-            max_discharge_w,
-            safe_int(current_auto.get("max_discharge_w"), max_discharge_w),
-        ),
-    )
-    decision["mode"] = MODE_AUTO
-    decision["val"] = curve_cap_w
-    decision["storage_req_w"] = curve_cap_w
-    decision["budget_w"] = max(0, pv_after_fixed_w - curve_cap_w)
-    decision["controlled_wallbox_auto_freerun"] = False
-    decision["controlled_wallbox_auto_limit_active"] = True
-    decision["controlled_wallbox_real_power_active"] = False
-    decision["controlled_wallbox_start_pending_storage_cap"] = True
-    decision["auto_limit"] = {
-        "enabled": True,
-        "release": False,
-        "max_charge_w": curve_cap_w,
-        "max_discharge_w": discharge_cap_w,
-        "discharge_start_w": 0,
-        "bounded_zero_readback_max_w": (
-            EMS_POWER_SETTINGS_NONZERO_MIN_W if curve_cap_w == 0 else 0
-        ),
-        "heartbeat_s": auto_limit_heartbeat_s(cfg),
-        "reason": (
-            "Wallboxstart wartet auf frische reale Fahrzeugleistung; "
-            f"Speicher bleibt auf Kurven-Cap {curve_cap_w}W"
-        ),
-    }
-    decision["reason"] = (
-        str(decision.get("reason") or "")
-        + "; Wallboxstart wartet auf reale Leistungsaufnahme, "
-        + f"Speicher-Cap {curve_cap_w}W"
-    )[:220]
-    return decision
 
 
 def _observe_wallbox_storage_policy_value(
@@ -20600,25 +18874,6 @@ def wallbox_phase_transition_reservation_contract(
 # wallbox_possible_power liegt in Storage/ladepunkt_leser.py (gemeinsam mit dem Kernadapter, eine Rechnung).
 
 
-WALLBOX_MEASUREMENT_DIP_SCHEMA = "wallbox_measurement_dip_confirmation_v2"
-# Höchstabstand zur Vorprobe (fünf Speicherzyklen). Bei größerer Lücke gilt
-# die aktuelle Probe ohne Bestätigung.
-WALLBOX_MEASUREMENT_DIP_MAX_GAP_S = 10.0
-# Abgleich Wallboxprobe gegen E3DC-Hauswert: Abweichungen unter dieser
-# Toleranz (rund 1,3 A einphasig) gelten als Messrauschen oder
-# Hauslastschwankung; gehalten oder korrigiert wird erst darüber.
-WALLBOX_MEASUREMENT_DIP_PAIR_TOLERANCE_W = 300
-# Kleinste Absenkung des ausgegebenen oder bestätigten Stroms, die als
-# Absenkung durch den Wallbox Manager zählt (Rundung der Treiberwerte).
-WALLBOX_MEASUREMENT_DIP_AMP_TOLERANCE_A = 0.05
-# Nachlaufkorrektur nur in diesem Fenster nach einer Stromabsenkung: Das
-# Fahrzeug folgt in wenigen Sekunden, E3DC- und Wallboxprobe zeigen den
-# Abfall bis zu einen Abfragetakt versetzt. Ohne vorherige Absenkung ist ein
-# fallender Hauswert eine Hauslaständerung (etwa Kochfeld aus), keine
-# nachlaufende Wallboxprobe.
-WALLBOX_MEASUREMENT_DIP_LAG_WINDOW_S = 10.0
-
-
 def _finite_non_negative_or_none(value: Any) -> Optional[float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -20626,437 +18881,6 @@ def _finite_non_negative_or_none(value: Any) -> Optional[float]:
     if not math.isfinite(number):
         return None
     return max(0.0, number)
-
-
-def wallbox_output_current_evidence(wb_native: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Ausgegebener und bestätigter Strom sowie wirksame Phasenzahl der ladenden Ladepunkte.
-
-    Der Deckel ``cap_amp`` des Wallbox-Intents ist nur die Obergrenze; eine
-    Direktabsenkung des Wallbox Managers kann darunter liegen. Maßgeblich sind
-    je gestecktem, ladendem Ladepunkt der zuletzt ausgegebene Sollstrom
-    (``current_set_amp``) und der von der Wallbox bestätigte Strom
-    (``status_amp``); fehlt einer, gilt der angezeigte Strom ``amp``.
-    Das Phasenziel der Wallbox (``phase_contract.target_phases``) ist der
-    Beleg für einen Phasenwechsel; sein Wechsel ist kein Messfehler. Die
-    gemessene oder daraus abgeleitete Zahl genutzter Phasen zählt dafür
-    bewusst nicht, weil gerade sie in einer Einzelprobe einbrechen kann.
-    ``boxes`` führt Strom und Phasenzahl je Ladepunkt, damit eine Absenkung an
-    einem Ladepunkt nicht durch eine Anhebung an einem anderen verdeckt wird;
-    die Phasenzahl dort ist das Phasenziel, ersatzweise die gemessene Zahl
-    genutzter Phasen, sonst unbekannt. Fehlt einem ladenden Ladepunkt die
-    Kennung oder ist sie doppelt, ist keine Zuordnung je Ladepunkt möglich
-    (``boxes_valid`` False, ``boxes`` leer): Es gilt der Summenbeleg, und die
-    Phasenziele zählen als Summe unter einem gemeinsamen Schlüssel.
-    """
-
-    details = (wb_native or {}).get("wb_details")
-    output_total = 0.0
-    confirmed_total = 0.0
-    phases: Dict[str, int] = {}
-    boxes: Dict[str, Dict[str, Any]] = {}
-    known = False
-    ids_valid = True
-    seen_ids = set()
-    target_sum = 0
-    if isinstance(details, list):
-        for detail in details:
-            if not isinstance(detail, dict) or detail.get("plug") is not True:
-                continue
-            if not (detail.get("charging") is True or (_wallbox_detail_power_w(detail) or 0) > 250.0):
-                continue
-            shown = _finite_non_negative_or_none(detail.get("amp"))
-            output = _finite_non_negative_or_none(detail.get("current_set_amp"))
-            confirmed = _finite_non_negative_or_none(detail.get("status_amp"))
-            output = shown if output is None else output
-            confirmed = shown if confirmed is None else confirmed
-            if output is None and confirmed is None:
-                continue
-            known = True
-            box_output = output if output is not None else float(confirmed or 0.0)
-            box_confirmed = confirmed if confirmed is not None else float(output or 0.0)
-            output_total += box_output
-            confirmed_total += box_confirmed
-            raw_id = detail.get("id")
-            box_key = "" if raw_id is None or isinstance(raw_id, bool) else str(raw_id).strip()
-            if not box_key or box_key in seen_ids:
-                ids_valid = False
-            seen_ids.add(box_key)
-            phase_contract = detail.get("phase_contract") if isinstance(detail.get("phase_contract"), dict) else {}
-            target_phases = safe_int(phase_contract.get("target_phases"), 0)
-            if target_phases > 0:
-                phases[box_key] = target_phases
-                target_sum += target_phases
-            measured_phases = safe_int(detail.get("phases_in_use"), 0)
-            box_phases = (
-                target_phases
-                if target_phases in (1, 2, 3)
-                else (measured_phases if measured_phases in (1, 2, 3) else None)
-            )
-            boxes[box_key] = {
-                "output_amp": round(box_output, 2),
-                "confirmed_amp": round(box_confirmed, 2),
-                "phases": box_phases,
-            }
-    if not ids_valid:
-        # Ohne eindeutige Kennung je Ladepunkt: Summenbeleg statt einer vom
-        # Listenrang abhängigen Zuordnung.
-        boxes = {}
-        phases = {"summe": target_sum} if target_sum > 0 else {}
-    return {
-        "known": known,
-        "output_amp": round(output_total, 2),
-        "confirmed_amp": round(confirmed_total, 2),
-        "effective_phases": phases,
-        "boxes": boxes,
-        "boxes_valid": bool(known and ids_valid),
-    }
-
-
-def _wallbox_dip_box_amps(value: Any) -> Dict[str, Dict[str, Any]]:
-    """Strom und Phasenzahl je Ladepunkt in normierter Form (leer bei Fehlen)."""
-
-    result: Dict[str, Dict[str, Any]] = {}
-    if not isinstance(value, dict):
-        return result
-    for key, entry in value.items():
-        if not isinstance(entry, dict):
-            continue
-        output = _finite_non_negative_or_none(entry.get("output_amp"))
-        confirmed = _finite_non_negative_or_none(entry.get("confirmed_amp"))
-        if output is None and confirmed is None:
-            continue
-        phases = safe_int(entry.get("phases"), 0)
-        result[str(key)] = {
-            "output_amp": round(output if output is not None else float(confirmed or 0.0), 2),
-            "confirmed_amp": round(confirmed if confirmed is not None else float(output or 0.0), 2),
-            "phases": phases if phases in (1, 2, 3) else None,
-        }
-    return result
-
-
-def wallbox_measurement_dip_confirmation(
-    previous: Optional[Dict[str, Any]],
-    *,
-    now_s: float,
-    wallbox_w: float,
-    possible_w: int,
-    measurement_valid: bool,
-    grid_import_w: int,
-    setpoint_amp: float,
-    phase_transition_active: bool,
-    confirmed_amp: Optional[float] = None,
-    effective_phases: Optional[Dict[str, Any]] = None,
-    home_w: Optional[float] = None,
-    pair_wallbox_w: Optional[float] = None,
-    box_amps: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """Zwei-Proben-Bestätigung für Einbrüche einzelner Wallbox-Messproben.
-
-    Die Wallboxleistung einer externen Wallbox (zum Beispiel openWB Pro) und
-    der E3DC-Hauswert stammen aus verschiedenen Abfragen; der Hauswert enthält
-    die externe Wallbox. Aus beiden ergibt sich der Hausanteil ohne Wallbox
-    (``house_w`` = Hauswert − Wallboxprobe). Er wird gegen einen Bezugswert
-    aus dem letzten schlüssigen Probenpaar geprüft (``house_ref_w``):
-
-    - Fällt die Wallboxprobe, ohne dass der Hauswert um denselben Betrag fällt
-      (der Hausanteil springt scheinbar hoch), ist das ein Messfehler oder eine
-      vorauseilende Probe: Nur der vom Hauswert nicht bestätigte Teil
-      (``unconfirmed_dip_w``, höchstens der Einbruch selbst) wird bis zur
-      Folgeprobe gehalten. Ein vom Hauswert bestätigter Einbruch wirkt sofort.
-    - Fällt der Hauswert bis 10 s nach einer Stromabsenkung, ohne dass die
-      Wallboxprobe folgt (die Wallboxprobe läuft hinterher, der Hausanteil
-      fällt scheinbar), wird der Wallboxwert um diesen Teil gesenkt
-      (``lag_correction_w``), höchstens um den Anteil, den die Absenkung
-      erklärt (Ampere × 230 V × Phasen) und die Wallboxprobe noch nicht zeigt.
-      Mit ``box_amps`` (Strom und Phasenzahl je Ladepunkt aus
-      ``wallbox_output_current_evidence``) zählt jede Absenkung je Ladepunkt
-      mit dessen tatsächlicher Phasenzahl; eine gleichzeitige Anhebung an einem
-      anderen Ladepunkt verdeckt sie nicht. Nur ohne bekannte Phasenzahl gilt
-      3 (die größte Absenkung, der Rahmen fällt damit eher zu klein aus).
-      So stammen Wallboxwert und E3DC-Rest aus demselben Probenpaar, und kein
-      aus beiden gebildeter Rahmen zählt eine Leistung doppelt. Diese
-      Korrektur senkt nur. Ohne passende Absenkung ist ein fallender Hauswert
-      eine Hauslaständerung (etwa Kochfeld aus) und bleibt unkorrigiert.
-    - Zwei gleichartige Folgeproben mit neuem Hausanteil sind eine echte
-      Laständerung im Haus; der Bezugswert folgt dann.
-
-    Keine Haltung, wenn Netzbezug ansteht, eine der beiden Proben ungültig
-    ist, die Vorprobe zu alt ist, der Hauswert fehlt oder nicht vergleichbar
-    ist (``home_w`` ``None``, etwa bei der E3DC-Wallbox, deren Leistung aus
-    derselben E3DC-Abfrage stammt), der Wallbox Manager den ausgegebenen oder
-    die Wallbox den bestätigten Strom gesenkt hat (``setpoint_amp``
-    beziehungsweise ``confirmed_amp``; der Deckel ``cap_amp`` genügt dafür
-    nicht), sich die wirksame Phasenzahl geändert hat oder ein Phasenwechsel
-    läuft. Harte Grenzen (Notstromreserve, Nutzer-Aus, Hausanschluss) wirken
-    über ihre eigenen Pfade unverändert.
-    """
-
-    prev = previous if isinstance(previous, dict) else {}
-    now_value = safe_float(now_s, 0.0)
-    tolerance_w = WALLBOX_MEASUREMENT_DIP_PAIR_TOLERANCE_W
-    raw_wallbox_w = max(0, int(round(safe_float(wallbox_w, 0.0))))
-    raw_possible_w = max(0, safe_int(possible_w, 0))
-    setpoint = max(0.0, safe_float(setpoint_amp, 0.0))
-    confirmed = (
-        max(0.0, safe_float(confirmed_amp, setpoint))
-        if confirmed_amp is not None
-        else setpoint
-    )
-    phases_now = {
-        str(key): safe_int(value, 0)
-        for key, value in (effective_phases.items() if isinstance(effective_phases, dict) else [])
-        if safe_int(value, 0) > 0
-    }
-    home_value_raw = _finite_non_negative_or_none(home_w)
-    home_value = int(round(home_value_raw)) if home_value_raw is not None else None
-    pair_raw_w = (
-        max(0, int(round(safe_float(pair_wallbox_w, float(raw_wallbox_w)))))
-        if pair_wallbox_w is not None
-        else raw_wallbox_w
-    )
-    prev_ts = safe_float(prev.get("ts"), 0.0)
-    gap_s = now_value - prev_ts if prev_ts > 0.0 else -1.0
-    continuous = bool(0.0 < gap_s <= WALLBOX_MEASUREMENT_DIP_MAX_GAP_S)
-    import_w = max(0, safe_int(grid_import_w, 0))
-    prev_setpoint = max(0.0, safe_float(prev.get("setpoint_amp"), 0.0))
-    prev_confirmed = max(0.0, safe_float(prev.get("confirmed_amp"), prev_setpoint))
-    boxes_now = _wallbox_dip_box_amps(box_amps)
-    prev_boxes = _wallbox_dip_box_amps(prev.get("box_amps")) if continuous else {}
-    per_box = bool(box_amps is not None and prev_boxes)
-    if per_box:
-        # Je Ladepunkt: Eine Absenkung an einem Ladepunkt zählt, auch wenn ein
-        # anderer gleichzeitig anhebt. Ein nicht mehr ladender Ladepunkt gilt
-        # als auf 0 A abgesenkt.
-        box_lowered = {
-            key: bool(
-                safe_float((boxes_now.get(key) or {}).get("output_amp"), 0.0)
-                < safe_float(prev_box.get("output_amp"), 0.0) - WALLBOX_MEASUREMENT_DIP_AMP_TOLERANCE_A
-                or safe_float((boxes_now.get(key) or {}).get("confirmed_amp"), 0.0)
-                < safe_float(prev_box.get("confirmed_amp"), 0.0) - WALLBOX_MEASUREMENT_DIP_AMP_TOLERANCE_A
-            )
-            for key, prev_box in prev_boxes.items()
-        }
-        setpoint_lowered = any(box_lowered.values())
-    else:
-        box_lowered = {}
-        setpoint_lowered = bool(
-            setpoint < prev_setpoint - WALLBOX_MEASUREMENT_DIP_AMP_TOLERANCE_A
-            or confirmed < prev_confirmed - WALLBOX_MEASUREMENT_DIP_AMP_TOLERANCE_A
-        )
-    prev_phases = prev.get("effective_phases") if isinstance(prev.get("effective_phases"), dict) else {}
-    phase_change = any(
-        key in prev_phases and safe_int(prev_phases.get(key), 0) > 0 and safe_int(prev_phases.get(key), 0) != value
-        for key, value in phases_now.items()
-    )
-    both_valid = bool(measurement_valid is True and prev.get("measurement_valid") is True)
-    comparable_now = bool(measurement_valid is True and home_value is not None)
-    house_now_w = home_value - pair_raw_w if comparable_now and home_value is not None else None
-    prev_ref_raw = prev.get("house_ref_w")
-    prev_ref_w = (
-        safe_int(prev_ref_raw, 0)
-        if isinstance(prev_ref_raw, (int, float)) and not isinstance(prev_ref_raw, bool)
-        else None
-    )
-    prev_house_raw = prev.get("house_w")
-    prev_house_w = (
-        safe_int(prev_house_raw, 0)
-        if isinstance(prev_house_raw, (int, float)) and not isinstance(prev_house_raw, bool)
-        else None
-    )
-    reference_valid = bool(
-        continuous and both_valid and house_now_w is not None and prev_ref_w is not None
-    )
-    deviation_w = int(house_now_w - prev_ref_w) if reference_valid else 0
-    pair_inconsistent = bool(reference_valid and abs(deviation_w) >= tolerance_w)
-    house_level_confirmed = False
-    if (
-        pair_inconsistent
-        and prev.get("pair_inconsistent") is True
-        and prev_house_w is not None
-        and house_now_w is not None
-        and abs(house_now_w - prev_house_w) < tolerance_w
-    ):
-        # Zwei gleichartige Folgeproben: echte Laständerung im Haus.
-        pair_inconsistent = False
-        house_level_confirmed = True
-        deviation_w = 0
-    if house_now_w is None:
-        house_ref_w = None
-    elif reference_valid and pair_inconsistent:
-        house_ref_w = prev_ref_w
-    else:
-        house_ref_w = house_now_w
-    prev_wallbox_w = max(0, safe_int(prev.get("wallbox_raw_w"), 0))
-    prev_pair_w = max(0, safe_int(prev.get("pair_wallbox_raw_w"), prev_wallbox_w))
-    prev_possible_w = max(0, safe_int(prev.get("possible_raw_w"), 0))
-    pair_drop_w = prev_pair_w - pair_raw_w if continuous else 0
-    # Die erste Probe nach dem Ende einer Phasenreservierung zeigt die neue
-    # Phasenzahl; ein Einbruch bis 10 s danach ist kein Messfehler.
-    prev_transition_ts = safe_float(prev.get("phase_transition_ts"), 0.0) if continuous else 0.0
-    phase_transition_ts = now_value if phase_transition_active else prev_transition_ts
-    phase_transition_recent = bool(
-        not phase_transition_active
-        and phase_transition_ts > 0.0
-        and 0.0 <= now_value - phase_transition_ts <= WALLBOX_MEASUREMENT_DIP_LAG_WINDOW_S
-    )
-    eligible = bool(
-        continuous
-        and both_valid
-        and import_w < CURVE_FRAME_WRITE_BRAKE_GRID_IMPORT_W
-        and not phase_transition_active
-        and not phase_transition_recent
-    )
-    hold_basis = bool(eligible and reference_valid and not phase_change)
-    unconfirmed_dip_w = min(max(0, deviation_w), max(0, pair_drop_w)) if hold_basis else 0
-    home_confirms_drop = bool(
-        reference_valid and pair_drop_w >= tolerance_w and deviation_w < tolerance_w
-    )
-    wallbox_held = bool(
-        hold_basis
-        and not setpoint_lowered
-        and pair_drop_w >= tolerance_w
-        and unconfirmed_dip_w >= tolerance_w
-    )
-    possible_held = bool(hold_basis and prev_possible_w > raw_possible_w and not home_confirms_drop)
-    # Nachlauf der Wallboxprobe: Nur so viel, wie eine Stromabsenkung der
-    # letzten 10 s erklärt und die Wallboxprobe noch nicht zeigt. Ein
-    # fallender Hauswert ohne passende Absenkung (etwa Kochfeld aus) bleibt
-    # unkorrigiert.
-    prev_lowered_ts = safe_float(prev.get("setpoint_lowered_ts"), 0.0) if continuous else 0.0
-    prev_window_open = bool(
-        prev_lowered_ts > 0.0
-        and 0.0 <= now_value - prev_lowered_ts <= WALLBOX_MEASUREMENT_DIP_LAG_WINDOW_S
-    )
-    prev_box_ref = prev.get("box_lowering_ref_amp") if isinstance(prev.get("box_lowering_ref_amp"), dict) else {}
-    box_lowering_ref: Dict[str, float] = {}
-    if setpoint_lowered:
-        setpoint_lowered_ts = now_value
-        lowering_ref_amp = (
-            max(prev_setpoint, safe_float(prev.get("lowering_ref_amp"), 0.0))
-            if prev_window_open
-            else prev_setpoint
-        )
-        lowering_pair_w = (
-            max(0, safe_int(prev.get("lowering_pair_w"), prev_pair_w))
-            if prev_window_open
-            else prev_pair_w
-        )
-        if per_box:
-            for key, prev_box in prev_boxes.items():
-                prev_output = max(0.0, safe_float(prev_box.get("output_amp"), 0.0))
-                box_lowering_ref[key] = (
-                    max(prev_output, safe_float(prev_box_ref.get(key), 0.0))
-                    if prev_window_open
-                    else prev_output
-                )
-    elif prev_window_open:
-        setpoint_lowered_ts = prev_lowered_ts
-        lowering_ref_amp = max(0.0, safe_float(prev.get("lowering_ref_amp"), 0.0))
-        lowering_pair_w = max(0, safe_int(prev.get("lowering_pair_w"), 0))
-        if box_amps is not None:
-            box_lowering_ref = {
-                str(key): max(0.0, safe_float(value, 0.0)) for key, value in prev_box_ref.items()
-            }
-    else:
-        setpoint_lowered_ts = 0.0
-        lowering_ref_amp = 0.0
-        lowering_pair_w = 0
-    if setpoint_lowered_ts <= 0.0:
-        lowering_amp_w = 0.0
-    elif box_lowering_ref:
-        # Je Ladepunkt mit seiner tatsächlichen Phasenzahl; eine Anhebung an
-        # einem anderen Ladepunkt hebt die Absenkung nicht auf.
-        lowering_amp_w = 0.0
-        for key, ref_amp in box_lowering_ref.items():
-            box_now = boxes_now.get(key) or {}
-            box_phases = safe_int(box_now.get("phases"), 0) or safe_int(
-                (prev_boxes.get(key) or {}).get("phases"), 0
-            )
-            box_phases = box_phases if box_phases in (1, 2, 3) else 3
-            lowering_amp_w += (
-                max(0.0, ref_amp - max(0.0, safe_float(box_now.get("output_amp"), 0.0)))
-                * 230.0
-                * box_phases
-            )
-    else:
-        lowering_phases = max([value for value in phases_now.values() if value in (1, 2, 3)] or [3])
-        lowering_amp_w = max(0.0, lowering_ref_amp - setpoint) * 230.0 * lowering_phases
-    lowering_explained_w = max(
-        0,
-        int(round(lowering_amp_w)) - max(0, lowering_pair_w - pair_raw_w),
-    ) if setpoint_lowered_ts > 0.0 else 0
-    lag_correction_w = (
-        min(-deviation_w, pair_raw_w, lowering_explained_w)
-        if reference_valid and not wallbox_held and deviation_w <= -tolerance_w
-        else 0
-    )
-    if lag_correction_w < tolerance_w:
-        lag_correction_w = 0
-    wallbox_value_w = max(
-        0,
-        raw_wallbox_w + (unconfirmed_dip_w if wallbox_held else 0) - lag_correction_w,
-    )
-    raw_drop_w = prev_wallbox_w - raw_wallbox_w if continuous else 0
-    reason = "confirmed"
-    if not continuous:
-        reason = "no_previous_sample"
-    elif not both_valid:
-        reason = "measurement_invalid"
-    elif import_w >= CURVE_FRAME_WRITE_BRAKE_GRID_IMPORT_W:
-        reason = "grid_import"
-    elif phase_transition_active:
-        reason = "phase_transition"
-    elif phase_transition_recent:
-        reason = "phase_transition_recent"
-    elif phase_change:
-        reason = "phase_change"
-    elif wallbox_held or possible_held:
-        reason = "single_sample_dip_held"
-    elif lag_correction_w > 0:
-        reason = "pair_lag_corrected"
-    elif raw_drop_w >= tolerance_w or pair_drop_w >= tolerance_w:
-        if not reference_valid:
-            reason = "pair_not_comparable"
-        elif setpoint_lowered:
-            reason = "setpoint_lowered"
-        elif home_confirms_drop:
-            reason = "home_confirms_drop"
-    elif house_level_confirmed:
-        reason = "house_level_confirmed"
-    return {
-        "schema": WALLBOX_MEASUREMENT_DIP_SCHEMA,
-        "ts": round(now_value, 3),
-        "measurement_valid": bool(measurement_valid is True),
-        "setpoint_amp": round(setpoint, 2),
-        "confirmed_amp": round(confirmed, 2),
-        "effective_phases": phases_now,
-        "home_w": home_value,
-        "house_w": house_now_w,
-        "house_ref_w": house_ref_w,
-        "house_deviation_w": deviation_w,
-        "pair_inconsistent": pair_inconsistent,
-        "wallbox_raw_w": raw_wallbox_w,
-        "pair_wallbox_raw_w": pair_raw_w,
-        "possible_raw_w": raw_possible_w,
-        "wallbox_w": wallbox_value_w,
-        "frame_wallbox_w": wallbox_value_w,
-        "possible_w": prev_possible_w if possible_held else raw_possible_w,
-        "wallbox_held": wallbox_held,
-        "possible_held": possible_held,
-        "grid_import_w": import_w,
-        "pair_drop_w": pair_drop_w,
-        "unconfirmed_dip_w": unconfirmed_dip_w if wallbox_held else 0,
-        "lag_correction_w": lag_correction_w,
-        "setpoint_lowered": setpoint_lowered,
-        "setpoint_lowered_ts": round(setpoint_lowered_ts, 3) if setpoint_lowered_ts > 0.0 else 0.0,
-        "lowering_ref_amp": round(lowering_ref_amp, 2),
-        "lowering_pair_w": int(lowering_pair_w),
-        "lowering_explained_w": int(lowering_explained_w),
-        "box_amps": boxes_now,
-        "box_lowering_ref_amp": {key: round(value, 2) for key, value in box_lowering_ref.items()},
-        "phase_transition_ts": round(phase_transition_ts, 3) if phase_transition_ts > 0.0 else 0.0,
-        "reason": reason,
-    }
 
 
 def wallbox_pv_only_discharge_evidence(
@@ -21728,13 +19552,11 @@ def apply_heatpump_pv_bridge_decision(
     new_start = bool(measured_control and grant.get("command_authorized") is True
                      and grant.get("start_candidate") is True and not state.get("cycle_owned"))
     measured_cycle = bool(measured_control and state.get("cycle_owned") is True)
-    source_withdrawal = bool(measured_cycle and grant.get("protection_reason") == "bridge_source_disabled")
     if not (
         grant.get("allocation_owned") is not False
         and source.get("fresh") is True and cfg_bool(cfg, "auto_mode", True)
-        and grant.get("valid") is True and (not grant.get("protection_reason") or source_withdrawal)
-        # Signalentzug ist kein physischer Stopp. Eine ausgeschaltete Quelle
-        # bleibt auch nach bestätigt zurückgenommenem Sollwert isoliert.
+        and grant.get("valid") is True and not grant.get("protection_reason")
+        # Signalentzug ist kein physischer Stopp.
         and (new_start or measured_cycle or grant.get("hold_required") is True or grant.get("command_outstanding") is True)
         and (new_start or state.get("cycle_owned") is True)
         and result.get("safety_veto") is not True
@@ -21794,9 +19616,8 @@ def build_flexible_consumer_budget_contract(
     wallbox_running_hold_support_w: int = 0,
     phase_transition_preoutput_only: bool = False,
     heatpump_source_contract: Optional[Dict[str, Any]] = None,
-    wallbox_frame_only: bool = False,
-    start_source_budget_w: Optional[int] = None,
     pv_only_ceiling_w: Optional[int] = None,
+    plan: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Projiziert Anlagenzustand auf genau einen flexiblen Wattvertrag."""
 
@@ -21955,7 +19776,7 @@ def build_flexible_consumer_budget_contract(
     )
     heater_command_eligible = bool(
         heater_configured
-        and cfg_bool(cfg, "hs_auto_mode", True)
+        and heater_automatic(cfg, plan, now_s)
         and (not protected or protected_release["heater"])
     )
     wallbox_command_eligible = bool(
@@ -23273,14 +21094,6 @@ def build_flexible_consumer_budget_contract(
                 + (max(0, safe_int(pv_source.get("wallbox_measured_w"), 0))
                    if pv_heatpump_priority else 0)
                 + (measured_acceptance_w["heater"] if pv_heater_reclaimable else 0)))
-        if (start_source_budget_w is not None and not heatpump_running
-                and not pv_effect_outstanding):
-            # Auch die direkte PV-Qualifizierung bleibt hinter dem bereits
-            # gebundenen Akkuanteil. Ein Messwertangebot ist kein Zweitbudget.
-            bounded_start_source_w = (start_source_budget_w
-                if type(start_source_budget_w) is int and start_source_budget_w >= 0 else 0)
-            pv_source["prospective_capacity_w"] = min(
-                pv_source["prospective_capacity_w"], max(0, bounded_start_source_w - other_claim_w))
         pv_source["shared_capacity_w"] = pv_source["prospective_capacity_w"]
         if not cfg_bool(cfg, "auto_mode", True):
             pv_source["protection_reason"] = "user_off"
@@ -24014,12 +21827,6 @@ def build_flexible_consumer_budget_contract(
     # Eine für die Wallbox verzögerte Erhöhung ist keine WP-Stabilitätszeit.
     # Der Akkuanteil wurde vom Erzeuger bereits vor diesem Rahmen abgezogen.
     prospective_source_w = total_w
-    if start_source_budget_w is not None:
-        prospective_source_w = (
-            start_source_budget_w if type(start_source_budget_w) is int
-            and start_source_budget_w >= 0 and evidence_valid and not protected
-            and not phase_transition_active else 0
-        )
     source_start_consumers = tuple(
         consumer for consumer in ("heatpump", "heater")
         if measured_acceptance_w[consumer] <= 0
@@ -24483,10 +22290,6 @@ def build_flexible_consumer_budget_contract(
                 CONSUMER_MIN_W[consumer],
                 allocation_commitments_w[consumer],
             )
-    if wallbox_frame_only:
-        # Ein absoluter Rahmen ist auch unter dem Startminimum nutzbar.
-        # Start, Mindesthalt und Phasen prüft weiterhin der Wallbox Manager.
-        minimums_for_contract["wallbox"] = 0
     if heatpump_start_transaction_bind_w > 0:
         # Die physische Mindestleistung gilt für eine neue Startfreigabe.
         # Hier wurde das Signal bereits im Vorzyklus voll finanziert und
@@ -25666,95 +23469,9 @@ def build_flexible_consumer_budget_contract(
     return contract
 
 
-def _external_openwb_primary_power_evidence(
-    wb_intent: Dict[str, Any],
-    wb_native: Dict[str, Any],
-    *,
-    now_s: float,
-    max_age_s: float,
-) -> Dict[str, Any]:
-    """Bindet externe openWB-Primary-Leistung vollständig an Slot-IDs."""
-
-    def blocked(reason: str) -> Dict[str, Any]:
-        return {
-            "valid": False,
-            "reason": reason,
-            "primary_ids": [],
-            "power_w": 0.0,
-        }
-
-    raw_ids = wb_intent.get("openwb_primary_pv_mode_ids")
-    if not isinstance(raw_ids, list) or not raw_ids:
-        return blocked("primary_ids_missing")
-    primary_ids: List[int] = []
-    primary_id_set = set()
-    for raw_id in raw_ids:
-        if type(raw_id) is not int or raw_id <= 0:
-            return blocked("primary_id_unknown")
-        if raw_id in primary_id_set:
-            return blocked("primary_id_duplicate")
-        primary_ids.append(raw_id)
-        primary_id_set.add(raw_id)
-
-    details = wb_native.get("wb_details")
-    if not isinstance(details, list) or not details:
-        return blocked("wb_details_missing")
-    details_by_id: Dict[int, Dict[str, Any]] = {}
-    for detail in details:
-        if not isinstance(detail, dict):
-            return blocked("wb_detail_unknown")
-        detail_id = detail.get("id")
-        if type(detail_id) is not int or detail_id <= 0:
-            return blocked("wb_detail_id_unknown")
-        if detail_id in details_by_id:
-            return blocked("wb_detail_id_duplicate")
-        details_by_id[detail_id] = detail
-
-    if not primary_id_set.issubset(details_by_id):
-        return blocked("primary_detail_unmatched")
-
-    now_value = safe_float(now_s, 0.0)
-    age_limit_s = safe_float(max_age_s, 0.0)
-    if (
-        not math.isfinite(now_value)
-        or not math.isfinite(age_limit_s)
-        or age_limit_s <= 0.0
-    ):
-        return blocked("primary_detail_time_contract_invalid")
-
-    primary_power_w = 0.0
-    for primary_id in primary_ids:
-        detail = details_by_id[primary_id]
-        if detail.get("plug") is not True or detail.get("charging") is not True:
-            return blocked("primary_detail_not_valid_fresh_charge")
-        power_w = _wallbox_detail_power_w(detail, now_s=now_value)
-        if (
-            type(power_w) not in (int, float)
-            or not math.isfinite(float(power_w))
-            or float(power_w) <= 0.0
-        ):
-            return blocked("primary_detail_real_power_missing")
-        primary_power_w += float(power_w)
-
-    if not math.isfinite(primary_power_w) or primary_power_w <= 0.0:
-        return blocked("primary_real_power_missing")
-    return {
-        "valid": True,
-        "reason": "primary_id_bound_real_power",
-        "primary_ids": primary_ids,
-        "power_w": primary_power_w,
-    }
-
-
-def wallbox_actual_power_snapshot(live, wb_native=None, *, now_s=None, max_age_s=10.0,
-        require_fresh_evidence=False, cfg=None, sample_max_age_s=None, external_types=None):
+def wallbox_actual_power_snapshot(live, wb_native=None, *, now_s=None, cfg=None, external_types=None):
     return _wallbox_actual_power_snapshot(live, wb_native, now_s=time.time() if now_s is None else now_s,
-        max_age_s=max_age_s, require_fresh_evidence=require_fresh_evidence, cfg=cfg,
-        sample_max_age_s=sample_max_age_s, external_types=external_types)
-
-
-def wallbox_actual_power(live: Dict[str, Any], wb_native: Optional[Dict[str, Any]] = None) -> float:
-    return safe_float(wallbox_actual_power_snapshot(live, wb_native).get("power_w"), 0.0)
+        cfg=cfg, external_types=external_types)
 
 
 def physical_controllable_power_ceiling_contract(
@@ -25772,9 +23489,9 @@ def physical_controllable_power_ceiling_contract(
     der typgebundenen externen Einzelmessungen vom Hauswert abgezogen. Sollwerte, angebotene
     Ampere oder Ladebits sind ausdrücklich keine physische Last.
 
-    ``wallbox_power_evidence`` muss bereits mit
-    ``wallbox_actual_power_snapshot(..., require_fresh_evidence=True)``
-    gebunden sein. Ungültige Evidenz wird konservativ wie 0 W behandelt.
+    ``wallbox_power_evidence`` stammt aus ``wallbox_actual_power_snapshot()``;
+    dessen Punktbelege tragen ihre eigene Messfrist. Ungültige Evidenz wird
+    konservativ wie 0 W behandelt.
     """
 
     # Wechselrichtergrenze ist die AC-Nennleistung des E3DC (Systemdaten
@@ -25888,115 +23605,6 @@ def pv_surplus_after_house_heatpump_w(live: Dict[str, Any], wallbox_w: float) ->
     """PV-Überschuss nach Haus und WP ohne Wallboxlast; ein Recht, deshalb mit der Hauslast für Rechte."""
     pv_w = max(0.0, safe_float(live.get("PV_Power"), 0.0))
     return max(0, int(round(pv_w - house_heatpump_rights_load_w(live, wallbox_w))))
-
-
-def central_pv_split_number(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return float(value) if math.isfinite(value) else None
-
-
-def central_pv_split_battery_share(i_fc_w, maximum_w, previous, now_s):
-    """Mehr Akkuanteil sofort; Wallbox-Freigaben mit Totband und 240 s Abstand."""
-    target = max(0, min(int(maximum_w), int(i_fc_w)))
-    prior = central_pv_split_number(previous.get("battery_share_w"))
-    stamp = central_pv_split_number(previous.get("battery_change_ts"))
-    if prior is not None and stamp is not None:
-        # Eine Gerätegrenze senkt den Akkuanteil sofort, auch im Totband.
-        bounded_prior = min(int(maximum_w), max(0, int(prior)))
-        if bounded_prior != prior:
-            return target, now_s
-        prior = bounded_prior
-        if target < prior and (
-            prior - target < max(300, int(prior * 0.10))
-            or not 240 <= now_s - stamp
-        ):
-            return prior, stamp
-    return target, now_s if prior != target or stamp is None else stamp
-
-
-def central_pv_split_split(*, pv_w, fixed_load_w, i_fc_w, maximum_w, support_w, min_power_w,
-          measurement_valid, live_valid, previous, now_s, step_w=690,
-          battery_w=None, battery_valid=False):
-    """Ein Akkuanteil für AUTO und Bilanz; Rahmen abwärts ohne Verzögerung."""
-    share, changed = central_pv_split_battery_share(i_fc_w, maximum_w, previous, now_s)
-    neutral = max(0, int(pv_w - fixed_load_w)) if live_valid else 0
-    candidate = max(0, neutral - share + int(support_w)) if live_valid else 0
-    battery = central_pv_split_number(battery_w) if battery_valid else None
-    conservative = min(candidate, max(0, int(neutral - max(0, battery)))) if battery is not None else None
-    prior = central_pv_split_number(previous.get("frame_w"))
-    frame = candidate
-    if live_valid and measurement_valid and prior is not None and candidate > prior:
-        delta = candidate - int(prior)
-        frame = int(prior) if delta < 200 else min(candidate, int(prior) + max(230, int(step_w)))
-    if not measurement_valid:
-        frame = None
-    return {
-        "battery_share_w": share, "frame_w": frame,
-        "frame_confirmed": False, "frame_age_s": None,
-        "min_power_w": int(min_power_w),
-        "reason": "wallbox_measurement_missing" if not measurement_valid else (
-            "live_measurement_invalid" if not live_valid else "curve_first"
-        ),
-        "ts": now_s, "battery_change_ts": changed,
-        "candidate_w": candidate, "neutral_pv_w": neutral,
-        "conservative_frame_w": conservative, "published_frame_w": prior,
-        "gate_pending_since_ts": previous.get("gate_pending_since_ts"),
-        "fixed_load_w": int(fixed_load_w), "support_w": int(support_w),
-        "requested_iFc_w": int(i_fc_w), "gate_hold_s": 60,
-        "confirmed_frame_w": previous.get("confirmed_frame_w"),
-        "confirmed_ts": previous.get("confirmed_ts"),
-    }
-
-
-def central_pv_split_gate(contract, confirmed, now_s):
-    """Unbestätigte Anstiege halten; nach 60 s nur gemessenen Rest freigeben."""
-    result = dict(contract)
-    frame = central_pv_split_number(result.get("frame_w"))
-    if frame is None or result.get("reason") == "live_measurement_invalid":
-        return result
-    stamp = central_pv_split_number(result.get("confirmed_ts"))
-    age = now_s - stamp if stamp is not None and stamp <= now_s else None
-    result["frame_age_s"] = age
-    if central_pv_split_number(result.get("conservative_frame_w")) is None:
-        published = central_pv_split_number(result.get("published_frame_w"))
-        result["frame_w"] = int(min(frame, published)) if published is not None else None
-        result["reason"] = "battery_measurement_missing"
-        return result
-    if confirmed:
-        result.update(frame_confirmed=True, frame_age_s=0,
-                      confirmed_frame_w=int(frame), confirmed_ts=now_s,
-                      gate_pending_since_ts=None)
-        return result
-    published = central_pv_split_number(result.get("published_frame_w"))
-    conservative = central_pv_split_number(result.get("conservative_frame_w"))
-    pending = central_pv_split_number(result.get("gate_pending_since_ts"))
-    if pending is None or pending > now_s:
-        pending = stamp if age is not None else now_s
-    result["gate_pending_since_ts"] = pending
-    ttl = min(60, max(0, int(result.get("gate_hold_s", 60))))
-    if conservative is None:
-        # Fehlende Batteriemessung ist keine gemessene Ladeleistung von 0 W.
-        result["frame_w"] = int(min(frame, published)) if published is not None else None
-        result["reason"] = "battery_measurement_missing"
-    elif 0 <= now_s - pending <= ttl:
-        result["frame_w"] = int(min(frame, published if published is not None else conservative))
-        result["reason"] = "auto_limit_confirmation_pending"
-    else:
-        result["frame_w"] = int(min(frame, conservative))
-        result["reason"] = "auto_limit_confirmation_expired"
-    return result
-
-class _CentralPvSplit:
-    """Reine Aufteilungsrechnung ohne Gerätezugriff."""
-    scope = staticmethod(central_pv_split_scope)
-    number = staticmethod(central_pv_split_number)
-    battery_share = staticmethod(central_pv_split_battery_share)
-    split = staticmethod(central_pv_split_split)
-    gate = staticmethod(central_pv_split_gate)
-
-
-central_pv_split = _CentralPvSplit()
 
 
 def wallbox_curve_charge_request_w(
@@ -26740,8 +24348,6 @@ def _curve_frame_brake_protective(
     eine schützende Absenkung.
     """
     inputs = _curve_frame_brake_inputs(decision)
-    if isinstance(decision.get("central_pv_split"), dict):
-        return "central_pv_split_battery_brake", "both"
     for key in CURVE_FRAME_WRITE_BRAKE_PROTECT_BOTH_INPUTS:
         if bool(inputs.get(key)) or bool(decision.get(key)):
             return key, "both"
@@ -27194,27 +24800,6 @@ def pv_after_fixed_load_signed_w(
             - int(max(0.0, live_wallbox_w))
         )
     return int(pv_w) - int(home_w) - int(wp_w) - int(wallbox_w)
-
-
-def pv_after_fixed_load_w(
-    pv_w: int,
-    home_w: int,
-    wp_w: int,
-    wallbox_w: float,
-    wallbox_power_source: str = "",
-    live_wallbox_w: float = 0.0,
-) -> int:
-    return max(
-        0,
-        pv_after_fixed_load_signed_w(
-            pv_w,
-            home_w,
-            wp_w,
-            wallbox_w,
-            wallbox_power_source,
-            live_wallbox_w,
-        ),
-    )
 
 
 def wallbox_domain_projection(live, wb_power):
@@ -28806,6 +26391,7 @@ def apply_peak_shaving_secondary_candidate(
 def storage_observation_payload(
     cfg: Dict[str, Any], live: Dict[str, Any], wb_intent: Dict[str, Any],
     wb_native: Dict[str, Any], previous_state: Dict[str, Any], now_s: float,
+    plan: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Keep the shared consumer allocator alive without a battery promise.
 
@@ -28838,7 +26424,7 @@ def storage_observation_payload(
         pv_w=pv_w, home_w=max(0, safe_int(live.get("Home_Power"), 0)),
     )
     evidence = wallbox_actual_power_snapshot(
-        live, wb_native, now_s=now_s, require_fresh_evidence=True, cfg=cfg,
+        live, wb_native, now_s=now_s, cfg=cfg,
         external_types=_wallbox_slot_types(cfg, wb_intent if fresh_intent else {}),
     )
     consumer_live = dict(wb.live_with_wallbox)
@@ -28866,7 +26452,7 @@ def storage_observation_payload(
         heatpump_new_start_allowed=not bool(live.get("Heatpump_Pause_Active")),
         heatpump_pause_active=bool(live.get("Heatpump_Pause_Active")),
         evidence_valid=valid, protected=False,
-        previous_state=previous_state, now_s=now_s,
+        previous_state=previous_state, now_s=now_s, plan=plan,
     )
     allocations = validate_consumer_command_allocations(contract)
     budget_w = max(0, safe_int((allocations.get("allocations") or {}).get("wallbox"), 0)) if allocations.get("valid") is True else 0
@@ -29302,7 +26888,7 @@ def decide_next_cycle(
     curve_frame_memory_state = curve_frame_write_brake_memory_state(previous_state)
 
     if not storage_regulation_enabled(cfg):
-        payload = storage_observation_payload(cfg, live, wb_intent, wb_native, previous_state, now_s)
+        payload = storage_observation_payload(cfg, live, wb_intent, wb_native, previous_state, now_s, plan)
         payload["wallbox_data_outage"] = wallbox_outage
         return payload
 
@@ -29425,7 +27011,6 @@ def decide_next_cycle(
     )
     wallbox_w = wb_budget_context.wallbox_w
     wallbox_power_source = wb_budget_context.wallbox_power_source
-    live_wallbox_w = wb_budget_context.live_wallbox_w
     native_wallbox_w = wb_budget_context.native_wallbox_w
     home_includes_wallbox = wb_budget_context.home_includes_wallbox
     live_with_wallbox = wb_budget_context.live_with_wallbox
@@ -29479,11 +27064,6 @@ def decide_next_cycle(
     if observed_wallbox:
         base_wb_budget_w = base_wb_budget_w if wb_car_present else 0
         wb_possible_w = wallbox_possible_power(cfg, controlled_intent, controlled_native) if controlled_intent else 0
-    # Die bisherige Einbruchbestätigung gegen den Hauswert entscheidet nicht mehr
-    # über den Rahmen. Der gemeinsame Messbeleg enthält bereits die Messfrist.
-    wallbox_measurement_dip = {"active": False, "reason": "shared_measurement",
-        "wallbox_w": controlled_wallbox_w if controlled_wb_measurement_valid else None,
-        "possible_w": wb_possible_w}
     controlled_wb_real_power_active = controlled_wallbox_real_power_active(
         cfg,
         controlled_intent,
@@ -29496,13 +27076,6 @@ def decide_next_cycle(
     controlled_wb_auto_freerun = controlled_wallbox_auto_freerun_requested(
         cfg, wb_intent, wb_mode, wallbox_w, now_s,
         wb_intent_fresh=wb_intent_fresh,
-        measurement_valid=controlled_wb_measurement_valid,
-    )
-    controlled_wb_start_pending = controlled_wallbox_start_pending(
-        wb_intent,
-        wb_mode,
-        wb_intent_fresh=wb_intent_fresh,
-        real_power_active=controlled_wb_real_power_active,
         measurement_valid=controlled_wb_measurement_valid,
     )
     # Die Entladegrenze der PV-only-Klasse (Stufe 1 und 2) setzt eine tatsächlich
@@ -30424,7 +27997,6 @@ def decide_next_cycle(
                 "price_opt_active", "bev_full_blocked",
             ))
             and bool(wb_intent.get("wbminsoc_gate_open", True))
-            and not central_pv_split.scope(cfg, controlled_intent, wb_mode, soc, now_s)
         )
         payload = ParallelStorageRegulator(cfg).decide(
             wallbox_auto_freerun=not controlled_wb_curve_support,
@@ -30667,7 +28239,6 @@ def decide_next_cycle(
         if (
             controlled_wb_auto_freerun
             and wb_mode == MODE_CURVE
-            and not central_pv_split.scope(cfg, controlled_intent, wb_mode, soc, now_s)
             and str(decision.get("state") or "") in {
                 "parallel_curve_auto_hold",
                 "parallel_curve_auto_no_surplus",
@@ -31388,9 +28959,6 @@ def decide_next_cycle(
                     decision["controlled_wallbox_auto_freerun"] = False
                     decision["controlled_wallbox_auto_limit_active"] = True
                     decision["controlled_wallbox_real_power_active"] = False
-                    decision["controlled_wallbox_start_pending_storage_cap"] = (
-                        controlled_wb_start_pending
-                    )
                     decision["target_corridor_fast_charge_active"] = bool(
                         curve_cap_w > 0
                     )
@@ -31759,78 +29327,6 @@ def decide_next_cycle(
                 + "; "
                 + auto_limit_reason
             )[:220]
-    prospective_phase_request = wallbox_phase_transition_policy.prospective_one_phase_budget(
-        controlled_intent.get("prospective_one_phase_points"),
-        max(0, int(pv_after_fixed_w - min(max_charge_w, max(0, i_fc_w)))),
-        valid=bool(wb_intent_fresh and wb_car_present and wb_mode != MODE_OFF),
-        now_ts=now_s, priority=safe_int(cfg.get("wb_native_mode"), 0))
-    prospective_phase_pending = bool(prospective_phase_request.get("valid") is True and any(
-        item.get("authorized") is True
-        for item in prospective_phase_request.get("points", {}).values()))
-    central_split = None
-    if (
-        central_pv_split.scope(cfg, controlled_intent, wb_mode, soc, now_s)
-        and not external_wallbox_manager_active
-        and not only_observed_wallbox and wb_car_present
-        and not decision.get("protected") and not decision.get("force_wallbox_stop")
-        and decision.get("predump_active") is not True
-        and str(decision.get("state") or "").startswith("parallel_")
-        and str(decision.get("state") or "") not in AUTO_LIMIT_REQUIRED_STATES
-        and not live_stale and not live_sample_invalid and not live_control_invalid
-    ):
-        minimum = predump_wallbox_minimum_power_w(cfg, controlled_intent, controlled_native)
-        central_measurement_valid = bool(controlled_wb_measurement_valid and
-            all(m["valid"] for m in point_measurements.values() if m["role"] == "native_separate"))
-        central_embedded_w = sum(m["values"]["power_w"] for m in controlled_points
-            if m["valid"] and m["role"] == "external_in_home") if central_measurement_valid else 0
-        # Nicht zugeteilte native Punkte sind eigene Messungen; keine
-        # Differenz zwischen EMS-Anlagensumme und Punktmessung.
-        fixed_native_w = (sum(m["values"]["power_w"] for cid, m in point_measurements.items()
-                              if cid in observed_ids and m["valid"] and m["role"] == "native_separate")
-                          if wb_budget_context.point_budget_complete else live_wallbox_w)
-        # Die Aufteilung ist ein Recht: Hausanteil ohne geregelte Boxen nie unter 0.
-        fixed_load_w = kern.hauslast_fuer_rechte_w(home_w - central_embedded_w) + wp_w + fixed_native_w
-        prior_split = previous_state.get("central_pv_split") or (previous_state.get("budget") or {}).get("central_pv_split") or {}
-        central_split = central_pv_split.split(
-            pv_w=pv_w, fixed_load_w=fixed_load_w, i_fc_w=i_fc_w,
-            maximum_w=max_charge_w, support_w=0,
-            battery_w=live.get("Battery_Power"),
-            battery_valid=live.get("Battery_Power_Valid", live.get("RSCP_Sample_Valid")) is True,
-            min_power_w=safe_int(minimum.get("power_w"), 0),
-            measurement_valid=central_measurement_valid, live_valid=True,
-            previous=prior_split, now_s=now_s,
-            step_w=safe_int(cfg.get("storage_wb_curve_reserve_step_w"), 230 * safe_int(minimum.get("phases"), 3)),
-        )
-        central_split["gate_hold_s"] = min(60, max(0, safe_int(cfg.get("storage_central_pv_split_gate_hold_s"), 60)))
-        share_w = central_split["battery_share_w"]
-        prior_limit = decision.get("auto_limit") or {}
-        # Auch vor dem ersten Stromangebot gilt derselbe veröffentlichte Rahmen.
-        # Ein zu kleiner Kandidat reserviert keine ungenutzte Akkuleistung.
-        decision["central_pv_split"] = central_split
-        central_limit_needed = bool(
-            controlled_wallbox_w > 250 or controlled_wb_start_pending
-            or controlled_intent.get("start_requested") is True
-            or controlled_intent.get("charging_active") is True
-            or prospective_phase_pending
-            or (central_measurement_valid and minimum.get("power_w", 0) > 0
-                and controlled_intent.get("offer_hold_active") is not True
-                and central_split["candidate_w"] >= minimum["power_w"])
-        )
-        if central_limit_needed:
-            decision.update(
-                state="parallel_curve_charge" if share_w else "parallel_curve_auto_hold",
-                priority="curve", mode=MODE_AUTO, val=share_w, storage_req_w=share_w,
-                controlled_wallbox_auto_freerun=False, controlled_wallbox_auto_limit_active=True,
-                wallbox_curve_reserve_w=share_w, wallbox_curve_reserve_target_w=share_w,
-                reason="Kurve zuerst: Akku %d W, Wallbox %s" % (
-                    share_w, "unbekannt" if central_split["frame_w"] is None else "%d W" % central_split["frame_w"]),
-            )
-            decision["auto_limit"] = dict(
-                prior_limit, enabled=True, release=False, max_charge_w=share_w,
-                max_discharge_w=safe_int(prior_limit.get("max_discharge_w"), max_discharge_w),
-                discharge_start_w=0, bounded_zero_readback_max_w=EMS_POWER_SETTINGS_NONZERO_MIN_W if share_w == 0 else 0,
-                heartbeat_s=auto_limit_heartbeat_s(cfg), reason=decision["reason"],
-            )
     # Schreibbremse für nicht schützende Änderungen des AUTO-Laderahmens. Wächter-,
     # Notstrom-, Schutz- und manuelle Entscheidungen laufen nur beobachtend durch.
     try:
@@ -31883,7 +29379,6 @@ def decide_next_cycle(
         max_discharge_w,
         previous_state=previous_state,
         now_s=now_s,
-        plan=plan,
     )
     if market_hold_decision is not None:
         curve_memory_active = curve_frame_write_brake_memory_state(decision) is not decision
@@ -31965,18 +29460,6 @@ def decide_next_cycle(
         {key: copy.deepcopy(decision[key])
          for key in HEATPUMP_PV_OUTPUT_KEYS if key in decision}
         if decision.get("state") == "hard_mode_guard_auto" else None
-    )
-    decision = apply_controlled_wallbox_start_pending_storage_cap(
-        cfg,
-        decision,
-        start_pending=controlled_wb_start_pending,
-        i_fc_w=i_fc_w,
-        max_charge_w=max_charge_w,
-        max_discharge_w=max_discharge_w,
-        pv_after_fixed_w=pv_after_fixed_w,
-        raw_soc=soc,
-        adaptive_curve_relation=adaptive_curve_relation,
-        adaptive_floor_soc=adaptive_floor_soc,
     )
     state = str(decision.get("state") or "parallel_auto")
     mode = safe_int(decision.get("mode"), MODE_AUTO)
@@ -32152,20 +29635,11 @@ def decide_next_cycle(
         and decision.get("ep_reserve_floor_hold") is True
         and decision.get("safety_veto") is True
     )
-    # Die Notstromreserve verwendet bewusst eine eigene obere Frischegrenze.
-    # Eine großzügigere Anlagenkonfiguration darf alte Leistungs-/Phasenwerte
-    # hier nicht zu aktueller Hardwareevidenz erklären.
-    reserve_wallbox_evidence_max_age_s = min(
-        30.0,
-        max(10.0, safe_float(live_stale_guard_s, 10.0)),
-    )
     reserve_wb_power = wallbox_actual_power_snapshot(
         live,
         wb_native,
         external_types=_wallbox_slot_types(cfg, wb_intent if wb_intent_fresh else {}),
         now_s=now_s,
-        max_age_s=reserve_wallbox_evidence_max_age_s,
-        require_fresh_evidence=True,
     )
     reserve_wallbox_w = max(0, int(round(safe_float(reserve_wb_power.get("native_w"), 0.0))))
     reserve_wallbox_measurement_valid = bool(
@@ -32194,7 +29668,6 @@ def decide_next_cycle(
         wb_native,
         power_evidence=reserve_wb_power,
         now_s=now_s,
-        max_age_s=reserve_wallbox_evidence_max_age_s,
     )
     observed_wallbox_commitment_w = (
         reserve_wallbox_w
@@ -32202,7 +29675,7 @@ def decide_next_cycle(
         else max(
             0,
             safe_int(
-                wallbox_measurement_dip.get("wallbox_w"),
+                controlled_wallbox_w if controlled_wb_measurement_valid else None,
                 int(round(wallbox_w)),
             ),
         )
@@ -32252,7 +29725,6 @@ def decide_next_cycle(
         running_actual_phases=dict(
             reserve_running_minimum.get("running_actual_phases") or {}
         ),
-        evidence_max_age_s=reserve_wallbox_evidence_max_age_s,
         external_wallbox_manager_active=external_wallbox_manager_active,
         manual_pause=wb_intent.get("manual_pause") is True,
         force_wallbox_stop=bool(decision.get("force_wallbox_stop")),
@@ -32892,26 +30364,6 @@ def decide_next_cycle(
         0, max(wallbox_exclusive_start_support_w, wallbox_running_hold_support_w)
         - safe_int((heatpump_sources.get("source_assignments_w") or {}).get("wallbox", {}).get("pv"), 0),
     )
-    if central_split is not None:
-        final_limit = decision.get("auto_limit") or {}
-        central_split["battery_share_w"] = safe_int(final_limit.get("max_charge_w"), central_split["battery_share_w"])
-        central_split["candidate_w"] = max(0, central_split["neutral_pv_w"] - central_split["battery_share_w"])
-        if central_split["frame_w"] is not None:
-            central_split["frame_w"] = min(central_split["frame_w"], central_split["candidate_w"])
-            if current_ack_pending:
-                prior_central_frame = ((previous_state.get("budget") or {}).get("central_pv_split") or {}).get("frame_w")
-                if type(prior_central_frame) is int:
-                    central_split["frame_w"] = min(central_split["frame_w"], prior_central_frame)
-                central_split["frame_w"] = min(central_split["frame_w"], max(0, pv_wallbox_frame_w))
-        # Die Einzelmessungen der festen Verbraucher werden dem gemeinsamen
-        # Vertrag zurückgegeben; dort belegen sie ihren Anteil genau einmal.
-        budget_w = max(0, safe_int(central_split["frame_w"], 0))
-        budget_w += max(0, wp_w) + max(0, safe_int(live.get("Heizstab_Power"), 0))
-        if use_physical_ceiling:
-            budget_w = min(budget_w, max_controllable_ceiling_w)
-        wallbox_running_hold_support_w = 0
-        wallbox_exclusive_start_support_w = 0
-        phase_transition_reserved_w = min(phase_transition_reserved_w, max(0, safe_int(central_split["frame_w"], 0)))
     if backup_context and backup_context.get('active'):
         # Vorhaltung ist ein Mindestbestand, kein zweiter Lastabzug.
         budget_w = min(budget_w, max(0, int(consumer_signed_residual_w
@@ -32920,16 +30372,15 @@ def decide_next_cycle(
         cfg,
         live,
         wb_intent,
+        plan=plan,
         available_w=budget_w,
         signed_residual_w=consumer_signed_residual_w,
         available_is_residual_after_running=bool(
-            central_split is None and (
             (
                 state.startswith("parallel_")
                 and not decision.get("protected")
             )
             or ep_reserve_wallbox_budget.get("running_pv_continuation") is True
-            )
         ),
         flexible_after_commitments_w=flexible_consumer_budget_w,
         wallbox_possible_w=wb_possible_w,
@@ -32975,22 +30426,12 @@ def decide_next_cycle(
             wallbox_running_hold_support_w
         ),
         heatpump_source_contract=heatpump_sources,
-        start_source_budget_w=(
-            min(max(0, safe_int(central_split["candidate_w"], 0))
-                + max(0, wp_w) + max(0, safe_int(live.get("Heizstab_Power"), 0)),
-                max_controllable_ceiling_w)
-            if central_split is not None and use_physical_ceiling
-            else max(0, safe_int(central_split["candidate_w"], 0))
-                + max(0, wp_w) + max(0, safe_int(live.get("Heizstab_Power"), 0))
-            if central_split is not None else None
-        ),
-        wallbox_frame_only=central_split is not None,
         pv_only_ceiling_w=pv_only_ceiling_w,
     )
     # Im reinen PV-Pfad ist der gehaltene Rahmen eine Angebotsobergrenze,
     # keine Wärme- oder Akkureservierung. Netz- und Akkurechte bleiben getrennt.
     ack_pv_only = current_ack_pending and (
-        central_split is not None or wallbox_curve_pv_only_active or (
+        wallbox_curve_pv_only_active or (
             pv_only_ceiling_w is not None and not any(
                 controlled_intent.get(key) for key in ("grid_allowed", "price_opt_active",
                     "scheduled_slot_active", "price_boost_active", "predump_wallbox_active"))))
@@ -33746,9 +31187,6 @@ def decide_next_cycle(
         "direct_marketing_pv_store_execution": str(decision.get("direct_marketing_pv_store_execution") or ""),
         "direct_marketing_pv_store_blocker": str(decision.get("direct_marketing_pv_store_blocker") or ""),
         "direct_marketing_pv_store_auto_limit_active": bool(decision.get("direct_marketing_pv_store_auto_limit_active")),
-        "storage_forecast_shortfall_aux_ac_charge_allowed": (
-            decision.get("storage_forecast_shortfall_aux_ac_charge_allowed") is True
-        ),
         "storage_dc_first_charge_limit_enabled": bool(decision.get("storage_dc_first_charge_limit_enabled")),
         "storage_dc_first_charge_limit_active": bool(decision.get("storage_dc_first_charge_limit_active")),
         "storage_dc_first_released": bool(decision.get("storage_dc_first_released")),
@@ -34648,9 +32086,6 @@ def decide_next_cycle(
         "direct_marketing_pv_store_execution": str(decision.get("direct_marketing_pv_store_execution") or ""),
         "direct_marketing_pv_store_blocker": str(decision.get("direct_marketing_pv_store_blocker") or ""),
         "direct_marketing_pv_store_auto_limit_active": bool(decision.get("direct_marketing_pv_store_auto_limit_active")),
-        "storage_forecast_shortfall_aux_ac_charge_allowed": (
-            decision.get("storage_forecast_shortfall_aux_ac_charge_allowed") is True
-        ),
         "storage_dc_first_charge_limit_enabled": bool(decision.get("storage_dc_first_charge_limit_enabled")),
         "storage_dc_first_charge_limit_active": bool(decision.get("storage_dc_first_charge_limit_active")),
         "storage_dc_first_released": bool(decision.get("storage_dc_first_released")),
@@ -34959,7 +32394,6 @@ def decide_next_cycle(
         "home_feedback_guard": decision.get("home_feedback_guard") if isinstance(decision.get("home_feedback_guard"), dict) else None,
         "last_wb_active_ts": now_s if wb_car_present else previous_state.get("last_wb_active_ts", 0),
         "last_wb_possible_power_w": wb_possible_w or previous_state.get("last_wb_possible_power_w", 0),
-        "wallbox_measurement_dip_confirmation": wallbox_measurement_dip,
         "wallbox_pv_only_discharge_cap_latch": wallbox_pv_only_discharge_latch,
         "wallbox_pv_only_discharge_deadband": wallbox_pv_only_discharge_deadband_state,
         "last_auto_ts": (
@@ -34974,39 +32408,6 @@ def decide_next_cycle(
         "shadow_payload": decision.get("shadow_payload"),
         "market_hold_curve_context": decision.get("market_hold_curve_context"),
     }
-    if central_split is not None:
-        # Der absolute Rest bleibt auch unter der Allokator-Startschwelle
-        # erhalten. Andere Verbraucher belegen ihren Anteil nach Priorität;
-        # eine nicht ausführbare Wallboxleistung wird nicht als 0 W gemessen.
-        central_remaining_w = max(
-            0, consumer_total_budget_w
-            - safe_int(consumer_accounting_allocations.get("heatpump"), 0)
-            - safe_int(consumer_accounting_allocations.get("heater"), 0),
-        )
-        priority_rebooked_w = sum(
-            max(0, safe_int((consumer_budget_contract.get("measured_acceptance_w") or {}).get(name), 0)
-                - safe_int(consumer_allocations.get(name), 0))
-            for name in consumer_budget_contract.get("priority_running_reclaimable", [])
-            if name in ("heatpump", "heater")
-        ) if consumer_command_validation.get("valid") is True else 0
-        if priority_rebooked_w > 0 and consumer_allocations.get("wallbox", 0) > 0:
-            # Der gemeinsame Vertrag enthält diese gemessene Leistung schon.
-            # Nur den Wallbox-Kommandorahmen aus derselben Summe umschichten;
-            # der reale feste Verbrauch bleibt separat sichtbar.
-            central_split["actual_fixed_load_w"] = central_split["fixed_load_w"]
-            central_split["priority_rebooked_w"] = priority_rebooked_w
-            central_split["fixed_load_w"] = max(0, central_split["fixed_load_w"] - priority_rebooked_w)
-            central_split["neutral_pv_w"] += priority_rebooked_w
-            central_split["candidate_w"] += priority_rebooked_w
-            central_split["frame_w"] = min(consumer_allocations["wallbox"], central_remaining_w)
-        else:
-            central_split["frame_w"] = (min(central_split["frame_w"], central_remaining_w)
-                                        if central_split["frame_w"] is not None else None)
-        payload["central_pv_split"] = central_split
-        budget["central_pv_split"] = copy.deepcopy(central_split)
-        budget["wallbox_curve_reserve_w"] = central_split["battery_share_w"]
-        budget["storage_curve_budget_active"] = True
-        budget["budget_w"] = central_split["frame_w"]
     if budget.get("data_valid") is False:
         budget.update(_apply_consumer_budget_contract_projection(budget))
     payload["smartcharge_external_veto"] = storage_smartcharge_external_veto_contract(
@@ -35450,36 +32851,6 @@ def _sanitize_wallbox_ifc_container(container: Dict[str, Any], block_reason: str
         container["phase_contract"] = phase_contract
 
 
-def apply_central_pv_split_projection(payload, *, in_place=False):
-    """Bindet den veröffentlichten Rahmen an denselben AUTO-Readback."""
-    projected = payload if in_place else dict(payload)
-    contract = payload["central_pv_split"]
-    readback = payload.get("wallbox_ifc_readback_gate") or {}
-    # Vor Geräteausgang keine Bestätigung und keine Verjüngung alter Belege.
-    # Auch ein 0-W-Wallboxrahmen kann an einem bestätigten AUTO-Limit hängen;
-    # das alte Gate nennt ihn mangels Wattangebot lediglich „not_required“.
-    proof_keys = ("auto_limit_contract_valid", "diagnostic_schema_matches",
-                  "diagnostic_contract_version_matches", "diagnostic_status_allowed",
-                  "confirmed", "same_cycle_proof", "readback_source_matches",
-                  "requested_matches", "readback_matches")
-    evidence_age = central_pv_split.number(readback.get("readback_age_s"))
-    confirmed = bool(
-        all(readback.get(key) is True for key in proof_keys)
-        and readback.get("readback_timestamp_future") is not True
-        and evidence_age is not None and 0 <= evidence_age <= 5
-    )
-    now_s = safe_float(payload.get("ts"), time.time())
-    result = central_pv_split.gate(contract, confirmed, now_s)
-    projected["central_pv_split"] = result
-    budget = dict(payload.get("budget") or {})
-    budget["central_pv_split"] = copy.deepcopy(result)
-    budget["budget_w"] = result["frame_w"]
-    budget["raw_iAVal_w"] = result["frame_w"]
-    budget["iAVal_w"] = result["frame_w"]
-    projected["budget"] = budget
-    return projected
-
-
 def apply_wallbox_ifc_safe_projection(
     payload: Dict[str, Any],
     *,
@@ -35489,8 +32860,6 @@ def apply_wallbox_ifc_safe_projection(
 
     if not isinstance(payload, dict):
         return {}
-    if isinstance(payload.get("central_pv_split"), dict):
-        return apply_central_pv_split_projection(payload, in_place=in_place)
     gate = (
         payload.get("wallbox_ifc_readback_gate")
         if isinstance(payload.get("wallbox_ifc_readback_gate"), dict)
@@ -37454,8 +34823,6 @@ def write_state(payload: Dict[str, Any], plan: Dict[str, Any]) -> None:
         "service": "storage_manager",
         "ladekurve": build_ladekurve_meta(plan),
     }
-    if isinstance(payload.get("central_pv_split"), dict):
-        state["central_pv_split"] = copy.deepcopy(payload["central_pv_split"])
     if isinstance(payload.get("heat_tariff_shift"), dict):
         state["heat_tariff_shift"] = copy.deepcopy(payload["heat_tariff_shift"])
     # Das Dashboard liest den Ausfallblock der Wallbox-Daten aus dieser Datei (get_live_json.php).
@@ -37543,7 +34910,7 @@ _WB_BUDGET_CONTROL_KEYS = {
     "wallbox_w", "wallbox_power_source", "auto_limit", "runtime_block_reason",
     "ems_budget_runtime_class", "ems_budget_runtime_cap_applied",
     "ems_budget_runtime_single_sink_superseded",
-    "wallbox_ifc_readback_gate", "central_pv_split", "storage_curve_budget_active",
+    "wallbox_ifc_readback_gate",
     "wbminsoc_runtime_raise_active", "wbminsoc_runtime_raise_pv_only_budget_w",
     "battery_support_authorized", "battery_support_reason",
     "pv_only_allowed_w", "pv_only_authorized_w",
@@ -37872,24 +35239,10 @@ def _wb_budget_control_payload(
     # in den Phasenwerten des E3DC-Leistungsmessers steckt.
     control["ts"] = safe_int(budget.get("ts"), int(time.time()))
     control["budget_w"] = max(0, safe_int(control.get("budget_w"), 0))
-    if isinstance(budget.get("central_pv_split"), dict):
-        control["central_pv_split"] = dict(budget["central_pv_split"])
-        frame_w = control["central_pv_split"].get("frame_w")
-        if frame_w is not None:
-            # Der endgültige Verbraucherauftrag bleibt auch nach Lease- und
-            # Mindestleistungs-Vetos die einzige Leistungsautorität. Ein
-            # älterer positiver Kurvenrahmen darf die echte Null nicht ersetzen.
-            frame_w = max(0, safe_int((control.get("consumer_allocations") or {}).get("wallbox"), 0))
-            control["central_pv_split"]["frame_w"] = frame_w
-        control["budget_w"] = frame_w
-        control["raw_iAVal_w"] = control["budget_w"]
-        control["iAVal_w"] = control["budget_w"]
     _cap_wallbox_source_parts(control)
     if budget.get("data_valid") is False:
         control.update(budget_w=0, budget_pv_w=None, budget_battery_w=None, raw_iAVal_w=0, iAVal_w=0,
             budget_pv_valid=False, budget_pv_source=budget.get("budget_pv_source", "pv_or_home_missing"))
-        if isinstance(control.get("central_pv_split"), dict):
-            control["central_pv_split"]["frame_w"] = 0
     payload = decision_payload if isinstance(decision_payload, dict) else budget
     if (
         str(payload.get("state") or control.get("storage_state") or "")
@@ -38045,12 +35398,9 @@ def write_wb_budget(payload: Dict[str, Any]) -> None:
     if readback_gate:
         budget["wallbox_ifc_readback_gate"] = copy.deepcopy(readback_gate)
     budget["ts"] = int(time.time())
-    if isinstance(payload.get("central_pv_split"), dict):
-        budget.update(copy.deepcopy(payload["budget"]))
     budget = _apply_consumer_budget_contract_projection(budget)
     w = max(0, safe_int(budget.get("budget_w"), 0))
-    if not (isinstance(budget.get("central_pv_split"), dict) and budget["central_pv_split"].get("frame_w") is None):
-        budget["budget_w"] = w
+    budget["budget_w"] = w
     budget.setdefault("budget_amp_1ph", max(6, min(32, int(w / 230))) if w >= 6 * 230 else 0)
     budget.setdefault("budget_amp_3ph", max(6, min(32, int(w / 690))) if w >= 6 * 690 else 0)
     budget.setdefault("manager_title", payload.get("manager_title", "Speicher-Regelung"))
@@ -42566,157 +39916,6 @@ def _phase5_forecast_reserve_provenance_contract(
     return result
 
 
-def _phase5_force_export_blocked_fallback(
-    cfg: Dict[str, Any],
-    plan: Dict[str, Any],
-    legacy: Dict[str, Any],
-    live: Dict[str, Any],
-    arbitration: Dict[str, Any],
-    path_contract: Dict[str, Any],
-    bootstrap: Dict[str, Any],
-) -> Optional[Dict[str, Any]]:
-    """Sperrt Laden bei unbelegtem FORCE_EXPORT ohne Warteslot zu behaupten."""
-
-    direct = (
-        plan.get("direct_marketing")
-        if isinstance(plan.get("direct_marketing"), dict)
-        else {}
-    )
-    flags = direct.get("flags") if isinstance(direct.get("flags"), dict) else {}
-    activation = (
-        arbitration.get("activation")
-        if isinstance(arbitration.get("activation"), dict)
-        else {}
-    )
-    active_owner = bool(
-        phase5_activation_contract(cfg).get("field_active") is True
-        and activation.get("field_active") is True
-        and direct.get("mode") == "eco_plus"
-        and direct.get("controller_owner") == "storage_manager"
-        and direct.get("plan_owner") == "direct_marketing:eco_plus"
-        and direct_marketing_typed_int_equals(
-            direct.get("owner_contract_version"),
-            1,
-        )
-        and direct_marketing_typed_int_equals(
-            flags.get("owner_contract_version"),
-            1,
-        )
-    )
-    if not active_owner:
-        return None
-
-    owner_safety_veto = _phase5_owner_safety_veto_contract(
-        legacy,
-        path_contract,
-    )
-    if owner_safety_veto.get("veto"):
-        return None
-
-    configured_discharge_w = configured_discharge_limit_w(
-        cfg,
-        live,
-        configured_charge_limit_w(cfg, live),
-    )
-    discharge_limits = [configured_discharge_w]
-    for value in (
-        safe_int(legacy.get("max_discharge_w"), 0),
-        safe_int(
-            (
-                legacy.get("auto_limit")
-                if isinstance(legacy.get("auto_limit"), dict)
-                else {}
-            ).get("max_discharge_w"),
-            0,
-        ),
-    ):
-        if value > 0:
-            discharge_limits.append(value)
-    discharge_cap_w = min(discharge_limits) if discharge_limits else 0
-    blocker_reason = str(
-        bootstrap.get("reason") or "force_export_evidence_incomplete"
-    )
-    display_reason = (
-        "Direktvermarktung: FORCE_EXPORT ist nicht vollständig belegt; "
-        "Export bleibt gesperrt und die Batterieladung wird nicht freigegeben."
-    )
-    blocked_contract = {
-        "schema": "phase5_force_export_blocked_v1",
-        "valid": True,
-        "evidence_status": "EVIDENCE_LIMIT",
-        "reason": blocker_reason,
-        "plan_id": arbitration.get("plan_id"),
-        "slot_id": arbitration.get("slot_id"),
-        "suppressed_forecast_blockers": list(
-            bootstrap.get("suppressed_forecast_blockers") or []
-        ),
-        "max_charge_w": 0,
-        "max_discharge_w": discharge_cap_w,
-        "single_output_owner": "storage_manager",
-    }
-    result = copy.deepcopy(legacy)
-    result.update({
-        "state": "direct_marketing_phase5_force_export_blocked",
-        "mode": MODE_AUTO,
-        "mode_name": mode_label(MODE_AUTO),
-        "val": 0,
-        "priority": "direct_marketing",
-        "protected": True,
-        "storage_req_w": 0,
-        "budget_w": 0,
-        "direct_marketing_active": True,
-        "direct_marketing_action": "FORCE_EXPORT_BLOCKED",
-        "direct_marketing_target_state": "FORCE_EXPORT",
-        "auto_limit": charge_block_auto_limit(
-            cfg,
-            discharge_cap_w,
-            display_reason,
-        ),
-        "reason": display_reason,
-        "display_reason": display_reason,
-        "force_export_blocked": blocked_contract,
-    })
-    diagnostic = copy.deepcopy(arbitration)
-    diagnostic.update({
-        "selected": False,
-        "executable": False,
-        "commands_allowed": False,
-        "selected_source": "canonical_phase5_force_export_blocked",
-        "selected_action": None,
-        "selected_power_w": 0.0,
-        "selection_class": "force_export_blocked",
-        "block_reason_code": "PHASE5_FORCE_EXPORT_BLOCKED",
-        "technical_block_reason_code": "PHASE5_FORCE_EXPORT_BLOCKED",
-        "evidence_status": "EVIDENCE_LIMIT",
-        "force_export_blocked": blocked_contract,
-        "economic_export_forecast_only_fallback": copy.deepcopy(bootstrap),
-        "requested": False,
-        "issued": False,
-        "request_attempted_by": None,
-        "request": None,
-        "power_settings_after_request": None,
-        "hardware_effect": False,
-        "execution_intent": {
-            "class": "fail_closed_no_charge",
-            "authorized": False,
-            "action": "FORCE_EXPORT_BLOCKED",
-            "power_w": 0,
-            "owner": "direct_marketing",
-        },
-        "translation": {
-            "action": "FORCE_EXPORT_BLOCKED",
-            "requested_power_w": 0,
-            "translated_power_w": 0,
-            "power_settings_only": True,
-            "power_limits_used": True,
-            "max_charge_w": 0,
-            "max_discharge_w": discharge_cap_w,
-        },
-    })
-    result["storage_dispatch_phase5"] = diagnostic
-    return result
-
-
 def _phase5_passive_normal_curve_charge_contract(
     cfg: Dict[str, Any],
     plan: Dict[str, Any],
@@ -44927,7 +42126,6 @@ def apply_storage_dispatch_phase5(
                         max_discharge_w,
                         previous_state=previous_state,
                         now_s=now_value,
-                        plan=plan,
                     )
                 translation["translated_power_w"] = max(
                     0,
@@ -47412,10 +44610,6 @@ def main() -> None:
         persisted_consumer_budget_state.get("storage_regulation") or {},
         safe_float(cfg.get("storage_regulation_changed_ts"), 0),
     )
-    persisted_manager_state = read_json_file(
-        STATE_F,
-        max_age_s=240.0,
-    )
     previous_state: Dict[str, Any] = {}
     market_plan_grace_source_memory: Dict[str, Any] = {}
     reserve_recovery = carry_ep_reserve_recovery(persisted_consumer_budget_state)
@@ -47440,8 +44634,6 @@ def main() -> None:
         heatpump_pv_checkpoint.load_heatpump_pv_checkpoint(now_s=time.time()),
         clock_sample=control_time.sample(),
     )
-    if cfg_bool(cfg, "storage_central_pv_split_enable", False) and isinstance(persisted_manager_state.get("central_pv_split"), dict):
-        previous_state["central_pv_split"] = copy.deepcopy(persisted_manager_state["central_pv_split"])
     if isinstance(persisted_consumer_budget_state, dict):
         # Reine Planungsgröße: allein die sieben Tage je Band gelten, nicht die
         # kurze Altersgrenze der Steuerzustände. Die Ramdisk überlebt keinen Geräteneustart.
@@ -47532,13 +44724,13 @@ def main() -> None:
                 live, read_json_file(ENERGY_DECISION_F, max_age_s=45), cfg,
                 heater_status,
             )
-            payload = storage_observation_payload(
-                cfg, live, read_json_file(WB_INTENT_F, max_age_s=90),
-                read_json_file(WB_NATIVE_F, max_age_s=90), previous_state, start,
-            )
             observer_read_diagnostic: Dict[str, Any] = {}
             observer_plan = load_validated_canonical_plan_snapshot(PLAN_F, max_age_s=1800,
                                                                   diagnostic=observer_read_diagnostic) or {}
+            payload = storage_observation_payload(
+                cfg, live, read_json_file(WB_INTENT_F, max_age_s=90),
+                read_json_file(WB_NATIVE_F, max_age_s=90), previous_state, start, observer_plan,
+            )
             payload.update(market_end_fields(cfg, observer_plan, payload, previous_state, start))
             payload["market_plan_quality"]["reader"] = observer_read_diagnostic
             payload.update(power_limit_state(cfg, live, previous_state, now_s=start))

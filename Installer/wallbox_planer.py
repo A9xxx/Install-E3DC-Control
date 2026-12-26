@@ -42,7 +42,6 @@ try:
     )
     from .tariff_schedule import (
         supports_spot_market_prices,
-        tariff_type as configured_tariff_type,
         uses_recurring_tariff_axis,
     )
 except ImportError:  # Aufruf als Script-Modul direkt aus dem Installer-Verzeichnis
@@ -64,7 +63,6 @@ except ImportError:  # Aufruf als Script-Modul direkt aus dem Installer-Verzeich
     )
     from tariff_schedule import (
         supports_spot_market_prices,
-        tariff_type as configured_tariff_type,
         uses_recurring_tariff_axis,
     )
 
@@ -149,6 +147,8 @@ MANUAL_SOC_UNCONFIRMED_SOURCES = frozenset({
 MISSING_SOC_PLUG_STATUS_MAX_AGE_S = 120.0
 _missing_soc_session_noted = {}
 _held_soc_noted = {}
+# Je Plandatei: Stand der Preise, mit dem zuletzt gerechnet wurde.
+_planned_prices_mtime = {}
 _CANDIDATE_MODE = False
 
 _CANDIDATE_SCHEMA = "wallbox_plan_candidate_v1"
@@ -162,10 +162,6 @@ _CANDIDATE_PLAN_FILES = (
     "native_wallbox_schedule.json",
 )
 _MAX_CANDIDATE_JSON_BYTES = 4 * 1024 * 1024
-
-def _tariff_type(config):
-    return configured_tariff_type(config)
-
 
 def _uses_recurring_tariff_axis(config):
     """True only for tariffs whose daily prices are fully defined by config."""
@@ -649,6 +645,20 @@ def _config_changed_at():
     return max(mtimes) if mtimes else 0
 
 
+def _first_time_after(ts, hour, minute):
+    """Erste Uhrzeit ``hour:minute`` nach dem Zeitpunkt ``ts``."""
+    start = datetime.datetime.fromtimestamp(ts)
+    end = start.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return end if end > start else end + datetime.timedelta(days=1)
+
+
+def _prices_changed_at():
+    """Letzte Veröffentlichung der Preise (Börsenpreis und Tarifpreis)."""
+    paths = [os.path.join(RAMDISK_DIR, name) for name in ("epex_daten.json", "eco_score.json")]
+    mtimes = [os.path.getmtime(path) for path in paths if os.path.exists(path)]
+    return max(mtimes) if mtimes else 0
+
+
 def _clear_consumed_manual_plan(wb_id, reason=""):
     """Set manual wallbox planning hours to 0 after a concrete plan was used."""
     path = V4_CONFIG_FILE
@@ -887,9 +897,12 @@ def generate_native_charging_schedule(config, wb_id=None):
     - Phase 1 (Bulk):       Guenstigste Slots (nach JIT-Score) fuer den Grossteil.
     - Phase 2 (Pre-Cond.):  Slots kurz vor Abfahrt fuer die letzten ~15% des Bedarfs.
 
-    Der Schedule wird nur neu berechnet wenn:
-    - er aelter als 5 Minuten ist, ODER
-    - Config oder SoC-Datei neuer als der Schedule sind.
+    Ein Plan mit laufendem oder künftigem Viertel wird nur neu berechnet, wenn
+    - die Config neuer ist, ODER
+    - die SoC-Datei neuer ist oder das Auto danach angesteckt wurde
+      (nur "Ziel-SoC berechnet Dauer"), ODER
+    - neue Preise vorliegen und noch kein Viertel des Plans begonnen hat (nur
+      dynamischer Tarif mit Zeitfenster; einmal je Veröffentlichung).
     """
     if wb_id is None:
         combined_file = os.path.join(RAMDISK_DIR, "native_wallbox_schedule.json")
@@ -1200,6 +1213,7 @@ def generate_native_charging_schedule(config, wb_id=None):
     # tatsächlich vorhandene Markt-/Abrechnungsslots verwenden.
     # -----------------------------------------------------------------------
     recurring_tariff_axis = _uses_recurring_tariff_axis(config)
+    prices_mtime = _prices_changed_at()
     epex_file = os.path.join(RAMDISK_DIR, "epex_daten.json")
     epex_data = []
     if os.path.exists(epex_file):
@@ -1314,6 +1328,8 @@ def generate_native_charging_schedule(config, wb_id=None):
 
     now    = datetime.datetime.now()
     window_rolled_after_expiry = False
+    # Letztes Anstecken aus der Laufzeitkonfiguration des Managers: 0 = nicht angesteckt, None = unbekannt.
+    plugged_since = config.get(f"_wb{wb_id}_plugged_since_ts")
 
     if no_time_limit:
         # Kein Zeitfenster: rollendes 48h Fenster ab jetzt (guenstigste Stunden 24/7)
@@ -1325,7 +1341,15 @@ def generate_native_charging_schedule(config, wb_id=None):
         # aber den laufenden 15-Minuten-Slot noch beruecksichtigen.
         von_dt = now - datetime.timedelta(minutes=15)
         bis_dt = now.replace(hour=bis_h, minute=bis_m, second=0, microsecond=0)
-        if now >= bis_dt:
+        if use_smart_soc:
+            # Der Zielplan gilt je Anstecken bis zur nächsten Fertig-Uhrzeit, danach erst wieder
+            # nach neuem Anstecken oder Speichern. Ein unbekannter Ansteckzeitpunkt zählt als jetzt.
+            beginn = max(_config_changed_at() - 60, now.timestamp() if plugged_since is None else plugged_since)
+            bis_dt = _first_time_after(beginn, bis_h, bis_m)
+            if now >= bis_dt:
+                _remove_schedule_file(schedule_file, wb_id, "Fertig-Uhrzeit %s erreicht - nächster Plan nach dem Anstecken." % wbbis)
+                return []
+        elif now >= bis_dt:
             # Gespeichert nach der Fertig-Uhrzeit von heute: Das Fenster endet morgen.
             if _config_changed_at() <= bis_dt.timestamp() + 60:
                 _clear_consumed_manual_plan(
@@ -1365,7 +1389,7 @@ def generate_native_charging_schedule(config, wb_id=None):
         try:
             config_mtime = os.path.getmtime(CONFIG_FILE) if os.path.exists(CONFIG_FILE) else 0
             soc_path = os.path.join(RAMDISK_DIR, f"manual_soc_wb{wb_id}.json")
-            soc_mtime = os.path.getmtime(soc_path) if os.path.exists(soc_path) else 0
+            soc_mtime = max(os.path.getmtime(soc_path) if os.path.exists(soc_path) else 0, plugged_since or 0)
             # A manual hour plan is a concrete slot order. Vehicle SoC updates
             # during charging must not turn "1h planned" into a freshly
             # recalculated "still 1h to go". Only Smart/target-SoC planning may
@@ -1374,8 +1398,18 @@ def generate_native_charging_schedule(config, wb_id=None):
             file_mtime = os.path.getmtime(schedule_file)
             old_slots = _read_schedule_file(schedule_file)
             old_slots_for_continuity = old_slots
+            current_ts = int(now.timestamp())
+            # Neue Preise (etwa die des Folgetags) zählen, solange kein Viertel begonnen hat.
+            # Die Preisdateien erscheinen auch bei gleichen Preisen neu: je Stand einmal rechnen.
+            if (
+                old_slots
+                and not recurring_tariff_axis
+                and not no_time_limit
+                and min(int(slot["ts"]) for slot in old_slots) > current_ts
+                and prices_mtime != _planned_prices_mtime.get(schedule_file)
+            ):
+                newest_input = max(newest_input, prices_mtime)
             if old_slots and file_mtime >= newest_input:
-                current_ts = int(now.timestamp())
                 if _schedule_has_current_or_future_slot(old_slots, current_ts):
                     return old_slots
                 if repeat_active and _schedule_belongs_to_window(old_slots, von_ts, bis_ts):
@@ -1555,6 +1589,7 @@ def generate_native_charging_schedule(config, wb_id=None):
 
     if not selected_slots:
         return []
+    _planned_prices_mtime[schedule_file] = prices_mtime
 
     # AI-Score ist interne Groesse -> nicht im JSON speichern
     for s in selected_slots:
@@ -1989,7 +2024,7 @@ def _candidate_manual_plan_required(config, wb_id):
     return 0 < hours < 99
 
 
-def _validate_candidate_plan(path, wb_id=None):
+def _validate_candidate_plan(path, wb_id=None, stale_ok=False):
     data = _candidate_read_private_json(path)
     if not isinstance(data, list) or len(data) > 10000:
         raise ValueError("candidate_plan_invalid")
@@ -2032,12 +2067,12 @@ def _validate_candidate_plan(path, wb_id=None):
         previous = order
         seen.add(order)
         normalized.append(entry)
-    if data and not has_live_slot:
+    if data and not has_live_slot and not stale_ok:
         raise ValueError("candidate_plan_stale")
     return normalized
 
 
-def _candidate_prune_disabled_wb2_plans(directory, config):
+def _candidate_prune_disabled_wb2_plans(directory, config, stale_ok=False):
     """Entfernt WB2-Pläne ohne explizite oder frische Runtime-Präsenz."""
     if _wb2_configured_or_discovered(config):
         return
@@ -2050,7 +2085,7 @@ def _candidate_prune_disabled_wb2_plans(directory, config):
     combined_path = os.path.join(directory, "native_wallbox_schedule.json")
     if not os.path.lexists(combined_path):
         return
-    combined = _validate_candidate_plan(combined_path)
+    combined = _validate_candidate_plan(combined_path, stale_ok=stale_ok)
     filtered = [entry for entry in combined if int(entry.get("wb_id", 0) or 0) != 2]
     if len(filtered) == len(combined):
         return
@@ -2072,7 +2107,7 @@ def run_candidate_directory(candidate_dir):
     if not isinstance(request, dict) or request.get("schema") != _CANDIDATE_SCHEMA:
         raise ValueError("candidate_request_schema_invalid")
     operation = str(request.get("operation", ""))
-    if operation not in ("plan", "clear", "preserve"):
+    if operation != "plan":
         raise ValueError("candidate_operation_invalid")
     raw_config = _candidate_read_private_json(config_path)
     config = _validate_candidate_config(raw_config)
@@ -2094,6 +2129,13 @@ def run_candidate_directory(candidate_dir):
     if required != derived_required:
         raise ValueError("candidate_required_plan_mismatch")
 
+    # Mit plan_box wird nur diese Wallbox geplant; der Plan der anderen bleibt liegen und wird nicht auf Frische geprüft.
+    plan_box = request.get("plan_box", 0)
+    if plan_box not in (0, 1, 2):
+        raise ValueError("candidate_plan_box_invalid")
+    if plan_box:
+        required = [wb_id for wb_id in required if wb_id == plan_box]
+
     previous_globals = (RAMDISK_DIR, V4_CONFIG_FILE, CONFIG_FILE, INSTALL_DIR, _CANDIDATE_MODE)
     try:
         RAMDISK_DIR = directory
@@ -2102,28 +2144,33 @@ def run_candidate_directory(candidate_dir):
         INSTALL_DIR = directory
         _CANDIDATE_MODE = True
 
-        if operation == "clear":
-            for filename in _CANDIDATE_PLAN_FILES:
-                path = os.path.join(directory, filename)
-                if os.path.exists(path):
-                    os.remove(path)
-        elif operation == "plan":
-            if required and not _uses_recurring_tariff_axis(config):
-                epex_path = os.path.join(directory, "epex_daten.json")
-                if not os.path.exists(epex_path):
-                    raise ValueError("candidate_market_data_missing")
-                epex = _candidate_read_private_json(epex_path)
-                if not isinstance(epex, list) or not epex:
-                    raise ValueError("candidate_market_data_missing")
-            # Die Kandidatenkonfiguration wird nach allen kopierten Kontinuitätseingaben geschrieben.
-            # Erneutes Berühren verhindert, dass ein stale kopierter Zeitplan den Freshness-Check gewinnt.
-            now_ns = time.time_ns()
-            os.utime(config_path, ns=(now_ns, now_ns))
+        if required and not _uses_recurring_tariff_axis(config):
+            epex_path = os.path.join(directory, "epex_daten.json")
+            if not os.path.exists(epex_path):
+                raise ValueError("candidate_market_data_missing")
+            epex = _candidate_read_private_json(epex_path)
+            if not isinstance(epex, list) or not epex:
+                raise ValueError("candidate_market_data_missing")
+        # Die Kandidatenkonfiguration wird nach allen kopierten Kontinuitätseingaben geschrieben.
+        # Erneutes Berühren verhindert, dass ein stale kopierter Zeitplan den Freshness-Check gewinnt.
+        now_ns = time.time_ns()
+        os.utime(config_path, ns=(now_ns, now_ns))
+        if not plan_box:
             generate_native_charging_schedule(config)
-        # preserve lässt gültige kopierte Pläne byteidentisch. Eine inzwischen
-        # ausdrücklich deaktivierte WB2 ist die einzige Ausnahme: Ihr Altplan
-        # wird auch in diesem Pfad entfernt und das Kombinat neu materialisiert.
-        _candidate_prune_disabled_wb2_plans(directory, config)
+        else:
+            generate_native_charging_schedule(config, wb_id=plan_box)
+            combined_path = os.path.join(directory, "native_wallbox_schedule.json")
+            slots = sorted(
+                (slot for filename in _CANDIDATE_PLAN_FILES if filename != "native_wallbox_schedule.json"
+                 for slot in _read_schedule_file(os.path.join(directory, filename))),
+                key=lambda slot: (int(slot.get("ts", 0)), int(slot.get("wb_id", 1))),
+            )
+            if slots:
+                _write_schedule_file(combined_path, slots, combined=True)
+            elif os.path.exists(combined_path):
+                _remove_schedule_file(combined_path)
+        # Der Altplan einer inzwischen ausdrücklich deaktivierten WB2 wird entfernt und das Kombinat neu materialisiert.
+        _candidate_prune_disabled_wb2_plans(directory, config, stale_ok=bool(plan_box))
 
         final_raw_config = _candidate_read_private_json(config_path)
         _validate_candidate_config(final_raw_config)
@@ -2134,7 +2181,7 @@ def run_candidate_directory(candidate_dir):
             if not os.path.exists(path):
                 continue
             wb_id = 1 if filename.endswith("wb1.json") else 2 if filename.endswith("wb2.json") else None
-            validated = _validate_candidate_plan(path, wb_id=wb_id)
+            validated = _validate_candidate_plan(path, wb_id=wb_id, stale_ok=plan_box not in (0, wb_id))
             plans[filename] = {
                 "sha256": _candidate_sha256(path),
                 "entries": len(validated),
@@ -2155,11 +2202,11 @@ def run_candidate_directory(candidate_dir):
         if expected_combined:
             if not os.path.exists(combined_path):
                 raise ValueError("candidate_combined_plan_missing")
-            actual_combined = _validate_candidate_plan(combined_path)
+            actual_combined = _validate_candidate_plan(combined_path, stale_ok=bool(plan_box))
             if actual_combined != expected_combined:
                 raise ValueError("candidate_combined_plan_mismatch")
         elif os.path.exists(combined_path):
-            actual_combined = _validate_candidate_plan(combined_path)
+            actual_combined = _validate_candidate_plan(combined_path, stale_ok=bool(plan_box))
             if actual_combined:
                 raise ValueError("candidate_combined_plan_unexpected")
 
@@ -2210,4 +2257,3 @@ if __name__ == "__main__":
         from Wallbox.config import LOG_DIR
     configure_service_logger("WallboxManager.Planer", log_path=os.path.join(LOG_DIR, "wallbox_planer.log"))
     raise SystemExit(_candidate_cli())
-

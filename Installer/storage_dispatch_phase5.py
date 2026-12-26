@@ -98,12 +98,6 @@ REVISION_KEYS = {
 }
 DIGEST_RE = re.compile(r"^(?:sha256:)?[0-9a-f]{64}$")
 REVISION_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
-ACTIVATION_TRANSACTION_KEYS = {
-    "storage_dispatch_runtime_mode",
-    "storage_dispatch_activation_gate",
-    "storage_dispatch_activation_evidence_sha256",
-    "storage_dispatch_activation_candidate_fingerprint",
-}
 POWER_SETTINGS_CONFIRMED_STATUSES = frozenset({
     "confirmed",
     "confirmed_bounded_zero",
@@ -200,59 +194,6 @@ def action_direction(action: Any) -> str:
     return "hold"
 
 
-def _direction_reversals(directions: Iterable[Any]) -> int:
-    previous: Optional[str] = None
-    reversals = 0
-    for value in directions:
-        direction = str(value or "hold")
-        if direction not in {"charge", "discharge"}:
-            continue
-        if previous in {"charge", "discharge"} and previous != direction:
-            reversals += 1
-        previous = direction
-    return reversals
-
-
-def _owner_switches(owners: Iterable[Any]) -> int:
-    previous: Optional[str] = None
-    switches = 0
-    for value in owners:
-        owner = str(value or "").strip()
-        if not owner:
-            continue
-        if previous is not None and previous != owner:
-            switches += 1
-        previous = owner
-    return switches
-
-
-def _immediate_direction_reversals(
-    rows: Iterable[Dict[str, Any]],
-    directions: Iterable[Any],
-    *,
-    hold_s: float = 45.0,
-) -> int:
-    previous: Optional[str] = None
-    previous_ts_ms: Optional[int] = None
-    count = 0
-    for row, value in zip(rows, directions):
-        direction = str(value or "hold")
-        if direction not in {"charge", "discharge"}:
-            continue
-        ts_ms = _int(row.get("ts_ms"), 0)
-        if (
-            previous in {"charge", "discharge"}
-            and previous != direction
-            and previous_ts_ms is not None
-            and ts_ms > 0
-            and (ts_ms - previous_ts_ms) / 1000.0 < hold_s
-        ):
-            count += 1
-        previous = direction
-        previous_ts_ms = ts_ms if ts_ms > 0 else previous_ts_ms
-    return count
-
-
 def phase5_activation_contract(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Nur eine vollständig und exakt gebundene Konfiguration darf aktivieren."""
 
@@ -310,56 +251,6 @@ def phase5_activation_contract(cfg: Dict[str, Any]) -> Dict[str, Any]:
         "storage_parallel_required": False,
         "blockers": blockers,
         "self_activation_allowed": False,
-    }
-
-
-def _digest_body(value: Any) -> Optional[str]:
-    if not isinstance(value, str) or not DIGEST_RE.fullmatch(value):
-        return None
-    return value.removeprefix("sha256:")
-
-
-def phase5_activation_transaction_contract(
-    current_cfg: Dict[str, Any],
-    updates: Dict[str, Any],
-    *,
-    expected_evidence_sha256: str,
-    expected_candidate_fingerprint: str,
-) -> Dict[str, Any]:
-    """Prüft die vier Bindungsfelder als eine atomare, schreibfreie Entscheidung."""
-
-    current = current_cfg if isinstance(current_cfg, dict) else {}
-    proposed_updates = updates if isinstance(updates, dict) else {}
-    blockers: List[str] = []
-    if set(proposed_updates) != ACTIVATION_TRANSACTION_KEYS:
-        blockers.append("ACTIVATION_TRANSACTION_FIELDS_NOT_EXACT")
-    expected_evidence = _digest_body(expected_evidence_sha256)
-    expected_candidate = _digest_body(expected_candidate_fingerprint)
-    proposed_evidence = _digest_body(proposed_updates.get("storage_dispatch_activation_evidence_sha256"))
-    proposed_candidate = _digest_body(proposed_updates.get("storage_dispatch_activation_candidate_fingerprint"))
-    if expected_evidence is None or proposed_evidence != expected_evidence:
-        blockers.append("ACTIVATION_EVIDENCE_FINGERPRINT_MISMATCH")
-    if expected_candidate is None or proposed_candidate != expected_candidate:
-        blockers.append("ACTIVATION_CANDIDATE_FINGERPRINT_MISMATCH")
-    if proposed_updates.get("storage_dispatch_runtime_mode") != FIELD_MODE:
-        blockers.append("ACTIVATION_MODE_NOT_EXACT")
-    if proposed_updates.get("storage_dispatch_activation_gate") != SHADOW_GATE_NAME:
-        blockers.append("ACTIVATION_GATE_NOT_EXACT")
-    proposed = copy.deepcopy(current)
-    proposed.update(copy.deepcopy(proposed_updates))
-    activation = phase5_activation_contract(proposed)
-    for code in activation.get("blockers") or []:
-        if code not in blockers:
-            blockers.append(code)
-    return {
-        "valid": bool(not blockers and activation.get("field_active")),
-        "blockers": blockers,
-        "proposed_config": proposed if not blockers else None,
-        "activation": activation,
-        "atomic_fields": sorted(ACTIVATION_TRANSACTION_KEYS),
-        "storage_parallel_enable_touched": "storage_parallel_enable" in proposed_updates,
-        "self_activation_allowed": False,
-        "write_effect": False,
     }
 
 
@@ -3756,108 +3647,4 @@ def phase5_arbitration_contract(
         "hardware_effect": False,
         "shelly_command_allowed": False,
         "luox_command_allowed": False,
-    }
-
-
-def shadow_60_gate_contract(cycles: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
-    """Bewertet Evidence; zählt oder aktiviert niemals selbstständig."""
-
-    rows = [row for row in cycles if isinstance(row, dict)]
-    applicable_cycles = sum(row.get("applicable") is True for row in rows)
-    not_applicable_cycles = sum(row.get("applicable") is False for row in rows)
-    coherent = sum(bool(row.get("plan_id") and row.get("slot_id")) for row in rows)
-    fallback = sum(bool(row.get("technical_blockers", row.get("blockers"))) for row in rows)
-    effectless = sum(not bool(row.get("hardware_effect")) for row in rows)
-    runtime_green = sum(
-        _float(row.get("runtime_ms"), float("inf")) <= _float(row.get("runtime_budget_ms"), 2000.0)
-        for row in rows
-    )
-    violation_fields = (
-        "safety_violation",
-        "owner_conflict",
-        "reserve_violation",
-        "direction_collision",
-        "shelly_competition",
-        "luox_competition",
-        "owner_switch_regression",
-        "direction_switch_regression",
-        "immediate_counter_cycle",
-        "ack_readback_regression",
-        "hardware_edge_added",
-    )
-    violation_cycles = sum(
-        any(bool(row.get(field)) for field in violation_fields)
-        for row in rows
-    )
-    canonical_directions = [
-        ((row.get("shadow_selection") or {}).get("direction"))
-        if isinstance(row.get("shadow_selection"), dict)
-        else "hold"
-        for row in rows
-    ]
-    legacy_directions = [
-        ((row.get("legacy_baseline") or {}).get("physics_direction"))
-        if isinstance(row.get("legacy_baseline"), dict)
-        else "hold"
-        for row in rows
-    ]
-    canonical_direction_reversals = _direction_reversals(canonical_directions)
-    legacy_direction_reversals = _direction_reversals(legacy_directions)
-    canonical_immediate_counter_cycles = _immediate_direction_reversals(rows, canonical_directions)
-    legacy_immediate_counter_cycles = _immediate_direction_reversals(rows, legacy_directions)
-    canonical_owner_switches = _owner_switches("storage_manager" for _row in rows)
-    legacy_owner_switches = _owner_switches(
-        ((row.get("legacy_baseline") or {}).get("owner"))
-        if isinstance(row.get("legacy_baseline"), dict)
-        else None
-        for row in rows
-    )
-    stability_green = bool(
-        canonical_direction_reversals <= legacy_direction_reversals
-        and canonical_owner_switches <= legacy_owner_switches
-        and canonical_immediate_counter_cycles == 0
-    )
-    pass_gate = bool(
-        len(rows) == 60
-        and applicable_cycles == 60
-        and coherent == 60
-        and fallback == 0
-        and effectless == 60
-        and runtime_green == 60
-        and violation_cycles == 0
-        and stability_green
-    )
-    return {
-        "gate": SHADOW_GATE_NAME,
-        "status": (
-            "PASS"
-            if pass_gate
-            else "NOT_APPLICABLE"
-            if rows and not_applicable_cycles == len(rows)
-            else "FAIL"
-        ),
-        "not_applicable": bool(rows and not_applicable_cycles == len(rows)),
-        "not_applicable_reason_code": (
-            "DIRECT_MARKETING_DISABLED"
-            if rows and not_applicable_cycles == len(rows)
-            else None
-        ),
-        "cycles": len(rows),
-        "applicable_cycles": applicable_cycles,
-        "not_applicable_cycles": not_applicable_cycles,
-        "coherent_cycles": coherent,
-        "fallback_cycles": fallback,
-        "effectless_cycles": effectless,
-        "runtime_green_cycles": runtime_green,
-        "violation_cycles": violation_cycles,
-        "violation_fields": list(violation_fields),
-        "canonical_direction_reversals": canonical_direction_reversals,
-        "legacy_direction_reversals": legacy_direction_reversals,
-        "canonical_immediate_counter_cycles": canonical_immediate_counter_cycles,
-        "legacy_immediate_counter_cycles": legacy_immediate_counter_cycles,
-        "canonical_owner_switches": canonical_owner_switches,
-        "legacy_owner_switches": legacy_owner_switches,
-        "stability_green": stability_green,
-        "pass": pass_gate,
-        "activation_effect": False,
     }

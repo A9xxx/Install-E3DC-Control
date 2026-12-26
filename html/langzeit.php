@@ -42,6 +42,8 @@ if (isset($_GET['ajax']) && $_GET['ajax'] == '1') {
     exit;
 }
 
+requireDashboardReadAuth(false);
+
 $dailyData = [];
 $monthlyData = [];
 $yearlyData = [];
@@ -202,31 +204,7 @@ function lzForecastCapacityKwp($config) {
 }
 
 function lzParseEegTariffTiers($raw) {
-    $tiers = [];
-    $lines = preg_split('/\r\n|\r|\n/', (string)$raw);
-    foreach ($lines as $line) {
-        $line = preg_replace('/#.*/', '', trim($line));
-        if ($line === '') continue;
-        preg_match_all('/-?\d+(?:[,.]\d+)?/', $line, $matches);
-        $numbers = array_map('lzParseDecimal', $matches[0] ?? []);
-        $numbers = array_values(array_filter($numbers, function($n) { return $n !== null; }));
-        if (count($numbers) >= 2) {
-            $limit = (float)$numbers[0];
-            $rate = (float)$numbers[1];
-        } elseif (count($numbers) === 1 && empty($tiers)) {
-            $limit = 0.0;
-            $rate = (float)$numbers[0];
-        } else {
-            continue;
-        }
-        if ($rate > 0) {
-            $tiers[] = ['limit_kwp' => max(0.0, $limit), 'rate_ct' => $rate];
-        }
-    }
-    usort($tiers, function($a, $b) {
-        return ($a['limit_kwp'] <=> $b['limit_kwp']);
-    });
-    return $tiers;
+    return e3dcEegParseTariffTiers($raw);
 }
 
 function lzEegCurrentTable() {
@@ -242,64 +220,22 @@ function lzEegCurrentTableWarning($commissioning, $rateSource = 'bnetza_archive'
 }
 
 function lzWeightedEegTariffCt($tiers, $capacityKwp) {
-    if (empty($tiers)) return 0.0;
-    if (count($tiers) === 1 && (float)$tiers[0]['limit_kwp'] <= 0.0) {
-        return (float)$tiers[0]['rate_ct'];
-    }
-    $maxTier = 0.0;
-    foreach ($tiers as $tier) {
-        $maxTier = max($maxTier, (float)$tier['limit_kwp']);
-    }
-    $capacity = $capacityKwp > 0.0 ? $capacityKwp : $maxTier;
-    if ($capacity <= 0.0) return 0.0;
-    $prev = 0.0;
-    $weighted = 0.0;
-    foreach ($tiers as $tier) {
-        $limit = (float)$tier['limit_kwp'];
-        $rate = (float)$tier['rate_ct'];
-        $segment = max(0.0, min($capacity, $limit) - $prev);
-        if ($segment > 0.0) {
-            $weighted += $segment * $rate;
-            $prev += $segment;
-        }
-        if ($prev >= $capacity) break;
-    }
-    if ($prev < $capacity && !empty($tiers)) {
-        $last = $tiers[count($tiers) - 1];
-        $weighted += ($capacity - $prev) * (float)$last['rate_ct'];
-    }
-    return $weighted / $capacity;
+    return e3dcEegWeightedTariffCt($tiers, $capacityKwp);
 }
 
 function lzBuildEegConfig($config) {
-    $enabled = lzConfigBool($config, 'direct_marketing_eeg_enable', false);
+    // Der bisherige Vergleich kennt ohne Erweiterung nur die ersten drei Dachzeilen.
+    if (empty($config['direct_marketing_eeg_part2_kwp'])) unset($config['forecast4'], $config['forecast5']);
+    $eeg = e3dcBuildEegRevenueConfig($config);
     $rateSource = lzConfigString($config, 'direct_marketing_eeg_rate_source', 'manual');
     $autoRateSource = in_array($rateSource, ['bnetza_archive', 'bnetza_current_2026_02'], true);
     $tiers = $autoRateSource
         ? lzEegCurrentTiersFromConfig($config)
         : lzParseEegTariffTiers(lzConfigString($config, 'direct_marketing_eeg_tariff_tiers', ''));
-    $capacityKwp = lzForecastCapacityKwp($config);
-    $tariffCt = lzWeightedEegTariffCt($tiers, $capacityKwp);
-    $commissioning = lzConfigString($config, 'direct_marketing_eeg_commissioning_date', '');
-    $supportYears = max(0, (int)round(lzConfigFloat($config, 'direct_marketing_eeg_support_years', 20)));
+    $commissioning = $eeg['commissioning_date'];
     $table = lzEegCurrentTable();
-    $supportUntil = '';
-    $inSupport = true;
-
-    if ($commissioning !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $commissioning)) {
-        $year = (int)substr($commissioning, 0, 4);
-        $supportUntil = sprintf('%04d-12-31', $year + $supportYears);
-        $today = new DateTimeImmutable('today');
-        $end = DateTimeImmutable::createFromFormat('Y-m-d', $supportUntil) ?: null;
-        $inSupport = $end ? ($today <= $end) : true;
-    }
-
-    return [
-        'enabled' => $enabled,
-        'capacity_kwp' => round($capacityKwp, 3),
-        'tariff_ct' => round($tariffCt, 4),
+    return $eeg + [
         'tiers' => $tiers,
-        'rate_source' => $rateSource,
         'system_type' => lzConfigString($config, 'direct_marketing_eeg_system_type', 'building'),
         'feed_type' => lzConfigString($config, 'direct_marketing_eeg_feed_type', 'partial'),
         'compensation_basis' => lzConfigString($config, 'direct_marketing_eeg_compensation_basis', 'feed_in_tariff'),
@@ -307,10 +243,6 @@ function lzBuildEegConfig($config) {
         'table_valid_from' => $autoRateSource ? $table['valid_from'] : '',
         'table_valid_to' => $autoRateSource ? $table['valid_to'] : '',
         'source_warning' => $autoRateSource ? lzEegCurrentTableWarning($commissioning, $rateSource) : '',
-        'commissioning_date' => $commissioning,
-        'support_years' => $supportYears,
-        'support_until' => $supportUntil,
-        'in_support' => $enabled && $tariffCt > 0.0 && $inSupport,
     ];
 }
 
@@ -671,6 +603,7 @@ if (file_exists($strompreiseFile)) {
 }
 
 $lzV4Config = lzReadV4Config();
+$lzV4Config['direct_marketing_eeg_enable'] ??= false;
 $lzEegConfig = lzBuildEegConfig($lzV4Config);
 $climateEnabled = lzConfigBool($lzV4Config, 'climate_enable', false);
 foreach ([$dailyData, $monthlyData, $yearlyData] as $rows) {

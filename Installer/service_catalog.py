@@ -229,7 +229,7 @@ MODULES: dict[str, ServiceModule] = {
             "Keine Doppelsteuerung: Luxtronik Live, IDM Live und direkter Manager müssen zum gewählten WP-Typ passen.",
             "Luxtronik Live, IDM Live, Stiebel ISG Live oder Dimplex WPM Live passend zum WP-Typ zuerst installieren und prüfen.",
             "Bei nur messender Shelly-Pro3EM-Konfiguration nicht den direkten Wärmepumpen Manager starten.",
-            "Bei SG-Ready per Shelly 1 reicht wp_type=-1 oder wp_type=7 plus shelly_sg_ip oder shelly_pause_ip. Typ 7 allein benötigt keinen Wärmepumpen-Manager.",
+            "Bei SG-Ready per Shelly 1 reicht wp_type=-1 oder wp_type=7 plus shelly_sg_ip oder shelly_pause_ip. Die Typen 7 (MQTT) und 8 (OVUM) sind reine Anzeigen und benötigen keinen Wärmepumpen-Manager.",
         ),
         optional=True,
         actions=READ_ACTIONS + SERVICE_ACTIONS,

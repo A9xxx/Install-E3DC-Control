@@ -175,6 +175,20 @@ function e3dc_config_editor_pv_topology_allocations($rows, $groupIds, $surfaceId
     return ['shares' => $shares, 'targets' => $targets, 'has_surfaces' => $hasSurfaces];
 }
 
+/** Geräteliste der Farm als JSON-Text, ohne leere Zeilen; null = nicht lesbar. Adressen prüft der Konfigurationsprüfer beratend. */
+function e3dc_config_editor_normalize_farm_devices($raw): ?string {
+    $list = is_string($raw) ? json_decode(trim($raw) === '' ? '[]' : $raw, true) : null;
+    if (!is_array($list)) return null;
+    $devices = [];
+    foreach ($list as $entry) {
+        if (!is_array($entry)) return null;
+        $name = sanitizeEnergyFlowLabel($entry['name'] ?? '');
+        $address = is_scalar($entry['ip'] ?? '') ? substr(trim(strip_tags((string)($entry['ip'] ?? ''))), 0, 64) : '';
+        if ($name !== '' || $address !== '') $devices[] = ['name' => $name, 'ip' => $address];
+    }
+    return $devices ? json_encode($devices, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_IGNORE) : '';
+}
+
 function e3dc_config_editor_normalize_pv_topology($raw, &$error = '') {
     $error = '';
     $decoded = is_string($raw) ? json_decode($raw, true) : (is_array($raw) ? $raw : null);
@@ -405,6 +419,7 @@ $defaults = [
     "server_ip" => "", "server_port" => "5033", "e3dc_user" => "", "e3dc_password" => "", "aes_password" => "",
     "wurzelzaehler" => "0",
     "live_grid_pm_delta_soft_threshold_w" => "250",
+    "farm_devices_config" => "", // Weitere E3DC einer Farm (nur Anzeige)
     "ext_inverter_type" => "none", "ext_inverter_ip" => "", "ext_inverter_port" => "502", "ext_inverter_unit_id" => "1", "ext_inverter_poll_s" => "10", // Zusatzwechselrichter (Modbus TCP, nur lesend)
     "check_updates" => "1", "auto_update_enable" => "0", "auto_update_time" => "23:00",
 
@@ -422,7 +437,6 @@ $defaults = [
     "storage_forecast100_late_full_guard_enable" => "1",
     "storage_curve_end_guard_min" => "45",
     "storage_dc_first_charge_limit_enable" => "0",
-    "storage_forecast_shortfall_aux_ac_charge_enable" => "0",
     "storage_curve_charge_servo_mode" => "dynamic",
     "storage_curve_charge_servo_min_w" => "300",
     "storage_curve_charge_servo_deadband_w" => "250",
@@ -447,6 +461,7 @@ $defaults = [
     "predump_heater_enable" => "0",
     "predump_grid_guard_w" => "800",
     "predump_pause_grid_guard_w" => "120",
+    "storage_negative_price_hold_enable" => "0", "storage_negative_price_grid_discharge_enable" => "0",
     "storage_mid_target_soc" => "0",
     "storage_mid_hour" => "11",
     "storage_noon_target_soc" => "0",
@@ -551,6 +566,12 @@ $defaults = [
     "direct_marketing_eeg_support_years" => "20", "direct_marketing_eeg_rate_source" => "manual",
     "direct_marketing_eeg_system_type" => "building", "direct_marketing_eeg_feed_type" => "partial",
     "direct_marketing_eeg_compensation_basis" => "feed_in_tariff", "direct_marketing_eeg_tariff_tiers" => "",
+    "direct_marketing_eeg_smart_meter_date" => "",
+    "direct_marketing_eeg_negative_price_voluntary" => "0",
+    "direct_marketing_eeg_part2_commissioning_date" => "",
+    "direct_marketing_eeg_part2_kwp" => "",
+    "direct_marketing_eeg_part2_tariff_ct" => "",
+    "grid_base_fee_eur_month" => "",
     "direct_marketing_eeg_grid_export_risk_ack" => "0",
     "planned_load_enable" => "0", "planned_load_min_power_w" => "2000", "planned_load_min_duration_min" => "45",
     "planned_load_confirm_grace_min" => "15", "planned_load_late_grace_min" => "30", "planned_load_early_grace_min" => "0",
@@ -591,6 +612,7 @@ $defaults = [
     "morning_boost_min_hours" => "3", "morning_boost_min_pv_pct" => "50.0", "super_intelligence_enable" => "0", "super_intelligence_deadline" => "8",
     "consumer_priority_order" => "heatpump,wallbox,heater", "consumer_priority_wp_runon_s" => "600",
     "ww_timer_enable" => "0", "wwvon" => "10", "wwbis" => "17", "ww_normal" => "45", "ww_eco" => "35",
+    "ww_negative_price_mode" => "0", "ww_heater_power_w" => "", "ww_heater_wp_max_idle_days" => "30",
     "ww_circ_von" => "5.5", "ww_circ_bis" => "20.5", "ww_circ_on" => "5", "ww_circ_off" => "25", "ww_circ_boost" => "0",
     "heizstab" => "0", "heizstab_type" => "generic", "heizstab_ip" => "", "heizstab_port" => "502", "heizstab_max_w" => "3000", "shelly_heiz_ip" => "0.0.0.0", "shelly_heiz_w" => "1500",
     "hs_auto_mode" => "1", "hs_min_surplus_w" => "500", "hs_min_soc" => "20",
@@ -610,6 +632,8 @@ $defaults = [
     "stiebel_isg_scrape_hz_enable" => "0", "stiebel_isg_web_user" => "", "stiebel_isg_web_password" => "",
     "stiebel_isg_power_meter_enable" => "0", "stiebel_isg_power_meter_ip" => "0.0.0.0", "stiebel_isg_power_meter_type" => "auto",
     "stiebel_isg_sg_ready_write" => "0",
+    "ovum_ip" => "0.0.0.0", // OVUM mit MIRA-Regler (wp_type=8), nur Anzeige
+    "wp_outdoor_sensor" => "none", "wp_outdoor_sensor_ip" => "0.0.0.0", // Eigener Außentemperaturfühler
     // Dimplex WPM Touch / NWPM (wp_type=5)
     "dimplex_ip" => "0.0.0.0", "dimplex_port" => "502", "dimplex_unit_id" => "1",
     "dimplex_wpm_software" => "",
@@ -640,8 +664,7 @@ $defaults = [
     "storage_backup_until_time" => "",
     "storage_backup_grid_charge_enable" => "0",
     "storage_backup_grid_price_limit_ct" => "",
-    "storage_central_pv_split_enable" => "0",
-    "storage_central_pv_split_gate_hold_s" => "60",
+    "storage_backup_grid_max_w" => "",
     "speicherkern_fuehrung_enable" => "0",
     "speicherkern_fuehrung_dv_test_enable" => "0",
     "storage_home_wp_split" => "include", // Feste Einbindung der Wärmepumpe im Hausverbrauch
@@ -657,7 +680,7 @@ $defaults = [
     "wb_openwb_primary_enable" => "0", "wb_openwb_auto_discovery" => "1", "wb_openwb_auto_role_enable" => "1", "wb_openwb_command_fail_limit" => "3", "wb_openwb_command_block_s" => "300", "wb_openwb_modbus_secondary_enable" => "0", "wb_openwb_modbus_port" => "1502", "wb_openwb_modbus_unit" => "1", "wb_openwb_modbus_connector" => "", "wb_openwb_modbus_offset" => "0",
     "wb_shadow_start_delay_s" => "75", "wb_shadow_power_ramp_s" => "60", "wb_shadow_meter_delay_s" => "30", "wb_shadow_meter_ramp_s" => "10", "wb_shadow_phase_pause_s" => "120", "wb_shadow_zero_budget_stop_s" => "300", "wb_shadow_zero_budget_grid_stop_s" => "90",
     "wb_e3dc_observe_mode" => "sun",
-    "wb_native_enable" => "0", "wb_native_type" => "e3dc_auto", "wb_native_ip" => "", "wb1_topic_prefix" => "", "wb_native_type2" => "", "wb_native_ip2" => "", "wb2_topic_prefix" => "", "wb_native_mode" => "0", "dvcarlimit" => "0.0",
+    "wb_native_enable" => "0", "wb_native_type" => "none", "wb_native_ip" => "", "wb1_topic_prefix" => "", "wb_native_type2" => "", "wb_native_ip2" => "", "wb2_topic_prefix" => "", "wb_native_mode" => "0", "dvcarlimit" => "0.0",
     "wb1_e3dc_wbchar6_compat_enable" => "1", "wb2_e3dc_wbchar6_compat_enable" => "1",
     "wb_e3dc_direct_phase_control_enable" => "0", // Experimenteller E3DC-Direktvertrag, Standard aus
     "wb_openwb_plan_forecast_enable" => "0", // Experimentell: Zielladen der openWB in der Prognose, Standard aus
@@ -705,7 +728,7 @@ $tooltips = [
     "shelly_heiz_w" => "Nennleistung des über Shelly geschalteten Verbrauchers in Watt. Standard und Rückfall bei leer: 1500 W. 0 wird als Nennleistung 0 übernommen; es ist keine Ausschaltfreigabe.",
     "hs_min_surplus_w" => "Mindestüberschuss für den Heizstab in Watt. Standard und Rückfall bei leer: 500 W. 0 setzt diese Schwelle auf null; Automatik, SoC und zentrale Freigaben bleiben erforderlich.",
     "hs_min_soc" => "Mindestladezustand des Hausakkus für den Heizstab in Prozent. Standard und Rückfall bei leer: 20 %. 0 entfernt diese zusätzliche SoC-Schwelle für den Heizstab; andere Sperren bleiben wirksam. Darunter läuft ein Heizstab nur mit Sonne, ohne Wolkenpuffer aus dem Akku. Eine Wärmepumpe am Pro3EM-Relais startet wie die anderen Wärmepumpen nie unter 5 % und stoppt nach ihrer Mindestlaufzeit, sobald der Akku mehr als 5 Punkte unter diesen Wert fällt (Stoppschwelle mindestens 5 %).",
-    "hs_auto_mode" => "Gibt die lokale Heizstab-Automatik frei, Standard: 1 (ein). Leer oder 0 sperrt sie. Zusätzlich müssen die globale Automatik und die jeweiligen Schutzbedingungen den Betrieb erlauben.",
+    "hs_auto_mode" => "Legt fest, wann der Heizstab selbständig überschüssigen Solarstrom nutzt. Aktiviert (Standard, 1): immer bei Überschuss. Manuell (0 oder leer): nie. Nur bei negativem Börsenpreis (2, experimentell): wie „Aktiviert“, solange der Börsenpreis negativ ist und dafür für mindestens einen Teil der Anlage die Einspeisevergütung entfällt; sonst bleibt der Heizstab aus, und am Ende dieser Zeit geht er sofort aus. Ist die ganze Anlage betroffen, kostet der Strom in dieser Zeit keine Vergütung. Ist nur ein Teil betroffen, entgeht für den anderen Teil weiter Vergütung. Unter 100 kW gilt die Regel erst ab dem 1. Januar nach dem Einbau des intelligenten Messsystems. Voraussetzung sind die Angaben unter „Netz & Tarif › Einspeisevergütung (EEG)“; ohne bekannten Börsenpreis bleibt der Heizstab aus. So können auch Anlagen ohne unterstützte Wärmepumpe einen eigenen Heizstab nutzen, auch an einem Shelly-Relais. Zusätzlicher Netzstrom wird nicht freigegeben. Globale Automatik, Mindest-SoC, Mindestüberschuss und Notstromreserve gelten immer.",
     "shelly_sg_ip" => "Netzwerkadresse des Shelly für den SG-Ready-Boostkontakt. Standard: leer, ohne eingerichteten Kontakt. 0 ist keine nutzbare Geräteadresse. Der Kontakt setzt die zentrale Wärmeanforderung um.",
     "shelly_pause_ip" => "Netzwerkadresse des Shelly für den EVU-Sperrkontakt der Wärmepumpe. Standard: leer, ohne eingerichteten Kontakt. 0 ist keine nutzbare Geräteadresse; die zentrale Entscheidung steuert den Kontakt.",
     "predump_grid_guard_w" => "Netzbezugsgrenze des älteren Pre-Dump-Reglers in Watt. Editorvorgabe: 800 W. Im aktuellen Regler wird dieser Altparameter nicht ausgewertet; auch leer oder 0 verändert dort keine Grenze.",
@@ -753,6 +776,7 @@ $tooltips = [
     "e3dc_password"          => "Passwort zum E3DC-Benutzer: bei „local.user“ das am Display gesetzte Passwort, sonst das Passwort des E3DC-Portals. Ohne Passwort meldet sich E3DC-Control nicht am E3DC an.",
     "wurzelzaehler"          => "Netzzähler des E3DC für die Phasenwerte des Hausanschlusses. 0 verwendet die Zuordnung aus dem E3DC; ein eingetragener Zählerindex übersteuert sie. Änderungen wirken nach einem Neustart des Live-Dienstes. Ohne gültige Phasenwerte warten Wallboxstarts; laufende Ladungen nutzen die vorhandene Datenfrist.",
     "live_grid_pm_delta_soft_threshold_w" => "Schwellwert der Abweichung zwischen E3DC-Netzwert und Zählersumme in Watt. Bleibt die Abweichung 5 Minuten durchgehend darüber, erscheint sie als Hinweis, ohne Ladefreigaben zu sperren.",
+    "farm_devices_config" => "Nur für Anlagen mit E3DC-Farm (experimentell): Name und IP-Adresse der einzelnen Geräte neben dem Farm Controller. Das Dashboard zeigt je Gerät Sonne, Strings, Ladestand und Akku. Die Geräte werden nur gelesen, immer über Port 5033; Benutzer und Passwörter des Farm Controllers gelten mit. Summen und Regelung bleiben beim Farm Controller. Leer = aus. Änderungen wirken ohne Neustart.",
     "ext_inverter_type" => "Zusatzwechselrichter: none = keine Direktlesung (Standard), sungrow_modbus = Sungrow-String-Wechselrichter (SG-Serie) per Modbus TCP nur lesend abfragen. Nur setzen, wenn ein zweiter Wechselrichter über LAN erreichbar ist; die Regelung nutzt weiterhin den E3DC-Messwert des externen Leistungsmessers, die Direktlesung liefert Phasen-/String-Daten und Diagnose in live_data_py.json (Block ext_inverter).",
     "ext_inverter_ip" => "IPv4-Adresse des Zusatzwechselrichters bzw. seines Kommunikationsmoduls (Modbus TCP). Ohne gültige Adresse bleibt die Direktlesung deaktiviert.",
     "ext_inverter_port" => "Modbus-TCP-Port des Zusatzwechselrichters (Standard 502).",
@@ -782,7 +806,6 @@ $tooltips = [
     "storage_curve_target_mode" => "Zielkurven-Modus. Ankerkurve nutzt Morgen-Puffer, Zwischenziele und Tagesziel wie bisher. Prognose auf 100% berechnet die Speicher-Zielkurve allein aus PV- und Verbrauchsprognose bis zum Tagesziel am Freilauf. Normal sind 100%; bei aktivem PV + Akku und unzureichender gemeinsamer PV-Deckung kann die heutige PV-Kurve bei wbminSoC enden. Bedarf 0 senkt nichts, unbekannter Bedarf zählt nach bestätigter Ladung weiter, nur am selben Kurventag und in derselben Steck-Episode; nach 60 Minuten unter 300 W bei ausreichendem PV- und Stromangebot endet dieser Beleg. Für alle Wallboxen gelten mögliche bzw. konfigurierte Phasen und mindestens der konfigurierte Mindeststrom (mindestens 6 A), bei gemeldetem Gerätewert der höhere. Der Ladebeleg schaltet ab 500 W ein, nach 45 s unter 300 W aus. Folgetage und Netzladeziele bleiben normal; Schutzpfade, Pre-Dump und Abregelreserve bleiben aktiv.",
     "storage_forecast100_late_full_guard_enable" => "Nur im Zielkurven-Modus 'Prognose auf 100%'. An (Standard): 100 % werden erst kurz vor dem PV-Ende geplant, aber nur mit Grund – Einspeiselimit unter der erwarteten PV-Spitze, Abregeldruck in der Prognose, Direktvermarktung aktiv oder Pre-Dump geplant. So bleibt Platz für Spitzen, die sonst abgeregelt würden. Ein einmal eingetretener Grund gilt bis zum Ende des Tages. Ohne Grund endet die Kurve am letzten nutzbaren Überschuss minus Kurvenende-Puffer: Überschuss geht mittags in den Speicher statt ins Netz, und Wolken am Nachmittag gefährden das Ziel weniger. Aus: nie spätes Kurvenende.",
     "storage_curve_end_guard_min" => "Puffer in Minuten zwischen Kurvenende und dem letzten nutzbaren PV-Überschuss (Prognose auf 100% mit Grund: vor dem PV-Ende). Größer = Speicher früher voll und mehr Reserve gegen Wolken und Prognosefehler, kleiner = später voll. Bereich 30–120, Standard 45.",
-    "storage_forecast_shortfall_aux_ac_charge_enable" => "Nicht wählbar und ohne Wirkung. Beim Speichern steht der Wert immer auf Aus.",
     "storage_dc_first_charge_limit_enable" => "Begrenzt Kurvenladung und DV-PV-Speichern auf die aktuell am E3DC gemessene DC-gekoppelte PV-Leistung. Der E3DC bleibt dabei in AUTO und darf jederzeit entladen; PV-Leistung eines Zusatzwechselrichters wird standardmäßig nicht als Laderahmen verwendet. Fehlt ein frischer, gültiger PV-Split, werden diese PV-basierten Ladepfade sicher auf 0 W begrenzt. Preis- und ausdrücklich freigegebenes Netzladen bleiben eigenständig. Führt die experimentelle neue Speicherregelung den Speicher, gilt die Begrenzung für jede Speicherladung außer Netzladen; Halten, Freigabe und der Vorrang eines gefährdeten Ladeziels entfallen dort.",
     "storage_curve_charge_servo_mode" => "Ladeführung für laufende Kurvenladung. Dynamisch reagiert wie bisher direkt auf die aktuelle Zielkurve. Ruhig / Kurven-Servo hält eine bereits aktive Kurvenladung mit gedämpften Schritten, solange PV und Netzpunkt sicher sind; Schutzpfade bleiben vorrangig.",
     "storage_target_soc"     => "Tagesziel in %. Das ist der gewünschte Speicherstand zum Freilauf/Sonnenuntergang. Wenn das Ziel laut Prognose nicht mehr erreichbar ist, gibt V4 den E3DC autonom frei, statt die Kurve zu jagen.",
@@ -804,6 +827,8 @@ $tooltips = [
     "storage_mid_target_soc" => "Frühes Zwischenziel in %. Beispiel: 55 = Speicher soll bis zur ersten Zwischenzeit auf 55% kommen. 0 = deaktiviert.",
     "storage_mid_hour" => "Uhrzeit für das frühe Zwischenziel als Dezimalzahl. Beispiel: 11 = 11:00 Uhr, 10.5 = 10:30 Uhr.",
     "storage_noon_target_soc" => "Zweites Zwischenziel in %. Beispiel: 85 = Speicher soll bis zur zweiten Zwischenzeit auf 85% geladen sein. Danach geht fast der gesamte PV-Überschuss zur Wallbox. 0 = deaktiviert.",
+    "storage_negative_price_hold_enable" => "Experimentell, Standard aus: Vor Zeiten mit negativem Börsenpreis schiebt die Ladekurve das Laden auf, damit der Speicher den Solarstrom in diesen Zeiten aufnimmt, statt dass er ohne Vergütung ins Netz geht. Das Tagesziel bleibt bestehen. Wirkt nur, wenn die Vergütung nach den Angaben unter „Netz & Tarif › Einspeisevergütung (EEG)“ bei negativem Börsenpreis entfällt und der Börsenpreis bekannt ist. Bei eingeschalteter Direktvermarktung ohne Wirkung. Lädt täglich ein Auto mit Sonnenstrom, vermeidet das Freihalten geschätzt nur etwa die Hälfte der Einspeisung wie ohne Auto. Auch wenn ein angestecktes Auto in „PV-Kurve ruhig“ wartet, lädt der Speicher bis zum Preisfenster nur nach der Ladekurve. Scheint die Sonne schwächer als vorhergesagt, kann abends Ladung fehlen.",
+    "storage_negative_price_grid_discharge_enable" => "Experimentell, Standard aus: Reicht der Platz im Speicher vor einem negativen Börsenpreis nicht, entlädt der Pre-Dump vorher bis zum fehlenden Platz, auch ins Netz. Es gelten seine Regeln: Untergrenze, Startfenster, Notstromreserve und Einspeisegrenze. Akkualterung: Jeder zusätzliche Lade- und Entladevorgang nutzt den Akku ab. Prognoserisiko: Scheint die Sonne schwächer als vorhergesagt, fehlt die entladene Energie abends und muss gekauft werden. Ohne Wirkung bei unbekanntem oder negativem Börsenpreis im Entladefenster und wenn eine andere Einstellung das Laden des Speichers aus dem Netz erlaubt.",
     "storage_emergency_noon_target_soc" => "Not-Ladekurve bei fehlender PV-Prognose: Ziel-SoC um Sonnenmittag. Standard 80%. Greift nur, wenn keine brauchbare PV-Prognose vorhanden ist.",
     "storage_emergency_forecast_factor" => "Not-Ladekurve: Sicherheitsfaktor für die Quartals-Historie. 0.75 bedeutet: historische PV-Leistung wird konservativ mit 75% angesetzt.",
     "storage_manual_override_max_age_h" => "Maximale Laufzeit eines manuellen Batterie-Overrides in Stunden. Standard 12h; Ziel erreicht beendet weiterhin sofort.",
@@ -978,8 +1003,8 @@ $tooltips = [
     "direct_marketing_preferred_export_plateau_min" => "Weiche Laufruhepräferenz. Ähnlich wertvolle Viertelstunden werden bevorzugt zu diesem längeren Zeitraum verbunden, ohne ein profitables 15-Minuten-Fenster hart zu verbieten.",
     "direct_marketing_price_plateau_tolerance_ct" => "Maximaler Nettoerlös-Abstand zum Hochpreisslot, bis zu dem benachbarte Viertelstunden als gemeinsames Preisplateau gleichmäßig genutzt werden.",
     "direct_marketing_max_daily_export_kwh" => "Zusätzliches Tageslimit für Batterieexport. 0 nutzt ausschließlich das Zyklenlimit. Der kleinere positive Grenzwert gewinnt.",
-    "direct_marketing_profit_hold_ct_per_kwh" => "Haltepuffer für laufende Verkaufsfenster in ct/kWh. Neue Fenster starten streng; ein bereits aktiver Owner darf bis zu diesem Abstand unter Mindestgewinn weiterlaufen.",
-    "direct_marketing_margin_hold_pct" => "Haltepuffer für laufende Verkaufsfenster in Prozentpunkten. Verhindert Abbruch durch kleine Replans knapp unter Mindestmarge.",
+    "direct_marketing_profit_hold_ct_per_kwh" => "Mindestvorteil in ct/kWh, den spätere teure Stunden bringen müssen, damit E3DC-Control den Akku dafür zurückhält oder nach Preis aus dem Netz lädt. Auf laufende Verkaufsfenster wirkt der Wert nicht.",
+    "direct_marketing_margin_hold_pct" => "Mindestvorteil in Prozent des aktuellen Preises, ab dem E3DC-Control den Akku für spätere teure Stunden zurückhält. Ein höherer Wert hält den Akku seltener zurück. Auf laufende Verkaufsfenster wirkt der Wert nicht.",
     "direct_marketing_degradation_ct_per_kwh" => "Angenommene Batteriekosten durch Alterung je umgesetzter kWh.",
     "direct_marketing_deep_cycle_threshold_pct" => "Ab dieser geplanten Entladetiefe wird im Standardprofil ein zusätzlicher Tiefzyklus-LCOS-Anteil berechnet.",
     "direct_marketing_deep_cycle_lcos_factor" => "Stärke des zusätzlichen LCOS-Aufschlags für Entladung oberhalb der Tiefzyklus-Schwelle.",
@@ -1038,6 +1063,12 @@ $tooltips = [
     "direct_marketing_aux_inverter_shelly_unblock_threshold_w" => "Lokale Last, ab der der gesperrte Zusatzwechselrichter bei Negativpreis wieder freigegeben werden darf. Der Wert muss zur WR-Leistung passen und garantiert allein keinen exportfreien Betrieb.",
     "netztransparenz_client_id" => "Client-ID aus dem Netztransparenz WebAPI-Portal nur für die Solar-Hochrechnung; Day-Ahead-Preise DE/LU kommen ohne diese Zugangsdaten von SMARD. Wird lokal gespeichert und in Diagnosen redigiert.",
     "netztransparenz_client_secret" => "Client-Secret aus dem Netztransparenz WebAPI-Portal. Wird lokal gespeichert, als Passwortfeld angezeigt und in Diagnosen redigiert.",
+    "direct_marketing_eeg_smart_meter_date" => "Einbaudatum des intelligenten Messsystems. Unter 100 kWp beginnt die Regel frühestens am 1. Januar des Folgejahres.",
+    "direct_marketing_eeg_negative_price_voluntary" => "Nur nach freiwilligem Wechsel des ersten Teils auswählen. Der mögliche Zuschlag von 0,6 ct/kWh wird nicht automatisch eingerechnet.",
+    "direct_marketing_eeg_part2_commissioning_date" => "Datum der Inbetriebnahme des zweiten Teils für die Tabellenauswahl und den Beginn der Förderung.",
+    "direct_marketing_eeg_part2_kwp" => "Anteil der Erweiterung an der Gesamtleistung aller Dachflächen in kWp. Der Rest gehört zum ersten Teil.",
+    "direct_marketing_eeg_part2_tariff_ct" => "Bei leerem Feld gilt der Tabellensatz nach Datum, Leistung, Anlagenart und Einspeiseart. Ein eigener Wert hat Vorrang.",
+    "grid_base_fee_eur_month" => "Monatlicher Grundpreis für den Netzbezug einschließlich Umsatzsteuer. Ein leeres Feld bleibt beim Saldo unberücksichtigt.",
     "direct_marketing_eeg_enable" => "Aktiviert die EEG-/Marktprämien-Bewertung für förderfähige PV-Einspeisung. Gilt nicht für Netzstrom-Arbitrage.",
     "direct_marketing_eeg_commissioning_date" => "Inbetriebnahmedatum der EEG-Anlage. Dient nur zur Einordnung des Förderzeitraums.",
     "direct_marketing_eeg_support_years" => "EEG-Förderjahre nach Inbetriebnahmejahr. Üblich sind 20 Kalenderjahre; Vertragsdetails bitte mit der eigenen Abrechnung prüfen.",
@@ -1069,10 +1100,13 @@ $tooltips = [
 
     // Energy Manager / Smart Home
     "luxtronik"              => "Aktiviert WP-/Verbrauchslogging und, falls erlaubt, den Energy Manager. Historischer Config-Key: luxtronik. Muss bei Luxtronik, IDM, Stiebel, Dimplex oder SG-Ready per Shelly aktiv sein.",
-    "wp_type"                => "Wärmepumpen-Typ: -1=Keine WP, 0=Luxtronik (WebSocket), 1=IDM Navigator 2.0 (Modbus-TCP), 2=Heizstab/Shelly, 3=Shelly Pro3EM ohne native WP, 4=Stiebel Eltron ISG/WPM, 5=Dimplex WPM Touch/NWPM, 6=E3DC Leistungsmesser (PM), 7=MQTT-Wärmepumpe (nur Anzeige, Steuerung weiter über SG-Ready/Shelly bzw. extern).",
+    "wp_type"                => "Wärmepumpen-Typ: -1=Keine WP, 0=Luxtronik (WebSocket), 1=IDM Navigator 2.0 (Modbus-TCP), 2=Heizstab/Shelly, 3=Shelly Pro3EM ohne native WP, 4=Stiebel Eltron ISG/WPM, 5=Dimplex WPM Touch/NWPM, 6=E3DC Leistungsmesser (PM), 7=MQTT-Wärmepumpe (nur Anzeige, Steuerung weiter über SG-Ready/Shelly bzw. extern), 8=OVUM MIRA (nur Anzeige, experimentell).",
+    "ovum_ip"                => "IP-Adresse der OVUM-Wärmepumpe im lokalen Netz (MIRA-Regler ab Softwarestand 1.1.3). E3DC-Control liest nur und steuert die Wärmepumpe nicht. Die gelesene Leistung enthält den Heizstab nicht; er bleibt im Hausverbrauch.",
     "wp_e3dc_pm_index"       => "PM-Index des E3DC-Leistungsmessers für die Wärmepumpe (0..7, üblich: 1..6). Plausibilität vor dem Speichern testen.",
     "wp_source_type"         => "Wärmequelle der Wärmepumpe. Sie bestimmt die Anzeige der Wärmequelle und die Farbbewertung von COP und Arbeitszahl; bei „Unbekannt“ werden die Werte nicht farblich bewertet. Quell-Erholung ist nur für speichernde Quellen wie Sole/Erdreich, Grundwasser oder Direktverdampfung sinnvoll; Luft blockiert diesen Pausenmodus.",
     "wp_page_preview_enable" => "Experimentell, Standard aus. Ein: zwei neue Ansichten mit Anlagenbild (Vorschau). Die Wärmepumpen-Seite zeigt einen Link zur neuen Wärmepumpen-Ansicht; sie zeigt nur Messwerte, die Knöpfe Boost, Warmwasser und Automatik nutzen dieselben Aktionen wie die bisherige Seite. Der Energiefluss im Dashboard zeigt den Link „Anlagenbild“ zum Energiefluss als Bild von Anlage und Haus; diese Ansicht zeigt nur Messwerte und hat keine Bedienung.",
+    "wp_outdoor_sensor"      => "Außentemperatur von einem eigenen Fühler statt von der Wärmepumpe (experimentell). Sinnvoll bei Luft-Wasser-Wärmepumpen, deren Fühler beim Abtauen falsch misst. Der Fühler gilt für Sommer/Winter, die Grenzen für Netz- und Tarifboost und Kühlung, die Pausen und die Verbrauchsprognose. Liefert er länger als 3 Stunden nichts, gilt wieder die Wärmepumpe. Vor- und Rücklauf kommen immer von der Wärmepumpe.",
+    "wp_outdoor_sensor_ip"   => "IPv4-Adresse des Shelly mit angeschlossenem Temperaturfühler im Heimnetz. Ein Shelly mit Passwort wird nicht gelesen.",
     "wp_buffer_sensor"       => "Pufferfühler für die neue Wärmepumpen-Ansicht: keiner (Standard, kein Puffer im Anlagenbild), externer Rücklauf der Luxtronik (Ruecklauf_Extern) oder Pufferfühler der Stiebel-ISG. Ob der externe Rücklauf im Puffer sitzt, weiß nur der Betreiber. Nur Anzeige, keine Regelwirkung.",
     "wp_heating_circuit_pump" => "Ausgangssignal der Luxtronik für die Umwälzpumpe des Heizkreises: HUP (Standard), FUP 1 oder ZUP. Nach der tatsächlichen Hydraulik wählen; gleichzeitig eingeschaltete Ausgänge bedeuten nicht mehrere Pumpen. Ein frisches Ein-Signal bewegt den Heizkreis in der neuen Ansicht, auch bei stehendem Verdichter. Keine Durchflussmessung. Ohne Signalwahl bleibt der Heizkreis mit Puffer ruhig; ohne Puffer folgt er Verdichter und Heizbetrieb. Fehlende, ungültige oder über 120 Sekunden alte Daten bleiben ruhig. Nur Anzeige, keine Regelwirkung.",
     "stiebel_isg_ip"        => "IP-Adresse des Stiebel-Eltron ISG im lokalen Netz.",
@@ -1133,10 +1167,10 @@ $tooltips = [
     "wp_pv_control_mode"    => "Messwertgeführt: Der Startwert prüft die PV-Deckung, danach zählen Istaufnahme und Wh-Kontingente. Bei erreichter Zieltemperatur bleibt der PV-Sollwert bestehen; die Anlage stoppt selbst. Mindestlaufhalt gilt für das Kontingentende und Unterstützung auf 0, nicht pauschal für unabhängige Abschaltpfade. Vorreservierung behält ihr bisheriges Verhalten.",
     "wp_pv_start_power_w"   => "Typische elektrische Startaufnahme für die Überschussqualifikation. 0 übernimmt die bestehende Start-Grenze. Läuft bei Luxtronik bereits eine frisch bestätigte, PV-gedeckte Warmwasserbereitung, zählt Einspeisung plus gemessene WP-Leistung genau einmal; Startpuffer und Wiedereinschaltsperre entfallen für diese Übernahme. Nach dem Start entscheidet die Istaufnahme. Ein manueller Wert ist eine Betriebsschätzung, keine elektrische Geräteobergrenze.",
     "wp_pv_max_power_w"      => "Elektrischer Profilwert innerhalb der WP-Messgrenze, einschließlich dort erfasster Pumpen und möglicher Zusatzheizung. Kein pauschaler Dauerbedarf. In der messwertgeführten Regelung bedeutet 0: unbekannt. Dort werden Messabweichungen bis zum größeren Wert aus 100 W und 5 % toleriert; der gesamte Istverbrauch wird gezählt. Das ist eine Plausibilitätstoleranz, keine Erhöhung von Hardware- oder Quellengrenzen. Die vollständige Vorreservierung benötigt einen belegten Maximalwert.",
-    "wp_pv_battery_limit_wh" => "Akku-Wh-Kontingent für die letzten 24 Stunden. Verbraucht: keine weitere Akkuunterstützung, PV-Boost bei PV-Deckung weiter. Dieses Kontingent beendet den Boost nicht. 0 sperrt die Unterstützung. Im Messwertbetrieb bleibt ein laufender Verdichter auch bei 0 bis zum Ende der Mindestlaufzeit geschützt; unabhängige Schutzabschaltungen bleiben bestehen.",
-    "wp_pv_grid_limit_wh"    => "Netz-Wh-Kontingent für die letzten 24 Stunden. Für das Boost-Ende zählt gemessener WP-Netzbezug, höchstens der gesamte Netzbezug abzüglich 200 W Toleranz. Geschätzte Werte aus Messlücken sperren nur die Unterstützung. Ende frühestens nach Mindestlaufzeit und zehn Minuten Sollwerthalt. Kein Tagesmaximum: Neue PV-Starts bleiben mit zusätzlich 500 W PV-Puffer erlaubt. 0 sperrt die Unterstützung; Mindestlaufhalt bleibt im Messwertbetrieb bestehen. Unabhängige Schutzabschaltungen bleiben erhalten.",
-    "wp_pv_battery_max_w"    => "Maximale für die WP erlaubte Akku-Überbrückungsleistung. Tatsächliche Speichergrenzen, Notstromreserve und andere gebundene Verbraucher gelten zusätzlich. 0 = keine Akkuüberbrückung.",
-    "wp_pv_grid_max_w"       => "Maximale für die WP erlaubte Netz-Überbrückungsleistung. Hausanschlussgrenzen gelten zusätzlich. Leistung in W und Energiekontingent in Wh müssen beide ausreichen. 0 = keine Netzüberbrückung.",
+    "wp_pv_battery_limit_wh" => "Akku-Wh-Kontingent für die letzten 24 Stunden. Verbraucht: keine weitere Akkuunterstützung, PV-Boost bei PV-Deckung weiter. Dieses Kontingent beendet den Boost nicht. 0 = keine Freigabe; im Messwertbetrieb läuft ein Boost bei Wolken trotzdem bis zum Ende der Wolkenüberbrückung weiter (Standard 5 Minuten), mindestens die Mindestlaufzeit. Unabhängige Schutzabschaltungen bleiben bestehen.",
+    "wp_pv_grid_limit_wh"    => "Netz-Wh-Kontingent für die letzten 24 Stunden. Für das Boost-Ende zählt gemessener WP-Netzbezug, höchstens der gesamte Netzbezug abzüglich 200 W Toleranz. Geschätzte Werte aus Messlücken sperren nur die Unterstützung. Ende frühestens nach Mindestlaufzeit und zehn Minuten Sollwerthalt. Kein Tagesmaximum: Neue PV-Starts bleiben mit zusätzlich 500 W PV-Puffer erlaubt. 0 = keine Freigabe und kein Kontingentende; im Messwertbetrieb läuft ein Boost bei Wolken auch mit Netzstrom bis zum Ende der Wolkenüberbrückung weiter (Standard 5 Minuten), mindestens die Mindestlaufzeit. Ist der Akku oft leer, begrenzt ein Wert wie 100 Wh den Netzbezug bei vielen Wolken stärker als 0. Unabhängige Schutzabschaltungen bleiben erhalten.",
+    "wp_pv_battery_max_w"    => "Maximale für die WP erlaubte Akku-Überbrückungsleistung. Tatsächliche Speichergrenzen, Notstromreserve und andere gebundene Verbraucher gelten zusätzlich. 0 = keine Freigabe; im Messwertbetrieb gilt bei Wolken nur die Wolkenüberbrückung (Standard 5 Minuten).",
+    "wp_pv_grid_max_w"       => "Maximale für die WP erlaubte Netz-Überbrückungsleistung. Hausanschlussgrenzen gelten zusätzlich. Leistung in W und Energiekontingent in Wh müssen beide ausreichen. 0 = keine Freigabe; im Messwertbetrieb gilt bei Wolken nur die Wolkenüberbrückung (Standard 5 Minuten).",
     "wp_pv_reaction_s"       => "Für das Geräteprofil anzusetzende Reaktionsfrist einschließlich Messalter, Steuerung und wirksamer Lastanpassung. Standard 30 Sekunden ist eine Planungsannahme und muss zur Anlage passen; keine garantierte Herstellergrenze.",
     "wp_pv_start_wait_s"     => "Diagnosefrist für einen ausstehenden Verdichterstart (Sekunden, mindestens 600). Im PV-Messwertbetrieb wird kein Budget reserviert. Der Boost bleibt bei ausreichendem Überschuss stehen; die Wärmepumpe entscheidet ihren Start selbst.",
     "wp_pv_hz_hysteresis_k"  => "Schalthysterese der Wärmepumpe für die Heizung in Kelvin, wie in der Anlage hinterlegt (Standard 3,5 K). E3DC-Control meldet Heizbedarf erst, wenn der Rücklauf um diesen Wert unter dem PV-Sollwert liegt – diese Bedarfsmeldung ist keine Leistungsreservierung und erzwingt keinen Verdichterstart.",
@@ -1196,6 +1230,9 @@ $tooltips = [
     "wwbis"                  => "WW-Timer: Endzeit als Dezimalzahl (z.B. 17.0 = 17:00 Uhr).",
     "ww_normal"              => "Warmwasser-Solltemperatur innerhalb des Software-Zeitfensters (°C).",
     "ww_eco"                 => "Warmwasser-Solltemperatur außerhalb des Software-Zeitfensters (°C). Ein freigegebener Boost kann sie vorübergehend anheben.",
+    "ww_negative_price_mode" => "Experimentell, Standard „Wie gewohnt“. „Wärmepumpe wartet auf das Fenster“: An Tagen mit negativem Börsenpreis beginnt die Warmwasserzeit erst mit dem Preisfenster; bis dahin gilt „Temp Eco“, und der PV-Boost für Warmwasser wartet mit. Ab dem Fensterbeginn läuft alles wie gewohnt bis zum Ende der Warmwasserzeit, auch wenn das Fenster nicht reicht. Heizung, „Warmwasser sofort“ und eine laufende Warmwasserladung ändern sich nicht. Bis dahin ist das Wasser kühler, bei früher Warmwasserzeit auch morgens. Beginnt das Fenster spät, wird das Wasser spät warm: „Ende“ der Warmwasserzeit entsprechend wählen. Wirkt nur mit Software-Timer und nur, wenn die Vergütung nach den Angaben unter „Netz & Tarif › Einspeisevergütung (EEG)“ bei negativem Börsenpreis entfällt. Es wird kein zusätzlicher Netzstrom und kein Akkustrom freigegeben. „Heizstab der Wärmepumpe heizt im Fenster“ (nur Luxtronik): Zusätzlich heizt im Fenster der eingebaute Heizstab, sobald der eigene Überschuss seine Leistung deckt. Schafft er es nicht, lädt die Wärmepumpe. Welche Auswahl passt: Entfällt die Vergütung für die ganze Anlage, kostet der Heizstab im Fenster keine Vergütung und spart Verdichterläufe. Entfällt sie nur für einen Teil, ist „Wärmepumpe wartet“ günstiger, weil der ältere Teil weiter vergütet wird. Gilt die Regel noch nicht (kein intelligentes Messsystem oder erstes Kalenderjahr), wird jede kWh voll vergütet; der Heizstab kostet dann mehr. Für Wärmepumpen ohne Luxtronik eignet sich ein eigener schaltbarer Heizstab mit „Nur bei negativem Börsenpreis“. Achtung: Der Hersteller dokumentiert den Schaltweg nicht. Die Betriebsart liegt im Dauerspeicher des Reglers; E3DC-Control ändert sie höchstens zweimal je Tag, bei Fehlern höchstens siebenmal. Fällt der Rechner im Fenster aus, bleibt der Heizstab für Warmwasser gewählt; dann gilt die am Regler eingestellte Warmwassertemperatur. Ein niedriger Wert dort begrenzt die Folge.",
+    "ww_heater_power_w"      => "Elektrische Leistung des Heizstabs in der Wärmepumpe laut Typenschild oder Handbuch. Ohne Eintrag bleibt der Heizstab gesperrt; E3DC-Control schätzt keinen Wert. Eintrag in Watt, zum Beispiel 6000 für 6 kW. Er startet erst, wenn die gemessene Einspeisung diese Leistung deckt.",
+    "ww_heater_wp_max_idle_days" => "Lief der Verdichter so viele Tage nicht, bleibt der Heizstab in diesem Fenster aus, und die Wärmepumpe lädt das Warmwasser. Heizbetrieb zählt als Lauf. Ist der letzte Lauf unbekannt, ist zuerst die Wärmepumpe an der Reihe. 0 = aus, Vorgabe 30.",
     "ww_circ_von"            => "Zirkulationspumpe Start: Dezimalstunde (z.B. 5.5 = 05:30 Uhr).",
     "ww_circ_bis"            => "Zirkulationspumpe Ende: Dezimalstunde (z.B. 20.5 = 20:30 Uhr).",
     "ww_circ_on"             => "Zirkulations-Takt AN in Minuten (z.B. 5 = 5 Min läuft sie).",
@@ -1228,14 +1265,13 @@ $tooltips = [
     "phase_transition_safety_margin_w" => "Zusätzliche Leistungsreserve während eines Phasenwechsels (W). 0 = automatisch aus Mindeststrom und Phasenzahl berechnet.",
     "heatpump_start_settle_s" => "Nach einem erkannten Wärmepumpenstart wird die Wallbox so lange nicht weiter hochgeregelt (Sekunden), damit der Verdichter seinen Anlaufstrom sicher bekommt.",
     "wb_curve_pv_only_house_reserve_w" => "Reserve unter der Ladekurve (W): Liegt der Hausspeicher unter seinem Zielkorridor und ist das Stützkontingent der Wallbox-Ladung verbraucht, deckt der Akku nur noch Hauslast und Wärmepumpe – plus diese Reserve, die er zusätzlich zur Hauslast liefern darf, damit Lastsprünge nicht ins Netz gehen. Die Wallboxen bekommen dann nur echten PV-Überschuss. Standard 300 W, Mindestwert 300 W (kleinere Werte hebt die Regelung automatisch an).",
-    "storage_central_pv_split_gate_hold_s" => "Versteckte Bestätigungsfrist der experimentellen zentralen PV-Aufteilung: Der letzte bestätigte Rahmen hält höchstens 60 Sekunden und kann im selben Zyklus sinken. Danach gilt höchstens der batterieneutrale PV-Rest ohne Stützung. Werte werden auf 0 bis 60 Sekunden begrenzt.",
     "storage_backup_hold_enable" => "Experimentell, Standard aus. 0 = Aus, 1 = Beobachten ohne Speicherbefehle, 2 = Halten. Bestehendes Ein bleibt Beobachten. Halten bedeutet nachts mehr Netzbezug; Reserve-Netzladen kostet den Bezugspreis. Verluste und Notstromfähigkeit der Anlage prüft E3DC-Control nicht.",
     "storage_backup_energy_kwh" => "Notstrom-Vorhalt am Abend in kWh Speicherinhalt. Kein zusätzlicher Entladewirkungsgrad; die Anzeige ergänzt Prozent der nutzbaren Kapazität. Ersatzlast = Speicherinhalt ÷ Bezugsdauer, kein gemessener AC-Verbrauch. Physikalischer Puffer: nicht bewertet.",
     "storage_backup_reference_time" => "Bezugszeit des Abendziels in Ortszeit, Standard 20:00. Sommerzeit wird auf absolute UTC-Grenzen abgebildet.",
     "storage_backup_until_time" => "Bewusst bestätigte Versorgung bis: Aus Speicherinhalt ÷ Bezugsdauer ab der Bezugszeit entsteht eine konstante rechnerische Ersatzlast aus Speicherinhalt. Prognostizierte PV-Übernahme, vier 15-Minuten-Slots, heuristisch: nur Kandidat einer Netzbetriebsprognose. Keine Bestätigung von Inselbetrieb, AC-Reichweite oder physischer Reservehaltung. Spätere Übernahme erhöht den Energiebedarf ohne Neuskalierung der Ersatzlast; frühere Übernahme verkürzt die Restaufgabe. Weitere Defizite bis zum nächsten Abendbezug werden getrennt ausgewiesen. Physikalischer Puffer: nicht bewertet.",
     "storage_backup_grid_charge_enable" => "Eigener Schalter, Standard aus. Bei Beobachten nur Rechnung, bei Halten begrenzter Netzladeauftrag zum Bezugspreis. Gilt auch für feste und gleichpreisige Tarife. Preis- oder Tarifausfall verhindert Netzladen; der SoC muss frisch sein.",
     "storage_backup_grid_price_limit_ct" => "Explizite Obergrenze des vollständigen Bezugspreises in ct/kWh. Nur Preise streng unter der Grenze sind Kandidaten; bei Gleichstand zuerst die frühere Zeit. Feste Tarife sind zulässig. Keine behauptete Arbitrageersparnis; nur verbleibendes Defizit nach einmaligen Ladebeiträgen, ohne Mindestmenge.",
-    "storage_central_pv_split_enable" => "Experimentell, Standard aus: Bereits bei gestecktem Fahrzeug berechnet der Speicher für eine geregelte Wallbox den PV-Rest nach seinem Kurvenbedarf als absoluten Wallboxrahmen. Reicht der Kandidat nicht für die Mindestleistung, bleibt die Box ohne zusätzliche Akkugrenze stehen. Ein ausreichender Kandidat kann den Akku für die Bestätigung des Startangebots begrenzen; im Zentralmodus endet ein erfolgloses Startangebot nicht von selbst. Der Experten-Schalter ist standardmäßig aus. Grundladung, Preis-/Slot-/Boostfenster, Pre-Dump und die Haltezone bleiben unverändert. Bei zu kleinem Rahmen bleibt die laufende Mindestladung zeitlich durch das Konto Kurvenrückstand begrenzt. An dessen Grenze folgt ein gedeckter Abstieg auf eine Phase oder Stop. Der Wiederanlauf verlangt einen stabil ausreichenden Rahmen mit Hysterese; Schutzregeln bleiben vorrangig. Zum Rückfall ausschalten.",
+    "storage_backup_grid_max_w" => "Höchste Ladeleistung beim Reserve-Netzladen in Watt. Leer oder 0 = volle Ladeleistung, kleinster Wert 500 W. Ein Wert wie 2000 W lädt schonender und belastet den Hausanschluss weniger, braucht aber länger; bei wechselnden Preisen verteilt sich das Laden dann auf mehr Viertelstunden, auch auf teurere unter der Preisgrenze. Das Nachladen beginnt erst, wenn mindestens 3 % der Speicherkapazität fehlen, und läuft dann bis zum Ziel.",
     "speicherkern_fuehrung_enable" => "Experimentell, Standard aus: Die neue Speicherregelung steuert Akku und Verbraucherbudget; die bestehende Regelung rechnet weiter mit. Das Einschalten wirkt erst nach einem Neustart des Speicherdienstes (der Einrichtungsplan bietet ihn nach dem Speichern an, unter Docker den Containerneustart). Ausschalten wirkt sofort: Die bestehende Regelung führt dann bis zum nächsten Neustart. Bei eingeschalteter Direktvermarktung führt die neue Regelung nur mit dem Testschalter „Neue Speicherregelung auch bei Direktvermarktung (Test)“. Verlangt eine Funktion, die die neue Regelung nicht abdeckt, führt ebenfalls bis zum nächsten Neustart die bestehende Regelung. Den Stand zeigt die Installationszentrale unter „Neue Speicherregelung“.",
     "speicherkern_fuehrung_dv_test_enable" => "Test, Standard aus: Mit diesem Schalter führt die neue Speicherregelung den Speicher auch bei eingeschalteter Direktvermarktung. Wirkt nur zusammen mit „Neue Speicherregelung führt den Speicher (experimentell)“ und erst nach einem Neustart des Speicherdienstes; Ausschalten wirkt sofort, dann führt die bestehende Regelung bis zum nächsten Neustart. Die neue Regelung führt aus, was der Marktplan freigibt; eine Vorgabe ohne Freigabe sperrt im laufenden Planabschnitt nur das Laden. Notstromreserve, Einspeisegrenze und Hausanschluss gelten unverändert. Für Feldtests gedacht; Hinweise zum Test stehen in der Dokumentation der Direktvermarktung.",
     "storage_home_wp_split" => "Feste Einbindung der Wärmepumpe wählen: Im Hausverbrauch bedeutet, dass das E3DC die Wärmepumpe bereits mitmisst. Getrennt gemessen bedeutet, dass ihre Leistung außerhalb des E3DC-Hausverbrauchs liegt. Der bisherige automatische Wert gilt beim Lesen als im Hausverbrauch; die Auswahl beim nächsten Speichern bestätigen.",
@@ -1401,6 +1437,27 @@ function readConfig($file_path) {
 }
 
 $config = readConfig($v4_config_file_path);
+if ($configEditorRequestMethod === 'POST' && $configEditorAction === 'eeg_preview') {
+    header('Content-Type: application/json; charset=utf-8');
+    sendNoCacheHeaders();
+    $input = json_decode((string)@file_get_contents($v4_config_file_path), true) ?: [];
+    foreach ($_POST as $name => $value) {
+        if (is_string($value) && strpos($name, 'direct_marketing_eeg_') === 0) $input[$name] = $value;
+    }
+    $eeg = e3dcBuildEegRevenueConfig($input);
+    $formatKwp = static fn($kw) => rtrim(rtrim(number_format($kw, 3, ',', ''), '0'), ',');
+    $parts = [];
+    foreach ($eeg['starts'] as $date => $kw) {
+        $parts[] = $formatKwp($kw) . ' von ' . $formatKwp($eeg['capacity_kwp']) . ' kWp ab ' . date('d.m.Y', strtotime($date));
+    }
+    $message = 'Bei negativem Börsenpreis ohne Vergütung: ';
+    if (!$eeg['capacity_kwp'] || !$eeg['in_support']) $message .= 'Angaben zu Leistung, Datum und Vergütung prüfen.';
+    elseif ($parts) $message .= implode(', zusätzlich ', $parts) . '.';
+    elseif ($eeg['if_active_ct'] > 0) $message .= 'derzeit keiner, weil kein intelligentes Messsystem eingetragen ist.';
+    else $message .= 'kein Anlagenteil.';
+    echo json_encode(['message' => trim($message . ' ' . implode(' ', $eeg['warnings'])), 'table' => $eeg['part2_table_ct']]);
+    exit;
+}
 if (!array_key_exists('heat_grid_boost_max_outdoor_c', $config)) {
     $config['heat_grid_boost_max_outdoor_c'] = ['value' => 10, 'commented' => false];
 }
@@ -1828,7 +1885,7 @@ function e3dc_config_setting_requirements() {
     $rules['wp_type'] = ['label' => 'Wärmepumpentyp', 'requirements' => [
         ['when' => ['type' => 'enabled', 'key' => 'luxtronik'], 'reason' => 'WP/Verbraucher für die native Geräteanbindung aktivieren. Eine separate Shelly-Anbindung bleibt davon unabhängig.'],
     ],
-        'note' => 'Typabhängige Anschluss- und Steuerfelder folgen dem gewählten Gerät. Reine Leistungsmessung erlaubt noch keine Wärmepumpensteuerung.'];
+        'note' => 'Typabhängige Anschluss- und Steuerfelder folgen dem gewählten Gerät. Reine Leistungsmessung erlaubt noch keine Wärmepumpensteuerung. Die Anzeigen für MQTT und OVUM arbeiten auch ohne WP-/Verbrauchslogging.'];
     foreach (['wb_native_type', 'wb_native_type2'] as $key) {
         $rules[$key] = ['label' => 'Wallboxtyp', 'requirements' => [$wallbox],
             'note' => 'Gerätetyp und Betriebsrolle bestimmen verfügbare Strom- und Phasensteuerung. Ein gespeicherter Typ bestätigt noch keine Geräteverbindung.'];
@@ -1929,7 +1986,7 @@ function e3dc_config_auto_install_config_changed($data, $oldData, $keys) {
     foreach ((array)$keys as $key) {
         $oldVal = e3dc_config_auto_install_comparable_value(array_key_exists($key, $oldData) ? $oldData[$key] : '');
         $newVal = e3dc_config_auto_install_comparable_value(array_key_exists($key, $data) ? $data[$key] : '');
-        if ($key === 'wp_type' && in_array($oldVal, ['-1', '7'], true) && in_array($newVal, ['-1', '7'], true)) continue;
+        if ($key === 'wp_type' && in_array($oldVal, ['-1', '7', '8'], true) && in_array($newVal, ['-1', '7', '8'], true)) continue;
         // Schalter mit Standard „aus“: Ein fehlender Eintrag und „0“ sind derselbe Zustand; nur Aus ↔ Ein zählt.
         if ($key === 'speicherkern_fuehrung_enable' || $key === 'speicherkern_fuehrung_dv_test_enable') {
             if (e3dc_cfg_enabled($oldData, $key) !== e3dc_cfg_enabled($data, $key)) return true;
@@ -4377,7 +4434,7 @@ if ($configEditorRequestMethod === 'POST') {
         );
         $old_wp_type = e3dc_cfg_scalar($v4_data, 'wp_type', $defaults['wp_type'] ?? '-1');
         $new_wp_type = e3dc_cfg_scalar($posted_values, 'wp_type', $old_wp_type);
-        $safe_wp_type = in_array($old_wp_type, ['0', '1', '3', '4', '5', '6', '7'], true)
+        $safe_wp_type = in_array($old_wp_type, ['0', '1', '3', '4', '5', '6', '7', '8'], true)
             ? $old_wp_type
             : e3dc_cfg_detect_native_wp_type($v4_data, $defaults['wp_type'] ?? '-1');
         $native_wp_configured = e3dc_cfg_native_wp_configured($v4_data)
@@ -4397,8 +4454,8 @@ if ($configEditorRequestMethod === 'POST') {
             $guard_warnings[] = 'Der Wärmepumpen-Typ wurde nicht überschrieben, weil bereits eine native Luxtronik/IDM/Stiebel/Dimplex-Konfiguration vorhanden ist.';
         }
 
-        if ($new_wp_type === '7' && in_array($old_wp_type, ['0', '1', '4', '5'], true)) {
-            $guard_warnings[] = 'Wechsel zur MQTT-Anzeige: Bisherigen Herstellerdienst und Wärmepumpen-Manager über die Installationszentrale beenden und die zur neuen Konfiguration benötigten Dienste bewusst neu einrichten. In Docker den Container über Docker Compose neu starten. Ein laufender Herstellertreiber wird durch Speichern allein nicht umgestellt.';
+        if (in_array($new_wp_type, ['7', '8'], true) && in_array($old_wp_type, ['0', '1', '4', '5'], true)) {
+            $guard_warnings[] = 'Wechsel zur ' . ($new_wp_type === '8' ? 'OVUM' : 'MQTT') . '-Anzeige: Bisherigen Herstellerdienst und Wärmepumpen-Manager über die Installationszentrale beenden und die zur neuen Konfiguration benötigten Dienste bewusst neu einrichten. In Docker den Container über Docker Compose neu starten. Ein laufender Herstellertreiber wird durch Speichern allein nicht umgestellt.';
         }
 
         if ($new_wp_type === '2') {
@@ -4583,15 +4640,24 @@ if ($configEditorRequestMethod === 'POST') {
         // Ohne bewusste Änderung bleibt eine vorhandene Array-Konfiguration unverändert.
         unset($posted_values['pv_forecast_topology_config']);
 
+        // Weitere E3DC der Farm: ohne eingetragene Geräte entsteht kein Schlüssel in der Konfiguration.
+        if (array_key_exists('farm_devices_config', $posted_values)) {
+            $farmDevices = e3dc_config_editor_normalize_farm_devices($posted_values['farm_devices_config']);
+            if ($farmDevices === null) {
+                $guard_warnings[] = 'Die Liste der weiteren E3DC der Farm war nicht lesbar und wurde nicht gespeichert.';
+                unset($posted_values['farm_devices_config']);
+            } elseif ($farmDevices === '' && !array_key_exists('farm_devices_config', $v4_data)) {
+                unset($posted_values['farm_devices_config']);
+            } else {
+                $posted_values['farm_devices_config'] = $farmDevices;
+            }
+        }
+
         // Für die einmalige Rückgabe nur die beiden angebotenen Betriebsarten speichern.
         if (array_key_exists('wb_e3dc_observe_mode', $posted_values)
             && !in_array($posted_values['wb_e3dc_observe_mode'], ['sun', 'mixed'], true)) {
             unset($posted_values['wb_e3dc_observe_mode']);
         }
-
-        // Noch nicht freigegeben: Weder UI noch manipulierte POST-Daten dürfen
-        // eine spätere Runtime- oder Plan-Action vorbereiten.
-        $posted_values['storage_forecast_shortfall_aux_ac_charge_enable'] = '0';
 
         $normalize_wb_type_for_save = function($type) {
             $type = strtolower(trim((string)$type));
@@ -4874,7 +4940,8 @@ if ($configEditorRequestMethod === 'POST') {
 $groups = [
     "V4 Smart Home (Regelung & KI)" => [
         "heat_tariff_shift_mode", "heat_tariff_shift_windows", "heat_tariff_shift_ww_lead_min", "heat_grid_boost_max_outdoor_c", "cheap_grid_heatpump_enable", "price_boost_enable", "heat_price_boost_scope", "heat_price_boost_windows", "price_limit", "price_hard_limit", "price_pause_limit", "price_min_duration", "price_max_daily",
-        "luxtronik", "wp_type", "wp_source_type", "wp_buffer_sensor", "wp_heating_circuit_pump", "idm_ip", "idm_port", "idm_e_total", "luxtronik_ip",
+        "luxtronik", "wp_type", "wp_source_type", "wp_buffer_sensor", "wp_heating_circuit_pump", "idm_ip", "idm_port", "idm_e_total", "luxtronik_ip", "ovum_ip",
+        "wp_outdoor_sensor", "wp_outdoor_sensor_ip",
         "heizstab", "heizstab_type", "heizstab_ip", "heizstab_port", "heizstab_max_w", "shelly_heiz_ip", "shelly_heiz_w", "hs_min_surplus_w", "hs_min_soc", "hs_auto_mode",
         "climate_enable", "climate_name", "climate_meter_ip", "climate_meter_type", "climate_meter_phase", "climate_meter2_name", "climate_meter2_ip", "climate_meter2_type", "climate_meter2_phase", "climate_min_power_w", "climate_poll_s", "climate_history_enable", "climate_history_interval_s", "climate_forecast_enable",
         "climate_control_enable", "climate_control_provider", "climate_control_mode", "climate_control_poll_s", "climate_toshiba_cloud_enable", "climate_toshiba_username", "climate_toshiba_password", "climate_toshiba_device_ids", "climate_day_temp_c", "climate_night_temp_c", "climate_night_start", "climate_night_end", "climate_night_eco_enable", "climate_night_quiet_enable", "climate_high_power_enable",
@@ -4893,7 +4960,7 @@ $groups = [
         "dimplex_cop_estimate",
         "dimplex_temp_scale", "dimplex_sg_heartbeat_s", "dimplex_allow_dark_green",
         "shelly_sg_ip", "shelly_pause_ip", "idm_cooling_boost_min_at", "idm_pv_surplus_enable", "idm_pv_surplus_max_kw", "idm_pv_surplus_min_kw", "idm_pv_surplus_ramp_kw", "idm_pv_surplus_deadband_kw", "idm_pv_surplus_heartbeat_s", "idm_pv_surplus_min_write_interval_s", "min_soc", "heizgrenze_temp", "wws", "www", "hz", "khl",
-        "ww_timer_enable", "wwvon", "wwbis", "ww_normal", "ww_eco", "ww_circ_von", "ww_circ_bis", "ww_circ_on", "ww_circ_off", "ww_circ_boost",
+        "ww_timer_enable", "wwvon", "wwbis", "ww_normal", "ww_eco", "ww_negative_price_mode", "ww_heater_power_w", "ww_heater_wp_max_idle_days", "ww_circ_von", "ww_circ_bis", "ww_circ_on", "ww_circ_off", "ww_circ_boost",
         "wq_min_temp", "rl_source", "manual_boost_min_soc", "manual_boost_max_duration",
         "auto_mode", "grid_start_limit", "pv_boost_delay", "stop_delay_minutes", "wp_min_runtime_min", "wp_restart_block_min",
         "wp_pv_max_power_w", "wp_pv_battery_limit_wh", "wp_pv_grid_limit_wh", "wp_pv_battery_max_w", "wp_pv_grid_max_w",
@@ -4933,7 +5000,6 @@ $groups = [
         "storage_curve_target_mode",
         "storage_forecast100_late_full_guard_enable", "storage_curve_end_guard_min",
         "storage_dc_first_charge_limit_enable",
-        "storage_forecast_shortfall_aux_ac_charge_enable",
         "storage_curve_charge_servo_mode",
         "storage_target_soc", "storage_morning_soc", "storage_morning_hour", "storage_predump_min_soc",
         "predump_enable", "storage_headroom_discharge_enable",
@@ -4943,6 +5009,7 @@ $groups = [
         "predump_wallbox_enable", "predump_heatpump_enable", "predump_heater_enable",
         "storage_mid_target_soc", "storage_mid_hour",
         "storage_noon_target_soc", "storage_noon_hour",
+        "storage_negative_price_hold_enable", "storage_negative_price_grid_discharge_enable",
         "storage_emergency_noon_target_soc", "storage_emergency_forecast_factor",
         "storage_manual_override_max_age_h",
         "storm_guard_mode", "storm_guard_min_level", "storm_guard_precharge_lead_min",
@@ -5035,6 +5102,9 @@ $groups = [
         "direct_marketing_eeg_support_years", "direct_marketing_eeg_rate_source",
         "direct_marketing_eeg_system_type", "direct_marketing_eeg_feed_type",
         "direct_marketing_eeg_compensation_basis", "direct_marketing_eeg_tariff_tiers",
+        "direct_marketing_eeg_smart_meter_date", "direct_marketing_eeg_negative_price_voluntary",
+        "direct_marketing_eeg_part2_commissioning_date", "direct_marketing_eeg_part2_kwp",
+        "direct_marketing_eeg_part2_tariff_ct", "grid_base_fee_eur_month",
         "direct_marketing_eeg_grid_export_risk_ack",
         "planned_load_enable", "planned_load_min_power_w", "planned_load_min_duration_min",
         "planned_load_confirm_grace_min", "planned_load_late_grace_min", "planned_load_early_grace_min",
@@ -5055,7 +5125,7 @@ $groups = [
     ],
     "E3DC System-Verbindung" => [
         "server_ip", "server_port", "e3dc_user", "e3dc_password", "aes_password", "wurzelzaehler",
-        "live_grid_pm_delta_soft_threshold_w"
+        "live_grid_pm_delta_soft_threshold_w", "farm_devices_config"
     ],
     // Zusatzwechselrichter (Sungrow Modbus TCP, nur lesend) – generischer Renderer, Typ als Auswahl.
     "Zusatzwechselrichter" => [
@@ -5078,6 +5148,11 @@ $frontendHiddenKeys = [
     'storage_curve_sliding_horizon_enable',
     // Gemeinsame Wärmeplanung entfallen im ersten Release nach 5.6.2 (gab nie etwas frei); zwei Releases danach entfernbar.
     'heat_policy_runtime_enable',
+    // Zentrale PV-Aufteilung Akku/Wallbox entfallen im ersten Release nach 5.6.5; zwei Releases danach entfernbar.
+    'storage_central_pv_split_enable', 'storage_central_pv_split_gate_hold_s',
+    // Vergleichsbericht des stillgelegten alten Speicherreglers entfallen im ersten Release nach 5.6.5; zwei Releases danach entfernbar.
+    'storage_parallel_enable', 'storage_parallel_history_enable', 'storage_parallel_history_max_lines',
+    'storage_parallel_diff_enable', 'storage_parallel_diff_min_w', 'storage_parallel_diff_log_interval_s',
     'tl_enable', 'storage_pv_floor_ratio', 'storage_pv_floor_threshold_w', 'storage_pv_floor_max_w',
     'heat_heater_grid_boost_requires_deficit',
     'wb_phase_down_delay_s', 'wb1_phase_down_delay_s', 'wb2_phase_down_delay_s',
@@ -5085,6 +5160,8 @@ $frontendHiddenKeys = [
     'wb_phase_up_export_wh', 'wb1_phase_up_export_wh', 'wb2_phase_up_export_wh',
     'wb_phase_up_symmetry_enable', 'wb1_phase_up_symmetry_enable', 'wb2_phase_up_symmetry_enable',
     'wb_phase_change_hold_s', 'wb1_phase_change_hold_s', 'wb2_phase_change_hold_s',
+    // Zusatzwechselrichter bei knapper Prognose entfallen im ersten Release nach 5.6.5 (gab nie etwas frei); zwei Releases danach entfernbar.
+    'storage_forecast_shortfall_aux_ac_charge_enable',
 
     'e3dc_device_family',
     "direct_marketing_e3dc_export_execution_owner",
@@ -5093,18 +5170,16 @@ $frontendHiddenKeys = [
     "storage_ems_charge_quirk",
     "abregel_auto_band_w", "abregel_auto_grace_s",
     "tl_autodump_enable", "tl_autodump_start_pct", "tl_autodump_release_pct", "tl_autodump_horizon_h", "tl_autodump_min_w",
-    "storage_parallel_enable", "storage_parallel_history_enable", "storage_parallel_history_max_lines",
     "storage_parallel_curve_tolerance_pct", "storage_parallel_wb_hold_s", "storage_parallel_auto_hold_s",
     "storage_parallel_wb_auto_grid_abort_w", "storage_parallel_grid_relief_enter_w",
     "storage_parallel_curve_charge_reenter_w", "storage_parallel_curve_guard_enter_below_pct",
     "storage_curve_charge_servo_min_w", "storage_curve_charge_servo_deadband_w",
     "storage_curve_charge_servo_step_up_w", "storage_curve_charge_servo_step_down_w",
     "storage_curve_charge_servo_max_age_s",
-    "storage_parallel_diff_enable", "storage_parallel_diff_min_w", "storage_parallel_diff_log_interval_s",
     "storage_live_stale_guard_s", "storage_auto_limit_heartbeat_enable", "storage_auto_limit_heartbeat_s",
     "storage_curve_frame_write_brake_enable",
-    "storage_backup_hold_enable", "storage_backup_energy_kwh", "storage_backup_reference_time", "storage_backup_until_time", "storage_backup_grid_charge_enable", "storage_backup_grid_price_limit_ct",
-    "storage_central_pv_split_enable", "storage_central_pv_split_gate_hold_s", "speicherkern_fuehrung_enable", "speicherkern_fuehrung_dv_test_enable",
+    "storage_backup_hold_enable", "storage_backup_energy_kwh", "storage_backup_reference_time", "storage_backup_until_time", "storage_backup_grid_charge_enable", "storage_backup_grid_price_limit_ct", "storage_backup_grid_max_w",
+    "speicherkern_fuehrung_enable", "speicherkern_fuehrung_dv_test_enable",
     "storage_decision_history_enable", "storage_decision_history_max_bytes", "storage_decision_history_retention_days", "storage_decision_history_interval_s",
     "wallbox_decision_history_enable", "wallbox_decision_history_max_bytes", "wallbox_decision_history_retention_days", "wallbox_decision_history_interval_s",
     "energy_decision_history_enable", "energy_decision_history_max_bytes", "energy_decision_history_retention_days", "energy_decision_history_interval_s",
@@ -5515,13 +5590,13 @@ function e3dc_config_gliederung(): array {
             'text' => 'Verbindung zum E3DC, Speichergrenzen, Ladekurve, Pre-Dump und Unwetterwächter.',
             'seiten' => [
                 ['id' => 'speicher', 'titel' => 'E3DC-Heimspeicher', 'kapitel' => [
-                    $k('e3dc-verbindung', 'Verbindung und Leistungsmesser', 'Zugang zum E3DC (RSCP) und Leistungsmesser am Netzpunkt.', ['E3DC System-Verbindung'], ['woerter' => 'rscp aes wurzelzähler phasendiagnose']),
+                    $k('e3dc-verbindung', 'Verbindung und Leistungsmesser', 'Zugang zum E3DC (RSCP) und Leistungsmesser am Netzpunkt.', ['E3DC System-Verbindung'], ['woerter' => 'rscp aes wurzelzähler phasendiagnose farm farm controller']),
                     $k('speicher-grenzen', 'Speicherdaten und Grenzen', 'Kapazität, Lade- und Entladeleistung, Einspeisegrenze, Notstromreserve.', [$speicher], ['woerter' => 'batterie akku kapazität']),
-                    $k('ladekurve', 'Ladekurve und Tagesziele', 'Zielmodus, Morgen-, Zwischen- und Tagesziel, Kurvenbegrenzung.', [$speicher, $feintuning], ['woerter' => 'zwischenziel morgenpuffer trajektorie']),
+                    $k('ladekurve', 'Ladekurve und Tagesziele', 'Zielmodus, Morgen-, Zwischen- und Tagesziel, Kurvenbegrenzung.', [$speicher, $feintuning], ['woerter' => 'zwischenziel morgenpuffer trajektorie negativer börsenpreis freihalten']),
                     $k('predump', 'Pre-Dump (Akku vorab leeren)', 'Akku vor PV-Spitzen gezielt entladen und welche Verbraucher dafür laufen dürfen.', [$speicher, $feintuning], ['verweise' => [['Reihenfolge der Verbraucher', 'zusammenspiel']]]),
                     $k('abregelschutz', 'Abregelschutz', 'Puffer gegen Abregelung an der Einspeisegrenze.', [$feintuning]),
                     $k('unwetter', 'Unwetterwächter', 'Akku vor Unwetterwarnungen vorladen.', [$speicher], ['woerter' => 'dwd gewitter sturm']),
-                    $k('experimentell', 'Experimentelle Speicherregelung', 'Neue Speicherregelung, Notstrom-Vorhaltung und zentrale PV-Aufteilung (experimentell).', [$speicher], ['woerter' => 'speicherkern neue speicherregelung']),
+                    $k('experimentell', 'Experimentelle Speicherregelung', 'Neue Speicherregelung und Notstrom-Vorhaltung (experimentell).', [$speicher], ['woerter' => 'speicherkern neue speicherregelung']),
                     $k('batterie-manuell', 'Manuelle Batteriesteuerung', 'Akku von Hand laden oder entladen, mit Ablaufzeit.', [$speicher], ['woerter' => 'override laden entladen']),
                 ]],
             ]],
@@ -5549,7 +5624,7 @@ function e3dc_config_gliederung(): array {
                 ]],
                 ['id' => 'waermepumpe', 'titel' => 'Wärmepumpe', 'text' => 'Grundschalter, Anbindung, PV-Überschuss, Warmwasser, Preissteuerung und Schutz der Wärmepumpe.', 'kapitel' => [
                     $k('wp-grund', 'Wärmepumpe: Grundschalter und Automatik', 'Wärmepumpe und Verbrauchsaufzeichnung ein, Automatik.', [$smartHome], ['woerter' => 'logging luxtronik']),
-                    $k('wp-anbindung', 'Wärmepumpe: Anbindung', 'Gerätetyp, Adresse, Wärmequelle, Pufferfühler, SG-Ready.', [$smartHome], ['leer' => 'Erscheint, sobald unter „Grundschalter und Automatik“ das WP-/Verbrauchslogging eingeschaltet ist.', 'verweise' => [['Neue Ansichten mit Anlagenbild einschalten', 'oberflaeche']], 'woerter' => 'luxtronik idm stiebel dimplex shelly']),
+                    $k('wp-anbindung', 'Wärmepumpe: Anbindung', 'Gerätetyp, Adresse, Wärmequelle, Pufferfühler, SG-Ready.', [$smartHome], ['leer' => 'Erscheint, sobald unter „Grundschalter und Automatik“ das WP-/Verbrauchslogging eingeschaltet ist.', 'verweise' => [['Neue Ansichten mit Anlagenbild einschalten', 'oberflaeche']], 'woerter' => 'luxtronik idm stiebel dimplex shelly ovum mira']),
                     $k('wp-pv', 'Wärmepumpe: PV-Überschuss', 'Zieltemperaturen, Freigabe, Saison, PV-Automatik.', [$smartHome], ['leer' => $wpLeer, 'verweise' => [['Reihenfolge Wärmepumpe, Wallbox und Heizstab', 'zusammenspiel']], 'woerter' => 'boost']),
                     $k('wp-ww', 'Wärmepumpe: Warmwasser und Zirkulation', 'Zeitprogramm für Warmwasser und Zirkulation.', [$smartHome], ['leer' => $wpLeer, 'woerter' => 'zeitprogramm']),
                     $k('wp-tarif', 'Wärmepumpe: Preis und Netzstrom', 'Tariffenster-Heizen, Wärmeziel, Negativpreis-Netzboost.', [$smartHome], ['verweise' => [['Tarif selbst einstellen', 'tarif'], ['Negative Preise für Akku und Wallbox', 'negativpreis']], 'woerter' => 'tarifheizen']),
@@ -6850,6 +6925,8 @@ async function readConfirmedConfigJson(response) {
         <input type="hidden" name="save_all" value="1">
         <input type="hidden" name="config_auto_install_confirmed" id="configAutoInstallConfirmed" value="0">
         <?php
+            // Gilt nur, solange kein Typ gespeichert ist.
+            $defaults['wb_native_type'] = e3dcWallbox1UnsetTypeDefault(array_map(fn($entry) => $entry['value'] ?? '', $config));
             $configSettingRequirements = e3dc_config_setting_requirements();
             $configRequirementKeys = array_keys($configSettingRequirements);
             array_walk_recursive($configSettingRequirements, function($value, $key) use (&$configRequirementKeys) {
@@ -6920,12 +6997,12 @@ async function readConfirmedConfigJson(response) {
             elseif ($simpleHasAddress('shelly_3em_ip')) $simpleDetectedWpType = '3';
             $simpleWpType = trim($simpleRaw('wp_type', '-1'));
             if (is_numeric($simpleWpType)) $simpleWpType = (string)(int)$simpleWpType;
-            if (!in_array($simpleWpType, ['-1', '0', '1', '2', '3', '4', '5', '6', '7'], true)) {
+            if (!in_array($simpleWpType, ['-1', '0', '1', '2', '3', '4', '5', '6', '7', '8'], true)) {
                 $simpleWpType = $simpleDetectedWpType;
             } elseif ($simpleWpType === '-1' && $simpleLuxEnabled && $simpleDetectedWpType !== '-1') {
                 $simpleWpType = $simpleDetectedWpType;
             }
-            $simpleWbType1 = normalizeWallboxTypeConfig($simpleRaw('wb_native_type', 'e3dc_auto'));
+            $simpleWbType1 = normalizeWallboxTypeConfig($simpleRaw('wb_native_type')) ?: $defaults['wb_native_type'];
             $simpleWbType2Present = array_key_exists('wb_native_type2', $config);
             $simpleWbType2Raw = $simpleWbType2Present
                 ? trim($simpleRaw('wb_native_type2', ''))
@@ -6961,6 +7038,7 @@ async function readConfirmedConfigJson(response) {
                 '5' => 'Dimplex WPM Touch',
                 '6' => 'E3DC Leistungsmesser (PM)',
                 '7' => 'MQTT-Wärmepumpe (nur Anzeige)',
+                '8' => 'OVUM MIRA (nur Anzeige)',
             ];
             $simpleWpIpKey = [
                 '0' => 'luxtronik_ip',
@@ -6970,6 +7048,7 @@ async function readConfirmedConfigJson(response) {
                 '4' => 'stiebel_isg_ip',
                 '5' => 'dimplex_ip',
                 '6' => 'wp_e3dc_pm_index',
+                '8' => 'ovum_ip',
             ][$simpleWpType] ?? '';
             $simpleWpIpValue = $simpleWpIpKey !== '' ? trim($simpleRaw($simpleWpIpKey, '')) : '';
             $simpleWpSummary = $simpleWpType !== '-1'
@@ -7129,7 +7208,7 @@ async function readConfirmedConfigJson(response) {
                                     <select class="form-select config-input" name="values[direct_marketing_eeg_rate_source]" data-simple-config-field>
                                         <option value="manual" <?= $simpleRaw('direct_marketing_eeg_rate_source', 'manual') === 'manual' ? 'selected' : '' ?>>Manuell / Sondertarif</option>
                                         <option value="bnetza_archive" <?= $simpleRaw('direct_marketing_eeg_rate_source', 'manual') === 'bnetza_archive' ? 'selected' : '' ?>>BNetzA Archiv automatisch</option>
-                                        <option value="bnetza_current_2026_02" <?= $simpleRaw('direct_marketing_eeg_rate_source', 'manual') === 'bnetza_current_2026_02' ? 'selected' : '' ?>>BNetzA aktuell</option>
+                                        <option value="bnetza_current_2026_02" <?= $simpleRaw('direct_marketing_eeg_rate_source', 'manual') === 'bnetza_current_2026_02' ? 'selected' : '' ?>>BNetzA fest 01.02.2026-31.07.2026</option>
                                     </select>
                                 </div>
                                 <div class="col-md-6">
@@ -7198,7 +7277,7 @@ async function readConfirmedConfigJson(response) {
                             <input type="text" name="values[wb_native_ip2]" class="form-control config-input" data-simple-config-field value="<?= $simpleVal('wb_native_ip2') ?>">
                         </div>
                     </div>
-                    <div class="config-simple-hint mt-2">Ladepunkt-Details, Phasen und Treiber-Feinheiten bleiben in der erweiterten Ansicht.</div>
+                    <div class="config-simple-hint mt-2">Neue Anlagen beginnen mit „Keine Wallbox“; auch eine E3/DC-Wallbox hier einmal auswählen. Ladepunkt-Details, Phasen und Treiber-Feinheiten bleiben in der erweiterten Ansicht.</div>
                 </section>
 
                 <section class="config-simple-section" id="config-simple-heatpump">
@@ -7226,7 +7305,7 @@ async function readConfirmedConfigJson(response) {
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wp_type'] ?? '') ?>">Typ</label>
                             <select class="form-select config-input" name="values[wp_type]" id="simple_wp_type" data-simple-config-field data-simple-initial-wp-type="<?= htmlspecialchars($simpleWpType, ENT_QUOTES) ?>" onchange="updateSimpleWpFields(this.value);">
                                 <?php foreach ($simpleWpOptions as $wpValue => $wpLabel): ?>
-                                    <option value="<?= htmlspecialchars($wpValue) ?>" <?= $simpleWpType === $wpValue ? 'selected' : '' ?>><?= htmlspecialchars($wpLabel) ?></option>
+                                    <option value="<?= htmlspecialchars((string)$wpValue) ?>" <?= $simpleWpType === (string)$wpValue ? 'selected' : '' ?>><?= htmlspecialchars($wpLabel) ?></option>
                                 <?php endforeach; ?>
                             </select>
                         </div>
@@ -7253,6 +7332,10 @@ async function readConfirmedConfigJson(response) {
                         <div class="col-md-6 simple-wp-ip" data-simple-wp-types="3" style="display: <?= $simpleWpType === '3' ? 'block' : 'none' ?>;">
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['shelly_3em_ip'] ?? '') ?>">Shelly Pro3EM IP</label>
                             <input type="text" name="values[shelly_3em_ip]" class="form-control config-input" data-simple-config-field value="<?= $simpleVal('shelly_3em_ip') ?>">
+                        </div>
+                        <div class="col-md-6 simple-wp-ip" data-simple-wp-types="8" style="display: <?= $simpleWpType === '8' ? 'block' : 'none' ?>;">
+                            <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['ovum_ip'] ?? '') ?>">OVUM IP-Adresse</label>
+                            <input type="text" name="values[ovum_ip]" class="form-control config-input" data-simple-config-field value="<?= $simpleVal('ovum_ip') ?>">
                         </div>
                         <div class="col-md-6 simple-wp-ip" data-simple-wp-types="6" style="display: <?= $simpleWpType === '6' ? 'block' : 'none' ?>;">
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wp_e3dc_pm_index'] ?? '') ?>">E3DC PM-Index (0..7)</label>
@@ -7384,12 +7467,13 @@ async function readConfirmedConfigJson(response) {
                     '4' => 'Stiebel Eltron ISG / WPM',
                     '5' => 'Dimplex WPM Touch / NWPM',
                     '6' => 'E3DC Leistungsmesser (PM)',
-                    '7' => 'MQTT-Wärmepumpe (nur Anzeige)'
+                    '7' => 'MQTT-Wärmepumpe (nur Anzeige)',
+                    '8' => 'OVUM MIRA (nur Anzeige)'
                 ][$wp_type_val] ?? 'Keine Wärmepumpe';
                 $showWpSourceControls = $isLuxEnabled && in_array($wp_type_val, ['0','1'], true);
                 // Die Wärmequelle ist eine Eigenschaft jeder Wärmepumpe (Anzeige, COP-Farben, Quell-Erholung).
                 $showWpSourceTypeSelector = $isLuxEnabled && in_array($wp_type_val, ['0','1','3','4','5','6'], true);
-                $showShellySgControls = $isLuxEnabled && in_array($wp_type_val, ['-1','0','7'], true);
+                $showShellySgControls = $isLuxEnabled && in_array($wp_type_val, ['-1','0','7','8'], true);
                 $shellySgConfigured = !in_array(strtolower(trim((string)$val('shelly_sg_ip'))), ['', '0', '0.0.0.0'], true);
                 $wpPriceBoostSeparateTargets = in_array($wp_type_val, ['0', '1'], true);
                 // Stiebel ISG schaltet über den eigenen SG-Ready-Ausgang, sobald das Schreiben eingeschaltet ist;
@@ -7449,19 +7533,20 @@ async function readConfirmedConfigJson(response) {
                         <div class="small text-muted mt-2">
                             <?= $wp_type_val === '7'
                                 ? "MQTT-Anzeige aktiv. Steuerung weiter über SG-Ready/Shelly bzw. extern gemäß den vorhandenen Einstellungen."
+                                : ($wp_type_val === '8' ? "OVUM-Anzeige aktiv: Messwerte werden nur gelesen, die Wärmepumpe wird nicht gesteuert."
                                 : ($isLuxEnabled
                                 ? ($autoModeEnabled
                                     ? "Aktiv: Logging plus PV-/Preis-Regelung für " . htmlspecialchars($wpTypeName) . "."
                                     : "Nur Logging: Verbrauch wird für Prognose/ML erfasst, WP/WB/Heizstab bleiben autonom.")
                                 : ($isClimateEnabled
                                     ? "Klima-Messung aktiv: Verbrauch wird separat erfasst; WP-Schaltbefehle bleiben aus."
-                                    : "Aus: keine Smart-Home-Erfassung und keine WP-Schaltbefehle.")) ?>
+                                    : "Aus: keine Smart-Home-Erfassung und keine WP-Schaltbefehle."))) ?>
                         </div>
                     </div>
                 </div>
                 <?php e3dc_kapitel('wp-anbindung'); ?>
                 <div class="row g-2 mb-3">
-                    <?php if ($isLuxEnabled || in_array($wp_type_val, ['2', '7'], true)): ?>
+                    <?php if ($isLuxEnabled || in_array($wp_type_val, ['2', '7', '8'], true)): ?>
                     <div class="col-md-6">
                         <div class="row g-2">
                             <div class="col-12">
@@ -7476,6 +7561,7 @@ async function readConfirmedConfigJson(response) {
                                     <option value="5" <?= ($wp_type_val === '5') ? 'selected' : '' ?>>Dimplex WPM Touch / NWPM</option>
                                     <option value="6" <?= ($wp_type_val === '6') ? 'selected' : '' ?>>E3DC Leistungsmesser (PM)</option>
                                     <option value="7" <?= ($wp_type_val === '7') ? 'selected' : '' ?>>MQTT-Wärmepumpe (nur Anzeige)</option>
+                                    <option value="8" <?= ($wp_type_val === '8') ? 'selected' : '' ?>>OVUM MIRA (nur Anzeige)</option>
                                 </select>
                                 <div class="small text-muted mt-1">
                                     Heizstab/BWWP bitte nicht als Wärmepumpe auswählen, sondern unten als Zusatzverbraucher konfigurieren.
@@ -7509,6 +7595,21 @@ async function readConfirmedConfigJson(response) {
                                     <option value="stiebel_puffer" <?= ($wpBufferSensor === 'stiebel_puffer') ? 'selected' : '' ?>>Pufferfühler der Stiebel-ISG</option>
                                 </select>
                                 <?= $configValidationMarker('wp_buffer_sensor') ?>
+                            </div>
+                            <div class="col-12 mt-2">
+                                <?php $wpOutdoorSensor = strtolower((string)($val('wp_outdoor_sensor') ?: 'none')); ?>
+                                <label class="config-label text-info" for="conf_wp_outdoor_sensor" data-tooltip="<?= htmlspecialchars($tooltipMap['wp_outdoor_sensor'] ?? '') ?>">Eigener Außenfühler (experimentell)</label>
+                                <select class="form-select config-input" name="values[wp_outdoor_sensor]" id="conf_wp_outdoor_sensor" onchange="document.getElementById('wp-outdoor-sensor-ip-row').classList.toggle('d-none', this.value !== 'shelly');">
+                                    <option value="none" <?= in_array($wpOutdoorSensor, ['shelly', 'mqtt'], true) ? '' : 'selected' ?>>Keiner – Außentemperatur der Wärmepumpe</option>
+                                    <option value="shelly" <?= ($wpOutdoorSensor === 'shelly') ? 'selected' : '' ?>>Shelly mit Temperaturfühler</option>
+                                    <option value="mqtt" <?= ($wpOutdoorSensor === 'mqtt') ? 'selected' : '' ?>>MQTT-Thema (Basis)/in/heatpump/outside_temp</option>
+                                </select>
+                                <?= $configValidationMarker('wp_outdoor_sensor') ?>
+                                <div class="small text-muted mt-1">Den Fühler im Schatten anbringen, am besten an der Nordseite, mit Abstand zu Fenstern und Lüftungen und nicht im Luftstrom des Außengeräts. Fällt er aus, gilt wieder die Wärmepumpe. Batteriefühler schlafen meist und lassen sich nur über MQTT nutzen.</div>
+                            </div>
+                            <div class="col-12 mt-2 <?= ($wpOutdoorSensor === 'shelly') ? '' : 'd-none' ?>" id="wp-outdoor-sensor-ip-row">
+                                <label class="config-label text-info" for="conf_wp_outdoor_sensor_ip" data-tooltip="<?= htmlspecialchars($tooltipMap['wp_outdoor_sensor_ip'] ?? '') ?>">IP-Adresse des Außenfühlers (nur Shelly)</label>
+                                <input type="text" name="values[wp_outdoor_sensor_ip]" id="conf_wp_outdoor_sensor_ip" class="form-control config-input" value="<?= $val('wp_outdoor_sensor_ip') ?>" placeholder="z.B. 192.0.2.95">
                             </div>
                             <?php if ($wp_type_val === '1'): ?>
                                 <div class="col-12 mt-2">
@@ -7827,8 +7928,10 @@ async function readConfirmedConfigJson(response) {
                                     <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['hs_auto_mode'] ?? '') ?>">PV-Auto-Modus</label>
                                     <select class="form-select config-input" name="values[hs_auto_mode]">
                                         <option value="1" <?= $isTrue('hs_auto_mode') ? 'selected' : '' ?>>Aktiviert</option>
-                                        <option value="0" <?= !$isTrue('hs_auto_mode') ? 'selected' : '' ?>>Manuell</option>
+                                        <option value="0" <?= !$isTrue('hs_auto_mode') && trim($val('hs_auto_mode')) !== '2' ? 'selected' : '' ?>>Manuell</option>
+                                        <option value="2" <?= trim($val('hs_auto_mode')) === '2' ? 'selected' : '' ?>>Nur bei negativem Börsenpreis (experimentell)</option>
                                     </select>
+                                    <?= $configValidationMarker('hs_auto_mode') ?>
                                 </div>
                             <?php elseif ($wp_type_val === '3'): ?>
                                 <div class="col-12 mt-2">
@@ -7875,6 +7978,13 @@ async function readConfirmedConfigJson(response) {
                                     <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['hs_min_soc'] ?? '') ?>">Mindest-SOC (%)</label>
                                     <input type="number" name="values[hs_min_soc]" class="form-control config-input" value="<?= $val('hs_min_soc') ?>" placeholder="20">
                                     <div class="text-muted" style="font-size:0.72rem;">Batterie-Reserve vor WP-Start</div>
+                                </div>
+                            <?php elseif ($wp_type_val === '8'): ?>
+                                <div class="col-12 mt-2">
+                                    <label class="config-label text-info fw-bold" for="conf_ovum_ip" data-tooltip="<?= htmlspecialchars($tooltipMap['ovum_ip'] ?? '') ?>">OVUM IP-Adresse</label>
+                                    <input type="text" name="values[ovum_ip]" id="conf_ovum_ip" class="form-control config-input" value="<?= $val('ovum_ip') ?>" placeholder="z.B. 192.0.2.90">
+                                    <?= $configValidationMarker('ovum_ip') ?>
+                                    <div class="small text-muted mt-1">Experimentell und nur Anzeige: E3DC-Control liest die Messwerte und steuert die Wärmepumpe nicht. Voraussetzung ist ein MIRA-Regler ab Softwarestand 1.1.3. Am Display der Wärmepumpe Modbus TCP einschalten und den Modbus-Login-Code ausschalten. Die Auswahl „Warmwasser/Heizstab bei negativem Börsenpreis“ wirkt für diese Wärmepumpe nicht.</div>
                                 </div>
                             <?php elseif ($wp_type_val === '6'): ?>
                                 <div class="col-12 mt-2">
@@ -7978,9 +8088,11 @@ async function readConfirmedConfigJson(response) {
                                     <div class="col-6 col-md-2">
                                         <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['hs_auto_mode'] ?? '') ?>">PV-Auto</label>
                                         <select class="form-select config-input" name="values[hs_auto_mode]">
-                                            <option value="1" <?= $isTrue('hs_auto_mode') ? 'selected' : '' ?>>Aktiv</option>
-                                            <option value="0" <?= !$isTrue('hs_auto_mode') ? 'selected' : '' ?>>Manuell</option>
+                                            <option value="1" <?= $isTrue('hs_auto_mode') ? 'selected' : '' ?>>Aktiviert</option>
+                                            <option value="0" <?= !$isTrue('hs_auto_mode') && trim($val('hs_auto_mode')) !== '2' ? 'selected' : '' ?>>Manuell</option>
+                                            <option value="2" <?= trim($val('hs_auto_mode')) === '2' ? 'selected' : '' ?>>Nur bei negativem Börsenpreis (experimentell)</option>
                                         </select>
+                                        <?= $configValidationMarker('hs_auto_mode') ?>
                                     </div>
                                 </div>
                             </div>
@@ -8437,7 +8549,7 @@ async function readConfirmedConfigJson(response) {
                         <option value="<?= $val('wp_pv_control_mode') ?>" selected>Ungültige gespeicherte Betriebsart – bitte auswählen</option>
                         <?php endif; ?>
                     </select>
-                    <p class="small text-muted mb-2" data-wp-mode-description>Vorhandene Werte bleiben erhalten. Messwertgeführt zählt die tatsächliche Überbrückung. Verbrauchte Wh-Kontingente sperren die Brücke. Bei PV-Deckung bleibt der Boost stehen. Im Messwertbetrieb schützt die Mindestlaufzeit beim Kontingentende und bei Unterstützung auf 0. Der Netzstopp greift bei mehr als 2.500 W WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) über 30 Sekunden mit frischen Daten; Hausanschlussgrenzen wirken sofort. Eine Quelle auf 0 erlaubt keine zusätzliche Unterstützung.</p>
+                    <p class="small text-muted mb-2" data-wp-mode-description>Vorhandene Werte bleiben erhalten. Messwertgeführt zählt die tatsächliche Überbrückung. Verbrauchte Wh-Kontingente sperren die Brücke. Bei PV-Deckung bleibt der Boost stehen. Im Messwertbetrieb schützt die Mindestlaufzeit beim Kontingentende und bei Unterstützung auf 0. Der Netzstopp greift bei mehr als 2.500 W WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) über 30 Sekunden mit frischen Daten; Hausanschlussgrenzen wirken sofort. Eine Quelle auf 0 gibt nichts frei; bei Wolken gilt im Messwertbetrieb nur die Wolkenüberbrückung.</p>
                     <div class="rounded bg-body-tertiary p-3 my-2" data-wp-measured-only <?= $val('wp_pv_control_mode') === 'measured' ? '' : 'hidden' ?>>
                         <label for="wpPvBridgePreset" class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['ui_wp_bridge_preset'] ?? '') ?>">Wolkenüberbrückung voreinstellen</label>
                         <?php
@@ -8608,6 +8720,17 @@ async function readConfirmedConfigJson(response) {
                     <div class="col-3 col-md-2"><label class="config-label text-danger" data-tooltip="<?= htmlspecialchars($tooltipMap['wwbis'] ?? '') ?>">Ende (Dezimal)</label><input type="number" step="0.1" name="values[wwbis]" class="form-control config-input bg-danger bg-opacity-10" value="<?= $val('wwbis') ?>" placeholder="24.0"></div>
                     <div class="col-3 col-md-2"><label class="config-label text-danger" data-tooltip="<?= htmlspecialchars($tooltipMap['ww_normal'] ?? '') ?>">Temp Normal</label><input type="number" step="0.1" name="values[ww_normal]" class="form-control config-input bg-danger bg-opacity-10" value="<?= $val('ww_normal') ?>" placeholder="45.0"></div>
                     <div class="col-3 col-md-2"><label class="config-label text-danger" data-tooltip="<?= htmlspecialchars($tooltipMap['ww_eco'] ?? '') ?>">Temp Eco</label><input type="number" step="0.1" name="values[ww_eco]" class="form-control config-input bg-danger bg-opacity-10" value="<?= $val('ww_eco') ?>" placeholder="35.0"></div>
+                    <div class="col-12 col-md-8">
+                        <label class="config-label text-danger" for="conf_ww_negative_price_mode" data-tooltip="<?= htmlspecialchars($tooltipMap['ww_negative_price_mode'] ?? '') ?>">Warmwasser bei negativem Börsenpreis (experimentell)</label>
+                        <select class="form-select config-input" name="values[ww_negative_price_mode]" id="conf_ww_negative_price_mode" onchange="document.querySelectorAll('.ww-heater-row').forEach(row => row.classList.toggle('d-none', this.value !== '2'));">
+                            <?php foreach (['0' => 'Wie gewohnt (Standard)', '1' => 'Wärmepumpe wartet auf das Fenster', '2' => 'Heizstab der Wärmepumpe heizt im Fenster (nur Luxtronik)'] as $wwPriceMode => $wwPriceLabel): ?>
+                            <option value="<?= $wwPriceMode ?>" <?= (string)$val('ww_negative_price_mode') === (string)$wwPriceMode ? 'selected' : '' ?>><?= htmlspecialchars($wwPriceLabel) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                        <?= $configValidationMarker('ww_negative_price_mode') ?>
+                    </div>
+                    <div class="col-6 col-md-4 ww-heater-row <?= (string)$val('ww_negative_price_mode') === '2' ? '' : 'd-none' ?>"><label class="config-label text-danger" for="conf_ww_heater_power_w" data-tooltip="<?= htmlspecialchars($tooltipMap['ww_heater_power_w'] ?? '') ?>">Leistung des Heizstabs (W)</label><input type="number" min="0" step="100" name="values[ww_heater_power_w]" id="conf_ww_heater_power_w" class="form-control config-input bg-danger bg-opacity-10" value="<?= $val('ww_heater_power_w') ?>" placeholder="leer = gesperrt"></div>
+                    <div class="col-6 col-md-6 ww-heater-row <?= (string)$val('ww_negative_price_mode') === '2' ? '' : 'd-none' ?>"><label class="config-label text-danger" for="conf_ww_heater_wp_max_idle_days" data-tooltip="<?= htmlspecialchars($tooltipMap['ww_heater_wp_max_idle_days'] ?? '') ?>">Wärmepumpe spätestens nach … Tagen wieder laufen lassen</label><input type="number" min="0" step="1" name="values[ww_heater_wp_max_idle_days]" id="conf_ww_heater_wp_max_idle_days" class="form-control config-input bg-danger bg-opacity-10" value="<?= $val('ww_heater_wp_max_idle_days') ?>" placeholder="30"></div>
 
                     <div class="col-12 mt-2"><div class="fw-bold text-danger small mb-1"><i class="fas fa-sync me-1"></i>Zirkulationspumpe (Reg 10070)</div></div>
                     <div class="col-6 col-md-2"><label class="config-label text-danger" data-tooltip="<?= htmlspecialchars($tooltipMap['ww_circ_von'] ?? '') ?>">Start (Dezimal)</label><input type="number" step="0.1" name="values[ww_circ_von]" class="form-control config-input bg-danger bg-opacity-10" value="<?= $val('ww_circ_von') ?>" placeholder="5.5"></div>
@@ -8856,6 +8979,7 @@ async function readConfirmedConfigJson(response) {
                             <option value="e3dc" <?= ($wbTypeDisplay === 'e3dc') ? 'selected' : '' ?>>E3/DC-Altbestand / WBchar6 explizit</option>
                             <option value="dummy" <?= ($wbTypeDisplay === 'dummy') ? 'selected' : '' ?>>Dummy / Test</option>
                         </select>
+                        <div class="small text-muted mt-1">Neue Anlagen beginnen ohne Wallbox; auch eine E3/DC-Wallbox hier einmal auswählen.</div>
                     </div>
 
                     <div class="col-md-6" data-wallbox-column="1" id="wb_model_1_wrap"  style="<?= ($wbTypeDisplay === 'e3dc_multi') ? '' : 'display: none;' ?>">
@@ -9612,7 +9736,7 @@ async function readConfirmedConfigJson(response) {
                             </div>
                             <?php
                                 /* Wärmepumpe im Hauswert. Alias-Tabelle identisch zu
-                                   storage_manager.augment_consumer_live / Storage/predump.py; unbekannte Altwerte bleiben
+                                   storage_manager.augment_consumer_live; unbekannte Altwerte bleiben
                                    als eigene, vorausgewählte Option sichtbar (nichts wird stillschweigend verworfen). */
                                 $wpSplitRaw = trim($rawVal('storage_home_wp_split'));
                                 $wpSplitNorm = strtolower($wpSplitRaw);
@@ -10710,7 +10834,7 @@ async function readConfirmedConfigJson(response) {
                             <select class="form-select config-input" name="values[direct_marketing_eeg_rate_source]" id="conf_direct_marketing_eeg_rate_source">
                                 <option value="manual" <?= ($val('direct_marketing_eeg_rate_source') === 'manual') ? 'selected' : '' ?>>Manuell / Sondertarif</option>
                                 <option value="bnetza_archive" <?= ($val('direct_marketing_eeg_rate_source') === 'bnetza_archive') ? 'selected' : '' ?>>BNetzA Archiv automatisch</option>
-                                <option value="bnetza_current_2026_02" <?= ($val('direct_marketing_eeg_rate_source') === 'bnetza_current_2026_02') ? 'selected' : '' ?>>BNetzA aktuell 01.02.2026-31.07.2026</option>
+                                <option value="bnetza_current_2026_02" <?= ($val('direct_marketing_eeg_rate_source') === 'bnetza_current_2026_02') ? 'selected' : '' ?>>BNetzA fest 01.02.2026-31.07.2026</option>
                             </select>
                             <?= $configValidationMarker('direct_marketing_eeg_rate_source') ?>
                         </div>
@@ -10768,6 +10892,51 @@ async function readConfirmedConfigJson(response) {
                             <div class="small mt-1" id="directMarketingEegRateStatus"></div>
                         </div>
                     </div>
+                    <div class="row g-3 mt-1">
+                        <div class="col-md-6">
+                            <label class="config-label" for="conf_direct_marketing_eeg_smart_meter_date" data-tooltip="<?= htmlspecialchars($tooltipMap['direct_marketing_eeg_smart_meter_date'] ?? '') ?>">Einbau des intelligenten Messsystems</label>
+                            <input type="date" class="form-control config-input" name="values[direct_marketing_eeg_smart_meter_date]" id="conf_direct_marketing_eeg_smart_meter_date" value="<?= $val('direct_marketing_eeg_smart_meter_date') ?>">
+                            <small class="text-body-secondary">Ohne Messsystem leer lassen.</small>
+                            <?= $configValidationMarker('direct_marketing_eeg_smart_meter_date') ?>
+                        </div>
+                        <div class="col-md-6">
+                            <input type="hidden" name="values[direct_marketing_eeg_negative_price_voluntary]" value="0">
+                            <input class="form-check-input" type="checkbox" name="values[direct_marketing_eeg_negative_price_voluntary]" value="1" id="conf_direct_marketing_eeg_negative_price_voluntary" <?= $isTrue('direct_marketing_eeg_negative_price_voluntary') ? 'checked' : '' ?>>
+                            <label class="config-label" for="conf_direct_marketing_eeg_negative_price_voluntary" data-tooltip="<?= htmlspecialchars($tooltipMap['direct_marketing_eeg_negative_price_voluntary'] ?? '') ?>">Freiwillig in die neue Regel gewechselt (erster Teil)</label>
+                            <div class="small text-body-secondary">Der mögliche Zuschlag von 0,6 ct/kWh steht unter EU-Vorbehalt und wird nicht automatisch addiert.</div>
+                        </div>
+                    </div>
+                    <details class="mt-3 border rounded p-3" <?= $val('direct_marketing_eeg_part2_kwp') !== '' ? 'open' : '' ?>>
+                        <summary class="fw-semibold">Erweiterung (zweiter Anlagenteil)</summary>
+                        <div class="row g-3 mt-1">
+                            <div class="col-md-4">
+                                <label class="config-label" for="conf_direct_marketing_eeg_part2_commissioning_date" data-tooltip="<?= htmlspecialchars($tooltipMap['direct_marketing_eeg_part2_commissioning_date'] ?? '') ?>">Inbetriebnahme</label>
+                                <input type="date" class="form-control config-input" name="values[direct_marketing_eeg_part2_commissioning_date]" id="conf_direct_marketing_eeg_part2_commissioning_date" value="<?= $val('direct_marketing_eeg_part2_commissioning_date') ?>">
+                                <?= $configValidationMarker('direct_marketing_eeg_part2_commissioning_date') ?>
+                            </div>
+                            <div class="col-md-4">
+                                <label class="config-label" for="conf_direct_marketing_eeg_part2_kwp" data-tooltip="<?= htmlspecialchars($tooltipMap['direct_marketing_eeg_part2_kwp'] ?? '') ?>">Leistung in kWp</label>
+                                <input type="number" step="any" class="form-control config-input" name="values[direct_marketing_eeg_part2_kwp]" id="conf_direct_marketing_eeg_part2_kwp" value="<?= $val('direct_marketing_eeg_part2_kwp') ?>">
+                                <?= $configValidationMarker('direct_marketing_eeg_part2_kwp') ?>
+                            </div>
+                            <div class="col-md-4">
+                                <label class="config-label" for="conf_direct_marketing_eeg_part2_tariff_ct" data-tooltip="<?= htmlspecialchars($tooltipMap['direct_marketing_eeg_part2_tariff_ct'] ?? '') ?>">Vergütung in ct/kWh</label>
+                                <input type="number" step="any" class="form-control config-input" name="values[direct_marketing_eeg_part2_tariff_ct]" id="conf_direct_marketing_eeg_part2_tariff_ct" value="<?= $val('direct_marketing_eeg_part2_tariff_ct') ?>" placeholder="Automatisch">
+                                <?= $configValidationMarker('direct_marketing_eeg_part2_tariff_ct') ?>
+                            </div>
+                        </div>
+                        <button type="button" class="btn btn-sm btn-outline-success mt-2" id="eegPart2Apply">BNetzA-Tabelle übernehmen</button>
+                        <span class="small ms-1" id="eegPart2Status" role="status"></span>
+                        <p class="small text-body-secondary mt-2 mb-0">Für die automatische Auswahl die Vergütung leer lassen. Anlagenart und Einspeiseart gelten für beide Teile. Die Dachflächen enthalten die Erweiterung bereits.</p>
+                    </details>
+                    <div class="fw-semibold mt-3" role="status" id="eegShareStatus"></div>
+                    <div class="small text-body-secondary">Bei gemeinsamem Zähler ist die Aufteilung nach kWp je Viertelstunde eine Näherung. Unter 100 kWp gilt die Regel frühestens ab dem Folgejahr des Einbaus, unter 2 kWp entfällt sie.</div>
+                    </div>
+                    <div class="mt-3">
+                        <label class="config-label" for="conf_grid_base_fee_eur_month" data-tooltip="<?= htmlspecialchars($tooltipMap['grid_base_fee_eur_month'] ?? '') ?>">Grundpreis für Strombezug in Euro pro Monat</label>
+                        <input type="number" step="any" class="form-control config-input" name="values[grid_base_fee_eur_month]" id="conf_grid_base_fee_eur_month" value="<?= $val('grid_base_fee_eur_month') ?>" placeholder="Ohne Grundpreis">
+                        <?= $configValidationMarker('grid_base_fee_eur_month') ?>
+                        <small class="text-body-secondary">Leer lassen, um den Grundpreis beim Saldo wegzulassen.</small>
                     </div>
                 </div>
                 <?php e3dc_kapitel('dv'); ?>
@@ -12134,6 +12303,48 @@ async function readConfirmedConfigJson(response) {
 	                                <div class="small text-muted mt-2">Aktuell: PM <?= htmlspecialchars($e3dcPmIndex, ENT_QUOTES, 'UTF-8') ?>.</div>
 	                            </div>
 	                        </div>
+
+                        <div class="col-12">
+                            <div class="rounded-3 border border-secondary border-opacity-25 p-3" id="farm-devices-editor">
+                                <div class="fw-bold mb-1" data-tooltip="<?= htmlspecialchars($tooltipMap['farm_devices_config'] ?? '') ?>"><i class="fas fa-layer-group me-2 text-info"></i>Weitere E3DC der Farm (nur Anzeige) <span class="badge text-bg-secondary">experimentell</span></div>
+                                <div class="small text-muted mb-2">Nur bei einer E3DC-Farm: die einzelnen Geräte neben dem Farm Controller eintragen. Sie werden nur gelesen, immer über Port 5033; Benutzer und Passwörter von oben gelten mit. Summen und Regelung bleiben beim Farm Controller.</div>
+                                <input type="hidden" name="values[farm_devices_config]" value="<?= $e3dcEsc('farm_devices_config') ?>" data-farm-devices-json>
+                                <div data-farm-devices-rows></div>
+                                <button type="button" class="btn btn-sm btn-outline-info" data-farm-devices-add><i class="fas fa-plus me-1"></i>Gerät hinzufügen</button>
+                                <?= $configValidationMarker('farm_devices_config') ?>
+                            </div>
+                            <script>
+                            (() => {
+                                const box = document.getElementById('farm-devices-editor');
+                                const store = box.querySelector('[data-farm-devices-json]');
+                                const rows = box.querySelector('[data-farm-devices-rows]');
+                                const collect = () => {
+                                    const list = [...rows.children].map(row => ({
+                                        name: row.querySelector('[data-farm-name]').value.trim(),
+                                        ip: row.querySelector('[data-farm-ip]').value.trim()
+                                    })).filter(device => device.name || device.ip);
+                                    store.value = list.length ? JSON.stringify(list) : '';
+                                };
+                                const add = device => {
+                                    const row = document.createElement('div');
+                                    row.className = 'row g-2 mb-2 align-items-center';
+                                    row.innerHTML = '<div class="col-12 col-sm-5"><input type="text" class="form-control config-input" maxlength="32" placeholder="Name, z. B. ONE Süd" aria-label="Name des Geräts" data-farm-name></div>'
+                                        + '<div class="col-8 col-sm-5"><input type="text" class="form-control config-input" maxlength="64" placeholder="IP-Adresse" aria-label="IP-Adresse des Geräts" inputmode="decimal" data-farm-ip></div>'
+                                        + '<div class="col-4 col-sm-2"><button type="button" class="btn btn-sm btn-outline-danger">Entfernen</button></div>';
+                                    row.querySelector('[data-farm-name]').value = device.name || '';
+                                    row.querySelector('[data-farm-ip]').value = device.ip || '';
+                                    row.querySelector('button').addEventListener('click', () => { row.remove(); rows.dispatchEvent(new Event('input', {bubbles: true})); });
+                                    rows.appendChild(row);
+                                    return row;
+                                };
+                                rows.addEventListener('input', collect);
+                                box.querySelector('[data-farm-devices-add]').addEventListener('click', () => add({}).querySelector('input').focus());
+                                let devices = [];
+                                try { devices = JSON.parse(store.value || '[]'); } catch (_error) {}
+                                (Array.isArray(devices) ? devices : []).forEach(device => add(device || {}));
+                            })();
+                            </script>
+                        </div>
                     </div>
                 </div>
                 <?php endif; ?>
@@ -12742,12 +12953,6 @@ async function readConfirmedConfigJson(response) {
                             </select>
                             <?= $configValidationMarker('speicherkern_fuehrung_dv_test_enable') ?>
                             <p class="small text-muted mb-3">Nur für Feldtests: wirkt zusammen mit dem Schalter darüber und erst nach einem Neustart des Speicherdienstes; Ausschalten wirkt sofort.</p>
-                            <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['storage_central_pv_split_enable'] ?? '') ?>">Zentrale PV-Aufteilung Akku/Wallbox (experimentell)</label>
-                            <select class="form-select config-input" name="values[storage_central_pv_split_enable]">
-                                <option value="0" <?= !$sbool('storage_central_pv_split_enable') ? 'selected' : '' ?>>Aus (Standard)</option>
-                                <option value="1" <?= $sbool('storage_central_pv_split_enable') ? 'selected' : '' ?>>Ein</option>
-                            </select>
-                            <?= $configValidationMarker('storage_central_pv_split_enable') ?>
                             <div class="mt-3 fw-bold">Experimentell: Notstrom-Vorhaltung</div>
                             <p class="small text-muted">Halten bedeutet nachts mehr Netzbezug; Netzladen kostet den Bezugspreis. Verluste und Notstromfähigkeit der Anlage prüft E3DC-Control nicht.</p>
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['storage_backup_hold_enable'] ?? '') ?>">Notstrom-Vorhaltung</label>
@@ -12777,6 +12982,9 @@ async function readConfirmedConfigJson(response) {
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['storage_backup_grid_price_limit_ct'] ?? '') ?>">Höchster Bezugspreis (ct/kWh)</label>
                             <input type="number" step="0.01" class="form-control config-input" name="values[storage_backup_grid_price_limit_ct]" value="<?= $sv('storage_backup_grid_price_limit_ct') ?>">
                             <?= $configValidationMarker('storage_backup_grid_price_limit_ct') ?>
+                            <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['storage_backup_grid_max_w'] ?? '') ?>">Höchste Ladeleistung beim Reserve-Netzladen (W)</label>
+                            <input type="number" step="100" min="0" class="form-control config-input" name="values[storage_backup_grid_max_w]" value="<?= $sv('storage_backup_grid_max_w') ?>" placeholder="volle Ladeleistung">
+                            <?= $configValidationMarker('storage_backup_grid_max_w') ?>
                         </details>
                     </div>
                 </div>
@@ -12971,6 +13179,24 @@ async function readConfirmedConfigJson(response) {
                             <input type="number" min="8" max="18" step="0.5" name="values[storage_noon_hour]" class="form-control config-input" value="<?= $sv('storage_noon_hour') ?>" placeholder="14">
                             <div class="text-muted" style="font-size:0.72rem;">z.B. 14 = 14:00 Uhr, 13.5 = 13:30</div>
                         </div>
+                    </div>
+                </div>
+                <div class="rounded-3 p-3 mb-4" style="background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.2);">
+                    <label class="config-label" for="conf_storage_negative_price_hold_enable" data-tooltip="<?= htmlspecialchars($tooltipMap['storage_negative_price_hold_enable'] ?? '') ?>">Akkuplatz vor negativen Börsenpreisen freihalten (experimentell)</label>
+                    <select class="form-select config-input" name="values[storage_negative_price_hold_enable]" id="conf_storage_negative_price_hold_enable" onchange="document.getElementById('negative_price_grid_discharge_block').classList.toggle('d-none', this.value !== '1')">
+                        <option value="0" <?= !$sbool('storage_negative_price_hold_enable') ? 'selected' : '' ?>>Aus (Standard)</option>
+                        <option value="1" <?= $sbool('storage_negative_price_hold_enable') ? 'selected' : '' ?>>Ein</option>
+                    </select>
+                    <?= $configValidationMarker('storage_negative_price_hold_enable') ?>
+                    <p class="small text-muted mt-1 mb-0">Der Speicher lädt vorher weniger und nimmt den Solarstrom auf, wenn die Einspeisung keine Vergütung bringt. Dafür die Angaben unter „Netz & Tarif › Einspeisevergütung (EEG)“ ausfüllen. Bei schwächerer Sonne als vorhergesagt kann abends Ladung fehlen.</p>
+                    <div id="negative_price_grid_discharge_block" class="mt-3 <?= $sbool('storage_negative_price_hold_enable') ? '' : 'd-none' ?>">
+                        <label class="config-label" for="conf_storage_negative_price_grid_discharge_enable" data-tooltip="<?= htmlspecialchars($tooltipMap['storage_negative_price_grid_discharge_enable'] ?? '') ?>">Dafür vorher ins Netz entladen (experimentell)</label>
+                        <select class="form-select config-input" name="values[storage_negative_price_grid_discharge_enable]" id="conf_storage_negative_price_grid_discharge_enable">
+                            <option value="0" <?= !$sbool('storage_negative_price_grid_discharge_enable') ? 'selected' : '' ?>>Aus (Standard)</option>
+                            <option value="1" <?= $sbool('storage_negative_price_grid_discharge_enable') ? 'selected' : '' ?>>Ein</option>
+                        </select>
+                        <?= $configValidationMarker('storage_negative_price_grid_discharge_enable') ?>
+                        <p class="small text-muted mt-1 mb-0">Fehlt trotzdem Platz, entlädt der Pre-Dump den Speicher vorher, auch ins Netz. Das nutzt den Akku zusätzlich ab. Scheint die Sonne schwächer als vorhergesagt, fehlt die Energie abends und muss gekauft werden. Pre-Dump muss eingeschaltet sein.</p>
                     </div>
                 </div>
                 <?php e3dc_kapitel('unwetter'); ?>
@@ -15288,7 +15514,7 @@ function initHeatpumpPvControls() {
         box.querySelectorAll('[data-wp-measured-only]').forEach(element => { element.hidden = !measured; });
         const description = box.querySelector('[data-wp-mode-description]');
         if (description) description.textContent = measured
-            ? 'Nach dem Start zählt die Istaufnahme. Verbrauchte Wh-Kontingente sperren die Brücke; der Boost läuft mit PV weiter. Nur weiter bestehender gemessener WP-Netzbezug kann nach verbrauchtem positivem Netzkontingent das Ende auslösen. Im Messwertbetrieb schützt die Mindestlaufzeit beim Kontingentende und bei Unterstützung auf 0. Der Netzstopp greift bei mehr als 2.500 W WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) über 30 Sekunden mit frischen Daten; Hausanschlussgrenzen wirken sofort. 0 sperrt die Unterstützung aus dieser Quelle.'
+            ? 'Nach dem Start zählt die Istaufnahme. Verbrauchte Wh-Kontingente sperren die Brücke; der Boost läuft mit PV weiter. Nur weiter bestehender gemessener WP-Netzbezug kann nach verbrauchtem positivem Netzkontingent das Ende auslösen. Im Messwertbetrieb schützt die Mindestlaufzeit beim Kontingentende und bei Unterstützung auf 0. Der Netzstopp greift bei mehr als 2.500 W WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) über 30 Sekunden mit frischen Daten; Hausanschlussgrenzen wirken sofort. 0 gibt aus dieser Quelle nichts frei; bei Wolken gilt dann nur die Wolkenüberbrückung.'
             : 'Die vollständige Vorreservierung behält die bisherigen Quellen- und Energiezusagen. Der Wechsel zu „Messwertgeführt“ erhält die eingetragenen Werte, erlaubt aber einen gezählten Wh-Überlauf zum Schutz der Mindestlaufzeit.';
         const values = presetValues();
         if (!preview) return;
@@ -15367,7 +15593,7 @@ function configAutoInstallModuleChanged(form, meta) {
         }
         const baseline = configAutoInstallComparableValue(CONFIG_AUTO_INSTALL_BASELINE[key] ?? '');
         const current = configAutoInstallComparableValue(configAutoInstallFieldValue(form, key));
-        if (key === 'wp_type' && ['-1', '7'].includes(baseline) && ['-1', '7'].includes(current)) return false;
+        if (key === 'wp_type' && ['-1', '7', '8'].includes(baseline) && ['-1', '7', '8'].includes(current)) return false;
         // Schalter mit Standard „aus“: Ein fehlender Eintrag und „0“ sind derselbe Zustand; nur Aus ↔ Ein zählt.
         if (key === 'speicherkern_fuehrung_enable' || key === 'speicherkern_fuehrung_dv_test_enable') return configAutoInstallEnabledValue(baseline) !== configAutoInstallEnabledValue(current);
         return baseline !== current;
@@ -16782,6 +17008,49 @@ function directMarketingEegArchiveFind(dateValue) {
         return Array.isArray(row) && row.length >= 3 && dateValue >= row[0] && dateValue <= row[1];
     }) || null;
 }
+
+// Die Vorschau verwendet dieselbe Rechnung wie die Kostenhistorie.
+function bindEegRevenuePreview() {
+    const panel = document.getElementById('eeg_feed_in_tariff_settings');
+    const status = document.getElementById('eegShareStatus');
+    if (!panel || !status) return;
+    const auto = document.getElementById('eegPart2Apply');
+    const rate = document.getElementById('conf_direct_marketing_eeg_part2_tariff_ct');
+    const info = document.getElementById('eegPart2Status');
+    let timer, revision = 0;
+    async function refreshEegPreview(apply = false) {
+        const id = ++revision;
+        const body = new URLSearchParams({config_action: 'eeg_preview', csrf_token: <?= json_encode(e3dcCsrfToken()) ?>});
+        panel.querySelectorAll('[id^="conf_direct_marketing_eeg_"]').forEach(el => {
+            body.set(el.id.slice(5), el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value);
+        });
+        try {
+            const response = await fetch('config_editor.php', {method: 'POST', headers: {'X-Requested-With': 'XMLHttpRequest'}, body});
+            const data = await response.json();
+            if (id !== revision) return;
+            if (!response.ok) throw new Error();
+            status.textContent = data.message;
+            auto.disabled = !Number.isFinite(data.table);
+            info.textContent = auto.disabled ? 'Kein Tabellensatz für diese Angaben.'
+                : 'Tabellensatz ' + data.table.toLocaleString('de-DE', {maximumFractionDigits: 4}) + ' ct/kWh';
+            if (apply && !auto.disabled) {
+                rate.value = data.table;
+                rate.dispatchEvent(new Event('input', {bubbles: true}));
+                rate.dispatchEvent(new Event('change', {bubbles: true}));
+            }
+        } catch {
+            if (id === revision) status.textContent = 'Vorschau derzeit nicht verfügbar.';
+        }
+    }
+    panel.addEventListener('input', () => {
+        revision++;
+        clearTimeout(timer);
+        timer = setTimeout(() => refreshEegPreview(), 250);
+    });
+    auto.addEventListener('click', () => { clearTimeout(timer); refreshEegPreview(true); });
+    refreshEegPreview();
+}
+document.addEventListener('DOMContentLoaded', bindEegRevenuePreview);
 
 function directMarketingEegSelectedArchiveRow(sourceMode = null) {
     const source = sourceMode || document.getElementById('conf_direct_marketing_eeg_rate_source')?.value || 'manual';

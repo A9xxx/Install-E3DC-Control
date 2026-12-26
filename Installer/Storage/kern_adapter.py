@@ -15,12 +15,13 @@ except ModuleNotFoundError:
     from data_models import LiveDataSnapshot, control_home_power_w, PLAN_STALE_GRACE_MS
     from reserve import live_ep_reserve_details, effective_capacity_kwh, effective_ep_reserve_pct
 from .kern_uebergabe import auftauen
+from .kern_budget import heizstab_startschwelle_w
 try:
     from Installer.Heat.tariff_shift import tariff_window, grid_boost_active
-    from Installer.consumer_priority import CONSUMER_MIN_W
+    from Installer.consumer_priority import CONSUMER_MIN_W, heater_automatic
 except ModuleNotFoundError:
     from Heat.tariff_shift import tariff_window, grid_boost_active
-    from consumer_priority import CONSUMER_MIN_W
+    from consumer_priority import CONSUMER_MIN_W, heater_automatic
 from .vorab_leser import (cfg_bool, predump_time_window, predump_plan_is_hard,
     adaptive_gate, predump_trajectory_state, predump_wallbox_block_window)
 from .quellenrahmen import schatten_quellen
@@ -66,6 +67,21 @@ def _leistungsgrenze(cfg, live, richtung, jetzt):
     return _messwert(d.get("power_limit_" + richtung + "_effective_w"), source, zeit, valid)
 
 
+def _platz_halten(plan, zeit):
+    """Ob der Plan heute noch ein Fenster mit negativem Börsenpreis meldet, für das er Akkuplatz freihält.
+
+    Den Beginn meldet der Planer nur bei wirksamem Freihalten und erwartetem Überschuss, auch wenn die Ladekurve schon
+    genug Platz lässt. Ein begonnenes Fenster und das Fenster des nächsten Tages halten nichts frei."""
+    meta = plan.get("target_curve_meta")
+    status = meta.get("negative_price_hold") if isinstance(meta, dict) else None
+    beginn = _sekunden(status.get("start_ts")) if isinstance(status, dict) else None
+    try:
+        return (beginn is not None and zeit < beginn
+                and datetime.fromtimestamp(beginn).date() == datetime.fromtimestamp(zeit).date())
+    except (OSError, OverflowError, ValueError):
+        return False
+
+
 def _kurve(plan, cfg, live, jetzt):
     raster = floor(jetzt / k.OPTIMIERUNGSTAKT_S) * k.OPTIMIERUNGSTAKT_S
     # A0: Raster ersetzt Interpolation je kurzem Dienstzyklus.
@@ -102,8 +118,14 @@ def _kurve(plan, cfg, live, jetzt):
         # Kurve gilt deshalb wie der Marktplan noch die Karenz PLAN_STALE_GRACE_MS über die Planfrist;
         # danach ist sie ohne Folgeplan ungültig.
         gueltig += PLAN_STALE_GRACE_MS / 1000.0
+    zielstatus = plan.get("target_reach_state")
+    # Der Planer hängt an die Kurve Randpunkte bis eine Stunde nach ihrem Ende an; ab dem Ende gilt kein Tagesziel mehr.
+    kurvenende = _sekunden(plan.get("ladeende_ts"))
+    if kurvenende is not None and 0 < kurvenende <= raster:
+        zielstatus = k.KURVE_BEENDET
     return k.Kurve(boden, deckel, ziel, ende, gueltig, kapazitaet * 1000.0,
-                   "plan, Raster; Kapazität " + quelle)
+                   "plan, Raster; Kapazität " + quelle, zielstatus if isinstance(zielstatus, str) else None,
+                   _platz_halten(plan, raster))
 
 
 def _bestand_auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_daten_gueltig, plan_revision=None,
@@ -308,6 +330,7 @@ def _vorhalte_auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_d
     rest = min(job['remaining_storage_wh']/job['efficiency'], job['grid_wh'])
     if rest*3600/3 < 300 or max_laden is None or max_laden < 300:
         return a, marker
+    max_laden = min(max_laden, job.get('max_charge_w') or max_laden)
     ende = min(job['end_ts_ms'], job['deadline_ts_ms'],
         (plan['backup_hold_observation']['execution'])['valid_until_ts_ms'],
         (plan['backup_hold_observation']['execution'])['source_issue_ts_ms']+10800000,
@@ -564,7 +587,31 @@ def _auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_daten_guel
     return platz_auftrag, "; ".join(filter(None, (dv_hinweis, platz_hinweis))) or None
 
 
-def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None):
+def _punkt_modus(p):
+    """Modus eines Ladepunkts der Absicht für sein Akkurecht; None bei fehlenden oder falsch typisierten Angaben.
+
+    „Sofort bis Preislimit“ ohne Netzrecht dieser Box (kein offenes Preisfenster, kein Ladeplan-Slot, keine
+    Marktfreigabe, kein Boost) lädt beim Akku wie „PV-Kurve ruhig“ und zählt als Modus 2."""
+    modus, netz, slot = p.get("mode"), p.get("grid_allowed"), p.get("scheduled_slot_active")
+    if type(modus) is not int or type(netz) is not bool or type(slot) is not bool:
+        return None
+    return k.PV_KURVE_MODUS if modus == 5 and not netz and not slot else modus
+
+
+def _anlagenmodus(intent, jetzt):
+    """Modus der Anlage für Haltezone und Korridorrest: „PV-Kurve ruhig“, wenn jede gesteckte, geregelte Box so lädt
+    (ein Punkt je Box, alle Angaben gültig); sonst der Gruppenmodus des Wallbox-Managers wie bisher."""
+    punkte = [p for p in frische_absicht(intent, jetzt).get("wallbox_storage_points") or [] if isinstance(p, dict)]
+    ids = [p.get("id") for p in punkte]
+    gesteckt = [p for p in punkte if (p.get("car_active") is True or p.get("charging_active") is True)
+                and p.get("observe_only") is False and p.get("mode") != 0]
+    if (gesteckt and len(ids) == len(set(ids)) and all(type(i) is int for i in ids)
+            and all(_punkt_modus(p) == k.PV_KURVE_MODUS for p in gesteckt)):
+        return k.PV_KURVE_MODUS
+    return intent.get("wb_mode_active")
+
+
+def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None, plan=None):
     intent_age = runtime_input_age_s(safe_float(intent.get("ts"), 0.0), jetzt)
     absicht = frische_absicht(intent, jetzt)
     types = _wallbox_slot_types(cfg, absicht)
@@ -582,14 +629,29 @@ def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None):
         p = punkte.get(cid) or []
         nur, modus = (p[0].get("observe_only"), p[0].get("mode")) if len(p) == 1 else (None, None)
         return nur or modus == 0 if type(nur) is bool and type(modus) is int else None
+
+    def box_modus(cid):
+        """Modus der Box für ihr Akkurecht, aus genau einem Punkt der frischen Absicht (Schranke 4: sonst None)."""
+        p = punkte.get(cid) or []
+        return _punkt_modus(p[0]) if len(p) == 1 else None
+
+    def eigenes_recht(cid):
+        """Eine Box, die wie „PV-Kurve ruhig“ lädt, übernimmt kein Akkurecht aus der Gruppenabsicht.
+
+        Die Absicht des Wallbox-Managers gilt für die Gruppe; laden alle Boxen so, meldet sie ohnehin keine Stützung.
+        Das Pre-Dump-Zusatzrecht setzt der Kern für angemeldete Boxen selbst (``_vorab_anteil``)."""
+        return box_modus(cid) != k.PV_KURVE_MODUS
     result = []
     frisch = intent_age is not None and intent_age <= 60.0
     request = intent.get("battery_request") if frisch else None
     netzladen = bool(request == "hold_discharge" and (intent.get("scheduled_slot_active")
         or intent.get("price_plan_storage_protect") or intent.get("reason") in
         ("slot_grid_storage_protection", "price_plan_storage_protection")))
-    gesperrt = not frisch or intent.get("wb_mode_active") == 0 or any(intent.get(key) is True for key in
+    # Not-Aus sperrt alle Ladepunkte sofort; der Wallbox-Manager schreibt im Not-Aus keine neue Absicht, nur seinen
+    # Status mit dem Not-Aus-Kennzeichen.
+    gesperrt = (not frisch or intent.get("wb_mode_active") == 0 or any(intent.get(key) is True for key in
         ("manual_pause", "bev_full_blocked", "battery_departure_blocked"))
+        or isinstance(native, dict) and native.get("emergency_stop_active") is True)
     # Anfrage aller Ladepunkte aus derselben Funktion wie im alten Regler (Summe der aktiven Boxen, Fallback aus
     # Höchststrom und Phasen); ohne angestecktes Fahrzeug fragt keine Box an, wie ``wb_car_present`` dort.
     angesteckt = any(intent.get(key) for key in ("active", "car_active", "connected", "plugged"))
@@ -601,14 +663,22 @@ def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None):
         # Die Anfrage ist Gerätefähigkeit, keine Messung: Sie bleibt bei unbekannter Boxmessung erhalten wie im alten
         # Regler; was dann frei wird, entscheiden Rahmen und Akkuanteil im Kern (unbekannte Boxleistung ohne Akkuanteil).
         anfrage = moeglich
+        # Akkurecht und Klasse je Box aus ihrem eigenen Modus: Eine Box, die wie „PV-Kurve
+        # ruhig“ lädt, liest die Korridorklasse der Absicht, die übrigen die Klasse der Gruppe wie bisher. Fehlt die
+        # Korridorklasse (älterer Wallbox-Dienst), gilt die Gruppenklasse wie bisher; sie gibt ohne eigenes Recht der
+        # Box nicht mehr frei als heute.
+        modus = box_modus(cid)
+        kurvenartig = modus == k.PV_KURVE_MODUS
         # Nur die frische Messung belegt eine laufende Box; nach der Messfrist gilt sie wie ohne Box.
         return k.Verbraucher(art, messwert, art != "wallbox_nativ",
             ist is not None and ist > k.LADEBELEG_W, anfrage, CONSUMER_MIN_W["wallbox"],
-            request == "allow_discharge" and intent.get("battery_support_authorized") is not False if request is not None else None,
+            request == "allow_discharge" and intent.get("battery_support_authorized") is not False
+            and eigenes_recht(cid) if request is not None else None,
             intent.get("effective_wb_floor_soc", intent.get("wbminsoc", cfg.get("wbminsoc"))),
-            _box_kappe(intent), intent.get("curve_support_class"),
+            _box_kappe(intent), intent.get("curve_corridor_class", intent.get("curve_support_class"))
+            if kurvenartig else intent.get("curve_support_class"),
             intent.get("pv_only_authorized_w", intent.get("pv_only_allowed_w")), netzladen, gesperrt,
-            beobachtet=beobachtet(cid))
+            beobachtet=beobachtet(cid), modus=modus)
     for cid, item in power["points"].items():
         art = "wallbox_nativ" if item["role"] == "native_separate" else "wallbox_extern"
         result.append(box(art, cid, item))
@@ -625,7 +695,7 @@ def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None):
         ("heizstab", "Heater", "Heizstab_Power", "Heater_Power_Known",
             "Heizstab_Power" in live or cfg.get("heizstab"))):
         # Nach Nutzer-Aus bleibt die physische Restlast im Hausmesspunkt.
-        if not vorhanden or automatik_aus or art == "heizstab" and not cfg_bool(cfg, "hs_auto_mode", True):
+        if not vorhanden or automatik_aus or art == "heizstab" and not heater_automatic(cfg, plan, jetzt):
             continue
         messung = _messwert(live.get(feld, live.get("WP_Power") if art == "waermepumpe" else None),
             "live:" + feld, live.get("_ts") if art == "waermepumpe"
@@ -638,13 +708,19 @@ def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None):
         laeuft = (live.get("Heatpump_Compressor_Running") is True
             if art == "waermepumpe" and live.get("Heatpump_Compressor_Observation_Valid") is True
             else wert is not None and wert >= (500 if art == "waermepumpe" else 1))
+        if art == "heizstab" and wert == 0 and live.get("Heater_Output_On") is True:
+            # Eingeschaltet ohne Last (Thermostat offen): Der Ausgang steht laut frischer Rückmeldung des
+            # Heizstab-Dienstes an, die Messung zeigt 0 W. Er läuft mit 0 W (Pegel), nicht als stehender Heizstab.
+            laeuft = True
         start_w = live.get(prefix + "_Start_Request_W")
         # Ein gültiges Startangebot ist keine Leistungsmessung. Beide Verträge
         # bleiben getrennt: unbekannte Istleistung bleibt unverändert im Haus.
         anfrage_w = max(wert or 0, start_w) if _zahl(start_w) else wert
         # Ohne eigenen Akkuvertrag (R-WP-01): Die Akkuüberbrückung der WP zählt im Kern nur mit (Hauslast).
+        # Der Heizstab startet ab derselben Schwelle wie im Heizstab-Dienst (Relais: Nennleistung, sonst
+        # Mindestüberschuss), kein Teilangebot darunter.
         v = k.Verbraucher(art, messung, True, laeuft, anfrage_w,
-            CONSUMER_MIN_W["heatpump" if art == "waermepumpe" else "heater"], boden_pct=0.0,
+            CONSUMER_MIN_W["heatpump"] if art == "waermepumpe" else heizstab_startschwelle_w(cfg), boden_pct=0.0,
             gesperrt=art == "waermepumpe" and live.get("Heatpump_Pause_Active") is True)
         if art == "waermepumpe":
             deckel_w = v.watt(jetzt)
@@ -692,10 +768,15 @@ def _waerme_senke(v, cfg, record, jetzt, live):
 
 
 def _box_kappe(intent):
-    werte = [intent.get("wbminsoc_discharge_" + name + "_limit_w")
-        for name in ("pull", "taper") if intent.get("wbminsoc_discharge_" + name + "_active") is True]
-    werte = [v for v in werte if _zahl(v) and v >= 0]
-    return max(werte) if werte else None
+    """Akkukappe der Box: nur der weich auslaufende Taperrahmen nahe wbminSoC.
+
+    Der volle Pullrahmen des Wallbox-Managers ist im bisherigen Regler ein Mindestrahmen für Start und Lauf, keine
+    Kappe. Er rechnet den Entladespielraum aus der gemessenen Akkuleistung nach und steht auf 0 W, sobald der Akku
+    die Zielentladung erreicht; als Kappe gelesen schloss er dann die Entladegrenze und öffnete sie einen Takt später
+    wieder. Den Spielraum rechnet der Kern selbst (Entladerahmen minus Hausbedarf)."""
+    wert = (intent.get("wbminsoc_discharge_taper_limit_w")
+            if intent.get("wbminsoc_discharge_taper_active") is True else None)
+    return wert if _zahl(wert) and wert >= 0 else None
 
 
 def _wallbox_auftrag(verbraucher, intent, jetzt, hand_wirksam, vorzustand):
@@ -782,7 +863,7 @@ def eingang_und_quellen_bauen(uebergabe, quellen_vorzustand=None, kern_vorzustan
     verbraucher_quelle = auftauen(e.verbraucher)
     verbraucher_cfg = dict(verbraucher_cfg_basis, **verbraucher_quelle["cfg"])
     verbraucher = _verbraucher(live, verbraucher_native, verbraucher_cfg, verbraucher_intent,
-        jetzt, auftauen(e.energy_decision))
+        jetzt, auftauen(e.energy_decision), plan)
     # Ein vom Produkt projizierter Pre-Dump-Boden ist kein normales Recht.
     # Der Kern setzt seinen eigenen Zielboden erst aus dem eigenen Auftrag. Gelesen wird aus
     # derselben Sicht wie die Verbraucher, sonst gäbe ein Datenausfall den Pre-Dump-Boden frei.
@@ -828,7 +909,7 @@ def eingang_und_quellen_bauen(uebergabe, quellen_vorzustand=None, kern_vorzustan
             "price_boost_active"))
         # C03: Am eigenen Pre-Dump-Ziel (Bodenhalt) keine Haltezone, wie der Wallbox-Stopp des Produkts.
         and not (kern_vorzustand is not None and kern_vorzustand.vorab_latch is not None)),
-        mode=zone_intent.get("wb_mode_active"),
+        mode=_anlagenmodus(zone_intent, jetzt),
         hysterese_pct=zone_intent.get("wb_soc_hysterese_pct", verbraucher_cfg.get("wb_soc_hysterese_pct",
             verbraucher_cfg.get("wb_hysterese_pct"))),
         neustart_pct=verbraucher_cfg.get("wb_target_restart_above_wbminsoc_pct", 2.0))

@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Shadow-Regler fuer den Storage Manager.
+"""Kurvenregler für Speicherplan und Schattenvergleich.
 
-Dieser Baustein ist absichtlich read-only gegenueber dem E3DC. Er liest dieselben
-Ramdisk-/Config-Signale wie der aktive Storage Manager, berechnet eine parallele
-Empfehlung und schreibt nur einen Trace in die Ramdisk. RSCP-Kommandos bleiben
-allein beim aktiven Storage Manager.
+Der Baustein liest nur und berechnet Entscheidungen; er sendet nichts an den
+E3DC und schreibt keine Dateien. RSCP-Kommandos bleiben allein beim Storage
+Manager.
 """
 
 from __future__ import annotations
@@ -21,14 +20,7 @@ try:
 except ModuleNotFoundError:
     from Storage.quellenrahmen import druck_rechnen, druck_parameter, _dc_coupled_ems_budget
 
-import json
-import logging
 import math
-try:
-    from Storage.regulation_switch import central_pv_split_scope
-except ImportError:
-    from .Storage.regulation_switch import central_pv_split_scope
-import os
 import time
 try:
     from Wallbox.storage_intent import storage_curve_can_reach_target
@@ -42,21 +34,7 @@ try:
 except Exception:  # pragma: no cover - package import fallback
     from .reserve import effective_ep_reserve_pct  # type: ignore
 
-RAMDISK = "/var/www/html/ramdisk"
-DATA_DIR = "/var/www/html/data"
-V4_CFG = os.path.join(DATA_DIR, "e3dc_v4.json")
-LIVE_F = os.path.join(RAMDISK, "live_data_py.json")
-PLAN_F = os.path.join(RAMDISK, "storage_plan.json")
-WB_BUDGET_F = os.path.join(RAMDISK, "wb_pv_budget.json")
-WB_INTENT_F = os.path.join(RAMDISK, "wallbox_storage_intent.json")
-SHADOW_STATE_F = os.path.join(RAMDISK, "storage_parallel_state.json")
-SHADOW_HISTORY_F = os.path.join(RAMDISK, "storage_parallel_history.jsonl")
-SHADOW_DIFF_STATE_F = os.path.join(RAMDISK, "storage_parallel_diff_state.json")
-SHADOW_DIFF_HISTORY_F = os.path.join(RAMDISK, "storage_parallel_diff_history.jsonl")
-SHADOW_DIFF_BRIEF_F = os.path.join(RAMDISK, "storage_parallel_diff_brief.json")
-SHADOW_DIFF_BRIEF_TXT_F = os.path.join(RAMDISK, "storage_parallel_diff_brief.txt")
 
-DIFF_LOG = logging.getLogger("StorageManager.ShadowCompare")
 DISABLED_WALLBOX_TYPES = {
     "none", "disabled", "deaktiviert", "aus", "keine", "keine_wallbox",
     "no_wallbox", "off", "false", "no", "0", "-1",
@@ -449,60 +427,6 @@ def _runtime_wallbox_topology_ids(
     return {2}, ({2} if 2 in active else set()), True
 
 
-def _read_json(path: str, max_age_s: Optional[float] = None) -> Dict[str, Any]:
-    try:
-        if max_age_s is not None and time.time() - os.path.getmtime(path) > max_age_s:
-            return {}
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
-def _load_cfg() -> Dict[str, Any]:
-    raw = _read_json(V4_CFG)
-    cfg: Dict[str, Any] = {}
-    for key, value in raw.items():
-        if isinstance(value, dict):
-            for sub_key, sub_value in value.items():
-                cfg[str(sub_key).lower()] = sub_value
-        else:
-            cfg[str(key).lower()] = value
-    return cfg
-
-
-def _atomic_write(path: str, payload: Dict[str, Any]) -> None:
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
-
-
-def _atomic_write_text(path: str, text: str) -> None:
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        handle.write(text)
-        if not text.endswith("\n"):
-            handle.write("\n")
-    os.replace(tmp, path)
-
-
-def _append_history(path: str, payload: Dict[str, Any], max_lines: int = 720) -> None:
-    try:
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
-        if os.path.getsize(path) > 768 * 1024:
-            with open(path, "r", encoding="utf-8") as handle:
-                lines = handle.readlines()[-max(20, max_lines):]
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as handle:
-                handle.writelines(lines)
-            os.replace(tmp, path)
-    except Exception:
-        pass
-
-
 def _current_curve_soc(
     plan: Dict[str, Any],
     now_ms: Optional[float] = None,
@@ -621,13 +545,6 @@ def _mode_name(mode: int) -> str:
     }.get(int(mode), "UNKNOWN")
 
 
-def _decision_text(decision: Dict[str, Any]) -> str:
-    state = str(decision.get("state") or "unknown")
-    mode = _safe_int(decision.get("mode"), -1)
-    val = max(0, _safe_int(decision.get("val"), 0))
-    return f"{state}/{_mode_name(mode)} {val}W"
-
-
 def _state_default_mode(state: str, fallback: int = MODE_AUTO) -> int:
     return _safe_int(STORAGE_STATE_DEFAULT_MODES.get(str(state), fallback), fallback)
 
@@ -642,373 +559,6 @@ def _state_default_value(state: str, mode: int, max_charge_w: int, fallback: int
     if mode == MODE_GRID:
         return max(300, int(fallback or 300))
     return max(0, int(fallback or 0))
-
-
-def _score_add(reasons: List[Dict[str, Any]], points: float, reason: str) -> float:
-    if abs(points) >= 0.05:
-        reasons.append({"points": round(points, 2), "reason": reason})
-    return points
-
-
-def _candidate_score(
-    decision: Dict[str, Any],
-    inputs: Dict[str, Any],
-    cfg: Dict[str, Any],
-    previous_state: str = "",
-) -> Dict[str, Any]:
-    """Bewertet eine Reglerempfehlung vorsichtig gegen aktuelle Messziele.
-
-    Positiv heisst: die Aktion ist passender fuer Netzpunkt, Ladekurve und
-    Verbraucherprioritaet. Das ist keine Wahrheitssimulation, sondern ein
-    robuster Hinweisgeber fuer den Live-Vergleich.
-    """
-    mode = _safe_int(decision.get("mode"), -1)
-    state = str(decision.get("state") or "")
-    val = max(0, _safe_int(decision.get("val"), 0))
-    reasons: List[Dict[str, Any]] = []
-    score = 0.0
-
-    soc = _safe_float(inputs.get("soc"), 0.0)
-    curve_soc_raw = inputs.get("curve_soc")
-    curve_soc = None if curve_soc_raw is None else _safe_float(curve_soc_raw, 0.0)
-    curve_delta = None if curve_soc is None else soc - curve_soc
-    tolerance = max(0.5, _safe_float(cfg.get("storage_parallel_curve_tolerance_pct"), 3.0))
-    grid_ema_w = _safe_float(inputs.get("grid_ema_w"), 0.0)
-    wallbox_w = _safe_float(inputs.get("wallbox_w"), 0.0)
-    wb_active = bool(inputs.get("wb_active"))
-    wb_budget_w = max(0.0, _safe_float(inputs.get("wb_budget_w"), 0.0))
-    i_fc_w = max(0.0, _safe_float(inputs.get("iFc_w"), 0.0))
-    i_min_lade_w = max(0.0, _safe_float(inputs.get("iMinLade_w"), 0.0))
-    pv_after_fixed_w = max(0.0, _safe_float(inputs.get("pv_after_fixed_w"), 0.0))
-    charge_need = bool(i_fc_w >= 250 or i_min_lade_w >= 250 or (curve_delta is not None and curve_delta < -tolerance))
-
-    if grid_ema_w > 600:
-        if mode == MODE_DISCH:
-            score += _score_add(reasons, 2.0, "Netzbezug: Entladen entlastet den Übergabepunkt")
-        elif mode == MODE_AUTO:
-            score += _score_add(reasons, 1.2, "Netzbezug: AUTO gibt dem E3DC Entladung frei")
-        elif mode == MODE_IDLE:
-            score += _score_add(reasons, -1.1, "Netzbezug: IDLE kann Batteriestütze blockieren")
-        elif mode in (MODE_CHRG, MODE_GRID):
-            score += _score_add(reasons, -2.4, "Netzbezug: Laden verschärft den Bezug")
-    elif grid_ema_w < -800:
-        if mode in (MODE_CHRG, MODE_GRID):
-            score += _score_add(
-                reasons,
-                1.4 if charge_need else 0.4,
-                "Einspeisung: Laden nutzt Überschuss" if charge_need else "Einspeisung: Laden ist möglich, aber Kurvenbedarf klein",
-            )
-        elif mode == MODE_AUTO:
-            score += _score_add(reasons, 1.0, "Einspeisung: AUTO lässt den E3DC aufnehmen")
-        elif mode == MODE_DISCH:
-            score += _score_add(reasons, -2.0, "Einspeisung: zusätzliches Entladen wäre ungünstig")
-
-    if "abregel" in state.lower():
-        if mode in (MODE_CHRG, MODE_GRID) and grid_ema_w < -1000:
-            score += _score_add(reasons, 2.4, "Abregelschutz: aktive Ladefreigabe schützt vor Abregelung")
-        elif mode == MODE_AUTO and grid_ema_w < -1000:
-            score += _score_add(reasons, 0.6, "Abregelschutz: AUTO kann helfen, ist aber weniger verbindlich")
-
-    if curve_delta is not None:
-        if state == "parallel_night_floor_hold" and curve_delta < 0.0:
-            if mode == MODE_IDLE:
-                score += _score_add(reasons, 1.2, "Nachtreserve: IDLE schützt die Untergrenze")
-            elif mode == MODE_AUTO:
-                score += _score_add(reasons, -1.2, "Nachtreserve: AUTO kann die Untergrenze weiter entladen")
-        if curve_delta < -tolerance:
-            if mode in (MODE_CHRG, MODE_GRID):
-                score += _score_add(reasons, 1.6, "Unter Ladekurve: aktive Ladung holt auf")
-            elif mode == MODE_AUTO:
-                score += _score_add(reasons, 0.9, "Unter Ladekurve: AUTO kann aufholen")
-            elif mode in (MODE_IDLE, MODE_DISCH):
-                score += _score_add(reasons, -1.5, "Unter Ladekurve: Halten/Entladen gefährdet Ziel")
-        elif curve_delta > tolerance:
-            if mode == MODE_AUTO:
-                score += _score_add(reasons, 1.0, "Über Ladekurve: AUTO vermeidet unnötige Bremse")
-            elif mode == MODE_IDLE:
-                score += _score_add(reasons, 0.6, "Über Ladekurve: IDLE kann Speicher beruhigen")
-            elif mode == MODE_DISCH and grid_ema_w >= -300:
-                score += _score_add(reasons, 0.7, "Über Ladekurve: Entladen kann Richtung Kurve helfen")
-            elif mode in (MODE_CHRG, MODE_GRID) and pv_after_fixed_w < val + 300:
-                score += _score_add(reasons, -1.3, "Über Ladekurve: zusätzliches Laden wirkt zu früh")
-
-    if wb_active or wallbox_w > 250:
-        if mode == MODE_AUTO:
-            score += _score_add(reasons, 1.3, "Wallbox aktiv: AUTO lässt E3DC und WB ruhiger zusammenarbeiten")
-        elif mode == MODE_IDLE:
-            score += _score_add(reasons, -1.2, "Wallbox aktiv: IDLE kann Netzbezug provozieren")
-        elif mode in (MODE_CHRG, MODE_GRID):
-            score += _score_add(reasons, -0.7, "Wallbox aktiv: paralleles Speicherladen konkurriert mit WB")
-    elif wb_budget_w <= 0 and wallbox_w <= 50:
-        if mode in (MODE_CHRG, MODE_GRID):
-            score += _score_add(reasons, -0.8, "Kein WB-Budget: Speicherladen nur bei klarer Kurvenanforderung sinnvoll")
-        elif mode == MODE_AUTO:
-            score += _score_add(reasons, 0.3, "Kein WB-Budget: AUTO ist neutral und robust")
-
-    if previous_state and state and state != previous_state:
-        score += _score_add(reasons, -0.25, "Schaltunruhe: Zustandswechsel gegenüber letztem Shadow-Vergleich")
-    if mode in (MODE_CHRG, MODE_DISCH, MODE_GRID) and val < 300:
-        score += _score_add(reasons, -0.4, "Kleinstwert: Regelmodus ohne wirksame Leistung")
-
-    return {
-        "score": round(score, 2),
-        "reasons": reasons[:6],
-    }
-
-
-def _window_leader(avg_score: float) -> str:
-    if avg_score >= 0.35:
-        return "parallel"
-    if avg_score <= -0.35:
-        return "active"
-    return "neutral"
-
-
-def _fmt_w(value: Any) -> str:
-    watts = _safe_float(value, 0.0)
-    sign = "+" if watts > 0 else ""
-    if abs(watts) >= 1000:
-        return f"{sign}{watts / 1000.0:.2f} kW"
-    return f"{sign}{watts:.0f} W"
-
-
-def _fmt_soc(value: Any) -> str:
-    if value is None:
-        return "-"
-    return f"{_safe_float(value, 0.0):.1f}%"
-
-
-def _reason_texts(score_payload: Dict[str, Any], limit: int = 2) -> List[str]:
-    reasons = score_payload.get("reasons") if isinstance(score_payload.get("reasons"), list) else []
-    reasons = sorted(
-        [item for item in reasons if isinstance(item, dict)],
-        key=lambda item: abs(_safe_float(item.get("points"), 0.0)),
-        reverse=True,
-    )
-    texts: List[str] = []
-    for item in reasons:
-        text = str(item.get("reason") or "").strip()
-        if text and text not in texts:
-            texts.append(text)
-        if len(texts) >= limit:
-            break
-    return texts
-
-
-def _brief_status_text(leader: str) -> str:
-    if leader == "parallel":
-        return "Shadow wirkt passender"
-    if leader == "active":
-        return "Aktive Regelung wirkt passender"
-    return "Gleichstand"
-
-
-def _build_brief(report: Dict[str, Any]) -> Dict[str, Any]:
-    current = report.get("current") if isinstance(report.get("current"), dict) else {}
-    windows = report.get("windows") if isinstance(report.get("windows"), dict) else {}
-    inputs = current.get("inputs") if isinstance(current.get("inputs"), dict) else {}
-    leader = str(current.get("leader") or "neutral")
-    active = str(current.get("active") or "-")
-    parallel = str(current.get("parallel") or "-")
-    action_diff = bool(current.get("action_diff"))
-    state_diff_only = bool(current.get("state_diff_only"))
-
-    if action_diff:
-        summary = f"{_brief_status_text(leader)}: aktiv {active}, Shadow {parallel}."
-    elif state_diff_only:
-        summary = f"Gleichstand: beide empfehlen dieselbe Aktion ({active}); nur der Zustandsname unterscheidet sich."
-    else:
-        summary = f"Gleichstand: beide empfehlen {active}."
-
-    if leader == "parallel":
-        why = _reason_texts(current.get("parallel_score", {}), 3)
-    elif leader == "active":
-        why = _reason_texts(current.get("active_score", {}), 3)
-    else:
-        why = _reason_texts(current.get("active_score", {}), 2) or _reason_texts(current.get("parallel_score", {}), 2)
-    if not why:
-        why = ["Keine eindeutige Bewertung; Messlage neutral."]
-
-    window_brief = {}
-    for name in ("5m", "15m", "60m"):
-        win = windows.get(name) if isinstance(windows.get(name), dict) else {}
-        window_brief[name] = {
-            "leader": win.get("leader", "neutral"),
-            "score": win.get("avg_score", 0),
-        }
-
-    numbers = {
-        "soc": _fmt_soc(inputs.get("soc")),
-        "curve": _fmt_soc(inputs.get("curve_soc")),
-        "grid": _fmt_w(inputs.get("grid_ema_w")),
-        "wallbox": _fmt_w(inputs.get("wallbox_w")),
-        "wb_budget": _fmt_w(inputs.get("wb_budget_w")),
-    }
-    text = (
-        f"{time.strftime('%H:%M:%S', time.localtime(_safe_int(report.get('ts'), int(time.time()))))} | "
-        f"{summary} Fenster: 5m {window_brief['5m']['leader']}, "
-        f"15m {window_brief['15m']['leader']}, 60m {window_brief['60m']['leader']}. "
-        f"SoC {numbers['soc']} / Kurve {numbers['curve']}, Netz {numbers['grid']}, "
-        f"WB {numbers['wallbox']}, WB-Budget {numbers['wb_budget']}. "
-        f"Grund: {'; '.join(why[:2])}"
-    )
-    return {
-        "ts": report.get("ts"),
-        "status": leader,
-        "action_diff": action_diff,
-        "state_diff_only": state_diff_only,
-        "log_relevant": bool(current.get("log_relevant")),
-        "summary": summary,
-        "active": active,
-        "parallel": parallel,
-        "why": why,
-        "windows": window_brief,
-        "numbers": numbers,
-        "text": text,
-    }
-
-
-def _update_diff_windows(
-    previous: Dict[str, Any],
-    now: int,
-    delta_score: float,
-    different: bool,
-) -> Dict[str, Any]:
-    prev_windows = previous.get("windows") if isinstance(previous.get("windows"), dict) else {}
-    windows: Dict[str, Any] = {}
-    for name, seconds in (("5m", 300.0), ("15m", 900.0), ("60m", 3600.0)):
-        prev = prev_windows.get(name) if isinstance(prev_windows.get(name), dict) else {}
-        last_ts = _safe_float(prev.get("ts"), now)
-        elapsed = max(0.0, min(seconds * 4.0, now - last_ts))
-        decay = math.exp(-elapsed / seconds) if elapsed > 0 else 1.0
-        score_sum = _safe_float(prev.get("score_sum"), 0.0) * decay + float(delta_score)
-        samples = _safe_float(prev.get("samples"), 0.0) * decay + 1.0
-        diff_samples = _safe_float(prev.get("diff_samples"), 0.0) * decay + (1.0 if different else 0.0)
-        parallel_better = _safe_float(prev.get("parallel_better"), 0.0) * decay + (1.0 if delta_score >= 0.75 else 0.0)
-        active_better = _safe_float(prev.get("active_better"), 0.0) * decay + (1.0 if delta_score <= -0.75 else 0.0)
-        avg_score = score_sum / max(1.0, samples)
-        windows[name] = {
-            "ts": now,
-            "score_sum": round(score_sum, 3),
-            "samples": round(samples, 3),
-            "diff_samples": round(diff_samples, 3),
-            "parallel_better": round(parallel_better, 3),
-            "active_better": round(active_better, 3),
-            "avg_score": round(avg_score, 3),
-            "leader": _window_leader(avg_score),
-        }
-    return windows
-
-
-def _build_diff_report(
-    payload: Dict[str, Any],
-    cfg: Dict[str, Any],
-    previous_diff: Dict[str, Any],
-) -> Dict[str, Any]:
-    now = int(payload.get("ts") or time.time())
-    active = payload.get("active") if isinstance(payload.get("active"), dict) else {}
-    parallel = payload.get("parallel") if isinstance(payload.get("parallel"), dict) else {}
-    inputs = payload.get("inputs") if isinstance(payload.get("inputs"), dict) else {}
-    diff = payload.get("diff") if isinstance(payload.get("diff"), dict) else {}
-    min_delta_w = max(50, _safe_int(cfg.get("storage_parallel_diff_min_w"), 250))
-    val_diff_w = _safe_int(diff.get("val_diff_w"), 0)
-    action_diff = bool(diff.get("mode_diff") or abs(val_diff_w) >= min_delta_w)
-    state_diff = bool(diff.get("state_diff"))
-    different = bool(state_diff or action_diff)
-
-    prev_current = previous_diff.get("current") if isinstance(previous_diff.get("current"), dict) else {}
-    active_score = _candidate_score(active, inputs, cfg, str(prev_current.get("active_state") or ""))
-    parallel_score = _candidate_score(parallel, inputs, cfg, str(prev_current.get("parallel_state") or ""))
-    delta_score = round(_safe_float(parallel_score.get("score"), 0.0) - _safe_float(active_score.get("score"), 0.0), 2)
-    if delta_score >= 0.75:
-        leader = "parallel"
-    elif delta_score <= -0.75:
-        leader = "active"
-    else:
-        leader = "neutral"
-
-    signature = "|".join([
-        str(active.get("state") or ""),
-        str(_safe_int(active.get("mode"), -1)),
-        str(int(round(_safe_float(active.get("val"), 0.0) / 100.0) * 100)),
-        str(parallel.get("state") or ""),
-        str(_safe_int(parallel.get("mode"), -1)),
-        str(int(round(_safe_float(parallel.get("val"), 0.0) / 100.0) * 100)),
-        leader,
-    ])
-    windows = _update_diff_windows(previous_diff, now, delta_score if different else 0.0, different)
-    current = {
-        "ts": now,
-        "different": different,
-        "action_diff": action_diff,
-        "state_diff_only": bool(state_diff and not action_diff),
-        "log_relevant": bool(action_diff or abs(delta_score) >= 0.75),
-        "signature": signature,
-        "leader": leader if different else "neutral",
-        "delta_score": delta_score if different else 0.0,
-        "active": _decision_text(active),
-        "parallel": _decision_text(parallel),
-        "active_state": str(active.get("state") or ""),
-        "parallel_state": str(parallel.get("state") or ""),
-        "val_diff_w": val_diff_w,
-        "inputs": {
-            "soc": inputs.get("soc"),
-            "curve_soc": inputs.get("curve_soc"),
-            "grid_ema_w": inputs.get("grid_ema_w"),
-            "wallbox_w": inputs.get("wallbox_w"),
-            "wb_active": inputs.get("wb_active"),
-            "wb_budget_w": inputs.get("wb_budget_w"),
-            "iFc_w": inputs.get("iFc_w"),
-            "iMinLade_w": inputs.get("iMinLade_w"),
-        },
-        "active_score": active_score,
-        "parallel_score": parallel_score,
-    }
-    return {
-        "ts": now,
-        "service": "storage_parallel_diff",
-        "shadow_only": True,
-        "current": current,
-        "windows": windows,
-        "last_log_ts": _safe_int(previous_diff.get("last_log_ts"), 0),
-        "last_log_signature": str(previous_diff.get("last_log_signature") or ""),
-    }
-
-
-def _maybe_log_diff_report(report: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
-    current = report.get("current") if isinstance(report.get("current"), dict) else {}
-    if not current.get("different") or not current.get("log_relevant"):
-        return report
-    now = _safe_int(report.get("ts"), int(time.time()))
-    min_interval_s = max(15, _safe_int(cfg.get("storage_parallel_diff_log_interval_s"), 60))
-    signature = str(current.get("signature") or "")
-    last_signature = str(report.get("last_log_signature") or "")
-    last_log_ts = _safe_int(report.get("last_log_ts"), 0)
-    if signature == last_signature and now - last_log_ts < min_interval_s:
-        return report
-
-    windows = report.get("windows") if isinstance(report.get("windows"), dict) else {}
-    score_text = " ".join(
-        f"{name}={win.get('leader','neutral')}({win.get('avg_score',0)})"
-        for name, win in windows.items() if isinstance(win, dict)
-    )
-    inputs = current.get("inputs") if isinstance(current.get("inputs"), dict) else {}
-    DIFF_LOG.info(
-        "SHADOW-DIFF active=%s parallel=%s leader=%s delta=%s grid=%sW soc=%s curve=%s wb=%sW budget=%sW windows=%s",
-        current.get("active"),
-        current.get("parallel"),
-        current.get("leader"),
-        current.get("delta_score"),
-        inputs.get("grid_ema_w"),
-        inputs.get("soc"),
-        inputs.get("curve_soc"),
-        inputs.get("wallbox_w"),
-        inputs.get("wb_budget_w"),
-        score_text,
-    )
-    report["last_log_ts"] = now
-    report["last_log_signature"] = signature
-    return report
 
 
 @dataclass
@@ -3046,9 +2596,7 @@ class ParallelStorageRegulator:
                 ) % (headroom_discharge_gap_pct, headroom_discharge_w),
                 "headroom",
             )
-        elif wallbox_auto_freerun and (wb_auto_enter or wb_auto_keep) and wb_real_owner_active and not central_pv_split_scope(
-            self.cfg, wb_intent, intent_wb_mode, soc, now_s
-        ):
+        elif wallbox_auto_freerun and (wb_auto_enter or wb_auto_keep) and wb_real_owner_active:
             self.price_house_discharge_w = 0
             if i_fc_w > 0 and not shortfall_pv_catchup_active:
                 wb_charge_cap_w = int(min(self.max_charge_w, max(self.curve_charge_enter_w, i_fc_w)))
@@ -3623,8 +3171,7 @@ class ParallelStorageRegulator:
 
         decision = self._apply_transition_table(
             decision,
-            previous_state=("" if (not wallbox_auto_freerun
-                                  or central_pv_split_scope(self.cfg, wb_intent, intent_wb_mode, soc, now_s))
+            previous_state=("" if not wallbox_auto_freerun
                             and previous_parallel_state == "parallel_wb_auto" else previous_parallel_state),
             previous_mode=previous_parallel_mode,
             previous_val=previous_parallel_val,
@@ -4004,96 +3551,3 @@ class ParallelStorageRegulator:
             "trace": trace,
         }
         return payload
-
-
-def emit_parallel_decision(active_state: Dict[str, Any]) -> None:
-    cfg = _load_cfg()
-    if not _cfg_bool(cfg, "storage_parallel_enable", True):
-        _atomic_write(SHADOW_STATE_F, {
-            "ts": int(time.time()),
-            "service": "storage_parallel_regulator",
-            "enabled": False,
-            "shadow_only": True,
-            "active": {
-                "state": str(active_state.get("storage_state") or active_state.get("state") or "unknown"),
-                "mode": _safe_int(active_state.get("mode"), -1),
-                "val": max(0, _safe_int(active_state.get("val"), 0)),
-            },
-        })
-        return
-
-    previous_payload = _read_json(SHADOW_STATE_F, max_age_s=300)
-    previous_parallel = previous_payload.get("parallel") if isinstance(previous_payload.get("parallel"), dict) else {}
-    state_for_decision = dict(active_state or {})
-    if previous_parallel.get("state"):
-        state_for_decision.setdefault("previous_parallel_state", previous_parallel.get("state"))
-        state_for_decision.setdefault("previous_parallel_mode", previous_parallel.get("mode"))
-        state_for_decision.setdefault("previous_parallel_val", previous_parallel.get("val"))
-        state_for_decision.setdefault("previous_parallel_ts", previous_payload.get("ts"))
-    previous_headroom = previous_payload.get("headroom_discharge") if isinstance(previous_payload.get("headroom_discharge"), dict) else {}
-    if previous_headroom:
-        state_for_decision.setdefault("headroom_discharge_day", previous_headroom.get("day"))
-        state_for_decision.setdefault("headroom_discharge_today_wh", previous_headroom.get("today_wh"))
-        state_for_decision.setdefault("headroom_discharge_last_active_ts", previous_headroom.get("last_active_ts"))
-        state_for_decision.setdefault("headroom_discharge_last_account_ts", previous_headroom.get("last_account_ts", previous_payload.get("ts")))
-    if previous_payload.get("ts"):
-        state_for_decision.setdefault("previous_state_ts", previous_payload.get("ts"))
-    previous_inputs = previous_payload.get("inputs") if isinstance(previous_payload.get("inputs"), dict) else {}
-    if previous_inputs.get("wb_possible_w"):
-        state_for_decision.setdefault("last_wb_possible_power_w", previous_inputs.get("wb_possible_w"))
-    last_wb_active_ts = _safe_float(previous_inputs.get("last_wb_active_ts"), 0.0)
-    if _safe_float(previous_inputs.get("wallbox_w"), 0.0) > 250 or previous_inputs.get("wb_active_enter"):
-        last_wb_active_ts = _safe_float(previous_payload.get("ts"), 0.0)
-    if last_wb_active_ts > 0:
-        state_for_decision.setdefault("last_wb_active_ts", last_wb_active_ts)
-
-    regulator = ParallelStorageRegulator(cfg)
-    payload = regulator.decide(
-        active_state=state_for_decision,
-        live=_read_json(LIVE_F, max_age_s=30),
-        plan=_read_json(PLAN_F, max_age_s=1800),
-        wb_budget=_read_json(WB_BUDGET_F, max_age_s=30),
-        wb_intent=_read_json(WB_INTENT_F, max_age_s=60),
-    )
-    if _cfg_bool(cfg, "storage_parallel_diff_enable", True):
-        previous_diff = _read_json(SHADOW_DIFF_STATE_F, max_age_s=86400)
-        diff_report = _build_diff_report(payload, cfg, previous_diff)
-        diff_report = _maybe_log_diff_report(diff_report, cfg)
-        brief = _build_brief(diff_report)
-        diff_report["brief"] = brief
-        payload["comparison"] = {
-            "current": diff_report.get("current", {}),
-            "windows": diff_report.get("windows", {}),
-            "brief": brief,
-        }
-        _atomic_write(SHADOW_DIFF_STATE_F, diff_report)
-        _atomic_write(SHADOW_DIFF_BRIEF_F, brief)
-        _atomic_write_text(SHADOW_DIFF_BRIEF_TXT_F, brief.get("text", ""))
-        current = diff_report.get("current") if isinstance(diff_report.get("current"), dict) else {}
-        if (
-            current.get("different")
-            and current.get("log_relevant")
-            and _cfg_bool(cfg, "storage_parallel_history_enable", True)
-        ):
-            max_lines = max(20, _safe_int(cfg.get("storage_parallel_history_max_lines"), 720))
-            _append_history(SHADOW_DIFF_HISTORY_F, {
-                "ts": diff_report["ts"],
-                "summary": brief.get("summary"),
-                "status": brief.get("status"),
-                "active": brief.get("active"),
-                "parallel": brief.get("parallel"),
-                "why": brief.get("why", [])[:3],
-                "numbers": brief.get("numbers", {}),
-                "windows": brief.get("windows", {}),
-                "text": brief.get("text"),
-            }, max_lines=max_lines)
-    _atomic_write(SHADOW_STATE_F, payload)
-    if _cfg_bool(cfg, "storage_parallel_history_enable", True):
-        max_lines = max(20, _safe_int(cfg.get("storage_parallel_history_max_lines"), 720))
-        _append_history(SHADOW_HISTORY_F, {
-            "ts": payload["ts"],
-            "active": payload["active"],
-            "parallel": payload["parallel"],
-            "diff": payload["diff"],
-            "inputs": payload["inputs"],
-        }, max_lines=max_lines)

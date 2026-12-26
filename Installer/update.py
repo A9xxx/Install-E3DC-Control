@@ -6891,18 +6891,23 @@ def _bind_explicit_bootstrap_role_anchor(
     return True
 
 
-def _verify_transition_state(state: TransitionState, *, expect_legacy_config_missing: bool = False) -> None:
+def _verify_transition_state(
+    state: TransitionState,
+    *,
+    expect_legacy_config_missing: bool = False,
+    restored_config: bool = False,
+) -> TransitionState:
     if expect_legacy_config_missing:
         if not state.bootstrap_legacy_config:
             raise RuntimeError("Legacy-Konfigurationsprüfung ist für diesen Ausgangszustand ungültig")
         try:
             _read_json_nofollow(state.config_path)
         except FileNotFoundError:
-            return
+            return state
         except Exception as exc:
             raise RuntimeError("Ursprünglich fehlende V4-Konfiguration ist nach Recovery unsicher") from exc
         raise RuntimeError("Ursprünglich fehlende V4-Konfiguration blieb nach Recovery bestehen")
-    config, _raw = _read_json_nofollow(state.config_path)
+    config, raw = _read_json_nofollow(state.config_path)
     if "ha_mode" not in config:
         raise RuntimeError("HA-/Shadow-Rolle fehlt nach dem Release-Wechsel")
     role = str(config.get("ha_mode")).strip().lower()
@@ -6910,8 +6915,12 @@ def _verify_transition_state(state: TransitionState, *, expect_legacy_config_mis
         raise RuntimeError(
             f"HA-/Shadow-Rolle driftete während Release-Wechsel: {state.ha_role} -> {role}"
         )
+    if restored_config:
+        # Ein Datei-Backup bringt seine eigenen Einstellungen mit; ab hier gelten sie.
+        return replace(state, config=dict(config), config_sha256=hashlib.sha256(raw).hexdigest())
     if not state.bootstrap_legacy_config and config != state.config:
         raise RuntimeError("Betriebskonfiguration wurde während Release-Wechsel verändert")
+    return state
 
 
 def _read_legacy_config_nofollow(path: str, maximum: int = 2 * 1024 * 1024) -> dict | None:

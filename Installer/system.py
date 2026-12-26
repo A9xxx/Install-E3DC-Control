@@ -29,11 +29,6 @@ PYTHON_PACKAGES = [
     "py3rijndael"           # RSCP AES Verschluesselung (rscp_client.py)
 ]
 
-def install_rscpgui():
-    # Veraltet: Wird nicht mehr benötigt, da vital_stats.py nun den nativen rscp_client nutzt.
-    # Die Funktion bleibt leer, um Fehler zu vermeiden, falls sie noch irgendwo aufgerufen wird.
-    pass
-
 def setup_venv(show_header=False):
     """Richtet das Python Virtual Environment ein."""
     if show_header:
@@ -81,25 +76,6 @@ def setup_venv(show_header=False):
         print("\n✓ Python-Umgebung eingerichtet.\n")
         log_task_completed("Python venv eingerichtet")
     return True
-
-def list_venv_packages():
-    """Listet installierte Pakete im venv auf."""
-    print("\n=== Python venv Pakete ===\n")
-
-    install_user = get_install_user()
-    venv_name = get_venv_name() or ".venv_e3dc"
-    venv_pip = os.path.join(get_home_dir(install_user), venv_name, "bin", "pip")
-
-    if not os.path.exists(venv_pip):
-        print("✗ Kein venv gefunden.")
-        return
-
-    res = run_command(command_as_user(f"{shlex.quote(venv_pip)} list", install_user))
-    if res['success']:
-        print(res['stdout'])
-    else:
-        print(f"✗ Fehler: {format_command_failure(res)}")
-    print()
 
 def install_python_packages():
     """Installiert Python-Pakete (bevorzugt im venv)."""
@@ -157,18 +133,3 @@ def setup_service_wrapper():
     suffix = f" (Git-HEAD {head})" if head else ""
     print(f"  ✓ Wrapperintegrität und sudoers atomar geprüft{suffix}.")
     return True
-
-
-def install_e3dc_control(headless=False):
-    print("[i] E3DC-Control C++ Binary wird nicht mehr benoetigt.")
-    print("    Bitte 'Installation und Update V4' nutzen.")
-    return True
-
-def system_packages_menu():
-    """Menue fuer Systempakete."""
-    install_system_packages()
-
-
-def setup_venv_menu():
-    """Menue fuer venv Einrichtung."""
-    setup_venv(show_header=True)

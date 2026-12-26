@@ -341,6 +341,10 @@ sanft geöffnet:
 Das Ziel ist ein ruhiger Übergang ohne Sprung von `0 W` auf maximale
 Speicherladung.
 
+Die neue Speicherregelung (experimentell) öffnet die Ladegrenze am Kurvenende in
+einem Schritt, ohne weiche Öffnung davor: Die Ladegrenze ist nur eine Obergrenze
+im Automatikbetrieb, geladen wird der vorhandene Überschuss.
+
 ### Kurvenende im Zielkurven-Modus „Prognose auf 100%“
 
 Im Modus „Prognose auf 100%“ (`storage_curve_target_mode = forecast_100`) kann

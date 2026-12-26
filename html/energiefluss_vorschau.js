@@ -44,7 +44,7 @@
     return map[v] || 'offen';
   }
   const WP_ART_TEXT = { luft: 'Luft/Wasser', sole: 'Sole/Wasser (Erdsonde)', kollektor: 'Sole/Wasser (Flachkollektor)', wasser: 'Wasser/Wasser (Brunnen)', direkt: 'Direktverdampfung', offen: 'Wärmequelle nicht eingestellt' };
-  const WP_HERSTELLER = { 0: 'Luxtronik', 1: 'iDM Navigator', 3: 'Shelly Pro3EM', 4: 'Stiebel Eltron ISG', 5: 'Dimplex WPM', 6: 'E3DC-Leistungsmesser', 7: 'MQTT' };
+  const WP_HERSTELLER = { 0: 'Luxtronik', 1: 'iDM Navigator', 3: 'Shelly Pro3EM', 4: 'Stiebel Eltron ISG', 5: 'Dimplex WPM', 6: 'E3DC-Leistungsmesser', 7: 'MQTT', 8: 'OVUM MIRA' };
   const wpModus = (m) => ({ 'WW': 'Warmwasser', 'WW + Kühlen': 'Warmwasser und Kühlen', 'unbekannt': 'Betriebsart --' }[m] || m || 'Betriebsart --');
   // Anzeigenamen der Wallbox-Typen (Typschlüssel wie helpers.php); ein unbekannter Schlüssel erscheint nie roh, sondern als „Wallbox“
   const WB_TYP = { openwb: 'openWB', openwb_pro: 'openWB Pro', goe: 'go-e', 'go-e': 'go-e', native: 'E3DC', e3dc: 'E3DC', e3dc_easy: 'E3DC', e3dc_easy_connect: 'E3DC',
@@ -151,6 +151,8 @@
       // Richtung je Phase für die Beschriftung: Einspeisung mit „−“, Bezug ohne; der Balken bleibt der Betrag (Sicherungslast)
       phasenText: phOk ? ph.map((w, i) => 'L' + (i + 1) + ' ' + (w < -SCHWELLE_W ? '−' : '') + fmtZ(Math.abs(w) / 230, 1) + ' A') : null,
       phasenGrund: phOk ? '' : 'Keine Phasenwerte vom E3DC-Leistungsmesser',
+      // Netzspannung je Phase vom Wurzelzähler (gleiche Quelle wie der Strom); fehlt ein Wert oder ist er 0, entfällt die Zeile.
+      phasenV: (v => v.every(x => x !== null && x > 0) ? v : null)([zahl(L.grid_v1), zahl(L.grid_v2), zahl(L.grid_v3)]),
       sicherung,
       preis: zahl(L.price_ct), preisStufe: L.price_level || null,
     };
@@ -189,7 +191,7 @@
     };
     // ---- Außentemperatur: dieselbe Quelle wie die Kopfzeile, Mittel und Jahreszeit wie die Wärmepumpenseite.
     // Nur mit gültigem Messwert; ohne Wert bleibt die Zeile weg (kein Ersatzwert). Die Frische regelt die Quelle selbst
-    // (wp_live_fresh ist außer bei Stiebel und MQTT immer false und sperrt deshalb nicht).
+    // (wp_live_fresh ist außer bei Stiebel, MQTT und OVUM immer false und sperrt deshalb nicht).
     const aussenT = zahl(L.wp_zuluft_temp ?? L['Außentemperatur']);
     const aussenOk = aussenT !== null && aussenT >= -60 && aussenT <= 70;
     const mittelT = L.wp_season_temperature_source === 'mittel' ? zahl(L.wp_season_temp) : null;
@@ -386,7 +388,7 @@
       pv1: 'M402 238 V246', pv2: 'M612 238 V246 H402', pv: 'M402 246 H318 V396', pvEinzel: 'M508 238 V246 H318 V396',
       ext: 'M1052 361 H918 V257 H334 V396',
       // Netz im Boden: die Leitungsbrücke ist so tief, dass die Netzkarte zwischen den Leitungen Platz hat
-      netz: ['M58 500 V578 H256 V470', 'M274 452 H298'],
+      netz: ['M58 500 V588 H256 V470', 'M274 452 H298'],
       akku: 'M338 494 V503 H386 V494',
       verbrauch: 'M354 432 H466',
       // Abgänge oben am Verteiler von links nach rechts; je weiter links, desto höher die Bahn (keine Kreuzung):
@@ -904,7 +906,7 @@
   function chip(pos, Lt, o) {
     if (!pos) return '';
     const [x, y, w] = pos; const m = Lt.m;
-    const h = m ? 42 : (o.phasen ? 47 : (o.sub ? 39 : 30));
+    const h = m ? 42 : (o.phasen ? (o.phasenV ? 57 : 47) : (o.sub ? 39 : 30));
     const unb = o.v === null;
     let s = '<g class="chip' + (m ? ' m' : '') + (unb ? ' unbekannt' : '') + (o.warn ? ' warnung' : '') + '" transform="translate(' + x + ' ' + y + ')">' + titel(o.tip || '')
       + '<rect class="bg" width="' + w + '" height="' + h + '" rx="' + (m ? 10 : 7) + '"/>'
@@ -925,7 +927,8 @@
       const x = i * (bw + 6);
       s += '<rect class="phase-bg" x="' + x.toFixed(1) + '" y="0" width="' + bw.toFixed(1) + '" height="4" rx="2"/>'
         + '<rect x="' + x.toFixed(1) + '" y="0" width="' + (bw * f).toFixed(1) + '" height="4" rx="2" fill="' + (f > 0.9 ? '#dc3545' : (f > 0.7 ? '#f59e0b' : '#22c55e')) + '"/>'
-        + '<text class="c-sub" x="' + x.toFixed(1) + '" y="13">' + M.netz.phasenText[i] + '</text>';
+        + '<text class="c-sub" x="' + x.toFixed(1) + '" y="13">' + M.netz.phasenText[i] + '</text>'
+        + (M.netz.phasenV ? '<text class="c-sub" x="' + x.toFixed(1) + '" y="23">' + fmtZ(M.netz.phasenV[i], 0) + ' V</text>' : '');
     });
     return s + '</g>';
   }
@@ -1037,10 +1040,11 @@
     cs.push(chip(C.netz, Lt, {
       label: Lt.m ? nz.text : 'Netz' + (nz.frequenzText ? ' · ' + nz.frequenzText : '') + (nz.preis !== null ? ' · ' + fmtZ(nz.preis, 1) + ' ct/kWh' : ''),
       v: nz.w.v, text: nz.w.v === null ? '--' : (Lt.m ? fmtW(Math.abs(nz.w.v)) : nz.text + ' ' + fmtW(Math.abs(nz.w.v))), why: nz.w.why, farbe: nz.farbe,
-      phasen: Lt.m ? '' : phasenBalken(M, C.netz[2]),
+      phasen: Lt.m ? '' : phasenBalken(M, C.netz[2]), phasenV: M.netz.phasenA && M.netz.phasenV,
       tip: 'Netz: positiv Bezug, negativ Einspeisung · Hausanschluss je Phase' + (nz.sicherung ? ' ' + fmtZ(nz.sicherung, 0) + ' A' : '')
         + (nz.frequenzText ? ' · Netzfrequenz ' + nz.frequenzText + ': ' + nz.frequenzHinweis : '')
-        + (nz.preisStufe ? ' · Preisstufe ' + ({ cheap: 'günstig', average: 'mittel', expensive: 'teuer' }[nz.preisStufe] || nz.preisStufe) : ''),
+        + (nz.phasenA && nz.phasenV ? ' · Strom und Spannung je Phase vom Leistungsmesser' : '')
+        + (({ cheap: ' · Preisstufe günstig', average: ' · Preisstufe mittel', expensive: ' · Preisstufe teuer' })[nz.preisStufe] || ''),
     }));
     const ak = M.akku;
     cs.push(chip(C.akku, Lt, {

@@ -166,3 +166,13 @@ folgt anschließend höchstens alle 15 Minuten ein leiser weiterer Versuch, bis 
 Rücknahme bestätigt ist oder eine neue eigene Freigabe die Episode ersetzt.
 Beim administrativen Dienstende gibt E3DC-Control keine Gerätebefehle aus,
 auch nicht auf Register 74 oder 1710–1712. Ein Dienstende ist kein Nutzer-Aus.
+
+### Dienstneustart bei laufendem Auftrag
+
+Startet der Dienst neu, während ein eigener Auftrag läuft, liest E3DC-Control die
+Anforderungsregister 1710–1712 zurück und führt den Auftrag ohne erneutes Schreiben
+weiter. Laufzeit und Mindestlaufzeit zählen ab dem ursprünglichen Beginn. Endet der
+Grund des Auftrags, nimmt E3DC-Control die Anforderung wie ohne Neustart einmal
+zurück. Das gilt bis zu 20 Minuten Stillstand des Dienstes; danach übernimmt
+E3DC-Control den alten Auftrag nicht mehr. Eine Anforderung ohne eigenen Auftrag
+bleibt unberührt.

@@ -148,7 +148,7 @@ Die Bedeutungen sind:
   Lädt nur mit freiem PV-Überschuss. Bei `PV + Akku` darf der Hausspeicher bis zur sichtbaren Hausakku-Reserve stützen.
 
 - **Fertig bis**
-  Speichert Ziel und Zielzeit. Mit `Netz erlaubt` entsteht daraus ein preisorientierter Ladeplan; mit `PV + Akku` wird der bestehende Modus `Akku bis Abfahrt` genutzt.
+  Speichert Ziel und Zielzeit. Mit `Netz erlaubt` entsteht daraus ein preisorientierter Ladeplan; mit `PV + Akku` wird der bestehende Modus `Akku bis Abfahrt` genutzt. Der Ladeplan gilt ohne Umstellen jeden Tag: Nach dem Anstecken wird bis zur nächsten Zielzeit geplant, danach erst wieder nach neuem Anstecken.
 
 - **Sofort-Preislimit**
   Dieses Limit gilt nur für spontanes Netzladen im Modus `Sofort`. Geplante Ladungen und automatisch berechnete Ladefenster werden dadurch nicht gekürzt, blockiert oder gelöscht.
@@ -231,6 +231,48 @@ Config-Editor. Das gewählte Register bleibt beim Aktualisieren der Seite stehen
    und ein **Diagnosepaket aus der Installationszentrale** beifügen; das Paket
    vor dem Teilen prüfen.
 
+## E3DC-Farm im Energiefluss (experimentell)
+
+Eine E3DC-Farm besteht aus mehreren E3DC-Geräten hinter einem Farm Controller.
+E3DC-Control regelt und misst über den Farm Controller. Zusätzlich zeigt das
+Dashboard auf Wunsch jedes einzelne Gerät.
+
+**Einschalten:** Im Config-Editor unter „E3DC-Heimspeicher › Verbindung und
+Leistungsmesser“ die Liste „Weitere E3DC der Farm (nur Anzeige)“ füllen: je Gerät
+Name und IP-Adresse. Benutzer und Passwörter des Farm Controllers gelten mit;
+gelesen wird immer über Port 5033, auch wenn der Farm Controller einen anderen
+Port nutzt. Die Änderung wirkt ohne Neustart; die Kreise erscheinen beim nächsten Laden
+der Seite. Eine leere Liste schaltet die Anzeige aus.
+
+**Anzeige:**
+
+- Anstelle des einen PV-Kreises steht je Gerät ein eigener Kreis mit PV-Leistung,
+  Namen und Ladestand. Der Kreis „Farm“ zeigt die PV-Leistung des Farm
+  Controllers, nicht die Summe der einzelnen Kreise. Beide werden zu
+  unterschiedlichen Zeitpunkten gelesen und können deshalb leicht abweichen.
+- Zeigen oder Antippen eines Gerätekreises öffnet die Einzelheiten: Strings,
+  Ladestand, Akkuleistung, erlaubter Ladestrom und Zelltemperatur. Auf dem Handy
+  stehen sie unter dem Bild.
+- Ein Klick auf den Kreis „Farm“ öffnet die Farm-Karte mit allen Geräten
+  nebeneinander, auf dem Handy untereinander. Dort führt auch „PV-Verlauf“ zum
+  Tagesverlauf.
+- Der PV-Verlauf zeigt neben der Gesamtleistung die Strings jedes Geräts, benannt
+  wie sein Kreis. Aufgezeichnet wird ab dem Eintragen der Geräte; für die Zeit
+  davor und bei Ausfall eines Geräts bleibt eine Lücke. Strings ohne Leistung im
+  gewählten Zeitraum erscheinen nicht.
+- Ein „!“ am Kreis meldet einen Ladestand unter der eingestellten Hausreserve.
+  Das ist ein Hinweis; die Reserve gilt weiterhin für den Speicher der Farm.
+- Namen, Farben und Positionen lassen sich wie bei den anderen Kreisen im
+  Bearbeitungsmodus ändern. War vorher schon ein eigenes Layout gespeichert,
+  ordnet „Standardlayout“ die Kreise neu an.
+
+**Datenweg:** Der Live-Dienst liest jedes Gerät alle 15 Sekunden in einem eigenen
+Hintergrundthread per RSCP, ausschließlich lesend; der Takt der Regelung wartet
+nie darauf. Der Block `farm_devices` in `live_data_py.json` enthält je Gerät
+`valid`, `age_s` und die Messwerte. Antwortet ein Gerät länger als 40 Sekunden
+nicht, sind seine Messwerte `null`, und sein Kreis zeigt „keine Daten“. Die
+anderen Geräte und die Regelung laufen weiter.
+
 ## Energiefluss als Anlagenbild (experimentell)
 
 Derselbe Schalter `wp_page_preview_enable` (Standard `0`, aus) zeigt im
@@ -281,6 +323,9 @@ Ansicht hat keine Bedienung.
 - Die Netzkarte nennt die Netzfrequenz, etwa „Netz · 50,01 Hz“, aus derselben
   Quelle wie die Netzanzeige des Dashboards (Messwert des Netzes, sonst des
   Wechselrichters). Ohne gültigen Wert zwischen 45 und 55 Hz steht keine Zahl.
+- Unter dem Strom der drei Phasen steht in der Computeransicht die Netzspannung
+  je Phase. Strom und Spannung kommen vom E3DC-Leistungsmesser am
+  Netzanschluss. Fehlt ein Spannungswert, entfällt die Zeile.
 - Die Taste **Vollbild** zeigt nur das Bild über den ganzen Bildschirm; Esc
   oder dieselbe Taste beendet es. Sie erscheint nur, wo der Browser Vollbild
   für Webseiten erlaubt (auf dem iPhone nicht).

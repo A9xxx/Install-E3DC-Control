@@ -26,13 +26,13 @@ $conf['auto_mode'] = $conf['auto_mode'] ?? 1;
 $conf['wp_type'] = $conf['wp_type'] ?? -1;
 
 $wpType = (int)$conf['wp_type'];
-if ($wpType === 7 && ($seite ?? 'waermepumpe') !== 'heizstab') {
+if (e3dcHeatpumpDisplayOnly($wpType) && ($seite ?? 'waermepumpe') !== 'heizstab') {
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET' && ($_SERVER['REQUEST_METHOD'] ?? '') !== 'HEAD') {
         http_response_code(403);
-        echo 'MQTT-Wärmepumpe: nur Anzeige.';
+        echo e3dcHeatpumpDisplayTitle($wpType) . ': nur Anzeige.';
         return;
     }
-    echo e3dcRenderMqttHeatpump(e3dcMqttHeatpumpFields($conf));
+    echo e3dcRenderMqttHeatpump(e3dcHeatpumpDisplayContract($conf));
     return;
 }
 // Wärmequelle aus der Konfiguration (Luft, Sole, Grundwasser, Direktverdampfung, unbekannt);
@@ -157,7 +157,8 @@ if (!$json) {
     $json = ['success' => false, 'error' => 'Warte auf Daten vom Hintergrunddienst...', 'data' => [], 'status' => []];
 }
 
-$data = $json['data'] ?? $json;
+$outdoorSensor = e3dcOutdoorSensor();
+$data = e3dcOutdoorSensorApply($json['data'] ?? $json, $outdoorSensor);
 $status = $json['status'] ?? [];
 $success = $json['success'] ?? false;
 $error = $json['error'] ?? ($json['error'] ?? '');
@@ -866,6 +867,7 @@ if ($isChargingOnly) {
             $hsAutoConf  = array_key_exists('hs_auto_mode', $conf)
                 ? cfgBool($conf['hs_auto_mode'], false)
                 : true;
+            $hsNegativePriceOnly = trim((string)($conf['hs_auto_mode'] ?? '')) === '2';
             $isElwa      = (strtolower($conf['heizstab_type'] ?? 'generic') === 'mypv_elwa');
             $hsMaxW      = (int)($conf['heizstab_max_w'] ?? 3000);
             $powerPct    = $hsMaxW > 0 ? min(100, round($hsPowerW / $hsMaxW * 100)) : 0;
@@ -982,6 +984,8 @@ if ($isChargingOnly) {
                             <div class="small text-muted"><i class="fas fa-robot me-1"></i>Modus</div>
                             <?php if ($hsAutoOn): ?>
                                 <span class="badge bg-success">PV-Auto</span>
+                            <?php elseif ($hsNegativePriceOnly && $hsMode === 'manual'): ?>
+                                <span class="badge bg-secondary text-wrap">Wartet auf negativen Börsenpreis</span>
                             <?php else: ?>
                                 <span class="badge bg-secondary">Manuell</span>
                             <?php endif; ?>
@@ -1075,15 +1079,11 @@ if ($isChargingOnly) {
                 <div class="d-flex gap-2 mb-2">
                     <form method="post" class="flex-grow-1">
                         <?= e3dcCsrfInput() ?>
-                        <?php if ($hsAutoConf): ?>
-                            <button type="submit" name="toggle_hs_auto" value="0" class="btn btn-outline-success btn-sm w-100 fw-bold">
-                                <i class="fas fa-check-circle me-1"></i> PV-AUTO AN
-                            </button>
-                        <?php else: ?>
-                            <button type="submit" name="toggle_hs_auto" value="1" class="btn btn-secondary btn-sm w-100 fw-bold">
-                                <i class="fas fa-pause-circle me-1"></i> PV-AUTO AUS
-                            </button>
-                        <?php endif; ?>
+                        <select name="toggle_hs_auto" class="form-select form-select-sm fw-bold" aria-label="PV-Auto des Heizstabs" onchange="this.form.requestSubmit()">
+                            <option value="1" <?= $hsAutoConf ? 'selected' : '' ?>>PV-AUTO AN</option>
+                            <option value="0" <?= !$hsAutoConf && !$hsNegativePriceOnly ? 'selected' : '' ?>>PV-AUTO AUS</option>
+                            <option value="2" <?= $hsNegativePriceOnly ? 'selected' : '' ?>>NUR BEI NEGATIVPREIS</option>
+                        </select>
                     </form>
                     <form method="post" class="flex-grow-1">
                         <?= e3dcCsrfInput() ?>
@@ -1238,6 +1238,9 @@ if ($isChargingOnly) {
                                     <span class="badge bg-info text-dark border border-info" style="font-size:0.55rem; vertical-align: middle;" title="<?= htmlspecialchars($seasonFields['wp_season_hint'], ENT_QUOTES, 'UTF-8') ?>">WINTER</span>
                                 <?php endif; ?>
                             </div>
+                            <?php if ($outdoorSensor !== null): ?>
+                            <div class="small text-muted" style="font-size:0.7rem;"><?= htmlspecialchars($outdoorSensor['text'], ENT_QUOTES, 'UTF-8') ?></div>
+                            <?php endif; ?>
                         </div>
                     </div>
                     <div class="col text-center">
@@ -1429,6 +1432,9 @@ if ($isChargingOnly) {
                                 $nowDec = (float)date('G') + ((float)date('i') / 60.0);
 
                                 $inWw = ($wwVon <= $wwBis) ? ($nowDec >= $wwVon && $nowDec < $wwBis) : ($nowDec >= $wwVon || $nowDec < $wwBis);
+                                $wwPriceUntil = (is_array($json) && ($json['ww_price_window']['state'] ?? '') === 'waiting')
+                                    ? (int)(($json['ww_price_window']['window_start_ts'] ?? 0) / 1000) : 0;
+                                if ($wwPriceUntil > time()) $inWw = false;
                                 $wwBadgeColor = $inWw ? 'bg-warning text-dark border border-warning' : 'bg-transparent text-muted border border-secondary';
 
                                 $inCirc = ($circVon <= $circBis) ? ($nowDec >= $circVon && $nowDec < $circBis) : ($nowDec >= $circVon || $nowDec < $circBis);
@@ -1441,8 +1447,14 @@ if ($isChargingOnly) {
                                 $circBadgeColor = $inCirc ? 'bg-info text-dark border border-info' : 'bg-transparent text-muted border border-secondary';
                             ?>
                                 <span class="badge <?= $wwBadgeColor ?>" title="Warmwasser-Status (Timer">
-                                    <i class="fas fa-hot-tub me-1"></i> WW: <?= fmtDecTime($wwVon) ?> - <?= fmtDecTime($wwBis) ?>
+                                    <i class="fas fa-hot-tub me-1"></i> WW: <?= fmtDecTime($wwVon) ?> - <?= fmtDecTime($wwBis) ?><?= $wwPriceUntil > time() ? ', wartet bis ' . date('H:i', $wwPriceUntil) . ' (negativer Börsenpreis)' : '' ?>
                                 </span>
+                                <?php $wwHeater = is_array($json) && is_array($json['ww_price_heater'] ?? null) ? $json['ww_price_heater'] : null;
+                                if ($wwHeater !== null && ($wwHeater['phase'] ?? '') !== 'idle'): ?>
+                                <span class="badge <?= ($wwHeater['phase'] ?? '') === 'fault' ? 'bg-danger' : 'bg-transparent text-muted border border-secondary' ?>" title="Heizstab für Warmwasser bei negativem Börsenpreis; Schreibvorgänge am Regler heute: <?= (int)($wwHeater['writes_today'] ?? 0) ?>, insgesamt: <?= (int)($wwHeater['writes_total'] ?? 0) ?>">
+                                    <i class="fas fa-fire me-1"></i> <?= htmlspecialchars((string)($wwHeater['text'] ?? '')) ?>
+                                </span>
+                                <?php endif; ?>
                                 <span class="badge <?= $circBadgeColor ?>" title="Zirkulations-Status (Timer, Taktung berücksichtigt)">
                                     <i class="fas fa-sync <?= $inCirc ? 'fa-spin' : '' ?> me-1"></i> Zirk: <?= fmtDecTime($circVon) ?> - <?= fmtDecTime($circBis) ?>
                                 </span>
@@ -1700,13 +1712,11 @@ if ($isChargingOnly) {
 </div>
 
 <script>
-var isLuxtronikEditing = false;
-
-
 // Funktion zum automatischen Neuladen der Daten
 function refreshLuxtronik() {
-    // Nicht aktualisieren, wenn User gerade editiert
-    if (typeof isLuxtronikEditing !== 'undefined' && isLuxtronikEditing) return;
+    // Eine geöffnete Auswahl nicht wegladen: vor dem Abruf und vor dem Einsetzen prüfen.
+    const auswahlOffen = () => document.activeElement?.tagName === 'SELECT';
+    if (auswahlOffen()) return;
 
     // Wir suchen das Element mit der ID 'luxtronik-card'
     // Hinweis: Du musst deiner ersten <div class="card..."> die ID 'luxtronik-card' geben!
@@ -1720,6 +1730,7 @@ function refreshLuxtronik() {
     fetch(url)
         .then(response => response.text())
         .then(html => {
+            if (auswahlOffen()) return;
             const parser = new DOMParser();
             const doc = parser.parseFromString(html, 'text/html');
             const newContent = doc.getElementById('luxtronik-card').innerHTML;

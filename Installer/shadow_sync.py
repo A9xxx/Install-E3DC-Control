@@ -638,56 +638,6 @@ def active_writer_services(checker: Optional[Callable[[str], bool]] = None) -> L
     return active
 
 
-def _fetch_json(
-    base_url: str,
-    resource: str,
-    timeout_s: float,
-    snapshot_token: str,
-) -> Tuple[Any, Dict[str, Any]]:
-    endpoint = urllib.parse.urljoin(
-        base_url.rstrip("/") + "/",
-        SHADOW_SNAPSHOT_ENDPOINT,
-    )
-    url = endpoint + "?" + urllib.parse.urlencode({"resource": resource})
-    request = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "E3DC-Control-ShadowSync/2",
-            "X-E3DC-Shadow-Contract": SHADOW_SNAPSHOT_CONTRACT,
-            "X-E3DC-Shadow-Token": snapshot_token,
-        },
-    )
-    with _open_shadow_request(request, timeout_s) as response:
-        raw = response.read(MAX_FETCH_BYTES + 1)
-    if len(raw) > MAX_FETCH_BYTES:
-        raise ValueError(f"Antwort zu groß: {resource}")
-    envelope = json.loads(raw.decode("utf-8-sig"))
-    if not isinstance(envelope, dict):
-        raise ValueError(f"Shadow-Vertrag fehlt: {resource}")
-    if envelope.get("schema_version") != SHADOW_SNAPSHOT_SCHEMA:
-        raise ValueError(f"Shadow-Vertrag unbekannt: {resource}")
-    if str(envelope.get("resource") or "") != resource:
-        raise ValueError(f"Shadow-Ressource falsch gebunden: {resource}")
-    if (
-        envelope.get("shadow_only") is not True
-        or envelope.get("commands_allowed") is not False
-        or envelope.get("control_effect") is not False
-    ):
-        raise ValueError(f"Shadow-Sicherheitsvertrag unvollständig: {resource}")
-    data = envelope.get("payload")
-    if not isinstance(data, dict):
-        raise ValueError(f"Shadow-Nutzlast ungültig: {resource}")
-    meta = {
-        "url": url,
-        "bytes": len(raw),
-        "sha256": hashlib.sha256(raw).hexdigest(),
-        "schema_version": envelope.get("schema_version"),
-        "source_mtime_ts": envelope.get("source_mtime_ts"),
-        "payload_sha256": envelope.get("payload_sha256"),
-    }
-    return data, meta
-
-
 def _fetch_bundle(
     base_url: str,
     timeout_s: float,
@@ -1011,26 +961,6 @@ def _infer_connected(native: Dict[str, Any], measured_w: float) -> bool:
     return measured_w > 50.0
 
 
-def _payload_timestamp_s(data: Dict[str, Any]) -> Optional[float]:
-    for key in ("_ts", "ts", "timestamp", "timestamp_s", "last_update_ts", "last_update", "time"):
-        if key not in data:
-            continue
-        raw = data.get(key)
-        if isinstance(raw, bool):
-            continue
-        try:
-            value = float(raw)
-        except (TypeError, ValueError):
-            continue
-        if not math.isfinite(value) or value <= 0:
-            continue
-        if value > 10_000_000_000:
-            value = value / 1000.0
-        if value > 946_684_800:
-            return value
-    return None
-
-
 def _primary_live_timestamp_contract(
     live_data: Any,
     *,
@@ -1076,15 +1006,6 @@ def _primary_live_timestamp_contract(
         "timestamp_s": payload_ts,
         "age_s": age_s,
     }
-
-
-def _snapshot_age_s(fetched: Dict[str, Any]) -> Optional[float]:
-    data = fetched.get("live_data")
-    if isinstance(data, dict):
-        payload_ts = _payload_timestamp_s(data)
-        if payload_ts is not None:
-            return max(0.0, time.time() - payload_ts)
-    return None
 
 
 def _required_targets_ready(report: Dict[str, Any], required: Iterable[str]) -> bool:

@@ -232,70 +232,6 @@ def resolve_vehicle_profile(config, wb_id, selected_id, fallback_name=""):
     )
 
 
-def manual_soc_vehicle_identity(
-    charger_id,
-    max_age_s=12 * 3600,
-    *,
-    ramdisk_dir=None,
-    now_ts=None,
-):
-    """Liefere SoC-/Profilmetadaten, niemals eine Stecksession-Bestätigung."""
-
-    try:
-        cid = int(charger_id or 1)
-    except (TypeError, ValueError):
-        cid = 1
-    base_dir = wallbox_soc_tracker.RAMDISK_DIR if ramdisk_dir is None else ramdisk_dir
-    path = os.path.join(base_dir, f"manual_soc_wb{cid}.json")
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-        if not isinstance(data, dict):
-            return {}
-        if int(data.get("wb", cid) or cid) != cid:
-            return {}
-        if data.get("plugged") is False:
-            return {}
-        ts = float(data.get("ts", 0.0) or 0.0)
-        current_ts = time.time() if now_ts is None else float(now_ts)
-        if ts <= 0.0 or current_ts - ts > float(max_age_s):
-            return {}
-        return {
-            key: data.get(key)
-            for key in ("car_id", "vehicle_id", "rfid_tag", "name")
-            if str(data.get(key) or "").strip()
-        }
-    except Exception:
-        return {}
-
-
-def session_vehicle_key_from_status(
-    charger_id,
-    status=None,
-    *,
-    manual_identity=None,
-    manual_identity_loader=None,
-    ramdisk_dir=None,
-    now_ts=None,
-):
-    """Liefere nur den bestätigten Schlüssel der aktuellen Stecksession.
-
-    Die alten Manual-/SoC-Parameter bleiben vorerst Teil der kompatiblen
-    Aufruffläche, werden aber absichtlich nicht mehr als Identitätsbeweis
-    verwendet.
-    """
-
-    _ = (
-        charger_id,
-        manual_identity,
-        manual_identity_loader,
-        ramdisk_dir,
-        now_ts,
-    )
-    identity = wallbox_decision.confirmed_session_vehicle_identity(status)
-    return str(identity.get("key") or "")
-
-
 def confirmed_session_vehicle_identity(status=None):
     """Delegiere den reinen Sitzungsidentitätsvertrag."""
 
@@ -628,40 +564,6 @@ class VehicleManager:
         return compact_vehicle_identifier(value)
 
     @staticmethod
-    def manual_soc_vehicle_identity(
-        charger_id,
-        max_age_s=12 * 3600,
-        *,
-        ramdisk_dir=None,
-        now_ts=None,
-    ):
-        return manual_soc_vehicle_identity(
-            charger_id,
-            max_age_s=max_age_s,
-            ramdisk_dir=ramdisk_dir,
-            now_ts=now_ts,
-        )
-
-    @staticmethod
-    def session_vehicle_key_from_status(
-        charger_id,
-        status=None,
-        *,
-        manual_identity=None,
-        manual_identity_loader=None,
-        ramdisk_dir=None,
-        now_ts=None,
-    ):
-        return session_vehicle_key_from_status(
-            charger_id,
-            status=status,
-            manual_identity=manual_identity,
-            manual_identity_loader=manual_identity_loader,
-            ramdisk_dir=ramdisk_dir,
-            now_ts=now_ts,
-        )
-
-    @staticmethod
     def vehicle_max_ac_phases(config, charger_id, status=None, profiles=None):
         return vehicle_max_ac_phases(
             config,
@@ -727,9 +629,7 @@ __all__ = [
     "compact_vehicle_identifier",
     "confirmed_session_vehicle_identity",
     "load_saved_car_profiles",
-    "manual_soc_vehicle_identity",
     "resolve_vehicle_profile",
-    "session_vehicle_key_from_status",
     "vehicle_current_capability",
     "vehicle_phase_capability",
     "vehicle_max_ac_phases",

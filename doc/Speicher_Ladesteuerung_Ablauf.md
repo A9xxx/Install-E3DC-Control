@@ -145,31 +145,6 @@ wertet es nicht. Ziel-SoC und Ablaufzeit beenden den manuellen Auftrag weiterhin
 Ladeauftrag beziehungsweise eine angeforderte Leistung bestätigt noch keine
 physische Batterieladung; dafür ist die gemessene Batterieleistung maßgeblich.
 
-## Experimentelle zentrale PV-Aufteilung
-
-`storage_central_pv_split_enable` ist standardmäßig aus. Bei eingeschalteter
-Aufteilung gilt für laufende oder startende geregelte Wallboxen auf dem
-Kurvenpfad: Akkuanteil nach `iFc`, absoluter Wallboxrahmen aus PV minus Haus
-ohne diese Wallbox minus Akkuanteil. Dieselbe Zahl steht im flüchtigen
-AUTO-Limit und im Budgetabzug. Die Messpunkte werden je Wallboxtyp gebunden;
-Wärmepumpe und Heizstab zählen genau einmal. Ohne frische eigene
-Wallboxmessung bleibt der Rahmen `null` mit Grund `wallbox_measurement_missing`.
-Die Wallboxregelung behält ihre Frischeverträge.
-
-Ein bestätigter Rahmen wird bei fehlendem AUTO-Readback höchstens 60 s
-gehalten und im selben Zyklus auf einen kleineren Kandidaten gesenkt.
-Danach gilt höchstens der batterieneutrale PV-Rest ohne Stützung. Das
-Akku-Totband und die 30-s-Schreibbremse beruhigen den AUTO-Laderahmen;
-der Wallboxrahmen steigt gerampt und fällt sofort. Die Anzeige und der
-Unterschlüssel `central_pv_split` nennen Akkuanteil, Rahmen, Bestätigung,
-Alter, Mindestleistung, Grund und Zeitstempel. Der Rahmen darf unter das
-Wallboxminimum fallen; die derzeitige Wallboxregelung kann dann weiter
-Mindeststrom halten. Eine reine Kurvenunterdeckung stoppt die Box noch nicht.
-
-Grundladung, Preis-/Slot-/Boost-/Netzfenster, `Akku bis Abfahrt`, Pre-Dump,
-Haltezone und offenes Tor oberhalb der Haltezone bleiben unverändert.
-Details und kurze Testanleitung stehen in der Konfigurationsdokumentation.
-
 ## Beobachtete Wallbox und Speichergrenzen
 
 Bei „Nur Beobachten, Wallbox regelt“ bleibt die Wallbox selbstständig. Ein
@@ -276,7 +251,7 @@ Sperre besteht. Rückweg: Ursache beheben und die Sperre als Root zurücksetzen
 neu starten. Ein Neustart des E3DC setzt die Akkugrenzen auf die
 Grundeinstellung.
 
-> **Stand:** v5.6.5
+> **Stand:** v5.6.6
 >
 > **Dateien:** `Installer/storage_simulator.py`,
 > `Installer/storage_manager.py`, `Installer/storage_parallel_regulator.py`
@@ -431,9 +406,12 @@ Vollgas zu springen.
 Unterhalb der Untergrenze des Korridors bzw. hinter der Kurve bei Plänen
 ohne Korridor setzt E3DC-Control keine EMS-Ladegrenze; E3DC nimmt
 verfügbaren PV-Überschuss frei auf. Die Freigabe folgt der bestehenden
-Kurvenhysterese; ein unerreichbares Ziel oder ein Abendziel-Rückstand
-allein hebt die Ladegrenze nicht auf. Innerhalb des Korridors und darüber
-bleiben Dämpfung und Ladegrenzen wirksam.
+Kurvenhysterese; ein Abendziel-Rückstand allein hebt die Ladegrenze nicht
+auf. Innerhalb des Korridors und darüber bleiben Dämpfung und Ladegrenzen
+wirksam. Meldet die Planung das Tagesziel als mit der erwarteten PV nicht
+erreichbar, folgt der Speicher nicht der Ladekurve, sondern nimmt den
+PV-Überschuss frei auf (Zustand „auto“); die neue Speicherregelung verhält
+sich ebenso.
 
 Die Regelgröße ist der vom E3DC gemeldete SoC. Ein eigener integrierter
 Regel-SoC und das Sprungveto entfallen. Auch nach einem SoC-Sprung rechnen
@@ -693,6 +671,75 @@ Pre-Dump-Freigabe für den Heizstab entlädt den Akku bewusst und bleibt ohne
 diese Grenze. Kontostand und Grund stehen im Budget unter
 `heater_cloud_buffer` und im Heizstab-Status unter `hs_cloud_buffer`.
 
+Unter der neuen Speicherregelung (experimentell) bekommt ein stehender
+Heizstab erst ab derselben Schwelle eine Zuteilung, ab der ihn der
+Heizstab-Dienst einschaltet: ein stufenloser Heizstab (ELWA, Generic-Modbus) ab
+dem Mindestüberschuss für den Heizstab (`hs_min_surplus_w`, mindestens 500 W),
+ein Shelly-Relais ab seiner Nennleistung (`shelly_heiz_w`); sind beide Ausgänge
+eingerichtet, gilt die Nennleistung des Shelly. Darunter gibt es kein
+Teilangebot. Ein stufenloser Heizstab startet so schon bei Teilsonne, die
+bestehende Speicherregelung startet einen stehenden Heizstab erst, wenn seine
+volle Nennleistung frei ist. Ein laufender Heizstab behält in beiden Regelungen
+seine Istleistung.
+
+Unter der neuen Speicherregelung ist der Heizstab Teil des Hausverbrauchs. Das
+Budget braucht er nur zum Start: Ein stehender Heizstab bekommt seinen Anteil
+in der eingestellten Verbraucherreihenfolge, bis der Heizstab-Dienst nach dem
+Einschalten zum ersten Mal meldet. Danach zählt nur seine gemessene Leistung,
+genau einmal im Hausverbrauch; die Wallbox bekommt den gemessenen Rest, auch
+wenn der Heizstab vor ihr in der Reihenfolge steht. Es gibt kein Startangebot
+mit Frist und kein erneutes Anbieten.
+
+Das gilt auch, wenn ein laufender Heizstab weniger aufnimmt als seine
+Höchstleistung, etwa kurz vor der Solltemperatur: Gebucht ist nur die
+gemessene Leistung. Ein stufenloser Heizstab (ELWA, Generic-Modbus) bekommt
+als Sollwert den Sonnenanteil nach dem Ladeanspruch des Akkus, höchstens seine
+Höchstleistung, damit er mehr aufnimmt, sobald er kann; der Hausverbrauch
+steigt dann, und die Wallbox regelt im nächsten Takt auf den gemessenen Rest
+herunter. Der Sollwert nimmt dem Akku seinen Ladeanspruch (Ladekurve, „PV
+speichern“) nicht. Ein laufendes Shelly-Relais behält den Befehl seiner
+Nennleistung.
+
+Ein eingeschalteter Heizstab, der bei heißem Wasser nichts zieht, bucht 0 W.
+Sein Relais bzw. Sollwert bleibt auf der Startschwelle eingeschaltet, solange
+die Sonne nach dem Haus einen Anteil für ihn liefert. Schließt das Thermostat
+nach dem Abkühlen, heizt er sofort weiter; der Hausverbrauch steigt, und die
+Wallbox regelt im nächsten Takt auf den gemessenen Rest herunter. Öffnet das
+Thermostat wieder, regelt die Wallbox hoch. Als eingeschaltet gilt der Heizstab
+nur mit gültiger, frischer Heizstab-Messung und einem eingeschalteten Relais
+oder einem bestätigten Sollwert über 0 W. Reicht die Sonne beim Schließen des
+Thermostats nicht für die Nennleistung eines Shelly-Relais, schaltet das Relais
+über die gewohnte Ausschaltlogik aus. Die Verbraucherreihenfolge entscheidet
+dabei nur über den Start: Steht die Wallbox vor dem Heizstab, bleibt ein
+eingeschalteter Heizstab trotzdem an, und schließt sein Thermostat bei wenig
+Sonne, sinkt das Auto bis auf den Mindeststrom oder pausiert nach der gewohnten
+Stopplogik.
+
+Die Freigabe endet über die gewohnte Ausschaltlogik: wenn der Überschuss nicht
+mehr reicht (Sonnenanteil plus Wolkenpuffer; ein Heizstab ohne Last ohne
+Sonnenanteil sofort), an der Notstromreserve und bei Nutzer-Aus. Unter dem
+Mindest-SoC des Heizstabs bekommt ein laufender Heizstab keinen Wolkenpuffer
+aus dem Akku. Die bestehende Speicherregelung bleibt unverändert.
+
+Auch die Wärmepumpe zählt unter der neuen Speicherregelung nur mit ihrer
+gemessenen Leistung, genau einmal. Solange sie steht, hält E3DC-Control für sie
+nichts zurück: Wallbox, Heizstab und Akku nutzen die Leistung weiter, auch im
+Pre-Dump. Die Wärmepumpe bekommt nur mitgeteilt, wie viel Leistung nach der
+eingestellten Verbraucherreihenfolge für sie frei ist. Ob und wann sie damit
+startet, entscheidet der Energy Manager mit seinen Temperaturen, Wartezeiten
+und Mindestlaufzeiten. Es gibt kein Startangebot mit Frist und keine Wartezeit
+nach einem nicht genutzten Angebot.
+
+Steht die Wärmepumpe in der Reihenfolge vor der Wallbox, gilt die Leistung
+eines ladenden Autos für sie als frei. Läuft sie an, steigt der gemessene
+Verbrauch, und die Wallbox regelt auf den Rest herunter: Das Auto lädt
+langsamer oder pausiert nach der gewohnten Stopplogik. Steht die Wallbox davor,
+ist für die Wärmepumpe nur frei, was das Auto übrig lässt. Während einer
+Phasenumschaltung der Wallbox beginnt kein neuer Start der Wärmepumpe.
+
+Die Startseite zeigt diese Leistung als „Frei“. Sie ist nicht reserviert und
+kann gleichzeitig von einem anderen Verbraucher genutzt werden.
+
 Nach einem eigenen Schaltbefehl, der den letzten eigenen Befehl ändert (Relais
 ein oder aus, Sollwert um mindestens 100 W), wartet der Heizstab-Dienst 1,5 s,
 misst im selben Zyklus einmal nach und schreibt seinen Status erst mit dieser
@@ -730,35 +777,18 @@ Hausakku kann sie wie Hauslast decken, auch unterhalb von `wbminsoc`. Ein nicht
 erkannter Ladepunkt ohne Ladung ändert nichts. Der Speicherzustand zeigt den
 abgezogenen Anteil und den Grund.
 
-Der Speicherregler vergleicht den Hausanteil ohne Wallbox mit dem letzten
-schlüssigen Probenpaar. Meldet die Wallbox in einer einzelnen
-Probe weniger Leistung je Ampere oder weniger genutzte Phasen, ohne dass der
-Hauswert um denselben Betrag fällt, hält die Budgetbildung den vom Hauswert
-nicht bestätigten Teil bis zur Folgeprobe; das Wallbox-Budget sinkt erst,
-wenn die Folgeprobe den Einbruch bestätigt. Keine Haltung gibt es bei einem
-vom Hauswert bestätigten Einbruch, bei Netzbezug (ab 100 W), wenn der Wallbox
-Manager den ausgegebenen oder die Wallbox den bestätigten Ladestrom gesenkt
-hat (der Deckel `cap_amp` allein zählt nicht), bei geändertem Phasenziel,
-während und bis 10 s nach einem Phasenwechsel, bei ungültiger Messung, ohne
-vergleichbaren Hauswert (etwa an der E3DC-Wallbox) und bei mehr als 10 s
-Abstand zur Vorprobe. Fällt umgekehrt der Hauswert bis 10 s nach einer
-Stromabsenkung, bevor die Wallboxprobe folgt, senkt der Speicherregler den
-Wallboxwert um den Teil, den die Absenkung erklärt (Ampere × 230 V ×
-Phasen); so stammen Wallboxwert und E3DC-Rest aus demselben Probenpaar, und
-kein Budget oder Haltezonen-Rahmen zählt die Leistung doppelt. Ein fallender
-Hauswert ohne passende Absenkung (etwa ein Kochfeld schaltet ab) bleibt
-unkorrigiert. Zwei gleichartige Folgeproben mit neuem Hausanteil gelten als
-echte Hauslaständerung. Absenkungen werden je Ladepunkt geprüft, damit eine
-gleichzeitige Anhebung an einem anderen Ladepunkt sie nicht verdeckt; fehlt
-einem ladenden Ladepunkt die Kennung oder ist sie doppelt, gilt der Beleg aus
-der Summe aller Ladepunkte. Diagnose: `wallbox_measurement_dip_confirmation`
-im Speicherzustand.
+Der Speicherregler verwendet die gültige Wallboxprobe aus dem gemeinsamen
+Messbeleg direkt; ein zeitversetzter Hauswert entscheidet nicht über die
+Messwertwahl. Meldet eine einzelne Probe weniger Leistung, folgt das
+Wallbox-Budget im selben Zyklus.
 
 In `PV + Akku bis Untergrenze` und in `Sofort bis Preislimit` ohne Preis- oder
 Netzfenster gilt direkt über `wbminsoc` die Haltezone
 (`doc/V4_Konfiguration_und_Regelung.md`, Akkustützung, Punkt 5), nicht in
-`Akku bis Abfahrt`:
-Die experimentelle zentrale PV-Aufteilung nimmt diese Haltezone aus.
+`Akku bis Abfahrt`. Mit der neuen Speicherregelung (experimentell) lädt eine
+Wallbox in `Sofort bis Preislimit` ohne eigenes Netzrecht beim Akku wie
+`PV-Kurve ruhig`; laden alle gesteckten geregelten Wallboxen so, gilt keine
+Haltezone (Punkt 9 dort).
 Das Restbudget ist dort weiterhin PV minus alle laufenden Verbraucher ohne Abzug des
 Kurvenbedarfs, der Stütz- und Startrahmen aus dem Akku entfällt, und die
 laufende Wallbox wird höchstens mit ihrem batterieneutralen PV-Rahmen
@@ -854,10 +884,7 @@ Quellenrahmen und die bestehende Verbraucherzuteilung.
 ### Pre-Dump, Direktvermarktung und Zusatzwechselrichter
 
 Im bisherigen Sonnenmodus bleibt der batterieneutrale PV-Überschuss ein
-Wallbox-Mindestrahmen. Bei aktiver experimenteller zentraler PV-Aufteilung
-auf dem Kurvenpfad begrenzt dagegen deren absoluter Rahmen auch den
-Stromdeckel der E3DC-Wallbox; Mindeststrom und Geräteverzögerungen bleiben
-wirksam. Pre-Dump ist von dieser Aufteilung ausgenommen. Das Storage-Budget autorisiert ausschließlich darüber
+Wallbox-Mindestrahmen. Das Storage-Budget autorisiert ausschließlich darüber
 hinausgehende Leistung; Pre-Dump liefert diese Batterieentladung als
 typisierten, frischen `predump_discharge_add_contract_v1`, damit PV-Anteil und
 Entladezusatz nicht doppelt gezählt werden. Die Verbraucherpriorität weist einen
@@ -885,6 +912,9 @@ nötige Entladung = verbleibende Pre-Dump-Energie / verbleibende Zeit
 Lokale Verbraucher haben Vorrang. Netz-Dump wird nur als Fallback genutzt, wenn
 das Ziel sonst nicht mehr erreichbar ist und die Einspeisegrenze noch Luft hat.
 Am Pre-Dump-Minimum wird keine normale Hausversorgung blockiert.
+Führt die neue Speicherregelung (experimentell) den Speicher, begrenzt die
+Zielrampe Wärmepumpe, Heizstab und Netz-Dump, nicht das Auto: Eine freigegebene
+Wallbox lädt bis zum Ziel mit vollem Strom (`Pre_Dump.md`, Verbraucherbudget).
 
 ## 6. Headroom nach Kurvenstart
 
@@ -1122,3 +1152,14 @@ Die Wärmepumpenlage ist mit `storage_home_wp_split` festgelegt: `include`
 zählt sie im Hauswert, `separate` über einen eigenen Zähler außerhalb des
 Hauswerts. Altwert `auto`, leer und unbekannt gelten als `include`. Ohne
 WP-Einzelmessung bleibt der Hauswert einschließlich WP erhalten.
+
+Wallbox-Start unter wbminSoC (neue Speicherregelung): Ein stehendes Auto
+bekommt zum Start den verfügbaren Sonnenanteil; die Begrenzung auf den
+PV-Anteil gilt erst während der Ladung. Das Auto startet aus Sonne nach
+60 Sekunden tragendem Budget mit dem 1,1-Fachen seiner Mindestladeleistung.
+Der Kern gibt unter wbminSoC keinen regulären Akkuanteil frei; die
+Übergangshysterese und die Entladesperre an der Notstromreserve bleiben.
+Beim Herunterregeln sendet die Wallbox-Regelung einen neuen Strom, sobald
+das Ziel um mindestens eine ganze Ampere-Stufe sinkt (oder die Netzkorrektur
+über 300 W greift). Einen kleineren Rückgang trägt kurz der Hausakku, auch
+unter wbminSoC; das hält den Ladestrom bei knappem Budget ruhig.

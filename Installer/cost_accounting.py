@@ -430,7 +430,9 @@ def restore(archiver, backup):
         source.close(); conn.close()
 
 AGGREGATES = 'cost_aggregates'
-AMOUNT_FIELDS = ('grid_cost_eur', 'feedin_revenue_eur', 'net_cost_eur', 'home_cost_eur', 'dv_fixed_fee_eur')
+AMOUNT_FIELDS = ('grid_cost_eur', 'feedin_revenue_eur', 'net_cost_eur', 'home_cost_eur', 'dv_fixed_fee_eur',
+        'negative_export_kwh', 'unpaid_export_kwh', 'negative_direct_kwh', 'negative_pv_charge_kwh',
+        'suspended_eur', 'grid_base_fee_eur', 'balance_variable_eur')
 
 
 def merge_aggregate(total, slot):
@@ -438,32 +440,39 @@ def merge_aggregate(total, slot):
     n = slot.get('quarters', 1)
     amounts = {}
     for field in AMOUNT_FIELDS:
+        unit = 'sum_kwh' if field.endswith('_kwh') else 'sum_eur'
         value = slot.get(field)
         valid = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
         part = slot.get('amounts', {}).get(field, {
-            'sum_eur': value if valid else None, 'valid_quarters': n if valid else 0,
+            unit: value if valid else None, 'valid_quarters': n if valid else 0,
             'missing_quarters': 0 if valid else n})
         previous = (total or {}).get('amounts', {}).get(field)
         if previous is None:
             amounts[field] = dict(part)
         else:
             count = previous['valid_quarters'] + part['valid_quarters']
-            amounts[field] = {'sum_eur': ((previous['sum_eur'] or 0) + (part['sum_eur'] or 0)) if count else None,
+            amounts[field] = {unit: ((previous[unit] or 0) + (part[unit] or 0)) if count else None,
                              'valid_quarters': count,
                              'missing_quarters': previous['missing_quarters'] + part['missing_quarters']}
     first, last = slot.get('first_ts', slot['ts_start']), slot.get('last_ts', slot['ts_start'])
     if total is None:
         result = dict(slot)
         result.pop('prices', None)
+        result.pop('shift', None)
+        result['spot_unknown_quarters'] = slot.get('spot_unknown_quarters', n)
         result.update(quarters=n, first_ts=first, last_ts=last, sealed=slot.get('sealed', True),
-                      amounts=amounts, amount_schema=2)
+                      amounts=amounts, amount_schema=3)
         return result
+    for field, part in amounts.items():
+        if part['missing_quarters']:
+            total[field] = None
     for key, value in slot.items():
         if key.endswith('_eur') or (key.endswith('_kwh') and key != 'battery_energy_kwh'):
             total[key] = None if total.get(key) is None or value is None else total[key] + value
     total['amounts'] = amounts
-    total['amount_schema'] = 2
+    total['amount_schema'] = 3
     total['sealed'] = bool(total.get('sealed', True)) and bool(slot.get('sealed', True))
+    total['spot_unknown_quarters'] = total.get('spot_unknown_quarters', total['quarters']) + slot.get('spot_unknown_quarters', n)
     total['quarters'] += n
     total['first_ts'] = min(total['first_ts'], first)
     if last >= total['last_ts']:
@@ -475,7 +484,7 @@ def merge_aggregate(total, slot):
     total['battery_estimated'] = bool(total.get('battery_estimated')) or bool(slot.get('battery_estimated'))
     for key in ('reasons', 'home_includes'):
         total[key] = sorted(set(total.get(key, ())) | set(slot.get(key, ())))
-    for key in ('billing_price_ct', 'feedin_price_ct', 'dv_market_price_ct', 'dv_net_sell_ct'):
+    for key in ('billing_price_ct', 'feedin_price_ct', 'dv_market_price_ct', 'dv_net_sell_ct', 'spot_price_ct'):
         total[key] = None
     return total
 
@@ -489,6 +498,14 @@ def _save_aggregate(conn, key, payload):
                  'ON CONFLICT(key) DO UPDATE SET payload=excluded.payload', (key, _json(payload)))
 
 
+def _merge_day(previous, slot):
+    # Der Tagescache hält nur die kompakten Beiträge. Die Reihenfolge ergibt sich aus dem Zeitstempel.
+    day = merge_aggregate(previous, slot)
+    if slot.get('shift') is not None:
+        day.setdefault('shift_samples', {})[str(slot['ts_start'])] = slot['shift']
+    return day
+
+
 def _rebuild_aggregates(conn):
     """Altschema einmal streamend übernehmen, danach nur neue Viertelstunden addieren."""
     conn.execute('DELETE FROM cost_aggregates')
@@ -500,7 +517,7 @@ def _rebuild_aggregates(conn):
             if day_sum is not None:
                 _save_aggregate(conn, 'day:' + day, day_sum)
             day, day_sum = slot['date'], None
-        day_sum = merge_aggregate(day_sum, slot)
+        day_sum = _merge_day(day_sum, slot)
         total = merge_aggregate(total, slot)
     if day_sum is not None:
         _save_aggregate(conn, 'day:' + day, day_sum)
@@ -526,7 +543,7 @@ def _ensure_aggregates(conn, *, verify_count=False):
     first = conn.execute('SELECT MIN(ts_start) FROM quarter_hour_costs').fetchone()[0]
     last = conn.execute('SELECT MAX(ts_start) FROM quarter_hour_costs').fetchone()[0]
     if ready is None or (total is None and count) or (total is not None and (
-            total.get('amount_schema') != 2 or total.get('quarters') != count or
+            total.get('amount_schema') != 3 or total.get('quarters') != count or
             total.get('first_ts') != first or total.get('last_ts') != last)):
         _rebuild_aggregates(conn)
 
@@ -535,7 +552,8 @@ def _extend_aggregates(conn, slots):
         for key in ('day:' + slot['date'], 'total'):
             previous = conn.execute('SELECT payload FROM cost_aggregates WHERE key=?', (key,)).fetchone()
             total = json.loads(previous[0]) if previous else None
-            _save_aggregate(conn, key, merge_aggregate(total, slot))
+            merged = merge_aggregate(total, slot) if key == 'total' else _merge_day(total, slot)
+            _save_aggregate(conn, key, merged)
 
 
 def _low_priority():

@@ -64,25 +64,6 @@ def _read_path_metadata(path: Path) -> dict:
     return data
 
 
-def _validated_install_root(value) -> Path:
-    """Akzeptiert nur einen vorhandenen Produktroot mit Release-Markern."""
-    candidate = Path(str(value or "").strip())
-    if not candidate.is_absolute():
-        raise RuntimeError("Installationspfad fehlt oder ist nicht absolut")
-    try:
-        resolved = candidate.resolve(strict=True)
-    except OSError as exc:
-        raise RuntimeError("Installationspfad ist nicht aufloesbar") from exc
-    markers = (
-        resolved / "VERSION",
-        resolved / "installer_main.py",
-        resolved / "Installer" / "installer_config.py",
-    )
-    if not all(marker.is_file() for marker in markers):
-        raise RuntimeError("Installationspfad besitzt nicht alle Release-Marker")
-    return resolved
-
-
 def _validated_optional_absolute(value, label: str) -> str:
     text = str(value or "").strip()
     if not text:
@@ -251,6 +232,30 @@ def format_command_failure(result):
     return "\n".join(parts) if parts else "kein Fehlertext vom System"
 
 
+# So lange darf ein Paketaufruf (apt oder pip) dauern. Ein Abbruch nach kurzer
+# Zeit beendet apt nicht, sondern lässt es unsichtbar weiterlaufen und sperrt
+# damit jeden neuen Versuch.
+PACKAGE_TIMEOUT_S = 1800
+# apt wartet selbst auf eine belegte Paketverwaltung. Eigene Konfigurations-
+# dateien bleiben erhalten; eine Rückfrage dazu wäre hier nicht zu sehen.
+APT_OPTIONS = (
+    "-o DPkg::Lock::Timeout=600"
+    " -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+)
+
+
+def package_failure_reason(result):
+    """Kürzt einen gescheiterten apt- oder pip-Aufruf auf den eigentlichen Grund."""
+    if result.get("returncode") == -1 and result.get("stderr") == "Timeout":
+        return (
+            f"nach {PACKAGE_TIMEOUT_S // 60} Minuten nicht fertig. Die Installation läuft "
+            "möglicherweise im Hintergrund weiter; einige Minuten warten und erneut starten."
+        )
+    text = (result.get("stderr") or "").strip() or (result.get("stdout") or "").strip()
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return " | ".join(lines[-5:])[-800:] or "kein Fehlertext vom System"
+
+
 def command_as_user(command, user=None):
     """Fuehrt ein Kommando nur dann via sudo -u aus, wenn der Zielnutzer abweicht."""
     if not user:
@@ -264,57 +269,10 @@ def command_as_user(command, user=None):
     return f"sudo -u {shlex.quote(user)} {command}"
 
 
-def replace_in_file(path, key, new_line):
-    """Ersetzt eine Konfigurationszeile in einer Datei."""
-    if not os.path.exists(path):
-        return False
-
-    try:
-        lines = []
-        found = False
-
-        with open(path, "r") as f:
-            for line in f:
-                stripped = line.strip()
-                if stripped.startswith(key + " ") or stripped.startswith(key + "="):
-                    lines.append(new_line + "\n")
-                    found = True
-                else:
-                    lines.append(line)
-
-        if not found:
-            lines.append(new_line + "\n")
-
-        with open(path, "w") as f:
-            f.writelines(lines)
-
-        return True
-    except Exception as e:
-        return False
-
-
 def write_param(f, key, value, enabled=True):
     """Schreibt einen Parameter aktiv oder auskommentiert."""
     prefix = "" if enabled else "#"
     f.write(f"{prefix}{key} = {value}\n")
-
-
-def apt_install(pkg):
-    """Installiert apt-Paket wenn nicht vorhanden."""
-    print(f"→ Prüfe {pkg}…")
-    result = subprocess.run(
-        f"dpkg -s {pkg}",
-        shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
-    if result.returncode != 0:
-        print(f"→ Installiere {pkg}…")
-        cmd_result = run_command(f"sudo apt-get install -y {pkg}", timeout=300)
-        if cmd_result['success']:
-            print(f"✓ {pkg} installiert.")
-        else:
-            print(f"⚠ {pkg} möglicherweise nicht korrekt installiert.")
-    else:
-        print(f"✓ {pkg} bereits installiert.")
 
 
 APACHE_DEFAULT_SITE_CONF = "/etc/apache2/sites-available/000-default.conf"
@@ -424,13 +382,14 @@ def pip_install(
             print(f"→ Installiere {pkg} im venv…")
             result = run_command(
                 install_cmd,
-                timeout=300,
+                timeout=PACKAGE_TIMEOUT_S,
                 use_shell=False,
             )
             if result['success']:
                 print(f"✓ {pkg} im venv installiert.")
                 return True
             print(f"⚠ Fehler bei Installation im venv: {format_command_failure(result)}")
+            log_error(f"Python-Paket {pkg}", package_failure_reason(result))
             return False
         print(f"✓ {pkg} bereits im venv vorhanden.")
         return True
@@ -445,7 +404,7 @@ def pip_install(
     if result.returncode != 0:
         print(f"→ Installiere {pkg} systemweit (global)…")
         # PEP 668 Fallback: --break-system-packages for current OS releases
-        cmd_result = run_command(f"sudo pip3 install {pkg_quoted} --break-system-packages", timeout=60)
+        cmd_result = run_command(f"sudo pip3 install {pkg_quoted} --break-system-packages", timeout=PACKAGE_TIMEOUT_S)
         if cmd_result['success']:
             print(f"✓ {pkg} global installiert.")
             return True
@@ -469,21 +428,6 @@ def ensure_dir(path):
 def command_exists(cmd):
     """Prüft, ob ein Befehl im System verfügbar ist."""
     return shutil.which(cmd) is not None
-
-def get_web_version():
-    """Liest die Version aus /var/www/html/VERSION."""
-    path = "/var/www/html/VERSION"
-    if os.path.exists(path):
-        try:
-            with open(path, "r") as f:
-                return f.read().strip()
-        except Exception:
-            return "0.0.0"
-    return "0.0.0"
-
-def get_installer_bundle_version():
-    return get_web_version()
-
 
 def cleanup_pycache(start_path):
     """
@@ -1013,13 +957,6 @@ def get_required_system_packages(include_legacy_cpp=None):
     return packages
 
 
-def install_apt_package_list(packages, *, log_label="Systempakete"):
-    print("→ Installiere Systempakete…\n")
-    system_logger.info(f"Installiere {len(packages)} {log_label}.")
-    for pkg in packages:
-        apt_install(pkg)
-
-
 def _apt_package_installed(package):
     """Prüft den dpkg-Status eines Pakets ohne Seiteneffekt."""
     result = subprocess.run(
@@ -1056,16 +993,35 @@ def install_apt_package_transaction(packages, *, log_label="optionale Systempake
         return True
 
     print(f"→ Installiere {log_label} gemeinsam: {', '.join(normalized)}")
-    apt_argv = ["sudo", "apt-get", "install", "-y", "--no-remove", "--", *normalized]
-    installation = run_command(apt_argv, timeout=300, use_shell=False)
+    print("  Bei langsamem Internet kann das lange dauern. Bitte nicht abbrechen.")
+    # Nach einem Abbruch mitten in der Installation (etwa Stromausfall) lehnt
+    # apt jeden Lauf ab, bis dpkg die begonnenen Pakete fertig eingerichtet hat.
+    # Ohne offene Pakete tut der Aufruf nichts.
+    repair = run_command(
+        ["sudo", "DEBIAN_FRONTEND=noninteractive", "dpkg", "--force-confdef", "--force-confold", "--configure", "-a"],
+        timeout=PACKAGE_TIMEOUT_S,
+        use_shell=False,
+    )
+    if not repair.get("success"):
+        print(f"⚠ Paketverwaltung nicht vorab repariert, weiter mit der Installation: {package_failure_reason(repair)}")
+    elif (repair.get("stdout") or "").strip():
+        print("✓ Eine unterbrochene Paketinstallation wurde zu Ende geführt.")
+    update = run_command(["sudo", "apt-get", *APT_OPTIONS.split(), "update"], timeout=PACKAGE_TIMEOUT_S, use_shell=False)
+    if not update.get("success"):
+        print(f"⚠ Paketlisten nicht aktualisiert, weiter mit den vorhandenen: {package_failure_reason(update)}")
+    apt_argv = ["sudo", "apt-get", *APT_OPTIONS.split(), "install", "-y", "--no-remove", "--", *normalized]
+    installation = run_command(apt_argv, timeout=PACKAGE_TIMEOUT_S, use_shell=False)
     if not installation.get("success"):
-        detail = (installation.get("stderr") or installation.get("stdout") or "unbekannter Apt-Fehler").strip()
-        print(f"✗ Apt-Installation für {log_label} fehlgeschlagen: {detail}")
+        reason = package_failure_reason(installation)
+        print(f"✗ Apt-Installation für {log_label} fehlgeschlagen: {reason}")
+        log_error(log_label, reason)
         return False
 
     missing_after = [package for package in normalized if not _apt_package_installed(package)]
     if missing_after:
-        print(f"✗ Apt-Endzustand unvollständig; weiterhin fehlend: {', '.join(missing_after)}")
+        reason = f"weiterhin fehlend: {', '.join(missing_after)}"
+        print(f"✗ Apt-Endzustand unvollständig; {reason}")
+        log_error(log_label, reason)
         return False
 
     print(f"✓ {log_label} vollständig installiert.")
@@ -1140,12 +1096,13 @@ def setup_venv(show_header=False, requested_venv_name=None):
         except Exception as exc:
             print(f"✗ Venv-Erzeugung ist nicht vertrauenswürdig vorbereitet: {exc}")
             return False
-        res = run_command(create_cmd, timeout=60, use_shell=False)
+        res = run_command(create_cmd, timeout=PACKAGE_TIMEOUT_S, use_shell=False)
         if res['success']:
             print("✓ venv erstellt.")
             system_logger.info(f"Virtual Environment erstellt: {venv_path}")
         else:
             print(f"✗ Fehler beim Erstellen: {format_command_failure(res)}")
+            log_error("Python-Umgebung", package_failure_reason(res))
             return False
     else:
         print("✓ venv existiert bereits.")
@@ -1200,36 +1157,6 @@ def setup_venv(show_header=False, requested_venv_name=None):
     return True
 
 
-def list_venv_packages():
-    """Listet installierte Pakete im venv auf."""
-    print("\n=== Python venv Pakete ===\n")
-
-    install_user = get_install_user()
-    try:
-        _venv_name, venv_path = resolve_venv_target(install_user)
-        runtime = require_bound_venv_runtime(
-            install_user=install_user,
-            venv_path=venv_path,
-        )
-    except Exception as exc:
-        print(f"✗ Kein vertrauensgebundenes venv gefunden: {exc}")
-        return
-
-    res = run_command(
-        _command_argv_as_user(
-            [runtime["python"], "-I", "-m", "pip", "--isolated", "list"],
-            install_user,
-        ),
-        timeout=60,
-        use_shell=False,
-    )
-    if res['success']:
-        print(res['stdout'])
-    else:
-        print(f"✗ Fehler: {format_command_failure(res)}")
-    print()
-
-
 def install_python_packages(
     *,
     install_user=None,
@@ -1270,8 +1197,8 @@ def cleanup_legacy_python_packages(use_venv=True):
     """Entfernt alte, schwere Diagramm-Pakete, um Speicherplatz (SD-Karte) freizugeben."""
     print("\n→ Bereinige veraltete Python-Pakete (Plotly, Pandas)...")
     legacy_apt = ["python3-plotly", "python3-pandas"]
-    run_command("sudo apt-get remove -y " + " ".join(legacy_apt))
-    run_command("sudo apt-get autoremove -y")
+    run_command(f"sudo apt-get {APT_OPTIONS} remove -y " + " ".join(legacy_apt), timeout=PACKAGE_TIMEOUT_S)
+    run_command(f"sudo apt-get {APT_OPTIONS} autoremove -y", timeout=PACKAGE_TIMEOUT_S)
 
     legacy_pip = ["plotly", "pandas", "pandas-stubs", "matplotlib", "pytz", "kaleido"]
     install_user = get_install_user()
@@ -1323,7 +1250,7 @@ def install_system_packages(use_venv=True, first_install=False):
         print("  [i] V4 Native Mode - C++ Build-Pakete werden nicht installiert.")
 
     packages = get_required_system_packages(include_legacy_cpp=cpp_still_active)
-    if not install_apt_package_transaction(packages):
+    if not install_apt_package_transaction(packages, log_label="Systempakete"):
         return False
 
     cleanup_legacy_python_packages(use_venv)

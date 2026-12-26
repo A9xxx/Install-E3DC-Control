@@ -190,12 +190,6 @@ def check_for_installer_updates():
     """(Obsolet: Update-Check passiert nun via Web-UI oder Menüpunkt 11)"""
     pass
 
-def restart_installer():
-    """Startet den Installer neu."""
-    print("\n→ Starte Installer neu…\n")
-    # Argumente durchreichen, falls Unattended Mode aktiv ist
-    os.execv(sys.executable, [sys.executable] + sys.argv)
-
 def check_duplicate_installations():
     """Prüft auf konkurrierende Installationen in ~/Install."""
     try:

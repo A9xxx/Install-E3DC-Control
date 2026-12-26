@@ -147,22 +147,3 @@ class RscpAcquisitionSession:
             "retry_in_s": round(max(0.0, self.next_retry_ts - now_s), 3),
             "sections": sections or {},
         }
-
-
-def normalize_snapshot_for_shadow(snapshot: Dict[str, Any]) -> Dict[str, Any]:
-    ignored = {"_ts", "_elapsed", "RSCP_Acquisition"}
-    return {key: value for key, value in snapshot.items() if key not in ignored}
-
-
-def compare_acquisition_snapshots(reference: Dict[str, Any], candidate: Dict[str, Any]) -> Dict[str, Any]:
-    left = normalize_snapshot_for_shadow(reference or {})
-    right = normalize_snapshot_for_shadow(candidate or {})
-    keys = sorted(set(left) | set(right))
-    differing = [key for key in keys if left.get(key) != right.get(key)]
-    return {
-        "schema_version": "rscp_acquisition_shadow_v1",
-        "equal": not differing,
-        "differing_keys": differing,
-        "reference_keys": len(left),
-        "candidate_keys": len(right),
-    }

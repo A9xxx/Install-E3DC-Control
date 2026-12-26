@@ -28,6 +28,8 @@ REPO_ROOT = os.path.dirname(SCRIPT_DIR)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
+from Installer import outdoor_sensor  # noqa: E402
+
 # Standard-Ausgabe auf UTF-8 erzwingen (verhindert UnicodeEncodeError)
 try:
     if not sys.stdout.isatty():
@@ -78,14 +80,6 @@ def _set_shared_web_file(path, mode=0o664):
         os.chown(path, -1, grp.getgrnam("www-data").gr_gid)
     except Exception:
         pass
-
-
-def _trusted_ml_owner_uids():
-    try:
-        _uid, _gid, trusted_uids, _trusted_gids = _trusted_ml_identity()
-        return trusted_uids
-    except Exception:
-        return set()
 
 
 def _trusted_ml_identity():
@@ -1092,6 +1086,41 @@ def _positive_consumption_reference(value):
     return value if math.isfinite(value) and value > 0.0 else None
 
 
+def _wp_newly_measured():
+    """Enthält der Trainingszeitraum noch Hausverbrauch aus der Zeit vor der ersten getrennten Wärmepumpenmessung?
+
+    Vorher steht als Tageswert 0 oder NULL. Der Tag des Umstiegs ist gemischt und zählt mit; spätere Tage
+    ohne Wärmepumpenlauf sind Messwerte. Ohne lesbare Tageswerte gibt es keine Korrektur.
+    """
+    if not os.path.exists(DB_PATH):
+        return False
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        first_home, first_wp = conn.execute(
+            "SELECT MIN(CASE WHEN home_consumption > 0 THEN date END),"
+            " MIN(CASE WHEN wp_consumption > 0 THEN date END) FROM daily_stats"
+        ).fetchone()
+        conn.close()
+    except sqlite3.Error:
+        return False
+    window_start = datetime.datetime.now().date() - datetime.timedelta(days=ML_TRAINING_DAYS)
+    return bool(first_home and first_wp and first_home < first_wp and first_wp >= window_start.isoformat())
+
+
+def _wp_forecast_in_home_kwh(entry):
+    """Tagesmenge, die die Prognose noch beim Haus führt, die Messung aber schon bei der Wärmepumpe.
+
+    Nach einer neuen getrennten Messung ist das nur eine Umbuchung und kein Prognosefehler.
+    """
+    pre_home, home, pre_wp, wp = (
+        _positive_consumption_reference(entry.get(key))
+        for key in ("pre_bias_home_kwh", "actual_home_kwh", "pre_bias_wp_kwh", "actual_wp_kwh")
+    )
+    if pre_home is None or home is None or wp is None:
+        return 0.0
+    return max(0.0, min(pre_home - home, wp - (pre_wp or 0.0)))
+
+
 def _compute_consumption_bias(eval_log, min_days=3):
     daily_log = eval_log.get("daily_log", []) if isinstance(eval_log, dict) else []
     daily_cap = _load_ml_home_daily_cap()
@@ -1099,12 +1128,14 @@ def _compute_consumption_bias(eval_log, min_days=3):
     reference_caps = _load_ml_home_reference_caps()
     old_home_ratios, new_home_ratios = [], []
     old_wp_ratios, new_wp_ratios = [], []
+    wp_newly_measured = _wp_newly_measured()
     for entry in daily_log[-14:]:
         if not _accuracy_log_entry_has_full_day_forecast(entry):
             continue
-        for channel, old_ratios, new_ratios, lower, upper in (
-            ("home", old_home_ratios, new_home_ratios, 0.55, 1.60),
-            ("wp", old_wp_ratios, new_wp_ratios, 0.05, 2.0),
+        wp_in_home = _wp_forecast_in_home_kwh(entry) if wp_newly_measured else 0.0
+        for channel, old_ratios, new_ratios, lower, upper, rebooked in (
+            ("home", old_home_ratios, new_home_ratios, 0.55, 1.60, -wp_in_home),
+            ("wp", old_wp_ratios, new_wp_ratios, 0.05, 2.0, wp_in_home),
         ):
             try:
                 actual = float(entry.get("actual_" + channel + "_kwh"))
@@ -1122,6 +1153,8 @@ def _compute_consumption_bias(eval_log, min_days=3):
             if forecast is not None and forecast > (1.0 if channel == "home" else 0.5):
                 old_ratios.append(max(lower, min(upper, actual / forecast)))
             reference = _positive_consumption_reference(entry.get("pre_bias_" + channel + "_kwh"))
+            if rebooked:
+                reference = (reference or 0.0) + rebooked
             if reference is not None:
                 # WP-aus-Tage bleiben Lerndaten; die untere Faktorgrenze bleibt bestehen.
                 new_ratios.append(max(lower, min(upper, actual / reference)))
@@ -1243,6 +1276,29 @@ def _recent_wp_consumption_baseline(days=14):
         return None
 
 
+def _wp_on_home_reference_days(home_baseline, days=14):
+    """Gemessener Wärmepumpen-Tagesverbrauch (kWh) an den Tagen, auf denen die Hausbasis beruht."""
+    if not os.path.exists(DB_PATH):
+        return 0.0
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        rows = conn.execute(
+            """
+            SELECT wp_consumption
+            FROM (SELECT home_consumption, wp_consumption FROM daily_stats
+                  WHERE date < date('now') AND home_consumption > 0.5
+                  ORDER BY date DESC LIMIT ?)
+            WHERE home_consumption BETWEEN ? AND ?
+            """,
+            (days, _home_reference_min_kwh(), home_baseline + 1e-6),
+        ).fetchall()
+        conn.close()
+    except sqlite3.Error:
+        return 0.0
+    values = [max(0.0, _as_float(row[0])) for row in rows]
+    return sum(values) / len(values) if values else 0.0
+
+
 def _apply_home_forecast_sanity(timeline):
     baseline = _recent_home_consumption_baseline()
     if not baseline or baseline <= 0:
@@ -1253,14 +1309,18 @@ def _apply_home_forecast_sanity(timeline):
     # werden vor allem Wallbox-/Alt-Daten, die >40 kWh Grundlast vortaeuschen.
     trigger = baseline * 1.35
     target = baseline * 1.25
+    # Wird eine Wärmepumpe neu getrennt gemessen, führt das Modell ihren Verbrauch noch im Haus. Was der
+    # WP-Prognose gegenüber denselben Messtagen fehlt, gilt deshalb nicht als überhöhter Hausverbrauch.
+    measured_wp = _wp_on_home_reference_days(baseline) if _wp_newly_measured() else 0.0
     day_sums = _daily_forecasts_from_timeline(timeline)
     factors = []
 
     for day, values in day_sums.items():
         forecast_home = float(values.get("home_kwh", 0.0) or 0.0)
-        if forecast_home <= trigger:
+        wp_in_home = max(0.0, measured_wp - float(values.get("wp_kwh", 0.0) or 0.0))
+        if forecast_home <= trigger + wp_in_home:
             continue
-        factor = max(0.35, min(1.0, target / forecast_home))
+        factor = max(0.35, min(1.0, (target + wp_in_home) / forecast_home))
         factors.append(factor)
         for slot in timeline:
             try:
@@ -1624,12 +1684,6 @@ def load_training_data():
     return _load_history_training_data()
 
 
-def load_training_data_enriched(lux_index):
-    if _legacy_training_enabled():
-        return _load_legacy_training_data_enriched(lux_index)
-    return _load_history_training_data(lux_index)
-
-
 def _load_legacy_training_data():
     if not os.path.exists(DB_PATH): return None, None
 
@@ -1836,6 +1890,8 @@ def _build_luxtronik_temp_index(start_day=None, end_day=None):
     ]:
         if not os.path.exists(live_path):
             continue
+        if live_path.endswith("/waermepumpe.json") and outdoor_sensor.current() is not None:
+            continue  # Rohwert der Wärmepumpe; der eigene Außenfühler steht schon im Verlauf.
         try:
             with open(live_path, "r", encoding="utf-8") as f:
                 obj = json.load(f)
@@ -2431,6 +2487,10 @@ def predict_today():
                         d = json.load(f)
                     if "Aussentemp" in d:
                         current_temp = float(d["Aussentemp"])
+                        break
+                    own_sensor = outdoor_sensor.current(fpath)
+                    if own_sensor is not None:
+                        current_temp = own_sensor["value_c"]
                         break
                     # pvi_temperature_c ist Wechselrichter-Innentemp (kann 30-50 C sein!) -> NIEMALS nutzen!
                 except:

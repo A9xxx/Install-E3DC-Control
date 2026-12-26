@@ -123,6 +123,7 @@ RUN find -P /app/pi/Install -xdev -type d -exec chmod 0755 -- {} + && \
     test -f /app/pi/Install/Installer/Storage/kern_uebergabe.py && \
     test -f /app/pi/Install/Installer/Storage/kern_wiedergabe.py && \
     test -f /app/pi/Install/Installer/Storage/kurvenleser.py && \
+    test -f /app/pi/Install/Installer/Storage/negative_price_hold.py && \
     test -f /app/pi/Install/Installer/Storage/ladepunkt_leser.py && \
     test -f /app/pi/Install/Installer/Storage/leistungsleser.py && \
     test -f /app/pi/Install/Installer/Storage/zyklus_leser.py && \
@@ -149,6 +150,7 @@ RUN find -P /app/pi/Install -xdev -type d -exec chmod 0755 -- {} + && \
     test -f /app/pi/Install/Installer/Heat/tariff_runtime.py && \
     test -f /app/pi/Install/Installer/Heat/tariff_storage.py && \
     test -f /app/pi/Install/Installer/Heat/plan_forecast.py && \
+    test -f /app/pi/Install/Installer/Heat/ww_price_window.py && \
     test -f /app/pi/Install/html/heat_tariff_diagnostics.php && \
     test -f /app/pi/Install/Installer/cost_accounting.py && \
     test -f /app/pi/Install/html/cost_accounting.php && \
@@ -168,6 +170,9 @@ RUN find -P /app/pi/Install -xdev -type d -exec chmod 0755 -- {} + && \
     test -f /app/pi/Install/Installer/Forecast/pv_snow_switch.py && \
     test -f /app/pi/Install/Installer/battery_vitals_history.py && \
     test -f /app/pi/Install/Installer/probe_pm.py && \
+    test -f /app/pi/Install/Installer/farm_devices.py && \
+    test -f /app/pi/Install/Installer/ovum_live.py && \
+    test -f /app/pi/Install/Installer/outdoor_sensor.py && \
     test -f /app/pi/Install/Installer/secure_file_transaction.py && \
     test -f /app/pi/Install/Installer/shelly_relay_owner.py && \
     test -f /app/pi/Install/Installer/storage_owner_paths.py && \

@@ -381,15 +381,6 @@ def wallbox_possible_power(cfg: Dict[str, Any], wb_intent: Dict[str, Any], wb_na
     return int(possible)
 
 
-def _wallbox_detail_measurement(detail, *, now_s, sample_age_limit_s,
-                                require_fresh_evidence, external_slot):
-    """Kompatible Schnittstelle; Leistung und Ausfall teilen denselben Beleg."""
-    item = wallbox_slot_measurement(detail, now_s)
-    power = item["values"]["power_w"]
-    return dict(usable=item["valid"], known=item["valid"], power_w=power,
-                running=power is not None and power > 250, measurement=item)
-
-
 def _wallbox_topology_known(wb_native, types, cfg=None):
     """Eine leere oder beschädigte Datei beweist keine abwesende Wallbox."""
     details = wb_native.get("wb_details")
@@ -398,11 +389,6 @@ def _wallbox_topology_known(wb_native, types, cfg=None):
         return False
     return bool(types or details or (cfg and "wb_native_enable" in cfg
                                       and not cfg_bool(cfg, "wb_native_enable", False)))
-
-
-def _external_wallbox_power_snapshot(wb_native, types, now_s, max_age_s, *, require_fresh_evidence=False):
-    points = read_storage_wallbox_points(wb_native, None, None, now_s, types=types)
-    return _external_domain(wb_native, points, _wallbox_topology_known(wb_native, types))
 
 
 def _external_domain(wb_native, points, topology_known):
@@ -423,10 +409,7 @@ def wallbox_actual_power_snapshot(
     wb_native: Optional[Dict[str, Any]] = None,
     *,
     now_s: Optional[float] = None,
-    max_age_s: float = 10.0,
-    require_fresh_evidence: bool = False,
     cfg: Optional[Dict[str, Any]] = None,
-    sample_max_age_s: Optional[float] = None,
     external_types: Optional[Dict[int, str]] = None,
 ) -> Dict[str, Any]:
     """Getrennte EMS-Anlagensumme und gebundene Punktbelege, ohne Zahlenwahl."""

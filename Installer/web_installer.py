@@ -171,6 +171,9 @@ CONFIG_FIELD_LABELS = {
     "idm_ip": "IDM IP",
     "stiebel_isg_ip": "Stiebel ISG IP",
     "dimplex_ip": "Dimplex IP",
+    "ovum_ip": "OVUM IP",
+    "wp_outdoor_sensor": "Eigener Außenfühler",
+    "wp_outdoor_sensor_ip": "IP-Adresse des Außenfühlers",
     "heizstab_ip": "Heizstab IP",
     "shelly_heiz_ip": "Shelly-Heizverbraucher IP-Adresse",
     "heizstab_ip oder shelly_heiz_ip": "Heizstab IP oder Shelly-Heizverbraucher IP-Adresse",
@@ -1197,149 +1200,6 @@ def _readiness_verification_scope(bound_install_user: str | None = None) -> str:
     return "other"
 
 
-def _caller_can_verify_release_git() -> bool:
-    """Nur der exakt erkannte Webkontext darf auf den lokalen Root-Vertrag fallen."""
-
-    return _readiness_verification_scope() != "web"
-
-
-def _local_service_launcher_integrity_preview() -> dict[str, Any]:
-    """Prüft den lokalen Root-Launcher ohne Zugriff auf die Git-Objektdatenbank."""
-
-    source_item: dict[str, Any] = {
-        "path": str(SERVICE_WRAPPER_SOURCE),
-        "status": "unknown",
-    }
-    try:
-        install_meta = os.lstat(INSTALL_ROOT)
-        try:
-            web_uid = int(pwd.getpwnam("www-data").pw_uid)
-        except KeyError:
-            web_uid = -1
-        if (
-            stat.S_ISLNK(install_meta.st_mode)
-            or not stat.S_ISDIR(install_meta.st_mode)
-            or install_meta.st_uid in {0, web_uid}
-        ):
-            raise RuntimeError("Installationsroot besitzt keinen sicheren Nicht-Root-Eigentümer")
-        owner_uid = int(install_meta.st_uid)
-        parent_checks = []
-        for parent in (INSTALL_ROOT, SERVICE_WRAPPER_SOURCE.parent):
-            parent_meta = os.lstat(parent)
-            ok = (
-                stat.S_ISDIR(parent_meta.st_mode)
-                and not stat.S_ISLNK(parent_meta.st_mode)
-                and parent_meta.st_uid == owner_uid
-                and not parent_meta.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
-            )
-            parent_checks.append({"path": str(parent), "ok": ok})
-        metadata = os.lstat(SERVICE_WRAPPER_SOURCE)
-        source_item.update({
-            "uid": int(metadata.st_uid),
-            "gid": int(metadata.st_gid),
-            "mode": f"{stat.S_IMODE(metadata.st_mode):04o}",
-            "nlink": int(metadata.st_nlink),
-            "size": int(metadata.st_size),
-        })
-        if (
-            stat.S_ISLNK(metadata.st_mode)
-            or not stat.S_ISREG(metadata.st_mode)
-            or metadata.st_nlink != 1
-            or metadata.st_uid != owner_uid
-            or metadata.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
-            or stat.S_IMODE(metadata.st_mode) & 0o500 != 0o500
-            or metadata.st_size < 512
-            or metadata.st_size > 64 * 1024
-            or not all(item["ok"] for item in parent_checks)
-        ):
-            raise RuntimeError("Service-Launcher-Quelle besitzt keinen sicheren lokalen Vertrag")
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-        descriptor = os.open(SERVICE_WRAPPER_SOURCE, flags)
-        try:
-            bound = os.fstat(descriptor)
-            payload = b""
-            while len(payload) <= 64 * 1024:
-                chunk = os.read(descriptor, 64 * 1024 + 1 - len(payload))
-                if not chunk:
-                    break
-                payload += chunk
-            rebound = os.fstat(descriptor)
-        finally:
-            os.close(descriptor)
-        named_rebound = os.stat(SERVICE_WRAPPER_SOURCE, follow_symlinks=False)
-        stable = (
-            bound.st_dev == metadata.st_dev
-            and bound.st_ino == metadata.st_ino
-            and bound.st_size == metadata.st_size
-            and bound.st_mtime_ns == metadata.st_mtime_ns
-            and rebound.st_dev == bound.st_dev
-            and rebound.st_ino == bound.st_ino
-            and rebound.st_size == bound.st_size
-            and rebound.st_mtime_ns == bound.st_mtime_ns
-            and named_rebound.st_dev == rebound.st_dev
-            and named_rebound.st_ino == rebound.st_ino
-            and named_rebound.st_size == rebound.st_size
-            and named_rebound.st_mtime_ns == rebound.st_mtime_ns
-        )
-        if (
-            not stable
-            or not payload.startswith(b"#!/bin/bash\n# E3DC-Control V4 Service Launcher\n")
-            or b"\r" in payload
-            or payload.count(b"# E3DC_MATTER_RESET_PYTHON_BEGIN\n") != 1
-            or payload.count(b"# E3DC_MATTER_RESET_PYTHON_END\n") != 1
-        ):
-            raise RuntimeError("Service-Launcher-Quelle ist nicht stabil und vertragskonform")
-        _validate_service_wrapper_embedded_python(payload)
-        source_item.update({
-            "status": "ok",
-            "sha256": hashlib.sha256(payload).hexdigest(),
-        })
-    except Exception as exc:
-        source_item.update({"status": "invalid", "error": str(exc)})
-        return {
-            "success": False,
-            "path": str(SERVICE_WRAPPER),
-            "source": str(SERVICE_WRAPPER_SOURCE),
-            "status": "local_source_invalid",
-            "commit_proven": False,
-            "verification_scope": "local_root_contract",
-            "source_item": source_item,
-        }
-
-    item = _classify_wrapper(SERVICE_WRAPPER, payload)
-    root_parent_checks = []
-    for parent in (SERVICE_WRAPPER.parent.parent, SERVICE_WRAPPER.parent):
-        try:
-            parent_meta = os.lstat(parent)
-            ok = (
-                stat.S_ISDIR(parent_meta.st_mode)
-                and not stat.S_ISLNK(parent_meta.st_mode)
-                and parent_meta.st_uid == 0
-                and parent_meta.st_gid == 0
-                and not parent_meta.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
-            )
-        except OSError:
-            ok = False
-        root_parent_checks.append({"path": str(parent), "ok": ok})
-    success = bool(
-        item.get("uid") == 0
-        and item.get("gid") == 0
-        and item.get("status") == "ok"
-        and all(check["ok"] for check in root_parent_checks)
-    )
-    return {
-        "success": success,
-        "path": str(SERVICE_WRAPPER),
-        "source": str(SERVICE_WRAPPER_SOURCE),
-        "status": "ok" if success else "local_root_contract_invalid",
-        "commit_proven": False,
-        "verification_scope": "local_root_contract",
-        "item": item,
-        "source_item": source_item,
-        "parent_checks": root_parent_checks,
-    }
-
-
 def root_service_launcher_integrity_preview() -> dict[str, Any]:
     """Prüft nur den bereits root-eigenen Launcher, nie den lokalen Checkout.
 
@@ -1711,51 +1571,6 @@ def repair_wrapper_integrity(
             "steps": steps,
             "rollback": rollback,
         }
-
-
-def validate_wrapper_backup_coverage(wrapper_preview: dict[str, Any], backup_snapshot: dict[str, Any]) -> dict[str, Any]:
-    """Beweist vor Mutation das Snapshot-Preimage jedes vorhandenen Wrappers."""
-    copied_by_source = {
-        str(item.get("path") or ""): item
-        for item in backup_snapshot.get("copied", [])
-        if str(item.get("path") or "")
-    }
-    checks: list[dict[str, Any]] = []
-    for wrapper in wrapper_preview.get("items", []):
-        if wrapper.get("status") == "missing":
-            checks.append({
-                "path": wrapper.get("path"),
-                "ok": True,
-                "skipped": True,
-                "reason": "kein Preimage vorhanden",
-            })
-            continue
-
-        source = str(wrapper.get("path") or "")
-        copied = copied_by_source.get(source)
-        check: dict[str, Any] = {"path": source, "ok": False}
-        if not copied:
-            check["error"] = "Wrapper fehlt in backup_snapshot.copied"
-            checks.append(check)
-            continue
-        backup_path = Path(str(copied.get("backup") or ""))
-        try:
-            metadata = os.lstat(backup_path)
-            if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-                raise RuntimeError("Backup ist nicht regulär/nlink=1")
-            backup_sha256 = hashlib.sha256(backup_path.read_bytes()).hexdigest()
-            expected_sha256 = str(wrapper.get("actual_sha256") or "")
-            if not expected_sha256 or backup_sha256 != expected_sha256:
-                raise RuntimeError("Backup-Hash stimmt nicht mit dem gebundenen Wrapper-Preimage überein")
-            check.update({"ok": True, "backup": str(backup_path), "sha256": backup_sha256})
-        except Exception as exc:
-            check.update({"backup": str(backup_path), "error": str(exc)})
-        checks.append(check)
-
-    return {
-        "success": bool(wrapper_preview.get("success")) and all(item.get("ok") for item in checks),
-        "checks": checks,
-    }
 
 
 def backup_relative_path(path: Path) -> str:
@@ -2330,10 +2145,6 @@ def owner_group(path: Path) -> dict[str, Any]:
             return {"owner": None, "group": None, "mode": None, "error": str(exc)}
 
 
-def utc_now() -> str:
-    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
 def ensure_dirs() -> None:
     for path in (RAMDISK_DIR, LOG_DIR):
         try:
@@ -2557,7 +2368,7 @@ def module_config_missing(module_key: str, cfg: dict[str, Any], required_keys: t
             missing.append("wbmode=0 (Legacy-C++ Wallbox aus)")
 
     elif module_key == "heatpump":
-        if cfg_text(cfg, "wp_type", "0") in {"6", "7"} and not has_shelly_sgready_config(cfg):
+        if cfg_text(cfg, "wp_type", "0") in {"6", "7", "8"} and not has_shelly_sgready_config(cfg):
             return []
         if not cfg_enabled(cfg, "luxtronik"):
             missing.append("luxtronik")
@@ -2902,12 +2713,6 @@ def desired_www_data_sudoers_command_specs() -> set[str]:
 
 def desired_install_user_sudoers_command_specs() -> set[str]:
     return _sudoers_command_specs(desired_install_user_sudoers_lines())
-
-
-def desired_sudoers_command_specs() -> set[str]:
-    """Kompatibler Gesamtsatz für Diagnose- und Bestandsaufrufer."""
-
-    return _sudoers_command_specs(desired_sudoers_lines())
 
 
 def parse_effective_www_data_sudoers(
@@ -4096,9 +3901,11 @@ def module_install_dry_run(module_key: str | None = None) -> dict[str, Any]:
             if not dep_state["exists"] or not dep_state["active"]:
                 blocked_reasons.append(f"Abhängigkeit nicht installiert oder inaktiv: {get_module(dep).display_name if get_module(dep) else dep}")
 
-        if module.key == "heatpump" and cfg_text(cfg, "wp_type", "0") in {"6", "7"} and not has_shelly_sgready_config(cfg):
+        if module.key == "heatpump" and cfg_text(cfg, "wp_type", "0") in {"6", "7", "8"} and not has_shelly_sgready_config(cfg):
             blocked_reasons.append("Für die MQTT-Anzeige ist der Wärmepumpen-Manager nicht erforderlich."
                                    if cfg_text(cfg, "wp_type", "0") == "7" else
+                                   "Für die OVUM-Anzeige ist der Wärmepumpen-Manager nicht erforderlich."
+                                   if cfg_text(cfg, "wp_type", "0") == "8" else
                                    "Für den E3DC-Leistungsmesser (PM) ist der Wärmepumpen-Manager nicht erforderlich.")
         if config.get("ok") is False:
             missing = ", ".join(config.get("missing_labels") or config.get("missing_keys", []))

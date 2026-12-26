@@ -7,7 +7,6 @@ bleiben.
 """
 
 import math
-import re
 import time
 from typing import Any, Dict, Iterable, Optional
 
@@ -3419,87 +3418,6 @@ def autonomous_solar_output_contract(
     }
 
 
-def physical_start_diagnostic_projection(
-    physical_budget: Optional[Dict[str, Any]],
-    *,
-    allocation_target_phases: Any = 0,
-    connected: bool = False,
-    charger_class_name: str = "",
-    phase_capable: bool = False,
-) -> Dict[str, Any]:
-    """Projiziert die ausführbare Startphysik getrennt vom Hardwareziel.
-
-    Ein stehender openWB-Pro-Ladepunkt darf zentral einen einphasigen Start
-    erhalten, obwohl ``connect.php`` noch das letzte 3p-Geräteziel meldet. Der
-    konservative Hardware-/Transitionsvertrag bleibt unverändert; nur die
-    Diagnose benennt die bereits gebundene Startprojektion und ihre echte
-    Mindestleistung.
-    """
-
-    budget = physical_budget if isinstance(physical_budget, dict) else {}
-    control_phases = valid_phase_count(budget.get("phases"), 1) or 1
-    diagnostic_phases = control_phases
-    source = "physical_control_contract"
-    allocation_phases = valid_phase_count(allocation_target_phases, 0)
-    phase_contract = (
-        budget.get("phase_contract")
-        if isinstance(budget.get("phase_contract"), dict)
-        else {}
-    )
-    can_switch = bool(
-        phase_capable
-        or phase_contract.get("can_switch_phases", False)
-    )
-    real_charging = bool(budget.get("real_charging", False))
-    if (
-        connected
-        and not real_charging
-        and str(charger_class_name or phase_contract.get("charger_class") or "")
-        == "OpenWBProCharger"
-        and can_switch
-        and allocation_phases == 1
-    ):
-        diagnostic_phases = 1
-        source = "cycle_allocation_1p_start"
-
-    allowed_w = max(0.0, _safe_float(budget.get("allowed_w"), 0.0))
-    min_amp = max(1, int(round(_safe_float(budget.get("min_amp"), 6))))
-    min_power_w = float(min_amp * 230 * diagnostic_phases)
-    grid_unlocked = bool(budget.get("grid_unlocked", False))
-    budget_ready = bool(grid_unlocked or allowed_w >= min_power_w)
-    if grid_unlocked and allowed_w < min_power_w:
-        reason = (
-            "Netz-/Preisfenster gibt den %dp-Start frei; Mindestleistung %.0f W ist erlaubt."
-            % (diagnostic_phases, min_power_w)
-        )
-    elif budget_ready:
-        reason = "Budget %.0f W deckt Start-Mindestleistung %.0f W (%dp)." % (
-            allowed_w,
-            min_power_w,
-            diagnostic_phases,
-        )
-    else:
-        reason = "Budget %.0f W < Start-Mindestleistung %.0f W (%dp)." % (
-            allowed_w,
-            min_power_w,
-            diagnostic_phases,
-        )
-
-    return {
-        "schema_version": "wallbox_physical_start_diagnostic_v1",
-        "source": source,
-        "control_phases": int(control_phases),
-        "allocation_target_phases": int(allocation_phases),
-        "phases": int(diagnostic_phases),
-        "min_amp": int(min_amp),
-        "min_power_w": int(round(min_power_w)),
-        "allowed_w": int(round(allowed_w)),
-        "budget_ready": bool(budget_ready),
-        "real_charging": bool(real_charging),
-        "reason": reason,
-    }
-
-
 def stable_wallbox_amp_contract(
     *,
     proposed_amp: Any,
@@ -5161,7 +5079,10 @@ WBMINSOC_FLOOR_DIRECT_MINIMUM_SCHEMA = "wallbox_wbminsoc_floor_direct_minimum_v1
 # Besitzermodi mit Direktabsenkung an der wbminSoC-Untergrenze. ``Sofort bis
 # Preislimit`` nutzt ohne Preis- oder Netzfenster denselben Regelpfad bis zur
 # Untergrenze wie ``PV + Akku bis Untergrenze``; ``Akku bis Abfahrt`` behält
-# seinen eigenen Stop an der Untergrenze.
+# seinen eigenen Stop an der Untergrenze. Unter der neuen Speicherregelung
+# lädt ``Sofort bis Preislimit`` ohne Netzrecht der Box beim Akku wie
+# ``PV-Kurve ruhig`` (Akkurecht je Box); der Untergrenzenpfad gilt dort nur
+# unter dem bisherigen Speicherregler.
 WBMINSOC_FLOOR_DIRECT_MINIMUM_MODES = (MODE_TARGET, MODE_PRICE)
 
 
@@ -5526,8 +5447,7 @@ def deficit_restart_budget_stable_gate(
         marker_state = "other_owner"
     elif not session or str(marker.get("plug_session_id") or "").strip() != session:
         marker_state = "other_session"
-    elif (stop_reason != "curve_backlog_stop"
-          and stop_reason not in DEFICIT_RESTART_CASCADE_STOP_REASONS) and not stop_reason.startswith(
+    elif stop_reason not in DEFICIT_RESTART_CASCADE_STOP_REASONS and not stop_reason.startswith(
         DEFICIT_RESTART_CASCADE_STOP_REASON_PREFIXES
     ):
         marker_state = "not_cascade_stop"
@@ -7420,24 +7340,6 @@ def phase_switch_recommendation(
     }
 
 
-def phase_start_1p_dispatch_required(
-    *,
-    action: Any,
-    reason: Any,
-    effective_current_amp: Any,
-) -> bool:
-    """Übersetzt die bereits geprüfte 1p-Policy ohne zweite Fachprüfung."""
-
-    return bool(
-        str(action or "") == "SWITCH_1P"
-        and str(reason or "") in (
-            "start_1p",
-            "openwb_pro_cold_start_1p",
-        )
-        and _safe_float(effective_current_amp, 0.0) >= 6.0
-    )
-
-
 def minimum_current_import_action(
     *,
     current_amp: Any,
@@ -8109,196 +8011,6 @@ def driver_command_from_decision_payload(payload: Optional[Dict[str, Any]]) -> D
     if kind == "stop" and stop_authority:
         command["stop_authority"] = dict(stop_authority)
     return command
-
-
-CONTACTOR_PROTECTION_REASON_MARKERS = (
-    "emergency",
-    "not_aus",
-    "not-aus",
-    "mode0",
-    "wallbox_aus",
-    "user_aus",
-    "off",
-    "ngna",
-    "user_stop",
-    "manual_stop",
-    "grid",
-    "netz",
-    "import",
-    "house_fuse",
-    "sicherung",
-    "budget_timeout",
-    "stale",
-    "predump_floor",
-    "wbminsoc_floor",
-    "protection",
-    "schutz",
-    "fault",
-    "error",
-    "vehicle_done",
-    "charge_done",
-    "unplug",
-    "disconnected",
-    "planned_end",
-    "schedule_end",
-)
-
-
-def _event_text(event: Dict[str, Any], key: str, default: str = "") -> str:
-    return str(event.get(key, default) or default).strip().lower()
-
-
-def _event_ts(event: Dict[str, Any]) -> float:
-    return _safe_float(event.get("ts", event.get("time", event.get("timestamp", 0.0))), 0.0)
-
-
-def _event_wb_id(event: Dict[str, Any]) -> int:
-    return _safe_int(event.get("wb_id", event.get("wallbox_id", event.get("id", 0))), 0)
-
-
-def _event_target_reachable(event: Dict[str, Any]) -> bool:
-    if "target_reachable" not in event:
-        return True
-    return str(event.get("target_reachable", "")).strip().lower() not in ("0", "false", "no", "nein")
-
-
-def _event_has_protection_reason(
-    event: Dict[str, Any],
-    markers: Optional[Iterable[str]] = None,
-) -> bool:
-    reason = " ".join(
-        str(event.get(key, "") or "").lower()
-        for key in ("reason", "driver_reason", "protection_reason")
-    )
-    reason_words = re.sub(r"\s+", " ", reason).strip()
-    for marker in markers or CONTACTOR_PROTECTION_REASON_MARKERS:
-        marker_text = str(marker).strip().lower()
-        if not marker_text:
-            continue
-        if " " in marker_text:
-            if marker_text in reason_words:
-                return True
-            continue
-        if re.search(rf"(?<![a-z0-9]){re.escape(marker_text)}(?![a-z0-9])", reason):
-            return True
-    return False
-
-
-def _event_start_stop_action(event: Dict[str, Any]) -> str:
-    action = _event_text(event, "action")
-    if action in ("start", "stop"):
-        return action
-
-    kind = _event_text(event, "kind")
-    method = _event_text(event, "method")
-    amp = _safe_int(event.get("amp", event.get("target_amp", event.get("current_amp", 0))), 0)
-    force_state = _safe_int(event.get("force_state", -1), -1)
-
-    if kind == "stop" or method == "emergency_stop":
-        return "stop"
-    if method in (
-        "set_amp_and_state",
-        "set_amp_sonnenmodus",
-        "set_amp_autonomous_solar",
-    ) and (amp <= 0 or force_state == 1):
-        return "stop"
-    if method == "set_direct_current" and amp <= 0:
-        return "stop"
-    if kind in ("set_current", "hold_current") and amp >= 6:
-        return "start"
-    if method in (
-        "set_amp_and_state",
-        "set_amp_sonnenmodus",
-        "set_amp_autonomous_solar",
-        "set_direct_current",
-    ) and amp >= 6:
-        return "start"
-    return ""
-
-
-def _event_phase_action(event: Dict[str, Any]) -> str:
-    action = _event_text(event, "action")
-    if action in ("1p", "3p", "phase_1p", "phase_3p"):
-        return action[-2:]
-
-    kind = _event_text(event, "kind")
-    method = _event_text(event, "method")
-    phases = valid_phase_count(event.get("phases", event.get("target_phases", 0)), 0)
-    if phases in (1, 3) and (kind == "set_phases" or method == "set_phases"):
-        return f"{phases}p"
-    return ""
-
-
-def detect_wallbox_command_chatter(
-    events: Iterable[Dict[str, Any]],
-    *,
-    min_start_stop_gap_s: int = 180,
-    min_phase_gap_s: int = 180,
-    protection_reason_markers: Optional[Iterable[str]] = None,
-) -> Dict[str, Any]:
-    """Erkennt unsicheres Schütz- und Phasenbefehlsflattern in einem Befehlsstrom."""
-
-    markers = protection_reason_markers or CONTACTOR_PROTECTION_REASON_MARKERS
-    timeline = sorted(
-        [event for event in events if isinstance(event, dict)],
-        key=lambda event: (_event_wb_id(event), _event_ts(event)),
-    )
-    recent_start_stop: Dict[int, list] = {}
-    recent_phases: Dict[int, list] = {}
-    violations = []
-    counts = {"start_stop_start": 0, "stop_start_stop": 0, "phase_flip": 0}
-
-    def protected_or_unreachable(window: Iterable[Dict[str, Any]]) -> bool:
-        return any(_event_has_protection_reason(event, markers) for event in window) or not all(
-            _event_target_reachable(event) for event in window
-        )
-
-    for event in timeline:
-        wb_id = _event_wb_id(event)
-        ts = _event_ts(event)
-
-        start_stop = _event_start_stop_action(event)
-        if start_stop:
-            history = recent_start_stop.setdefault(wb_id, [])
-            history.append({"event": event, "action": start_stop, "ts": ts})
-            del history[:-3]
-            if len(history) == 3:
-                pattern = tuple(item["action"] for item in history)
-                age_s = history[-1]["ts"] - history[0]["ts"]
-                window = [item["event"] for item in history]
-                violation_type = {
-                    ("start", "stop", "start"): "start_stop_start",
-                    ("stop", "start", "stop"): "stop_start_stop",
-                }.get(pattern)
-                if violation_type and age_s < min_start_stop_gap_s and not protected_or_unreachable(window):
-                    counts[violation_type] += 1
-                    violations.append({
-                        "type": violation_type,
-                        "wb_id": wb_id,
-                        "age_s": int(round(age_s)),
-                        "events": window,
-                    })
-
-        phase = _event_phase_action(event)
-        if phase:
-            history = recent_phases.setdefault(wb_id, [])
-            history.append({"event": event, "phase": phase, "ts": ts})
-            del history[:-3]
-            if len(history) == 3:
-                pattern = tuple(item["phase"] for item in history)
-                age_s = history[-1]["ts"] - history[0]["ts"]
-                window = [item["event"] for item in history]
-                if pattern in (("1p", "3p", "1p"), ("3p", "1p", "3p")):
-                    if age_s < min_phase_gap_s and not protected_or_unreachable(window):
-                        counts["phase_flip"] += 1
-                        violations.append({
-                            "type": "phase_flip",
-                            "wb_id": wb_id,
-                            "age_s": int(round(age_s)),
-                            "events": window,
-                        })
-
-    return {"ok": not violations, "violations": violations, "counts": counts}
 
 
 def _grant_float(value, default=0.0):

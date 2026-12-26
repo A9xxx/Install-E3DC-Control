@@ -432,7 +432,7 @@ Wichtig für die Architektur:
   der echte Direktvermarktungserlös nach Kosten.
 - Gestaffelte Anlagen werden über kWp-Schwellen gewichtet. Beispiel:
   `10 | 8,16` und `15,4 | 7,93` ergibt bei 15,4 kWp rund 8,08 ct/kWh.
-- Die BNetzA-Archivtabellen von 01.01.2018 bis 31.07.2026 können anhand des
+- Die BNetzA-Archivtabellen von 01.01.2018 bis 31.12.2026 können anhand des
   Inbetriebnahmedatums automatisch übernommen werden. Der sichere Standard
   bleibt `manual`, damit Sondertarife und Netzbetreiber-Abrechnungen weiterhin
   bewusst überschrieben werden können.
@@ -440,8 +440,22 @@ Wichtig für die Architektur:
   rechnet ihn nur ein, wenn `direct_marketing_eeg_enable = 1` ist und gültige
   Stufen vorhanden sind.
 
-Eingebettete aktuelle BNetzA-Tabelle für Inbetriebnahmen vom 01.02.2026 bis
-31.07.2026, als jüngster Datensatz des automatischen Archivs:
+Für spätere Inbetriebnahmen die Vergütung von Hand eintragen, bis eine neue Tabelle
+mit einem Update kommt.
+
+Eingebettete aktuelle BNetzA-Tabelle für Inbetriebnahmen vom 01.08.2026 bis
+31.12.2026:
+
+| Basis | Anlage | Einspeiseart | Stufen ct/kWh |
+| --- | --- | --- | --- |
+| Einspeisevergütung | Gebäude/Lärmschutzwand | Teileinspeisung | bis 10 kW: 7,70; bis 40 kW: 6,66; bis 100 kW: 5,44 |
+| Einspeisevergütung | Gebäude/Lärmschutzwand | Volleinspeisung | bis 10 kW: 12,22; bis 40 kW: 10,24; bis 100 kW: 10,24 |
+| Einspeisevergütung | sonstige Anlage | Teil-/Volleinspeisung | bis 100 kW: 6,19 |
+| Marktprämie / anzulegender Wert | Gebäude/Lärmschutzwand | Teileinspeisung | bis 10 kW: 8,10; bis 40 kW: 7,06; bis 100 kW: 5,84; bis 400 kW: 5,84; bis 1000 kW: 5,84 |
+| Marktprämie / anzulegender Wert | Gebäude/Lärmschutzwand | Volleinspeisung | bis 10 kW: 12,62; bis 40 kW: 10,64; bis 100 kW: 10,64; bis 400 kW: 8,85; bis 1000 kW: 7,63 |
+| Marktprämie / anzulegender Wert | sonstige Anlage | Teil-/Volleinspeisung | bis 1000 kW: 6,59 |
+
+Inbetriebnahme vom 01.02.2026 bis 31.07.2026:
 
 | Basis | Anlage | Einspeiseart | Stufen ct/kWh |
 | --- | --- | --- | --- |
@@ -602,8 +616,8 @@ Architekturregel für E3DC-Control:
 | `direct_marketing_max_daily_export_kwh` | kWh/Tag | Zusätzliches Tagesexportlimit; `0` nutzt das Zyklenlimit. |
 | `direct_marketing_deep_cycle_threshold_pct` | %-Punkte | Entladetiefe, ab der zusätzlicher Tiefentlade-LCOS beginnt. |
 | `direct_marketing_deep_cycle_lcos_factor` | Faktor | Stärke des zusätzlichen Tiefentlade-LCOS. |
-| `direct_marketing_profit_hold_ct_per_kwh` | ct/kWh | Halteband für bereits aktive Eco+-Verkaufsfenster. Neue Fenster starten weiterhin streng. |
-| `direct_marketing_margin_hold_pct` | %-Punkte | Margen-Halteband für bereits aktive Eco+-Verkaufsfenster. |
+| `direct_marketing_profit_hold_ct_per_kwh` | ct/kWh | Mindestvorteil späterer teurer Stunden, ab dem der Akku dafür zurückgehalten oder nach Preis aus dem Netz geladen wird. Wirkt nicht auf laufende Verkaufsfenster. |
+| `direct_marketing_margin_hold_pct` | % | Mindestvorteil in Prozent des aktuellen Preises für das Zurückhalten des Akkus; ein höherer Wert hält seltener zurück. Wirkt nicht auf laufende Verkaufsfenster. |
 | `direct_marketing_degradation_ct_per_kwh` | ct/kWh | Angenommene Batteriealterungs-/Zykluskosten je umgesetzter kWh. |
 | `direct_marketing_roundtrip_efficiency_pct` | % | Speicherwirkungsgrad für Laden plus Entladen. |
 | `direct_marketing_safety_margin_ct_per_kwh` | ct/kWh | Sicherheitsaufschlag gegen Preis-, Prognose- und Messfehler. |
@@ -653,7 +667,7 @@ Architekturregel für E3DC-Control:
 | `direct_marketing_eeg_enable` | 0/1 | Aktiviert die EEG-/Marktprämien-Bewertung für förderfähige PV-Einspeisung. |
 | `direct_marketing_eeg_commissioning_date` | Datum | Inbetriebnahmedatum zur Einordnung des Förderzeitraums. |
 | `direct_marketing_eeg_support_years` | Jahre | Förderjahre nach Inbetriebnahmejahr, Standard 20. Das berechnete Förderende ist der 31.12. des Jahres `Inbetriebnahmejahr + Förderjahre` und wird in der Config angezeigt. |
-| `direct_marketing_eeg_rate_source` | `manual`/Tabelle | Quelle der Vergütungsstufen. Standard `manual`; `bnetza_archive` wählt automatisch per Inbetriebnahmedatum; `bnetza_current_2026_02` bleibt als fester aktueller Satz 01.02.2026 bis 31.07.2026 erhalten. |
+| `direct_marketing_eeg_rate_source` | `manual`/Tabelle | Quelle der Vergütungsstufen. Standard `manual`; `bnetza_archive` wählt automatisch per Inbetriebnahmedatum; `bnetza_current_2026_02` bleibt als fester Satz 01.02.2026 bis 31.07.2026 erhalten. |
 | `direct_marketing_eeg_system_type` | Typ | `building` für Gebäude/Lärmschutzwand oder `other` für sonstige Anlagen. |
 | `direct_marketing_eeg_feed_type` | Typ | `partial` für Teileinspeisung oder `full` für Volleinspeisung. |
 | `direct_marketing_eeg_compensation_basis` | Basis | `feed_in_tariff` für feste Einspeisevergütung oder `market_premium` für anzulegenden Wert/Marktprämie. |

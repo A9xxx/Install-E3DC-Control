@@ -1,9 +1,9 @@
 {
-  "version": "5.6.5",
+  "version": "5.6.6",
   "min_version": "4.0.0",
-  "stable_release": "v5.6.5",
-  "release_date": "2026-12-19",
-  "description": "v5.6.5 - Börsenpreise des Folgetags aus Energy-Charts, wenn SMARD sie verspätet veröffentlicht, übersichtlichere PV-Einstellungen, Gesamtleistung der PV-Anlage aus der Flächentabelle, neue Speicherregelung lädt im Markthalten aus PV weiter",
+  "stable_release": "v5.6.6",
+  "release_date": "2026-12-26",
+  "description": "v5.6.6 - Pause und Not-Aus der Wallbox auch bei gestörter Ladeplanung, verlässlichere Ladepläne, Web-PIN schützt von außen alle Anlagendaten, experimentelle Funktionen für negative Börsenpreise, Anzeige für OVUM-Wärmepumpe und E3DC-Farm, ruhigere neue Speicherregelung",
   "update_strategy": "backup_replace_restart_v1",
   "installer_requires": "python3",
   "sanitized_republication": false,

@@ -128,11 +128,26 @@ $protectedPages[] = 'energiefluss_vorschau';
 $protectedPages[] = 'matter';
 $protectedPages[] = 'vitals';
 $wpvAjaxRequest = isset($_GET['ajax']) && $_GET['ajax'] == '1' && $seite === 'waermepumpe_vorschau';
-if (in_array($seite, $protectedPages) && !isWebAuthenticated()) {
+// Außerhalb des Heimnetzes verlangt jede Seite die Anmeldung, wie die Datenabrufe des Dashboards.
+$dashboardReadAllowed = function_exists('e3dcDashboardReadAllowed') ? e3dcDashboardReadAllowed() : isWebAuthenticated();
+if (!$dashboardReadAllowed || (in_array($seite, $protectedPages) && !isWebAuthenticated())) {
     if ($wpvAjaxRequest) {
         requireWebAuth(true);
     }
     $seite = 'lock';
+}
+
+// Ohne Leserecht enthält die Anmeldeseite keine Anlagendaten.
+if (!$dashboardReadAllowed) {
+    $forecastData = $pvStrings = $priceHistory = $historyFiles = $luxtronikFiles = [];
+    $lat = 51.16;
+    $lon = 10.45;
+    $pvAtmosphere = 0.7;
+    $batteryCapacity = $gridMaxAmps = $stablePvForecastKwh = 0;
+    $gridMaxAmpsSource = '';
+    $pvMax = 10000;
+    $wpMax = 5000;
+    $maxBatPower = 3000;
 }
 
 // Gewählte Wärmepumpen-Ansicht (Cookie e3dc_wp_view): seite=waermepumpe zeigt die neue Ansicht nur bei

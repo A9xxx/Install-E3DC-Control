@@ -30,6 +30,7 @@ CONFIG_FELDER = (
     "market_battery_max_w", "cheap_grid_battery_max_w",
     "storage_backup_energy_kwh", "storage_backup_reference_time", "storage_backup_until_time",
     "storage_backup_grid_charge_enable", "storage_backup_grid_price_limit_ct",
+    "storage_backup_grid_max_w",
     "wbmaxladestrom", "wb_max_amp",   # Fallback der Wallbox-Anfrage (wallbox_possible_power)
 ) + DRUCK_CONFIG_FELDER  # Druck- und Quellenschlüssel, gleicher Eingang.
 # Keine Kennungen oder Zugangsdaten aus beliebigen Zusatzfeldern übernehmen.
@@ -44,8 +45,8 @@ INTENT_FELDER = (
     "scheduled_slot_active", "price_plan_storage_protect", "price_opt_active", "price_boost_active",
     "battery_departure_active", "battery_departure_blocked", "predump_wallbox_active",
     "manual_pause", "bev_full_blocked", "battery_support_authorized", "battery_support_reason",
-    "curve_support_class", "curve_support_relation", "curve_floor_support", "pv_only_authorized_w",
-    "pv_only_allowed_w", "wbminsoc_discharge_pull_active", "wbminsoc_discharge_pull_limit_w",
+    "curve_support_class", "curve_corridor_class", "curve_support_relation", "curve_floor_support",
+    "pv_only_authorized_w", "pv_only_allowed_w", "wbminsoc_discharge_pull_active", "wbminsoc_discharge_pull_limit_w",
     "wbminsoc_discharge_taper_active", "wbminsoc_discharge_taper_limit_w", "wb_soc_hysterese_pct",
     "wbminsoc_runtime_raise_active", "phase_transition_active", "phase_transition_reserved_w",
     "phase_transition_reservation", "start_requested", "start_request_authorized", "start_generation",
@@ -86,7 +87,7 @@ LIVE_FELDER = (
     'Home_Power_Independent', 'Home_Power_Raw', 'Home_Power_Source', 'Notstrom_Status', 'PV', 'Power_Decision_Usable',
     'Power_Plausibility', 'RSCP_Glitch_Reasons', 'RSCP_Sample_Valid', 'WB', 'WP_Power', 'Wallbox_Live_Power',
     'Heatpump_Power', 'Heatpump_Power_Known', 'Heizstab_Power', 'Heater_Power_Known',
-    'Heatpump_Start_Request_W', 'Heater_Start_Request_W', 'Heater_Evidence_TS', 'hs_manual_override', 'Heatpump_Provider_Command_Eligible',
+    'Heatpump_Start_Request_W', 'Heater_Start_Request_W', 'Heater_Evidence_TS', 'Heater_Output_On', 'hs_manual_override', 'Heatpump_Provider_Command_Eligible',
     'Wallbox_Power_Source', '_ts', 'bat_capacity_kwh', 'bat_charge_limit_w', 'bat_dcb_count', 'bat_discharge_limit_w',
     'bat_total_full_cap_kwh', 'bat_total_specified_kwh', 'bat_total_usable_kwh', 'battery_capacity_wh', 'derate_at_power_w', 'emergency_reserve_pct', 'ac_power_limit_w', 'wr_ac_limit_w', 'inverter_ac_limit_w',
     'ems_derating_active', 'ems_discharge_start_power_w', 'ems_emergency_power_status', 'ems_emergency_power_status_valid', 'ems_max_charge_power_w', 'ems_max_discharge_power_w',
@@ -110,10 +111,11 @@ PLAN_FELDER = (
     '_vorab_revision', 'awattar_mode', 'adaptive_headroom_available_wh', 'adaptive_headroom_required_wh', 'adaptive_headroom_target_soc', 'backup_hold_observation', 'battery_capacity',
     'curtailment_pressure_wh', 'curtailment_unavoidable_wh', 'direct_marketing', 'evening_shortfall_wh', 'hard_predump_enabled',
     'headroom_reserve_active', 'headroom_reserve_pressure_wh', 'headroom_reserve_source', 'ladeende_ts', 'ladestart_ts', 'latest_charge_start_ts',
+    'negative_price_windows',
     'plan_id', 'predump_bev_start_buffer_s', 'predump_curve_active', 'predump_curve_soc', 'predump_dump_wh', 'predump_enabled',
     'predump_end_ts', 'predump_grid_fallback', 'predump_heatpump_active', 'predump_min_soc', 'predump_preventable_clipping_wh', 'predump_reason',
     'predump_request', 'predump_start_ts', 'predump_time_window_valid', 'predump_wallbox_active', 'revision', 'soc_min_curve', 'soc_ceiling_curve', 'storage_target_curve',
-    'storm_grid_charge', 'storm_guard', 'target_curve_meta', 'target_timeline', 'timeline', 'timezone',
+    'storm_grid_charge', 'storm_guard', 'target_curve_meta', 'target_reach_state', 'target_timeline', 'timeline', 'timezone',
     'valid_until_ts_ms', 'weather_reserve_active',
 )
 
@@ -131,7 +133,10 @@ def plan_aufnahme(plan):
     if isinstance(neu.get("backup_hold_observation"), dict):
         neu["backup_hold_observation"] = lese_aufnahme(neu["backup_hold_observation"], ("execution",))
     if isinstance(neu.get("target_curve_meta"), dict):
+        halten = neu["target_curve_meta"].get("negative_price_hold")
         neu["target_curve_meta"] = lese_aufnahme(neu["target_curve_meta"], PLAN_FELDER+("curve_end_ts",))
+        if isinstance(halten, dict):
+            neu["target_curve_meta"]["negative_price_hold"] = lese_aufnahme(halten, ("start_ts",))
     return neu
 
 
@@ -251,7 +256,7 @@ def eingaenge_binden(*, live, plan, wb_native, wb_intent, manual, cycle_cfg,
             "ts", "total_power_w", "total_power_valid", "wb_details", "charging_active", "observation",
             "wb_max_amp", "wb_global_max_amp", "detected_phases",
             "driver_status_valid", "driver_status_stale", "driver_status_degraded", "driver_status_glitch",
-            "driver_status_plausible", "driver_status_last_sample_ts"))),
+            "driver_status_plausible", "driver_status_last_sample_ts", "emergency_stop_active"))),
         einfrieren(intent),
         einfrieren({key: manual[key] for key in ("mode", "ts", "created_ts", "expires_ts", "target_soc") if key in manual}),
         einfrieren(cfg), regelung_an,

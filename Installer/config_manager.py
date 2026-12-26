@@ -66,6 +66,8 @@ V4_BLOCK_CONNECTION = {
     # die Regelung nutzt weiterhin den E3DC-Messwert Ext_PV_Power).
     'ext_inverter_type', 'ext_inverter_ip', 'ext_inverter_port',
     'ext_inverter_unit_id', 'ext_inverter_poll_s',
+    # Weitere E3DC einer Farm (Name und Adresse als JSON-Text, nur Anzeige).
+    'farm_devices_config',
 }
 
 # --- Block 2: PV-Anlage & Standort ---
@@ -189,6 +191,9 @@ V4_BLOCK_TARIFF = {
     'direct_marketing_eeg_support_years', 'direct_marketing_eeg_tariff_tiers',
     'direct_marketing_eeg_rate_source', 'direct_marketing_eeg_system_type',
     'direct_marketing_eeg_feed_type', 'direct_marketing_eeg_compensation_basis',
+    'direct_marketing_eeg_smart_meter_date', 'direct_marketing_eeg_negative_price_voluntary',
+    'direct_marketing_eeg_part2_commissioning_date', 'direct_marketing_eeg_part2_kwp',
+    'direct_marketing_eeg_part2_tariff_ct', 'grid_base_fee_eur_month',
     'direct_marketing_eeg_grid_export_risk_ack',
 }
 
@@ -209,7 +214,6 @@ V4_BLOCK_STORAGE = {
     # Prognose-100 später Vollstand nur mit Grund (0 = nie) und Kurvenende-Puffer (30–120 min).
     'storage_forecast100_late_full_guard_enable', 'storage_curve_end_guard_min',
     'storage_dc_first_charge_limit_enable',
-    'storage_forecast_shortfall_aux_ac_charge_enable',
     'storage_curve_charge_servo_mode', 'storage_curve_charge_servo_min_w',
     'storage_curve_charge_servo_deadband_w', 'storage_curve_charge_servo_step_up_w',
     'storage_curve_charge_servo_step_down_w', 'storage_curve_charge_servo_max_age_s',
@@ -229,6 +233,10 @@ V4_BLOCK_STORAGE = {
     'storage_mid_hour',         # Ziel-Uhrzeit für frühes Zwischenziel
     'storage_noon_target_soc',  # Soll-SoC bis noon_hour (0=aus, z.B. 85)
     'storage_noon_hour',        # Ziel-Uhrzeit für Zwischenziel (z. B. 14 = 14:00 Uhr)
+    # Akkuplatz vor negativen Börsenpreisen freihalten (experimentell, Standard aus, Entscheidung bis 31.10.2027).
+    'storage_negative_price_hold_enable',
+    # Dafür vorher ins Netz entladen (experimentell, Standard aus, Entscheidung bis 31.10.2027).
+    'storage_negative_price_grid_discharge_enable',
     'storage_emergency_noon_target_soc',
     'storage_emergency_forecast_factor',
     'storage_manual_override_max_age_h',
@@ -257,14 +265,12 @@ V4_BLOCK_STORAGE = {
     'tl_emergency_tolerance_pct', # Mindest-Toleranz für harte TL-Notbremse (Standard 30.0)
     'tl_lookahead_h',      # Stunden Vorausschau für iFc-Zwischenziel (Standard 2.0)
     'tl_grid_limit_w',     # Max. Netzbezug (W), bevor die Bremse aufgehoben wird (Netzwächter, Standard 100)
-    # Parallelregler im Shadow-Modus: schreibt nur Ramdisk-Trace, nie RSCP.
-    'storage_parallel_enable', 'storage_parallel_history_enable',
-    'storage_parallel_history_max_lines', 'storage_parallel_curve_tolerance_pct',
+    # Stellwerte des Kurvenreglers (ParallelStorageRegulator).
+    'storage_parallel_curve_tolerance_pct',
     'storage_parallel_wb_hold_s', 'storage_parallel_auto_hold_s',
     'storage_parallel_wb_auto_grid_abort_w', 'storage_parallel_grid_relief_enter_w',
     'storage_curve_mode_wallbox_discharge_protect',
-    'storage_backup_hold_enable', 'storage_backup_energy_kwh', 'storage_backup_reference_time', 'storage_backup_until_time', 'storage_backup_grid_charge_enable', 'storage_backup_grid_price_limit_ct',
-    'storage_central_pv_split_enable', 'storage_central_pv_split_gate_hold_s',
+    'storage_backup_hold_enable', 'storage_backup_energy_kwh', 'storage_backup_reference_time', 'storage_backup_until_time', 'storage_backup_grid_charge_enable', 'storage_backup_grid_price_limit_ct', 'storage_backup_grid_max_w',
     # Neue Speicherregelung führt den Speicher (experimentell, Standard aus); wirkt ab dem nächsten Dienststart.
     'speicherkern_fuehrung_enable',
     # Testschalter: Führung auch bei Direktvermarktung (experimentell, Standard aus, Prüftermin 30.09.2027).
@@ -277,7 +283,7 @@ V4_BLOCK_STORAGE = {
     'wb_curve_house_baseline_min_w', 'wb_curve_pv_only_house_reserve_w',
     # Wärmepumpe im Hauswert – auto (Heuristik) /
     # include (Home = max(0, Home_roh − WP)) / separate (WP zusätzlich). Gelesen
-    # in storage_manager.augment_consumer_live und Storage/predump.py; ohne
+    # in storage_manager.augment_consumer_live; ohne
     # Inventar-Eintrag entfernte cleanup_v4_config() den Schlüssel als unbekannt.
     'storage_home_wp_split',
     # Nur Inventar (kein Editor/Validator). Gelesen in
@@ -286,8 +292,7 @@ V4_BLOCK_STORAGE = {
     'storage_adaptive_comfort_enable', 'storage_adaptive_comfort_soc',
     'storage_adaptive_large_storage_kwh',
     'storage_live_stale_guard_s', 'storage_parallel_curve_charge_reenter_w',
-    'storage_parallel_curve_guard_enter_below_pct', 'storage_parallel_diff_enable',
-    'storage_parallel_diff_min_w', 'storage_parallel_diff_log_interval_s',
+    'storage_parallel_curve_guard_enter_below_pct',
     'storage_auto_limit_heartbeat_enable', 'storage_auto_limit_heartbeat_s',
     # Versteckter Rückweg der Schreibbremse (Standard 1); nur Inventar.
     'storage_curve_frame_write_brake_enable',
@@ -342,6 +347,7 @@ V4_BLOCK_WALLBOX = {
     'wb_e3dc_observe_mode',
     'wb_native_mode', 'wb_native_eco', 'wbmaxladestrom',
     'wb1_max_amp', 'wb2_max_amp',
+    'wb1_min_amp', 'wb2_min_amp',
     'wb1_current_step_amp', 'wb2_current_step_amp',
     'wb_surplus_target_grid_w', 'wb_surplus_noise_w',
     'phase_transition_safety_margin_w', 'heatpump_start_settle_s',
@@ -453,6 +459,8 @@ V4_BLOCK_HEATPUMP = {
     'wp_type', 'wp_source_type', 'wp_page_preview_enable', 'wp_buffer_sensor', 'wp_heating_circuit_pump', 'luxtronik', 'luxtronik_ip',
     'luxtronik_pause_setpoint_c',
     'idm_ip', 'idm_port', 'idm_e_total', 'idm_cooling_boost_min_at',
+    'ovum_ip',               # OVUM mit MIRA-Regler (wp_type=8), nur Anzeige
+    'wp_outdoor_sensor', 'wp_outdoor_sensor_ip',  # Eigener Außentemperaturfühler (none, shelly, mqtt)
     'idm_pv_surplus_enable', 'idm_pv_surplus_max_kw', 'idm_pv_surplus_min_kw',
     'idm_pv_surplus_ramp_kw', 'idm_pv_surplus_deadband_kw',
     'idm_pv_surplus_heartbeat_s', 'idm_pv_surplus_min_write_interval_s',
@@ -471,6 +479,8 @@ V4_BLOCK_HEATPUMP = {
     'manual_boost_min_soc', 'manual_boost_max_duration',
     'wq_min_temp', 'rl_source',
     'ww_timer_enable', 'wwvon', 'wwbis', 'ww_normal', 'ww_eco',
+    # Warmwasser bei negativem Börsenpreis (experimentell, Standard 0 = wie gewohnt, Entscheidung bis 31.10.2027).
+    'ww_negative_price_mode', 'ww_heater_power_w', 'ww_heater_wp_max_idle_days',
     'ww_circ_von', 'ww_circ_bis', 'ww_circ_on', 'ww_circ_off', 'ww_circ_boost',
     # Heizstab / Shelly / myPV
     'heizstab', 'heizstab_ip', 'heizstab_port', 'heizstab_type',  # Modbus-IP, Port, Typ (generic | mypv_elwa)
@@ -772,6 +782,11 @@ def _normalise_flow_color(value, fallback: str) -> str:
     return fallback
 
 
+def _farm_flow_keys(values: dict) -> list:
+    """Schlüssel der Farmkreise (farm_1 bis farm_99) in einem gespeicherten Layout."""
+    return [key for key in values if re.fullmatch(r"farm_[1-9][0-9]?", str(key))]
+
+
 def _normalise_ui_energy_flow(value) -> dict:
     """Bewahrt das Energiefluss-Layout bei der Bereinigung als strukturierte UI-Konfiguration."""
     if not isinstance(value, dict):
@@ -801,7 +816,7 @@ def _normalise_ui_energy_flow(value) -> dict:
         raw_layout = value.get(layout, {})
         raw_nodes = raw_layout.get('nodes', {}) if isinstance(raw_layout, dict) else {}
         if isinstance(raw_nodes, dict):
-            for key in allowed_nodes:
+            for key in (*allowed_nodes, *_farm_flow_keys(raw_nodes)):
                 node = raw_nodes.get(key)
                 if not isinstance(node, dict):
                     continue
@@ -822,7 +837,7 @@ def _normalise_ui_energy_flow(value) -> dict:
     raw_labels = value.get('labels', {})
     labels = {}
     if isinstance(raw_labels, dict):
-        for key in allowed_labels:
+        for key in (*allowed_labels, *_farm_flow_keys(raw_labels)):
             raw_label = raw_labels.get(key)
             if not isinstance(raw_label, (str, int, float)):
                 continue
@@ -1266,20 +1281,6 @@ def cleanup_v4_config(dry_run: bool = False) -> bool:
 
     log.info(f'V4-Bereinigung: {len(removed_blacklist)} gesperrte, {len(removed_unknown)} unbekannte Schlüssel entfernt, {len(filled_defaults)} Standardwerte ergänzt.')
     return True
-
-
-def reorder_v4_config() -> bool:
-    """Sortiert e3dc_v4.json nach Blockschema, ohne Inhalte zu ändern."""
-    data = _load_v4()
-    if not data:
-        return False
-    # Gesperrte Schlüssel trotzdem herausfiltern
-    clean = {k: v for k, v in data.items() if k.lower() not in V4_BLACKLIST}
-    sorted_data = _sort_by_blocks(clean)
-    if _save_v4(sorted_data):
-        print('  [OK] e3dc_v4.json nach Block-Schema sortiert.')
-        return True
-    return False
 
 
 def check_config_duplicates():

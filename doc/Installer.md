@@ -1,6 +1,6 @@
 # E3DC-Control Installer
 
-Dokumentation Stand: 5.6.5
+Dokumentation Stand: 5.6.6
 
 Der Installer verwaltet Bare-Metal-Installation, Update, Rechte, Dienste,
 Backup, Rollback und optionale Produktmodule. Er ermittelt Benutzer, Home,
@@ -339,11 +339,21 @@ bash "$E3DC_INSTALL_PATH/e3dc-setup" --check
 bash "$E3DC_INSTALL_PATH/e3dc-setup"
 ```
 
+Nach einem Abbruch E3DC-Control nicht neu herunterladen, sondern `e3dc-setup` im selben
+Ordner mit demselben Benutzer erneut starten. Startet es aus einem anderen Ordner, nennt es
+den eingetragenen und den gestarteten Ordner und ändert nichts.
+
 `--check` prüft nur den lokalen Produkt-Root, den freigegebenen
 Bootstrap-Interpreter und die Ausführbarkeit des Installer-Einstiegs. Erst
 `Installation / Update` prüft und installiert Paket-, Web-, Rechte- und
 Dienstabhängigkeiten. Der Paketvertrag enthält auch `rsync`, weil der
 Webportal-Schritt damit die Programmdateien nach `/var/www/html` projiziert.
+Für die Systempakete frischt der Installer die Paketlisten auf und wartet bis
+zu 30 Minuten; ist die Paketverwaltung gerade belegt, etwa durch ein laufendes
+Systemupdate, wartet er bis zu 10 Minuten darauf. Wurde eine Paketinstallation
+mittendrin unterbrochen, etwa durch einen Stromausfall, führt er sie zuerst zu
+Ende (`dpkg --configure -a`); dafür genügt ein erneuter Start. Scheitert ein
+Paketschritt, steht der Grund in der Zusammenfassung am Ende.
 Die Komplettinstallation benötigt ein Benutzer-venv im per `passwd`
 gebundenen Home-Verzeichnis. Wird das venv abgelehnt oder die abschließende
 Bestätigung nicht erteilt, endet der Lauf vor dem Schreiben der venv-, Pfad-

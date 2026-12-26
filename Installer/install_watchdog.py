@@ -1643,11 +1643,6 @@ class WatchdogBundleInstaller:
             raise WatchdogTransitionError("Alter Piguard-Zustand ist unbekannt")
 
     @staticmethod
-    def _digest_path(path: str) -> str:
-        payload, _info = WatchdogBundleInstaller._read_regular(Path(path))
-        return _sha256(payload)
-
-    @staticmethod
     def _target_matches(path: str, expected: Mapping[str, object]) -> bool:
         try:
             payload, info = WatchdogBundleInstaller._read_regular(Path(path))
@@ -1864,17 +1859,6 @@ class WatchdogBundleInstaller:
             self.systemd.recover_incomplete()
             return self._recover_incomplete_locked()
 
-    def correlation_status(self, child_correlation_id: str) -> dict[str, object]:
-        """Belegt genau einen korrelierten, live wirksamen Kindcommit."""
-
-        correlation = str(child_correlation_id or "")
-        if not re.fullmatch(r"[0-9a-f]{32}", correlation):
-            raise WatchdogTransitionError("Watchdog-Korrelation ist ungültig")
-        with self._locked():
-            self.systemd.recover_incomplete()
-            self._recover_incomplete_locked()
-            return self._correlation_status_locked(correlation)
-
     def _correlation_status_locked(self, correlation: str) -> dict[str, object]:
         matches: list[tuple[Path, dict[str, object]]] = []
         for tx_dir in sorted(self.journal_root.glob("tx-*")):
@@ -2076,12 +2060,6 @@ class WatchdogBundleInstaller:
                 raise WatchdogTransitionRolledBack(transaction_id) from exc
 
 
-def watchdog_correlation_status(child_correlation_id: str) -> dict[str, object]:
-    """Produktionspfad für die äußere Notifier↔Watchdog-Recovery."""
-
-    return WatchdogBundleInstaller().correlation_status(child_correlation_id)
-
-
 @contextmanager
 def watchdog_correlation_guard(child_correlation_id: str):
     """Hält den Watchdog-Lock über äußere Entscheidung und Zustandsübergang."""
@@ -2221,13 +2199,6 @@ def install_watchdog_bundle(
     return bundle_sha
 
 
-def create_boot_notify() -> bool:
-    """Kompatibilitätseinstieg: repariert das vollständige Bundle, nie ein loses Skript."""
-    current = get_current_config()
-    install_watchdog_bundle(current["ROUTER_IP"], current["MONITOR_FILE"])
-    return True
-
-
 def create_pi_guard(router_ips, monitor_file="", *, start_service: bool = True) -> bool:
     """Kompatibilitätseinstieg: ersetzt Guard, Notify und Unit atomar."""
     install_watchdog_bundle(
@@ -2242,12 +2213,6 @@ def create_service() -> bool:
     """Kompatibilitätseinstieg: repariert das vollständige SHA-gebundene Watchdog-Bundle."""
     current = get_current_config()
     install_watchdog_bundle(current["ROUTER_IP"], current["MONITOR_FILE"])
-    return True
-
-
-def configure_hardware_watchdog() -> bool:
-    """Dieser Übergang ändert system.conf nicht; dies darf nur eine eigene Transaktion."""
-    print("Hardware-Watchdog system.conf bleibt in diesem Übergang unverändert.")
     return True
 
 

@@ -298,6 +298,7 @@ function wpv_collect_inputs(array $conf, array $opts = []): array
         'flag_manual_ww' => is_file($rd . '/manual_ww_boost.flag'),
         'weather_alerts' => wpv_read_json($rd . '/weather_alerts.json'),
         'season_decision' => e3dcWpSeasonDecision($rd . '/energy_decision_latest.json'),
+        'outdoor_sensor' => e3dcOutdoorSensor($rd . '/live_data_py.json', $now),
     ];
 }
 
@@ -313,7 +314,8 @@ function wpv_build_state(array $conf, array $in): array
     $error = trim((string)($json['error'] ?? ''));
     $noData = 'Keine gültigen Live-Daten der Wärmepumpe' . ($error !== '' ? ': ' . $error : '');
     // Ohne gültigen Datensatz werden keine Einzelwerte angezeigt, auch keine alten.
-    $d = $success ? $rawData : [];
+    $outdoorSensor = is_array($in['outdoor_sensor'] ?? null) ? $in['outdoor_sensor'] : null;
+    $d = $success ? e3dcOutdoorSensorApply($rawData, $outdoorSensor) : [];
     $why = static function (string $reason) use ($success, $noData): string {
         return $success ? $reason : $noData;
     };
@@ -620,6 +622,17 @@ function wpv_build_state(array $conf, array $in): array
             $extra[] = ['b-warn', 'WW-Sofort angefordert', 'Der Wärmepumpen-Manager führt den Befehl gerade nicht aus'];
         }
     }
+    $wwPrice = is_array($json['ww_price_window'] ?? null) ? $json['ww_price_window'] : [];
+    $wwPriceUntil = ($wwPrice['state'] ?? '') === 'waiting' ? (int)(($wwPrice['window_start_ts'] ?? 0) / 1000) : 0;
+    if ($wwPriceUntil > $now) {
+        $extra[] = ['b-ok', 'Warmwasser wartet bis ' . date('H:i', $wwPriceUntil), 'Die Warmwasserzeit beginnt mit dem Fenster mit negativem Börsenpreis'];
+    }
+    $wwHeater = is_array($json['ww_price_heater'] ?? null) ? $json['ww_price_heater'] : [];
+    if (($wwHeater['phase'] ?? 'idle') !== 'idle') {
+        $extra[] = [in_array($wwHeater['phase'], ['fault', 'no_power', 'silent'], true) ? 'b-warn' : 'b-ok', (string)($wwHeater['text'] ?? ''),
+            'Heizstab für Warmwasser bei negativem Börsenpreis; Schreibvorgänge am Regler heute: ' . (int)($wwHeater['writes_today'] ?? 0)
+            . ', insgesamt: ' . (int)($wwHeater['writes_total'] ?? 0)];
+    }
     if (!empty($in['flag_manual_boost'])) {
         $extra[] = wpv_hold_badge($json, ['hz', 'ww'], 'Boost', $now) ?? ['b-warn', 'Boost aktiv', 'Manueller Boost'];
     }
@@ -638,6 +651,7 @@ function wpv_build_state(array $conf, array $in): array
     };
     $timerOn = cfgBool($conf['ww_timer_enable'] ?? false, false);
     $wwWindow = $timerOn ? $window($conf['wwvon'] ?? null, $conf['wwbis'] ?? null) : null;
+    if ($wwWindow !== null && $wwPriceUntil > $now) $wwWindow['active'] = false;
     $circWindow = $timerOn ? $window($conf['ww_circ_von'] ?? null, $conf['ww_circ_bis'] ?? null) : null;
 
     // --- Kopf und Verbindungsstatus ----------------------------------------------------------------
@@ -687,6 +701,7 @@ function wpv_build_state(array $conf, array $in): array
         'season' => $season,
         'season_hint' => $seasonFields['wp_season_hint'],
         'season_source' => $seasonFields['wp_season_source'],
+        'outdoor_text' => $outdoorSensor['text'] ?? '',
         'heizgrenze' => $heizgrenze,
         'buffer' => ['present' => $hasBuffer, 'sensor' => $bufferSensor, 'label' => $bufferLabel] + $val($buffer, $bufferWhy),
         'hk_text' => $hkText,
@@ -1339,7 +1354,8 @@ function wpv_render(array $s): string
   <div class="panel">
     <section role="tabpanel" id="wpvPanel-uebersicht" aria-labelledby="wpvTab-uebersicht">
       <div class="grid">
-        <?= wpv_tile('Außen (Ist / Mittel)', wpv_span($v['aussen'], 1, ' °C') . ' <span class="s">/ ' . wpv_span($v['mittel'], 1, ' °C') . '</span>') ?>
+        <?= wpv_tile('Außen (Ist / Mittel)', wpv_span($v['aussen'], 1, ' °C') . ' <span class="s">/ ' . wpv_span($v['mittel'], 1, ' °C') . '</span>',
+            $s['outdoor_text'] !== '' ? '<div class="l">' . wpv_h($s['outdoor_text']) . '</div>' : '') ?>
         <?= wpv_tile('Vorlauf' . ($s['wp_type'] === 1 ? ' (Ist / Soll)' : ''), wpv_span($v['vl'], 1, ' °C', 't-hot') . ($s['wp_type'] === 1 ? ' <span class="s">/ ' . wpv_span($v['vl_soll'], 1, ' °C') . '</span>' : '')) ?>
         <?= wpv_tile($s['wp_type'] === 1 ? 'Rücklauf' : ($s['wp_type'] === 4 ? 'Rücklauf (Ist / HK-Soll)' : 'Rücklauf (Ist / Soll)'), wpv_span($v['rl'], 1, ' °C', 't-cold') . ($s['wp_type'] === 1 ? '' : ' <span class="s">/ ' . wpv_span($v['rl_soll'], 1, ' °C') . '</span>')) ?>
         <?= wpv_tile('Warmwasser (Ist / Soll)', wpv_span($ww, 1, ' °C', 't-ww') . ' <span class="s">/ ' . wpv_span($wwSoll, 0, ' °C') . '</span>', $wwNote !== '' ? '<div class="s">' . wpv_h($wwNote) . '</div>' : '') ?>
@@ -1641,13 +1657,13 @@ if (!defined('WPV_LIBRARY_ONLY')) {
     requireWebAuth(false);
     $wpvConfResult = loadE3dcConfig();
     $wpvConf = (empty($wpvConfResult['error']) && is_array($wpvConfResult['config'] ?? null)) ? $wpvConfResult['config'] : [];
-    if (getHeatpumpTypeConfig($wpvConf) === 7) {
+    if (e3dcHeatpumpDisplayOnly(getHeatpumpTypeConfig($wpvConf))) {
         if (!in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'HEAD'], true)) {
             http_response_code(403);
-            echo 'MQTT-Wärmepumpe: nur Anzeige.';
+            echo e3dcHeatpumpDisplayTitle(getHeatpumpTypeConfig($wpvConf)) . ': nur Anzeige.';
             return;
         }
-        echo e3dcRenderMqttHeatpump(e3dcMqttHeatpumpFields($wpvConf));
+        echo e3dcRenderMqttHeatpump(e3dcHeatpumpDisplayContract($wpvConf));
         return;
     }
     $wpvAllowed = wpv_page_allowed($wpvConf);

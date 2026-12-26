@@ -251,10 +251,6 @@ def read_shelly_em_mini_gen4(ip: str, timeout_s: float = SHELLY_TIMEOUT_S) -> di
     return payload
 
 
-def read_shelly_pro3em(ip: str, timeout_s: float = SHELLY_TIMEOUT_S) -> dict[str, Any]:
-    return read_shelly_status(ip, timeout_s=timeout_s)
-
-
 def unwrap_shelly_status_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if isinstance(payload.get("result"), dict):
         payload = payload["result"]

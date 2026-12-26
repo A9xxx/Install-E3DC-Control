@@ -323,9 +323,12 @@ def get_transition_context(
 
         metadata_roots = _unique_nonempty(data.get("install_path") for _, data in metadata)
         for value in metadata_roots:
-            candidate = _real_directory(value, "Metadaten-Produkt-Root")
-            if candidate != root:
-                raise TransitionContextError("Pfadmetadaten zeigen auf einen anderen Produkt-Root")
+            missing = os.path.isabs(value) and not os.path.lexists(value)
+            if missing or _real_directory(value, "Metadaten-Produkt-Root") != root:
+                from .installer_config import install_root_mismatch_text
+
+                user = next((data.get("install_user") for _, data in metadata if data.get("install_user")), "")
+                raise TransitionContextError(install_root_mismatch_text(value, root, user))
 
         user_values = _unique_nonempty(
             (explicit_install_user, bootstrap_user, *(data.get("install_user") for _, data in metadata))
@@ -400,31 +403,3 @@ def get_transition_context(
                 raise
             raise TransitionContextError("Transition-Kontext ist nicht vertrauenswürdig") from exc
         return _untrusted(str(exc) or "Transition-Kontext ist nicht vertrauenswürdig")
-
-
-def get_legacy_config_candidates(filename: str, *, include_web_root: bool = False) -> tuple[str, ...]:
-    """Liefert nur freigegebene Altdateien unterhalb eines bereits vertrauenswürdigen Kontexts."""
-
-    if not filename or os.path.basename(filename) != filename:
-        raise TransitionContextError("Ungültiger Legacy-Dateiname")
-    context = get_transition_context(require_trusted=True)
-    roots = [Path(context.install_path), Path(context.home_dir) / "E3DC-Control"]
-    if include_web_root:
-        roots.extend((Path("/var/www/html/data"), Path("/var/www/html")))
-    candidates: list[str] = []
-    for root in roots:
-        try:
-            if root.is_symlink() or not root.is_dir():
-                continue
-            resolved_root = root.resolve(strict=True)
-            candidate = resolved_root / filename
-            if candidate.is_symlink() or not candidate.is_file():
-                continue
-            if candidate.resolve(strict=True).parent != resolved_root:
-                continue
-            value = str(candidate)
-            if value not in candidates:
-                candidates.append(value)
-        except OSError:
-            continue
-    return tuple(candidates)

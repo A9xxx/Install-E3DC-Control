@@ -95,13 +95,6 @@ def load_config():
     return {"install_user": get_default_install_user()}
 
 
-def _system_user_exists(user):
-    try:
-        return bool(user) and pwd.getpwnam(str(user)) is not None
-    except Exception:
-        return False
-
-
 def save_config(config, *, _venv_binding_lock_held=False):
     """Persist installer config to disk."""
     if not _venv_binding_lock_held:
@@ -304,6 +297,40 @@ def get_home_dir(install_user=None):
     return home_dir
 
 
+def _printable_text(value):
+    """Entfernt Steuerzeichen, damit ein eingetragener Wert die Anzeige nicht verändert."""
+    return "".join(char for char in str(value or "") if char.isprintable())[:300]
+
+
+def install_root_mismatch_text(configured, started, user=""):
+    """Meldung, wenn E3DC-Control aus einem anderen als dem eingetragenen Ordner startet."""
+    user = _printable_text(user)
+    login = f"als Benutzer „{user}“" if user else "mit demselben Benutzer wie beim ersten Versuch"
+    if os.path.isfile(os.path.join(str(configured), "installer_main.py")):
+        way = f"den Installer im eingetragenen Ordner erneut starten, angemeldet {login}."
+    else:
+        way = (
+            "Der eingetragene Ordner fehlt oder ist unvollständig. E3DC-Control genau dorthin "
+            f"neu herunterladen und von dort starten, angemeldet {login}."
+        )
+    return (
+        "E3DC-Control ist bereits mit einem anderen Ordner eingetragen.\n"
+        f"  Eingetragener Ordner: {_printable_text(configured)}\n"
+        f"  Gestarteter Ordner:   {_printable_text(started)}\n"
+        f"  Nach einem abgebrochenen Versuch: {way}\n"
+        "  Bei einer fertigen Installation: das Systemupdate in der Weboberfläche verwenden."
+    )
+
+
+class InstallRootMismatch(RuntimeError):
+    """Eingetragener und gestarteter Ordner sind verschieden."""
+
+    def __init__(self, configured, started):
+        self.started = started
+        self.user = str(_get_from_web_config("install_user") or "").strip()
+        super().__init__(install_root_mismatch_text(configured, started, self.user))
+
+
 def _validated_product_root(value):
     candidate = str(value or "").strip()
     if not candidate or not os.path.isabs(candidate):
@@ -419,9 +446,10 @@ def _resolve_install_root(module_root, explicit_root="", configured_root=""):
         # Runner gebundene Zielwurzel darf von ihnen nicht rückautorisiert werden.
         return target
 
-    root = _validated_product_root(explicit_root or configured_root or module_root)
-    if root != module:
-        raise RuntimeError("Pfadmetadaten und ausgeführter Release-Root widersprechen sich")
+    selected = explicit_root or configured_root or module_root
+    if os.path.isabs(selected) and os.path.realpath(selected) != module:
+        raise InstallRootMismatch(selected, module)
+    root = _validated_product_root(selected)
     return root
 
 
@@ -837,14 +865,6 @@ def _existing_installation_markers():
     return tuple(sorted(set(markers)))
 
 
-def _is_regular_file_nofollow(path):
-    try:
-        metadata = os.lstat(path)
-    except FileNotFoundError:
-        return False
-    return stat.S_ISREG(metadata.st_mode)
-
-
 def _read_json_snapshot_nofollow(
     path,
     *,
@@ -1136,10 +1156,6 @@ def get_venv_path(install_user=None):
     if projected and projected != expected:
         raise RuntimeError("Web-venv-Pfad widerspricht dem lokalen Laufzeitanker")
     return expected
-
-def get_venv_python(install_user=None):
-    """Gibt den Pfad zum Python-Interpreter im venv zurück."""
-    return os.path.join(get_venv_path(install_user), "bin", "python3")
 
 def get_venv_pip(install_user=None):
     """Gibt den Pfad zum pip-Binary im venv zurück."""

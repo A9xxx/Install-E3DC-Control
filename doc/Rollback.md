@@ -16,6 +16,41 @@ export E3DC_INSTALL_PATH="/absoluter/pfad/zur/installation"
 test -f "$E3DC_INSTALL_PATH/e3dc-setup"
 ```
 
+## Rückfall von 5.6.6 auf 5.6.5
+
+**Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.5` setzen und `sudo
+docker compose up -d` ausführen; die vorhandenen Daten-Volumes bleiben erhalten.
+Beim Start bereinigt 5.6.5 die Konfiguration und entfernt die in 5.6.6 neuen
+Einstellungen, etwa zu negativen Börsenpreisen, zweiter Einspeisevergütung,
+Farm-Geräten, OVUM, Außenfühler und Ladeleistung beim Reserve-Netzladen. Nach
+einer erneuten Aktualisierung sind sie im Config-Editor wieder einzutragen.
+
+**Bare Metal:** Der Rückweg ist das beim Update angelegte verifizierte Backup
+(siehe „Betriebsdaten wiederherstellen“). Nach dem Update geänderte
+Einstellungen und hinzugekommene Statistik- und Diagnosedaten sind darin nicht
+enthalten und vorher gesondert zu sichern. Beim Wechsel über den Installer kann
+eine Rückfrage zur übrig gebliebenen Datei des früheren Speicherreglers
+erscheinen; sie darf ersetzt werden.
+
+**Vor dem Rückfall umstellen:** 5.6.5 kennt die Auswahl „nur bei negativem
+Börsenpreis“ des Heizstabs nicht und heizt damit nicht mehr selbständig; vorher
+„Aktiviert“ oder „Manuell“ wählen. Auch den Wärmepumpen-Typ OVUM kennt 5.6.5
+nicht, die Anzeige entfällt. Heizt der Heizstab der Wärmepumpe gerade im
+Preisfenster, das Ende abwarten, damit E3DC-Control die Betriebsart Warmwasser
+am Regler zurückstellt.
+
+**Wallbox:** Unter 5.6.5 können Pause, Sperre und Not-Aus bei fehlenden Preisen
+oder gestörter Ladeplanung wieder mit einer Fehlermeldung scheitern, und ein
+eingestellter Mindeststrom fällt bei Update und Rechtewartung wieder auf 6 A
+zurück.
+
+**Web-PIN:** Einzelne Seiten mit Anlagendaten sind unter 5.6.5 bei Zugriff von
+außen wieder ohne Anmeldung lesbar.
+
+**Daten und Dienste:** 5.6.6 ändert keine Datenbankstruktur und führt keine
+neuen systemd-Units ein. Zusätzliche Felder in Zustandsdateien wertet 5.6.5
+nicht aus.
+
 ## Rückfall von 5.6.5 auf 5.6.4a
 
 **Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.4a` setzen und `sudo
@@ -845,7 +880,7 @@ oder einen Prozessabbruch außerhalb des erkannten Fehlerpfads.
 
 ## Programmstand zurücksetzen
 
-Der aktuelle Stable-Stand ist `v5.6.5`.
+Der aktuelle Stable-Stand ist `v5.6.6`.
 
 Beim Rücklauf wird der tatsächliche Dateisystemzustand einer Unit weiterhin
 streng gegen reguläre Unit-Datei, kanonische `/dev/null`-Maske, unerwarteten

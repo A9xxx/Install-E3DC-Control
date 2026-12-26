@@ -302,7 +302,8 @@ function installCenterModuleConfigFields($moduleKey) {
         ['value' => '4', 'label' => 'Stiebel Eltron ISG / WPM'],
         ['value' => '5', 'label' => 'Dimplex WPM Touch / NWPM'],
         ['value' => '6', 'label' => 'E3DC Leistungsmesser (PM)'],
-        ['value' => '7', 'label' => 'MQTT-Wärmepumpe (nur Anzeige)']
+        ['value' => '7', 'label' => 'MQTT-Wärmepumpe (nur Anzeige)'],
+        ['value' => '8', 'label' => 'OVUM MIRA (nur Anzeige)']
     ];
     $relayOptions = [
         ['value' => '-1', 'label' => '-1 = nur messen'],
@@ -372,6 +373,7 @@ function installCenterModuleConfigFields($moduleKey) {
             installCenterConfigField('dimplex_port', 'Dimplex Modbus-Port', 'number', [], '', false, '502'),
             installCenterConfigField('dimplex_wpm_software', 'Dimplex WPM Software', 'text', [], '', false, 'auto / M3.21'),
             installCenterConfigField('dimplex_sg_register', 'Dimplex SG Register', 'number', [], '', false, '5167'),
+            installCenterConfigField('ovum_ip', 'OVUM IP-Adresse', 'text', [], '', false, '192.0.2.90'),
         ]),
         'lux_live' => [
             installCenterConfigField('luxtronik', 'WP-/Verbrauchslogging', 'select', $bool),
@@ -439,7 +441,11 @@ function installCenterModuleConfigFields($moduleKey) {
             installCenterConfigField('heizstab_max_w', 'Max. Heizstableistung (W)', 'number', [], '', false, '3000'),
             installCenterConfigField('shelly_heiz_ip', 'Shelly Heizstab IP', 'text', [], '', false, '192.0.2.82'),
             installCenterConfigField('shelly_heiz_w', 'Shelly Heizleistung (W)', 'number', [], '', false, '1500'),
-            installCenterConfigField('hs_auto_mode', 'Heizstab Auto-Modus', 'select', $bool),
+            installCenterConfigField('hs_auto_mode', 'Heizstab Auto-Modus', 'select', [
+                ['value' => '1', 'label' => 'Aktiviert'],
+                ['value' => '0', 'label' => 'Manuell'],
+                ['value' => '2', 'label' => 'Nur bei negativem Börsenpreis (experimentell)']
+            ]),
             installCenterConfigField('hs_min_surplus_w', 'Min. PV-Überschuss (W)', 'number'),
             installCenterConfigField('hs_min_soc', 'Min. Speicher-SoC (%)', 'number'),
         ],
@@ -601,7 +607,7 @@ function installCenterConfigHasAddress($config, $key) {
 
 function installCenterNativeWpLockType($config) {
     $wpType = installCenterConfigScalar($config, 'wp_type', '');
-    if ($wpType === '6') return null; // Gespeicherte PM-Auswahl trotz alter nativer Adressen erhalten.
+    if ($wpType === '6' || $wpType === '8') return null; // Gespeicherte PM- oder OVUM-Auswahl trotz alter nativer Adressen erhalten.
     $hasIdm = installCenterConfigHasAddress($config, 'idm_ip');
     $hasLux = installCenterConfigHasAddress($config, 'luxtronik_ip');
     $hasStiebel = installCenterConfigHasAddress($config, 'stiebel_isg_ip');
@@ -625,7 +631,7 @@ function installCenterGuardWpTypeUpdates($config, $updates) {
     $current = installCenterConfigScalar($config, 'wp_type', '-1');
     $requested = (string)$updates['wp_type'];
     $nativeLock = installCenterNativeWpLockType($config);
-    $safeCurrent = in_array($current, ['-1', '0', '1', '3', '4', '5', '6', '7'], true) ? $current : ($nativeLock ?? '-1');
+    $safeCurrent = in_array($current, ['-1', '0', '1', '3', '4', '5', '6', '7', '8'], true) ? $current : ($nativeLock ?? '-1');
 
     if ($requested === '-1') {
         return [$updates, $warnings];
@@ -1336,7 +1342,7 @@ function installCenterBackupControlProjection($value) {
     }
     $reasons = ['backup_hold', 'backup_forecast_missing_full_hold', 'backup_live_unknown_or_stale',
         'backup_manual_suspended', 'backup_island', 'backup_external_owner', 'backup_hard_grid_relief',
-        'backup_dc_only_grid_forbidden', 'backup_forecast_change_pending', 'grid_charge_disabled', 'price_gap', 'no_price_below_limit',
+        'backup_dc_only_grid_forbidden', 'backup_forecast_change_pending', 'backup_refill_waiting', 'grid_charge_disabled', 'price_gap', 'no_price_below_limit',
         'recommendation_only', 'tariff_stages_missing_or_invalid', 'backup_control_stale'];
     foreach (['reason', 'grid_reason'] as $key) $out[$key] = in_array($value[$key] ?? '', $reasons, true) ? $value[$key] : 'unknown';
     $now = is_numeric($value['now_s'] ?? null) ? (float)$value['now_s'] : null;
@@ -1452,7 +1458,7 @@ function installCenterRedactConfigValue($key, $value, $context = '') {
     if ($key === 'backup_hold_control') return installCenterBackupControlProjection($value);
     if ($key === 'storage_backup_hold_enable' && (string)$value === '2') return 2;
     if ($key === 'backup_hold_observation') return installCenterBackupObservationProjection($value);
-    if (in_array($key, ['storage_backup_energy_kwh', 'storage_backup_grid_price_limit_ct'], true)) {
+    if (in_array($key, ['storage_backup_energy_kwh', 'storage_backup_grid_price_limit_ct', 'storage_backup_grid_max_w'], true)) {
         return (is_int($value) || is_float($value) || is_string($value)) && is_numeric(str_replace(',', '.', (string)$value))
             ? (float)str_replace(',', '.', (string)$value) : null;
     }
@@ -1528,8 +1534,8 @@ function installCenterRedactConfigValue($key, $value, $context = '') {
         return $out;
     }
     if (is_string($value)) {
-        // Gültige Topologie im Textformat nutzt dieselbe Bereinigung wie das Objekt.
-        if ($normalizedKey === 'pv_forecast_topology_config') {
+        // Gültige Topologie und Geräteliste der Farm im Textformat nutzen dieselbe Bereinigung wie das Objekt.
+        if (in_array($normalizedKey, ['pv_forecast_topology_config', 'farm_devices_config'], true)) {
             $decoded = json_decode($value, true);
             if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
                 return json_encode(installCenterRedactConfigValue($key, $decoded, $context),
@@ -2461,7 +2467,11 @@ function installCenterDirectMarketingConfigSubset() {
         'direct_marketing_eeg_system_type',
         'direct_marketing_eeg_feed_type',
         'direct_marketing_eeg_compensation_basis',
+        'direct_marketing_eeg_smart_meter_date', 'direct_marketing_eeg_negative_price_voluntary',
+        'direct_marketing_eeg_part2_commissioning_date', 'direct_marketing_eeg_part2_kwp',
+        'direct_marketing_eeg_part2_tariff_ct', 'grid_base_fee_eur_month',
         'direct_marketing_eeg_grid_export_risk_ack',
+        'storage_negative_price_hold_enable', 'storage_negative_price_grid_discharge_enable',
         'tariff_provider',
         'stromtarif_typ',
         'speichergroesse',

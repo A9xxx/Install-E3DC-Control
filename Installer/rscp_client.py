@@ -528,6 +528,12 @@ class RscpTag:
     PM_REQ_POWER_L1                             = 0x05000001
     PM_REQ_POWER_L2                             = 0x05000002
     PM_REQ_POWER_L3                             = 0x05000003
+    PM_REQ_VOLTAGE_L1                           = 0x05000011
+    PM_REQ_VOLTAGE_L2                           = 0x05000012
+    PM_REQ_VOLTAGE_L3                           = 0x05000013
+    PM_VOLTAGE_L1                               = 0x05800011
+    PM_VOLTAGE_L2                               = 0x05800012
+    PM_VOLTAGE_L3                               = 0x05800013
     PVI_AC_CURRENT                              = 0x028AC003
     PVI_AC_FREQUENCY                            = 0x028AC00A
     PVI_AC_MAX_PHASE_COUNT                      = 0x028AC000
@@ -637,6 +643,9 @@ class RscpTag:
 # zulässige ausgehende Tags.
 PROVISIONAL_READ_ONLY_REQUEST_TAG_NAMES = frozenset({
     "PM_REQ_TYPE",
+    "PM_REQ_VOLTAGE_L1",
+    "PM_REQ_VOLTAGE_L2",
+    "PM_REQ_VOLTAGE_L3",
     "BAT_REQ_FCC",
     "BAT_REQ_SPECIFICATION",
     "BAT_REQ_USABLE_CAPACITY",
@@ -645,6 +654,9 @@ PROVISIONAL_READ_ONLY_REQUEST_TAG_NAMES = frozenset({
 })
 PROVISIONAL_READ_ONLY_RESPONSE_TAG_NAMES = frozenset({
     "PM_TYPE",
+    "PM_VOLTAGE_L1",
+    "PM_VOLTAGE_L2",
+    "PM_VOLTAGE_L3",
     "BAT_FCC",
     "BAT_SPECIFICATION",
     "BAT_SPECIFIED_CAPACITY",
@@ -662,6 +674,7 @@ PROVISIONAL_READ_ONLY_TAG_PROVENANCE = {
 
 # PM_REQ_TYPE/PM_TYPE: eba RscpTags.h und lesende Feldaufnahme;
 # Antworttyp Uint16 (0x05), ROOT=1 und ADDITIONAL=2 beobachtet.
+# PM_REQ_VOLTAGE_L1..3/PM_VOLTAGE_L1..3: gleiche Quelle, Antworttyp Float32 (0x0A).
 # Die Registrierung attestiert keine Schreibfreigabe.
 
 # Zusätzliche RSCPGui-/Feld-Tags vor 2024 bleiben read-only und werden bewusst
@@ -1788,69 +1801,6 @@ def fetch_battery_vitals(host: str, port: int, portal_user: str,
         conn.close()
 
     return result
-
-
-def fetch_ems_data(host: str, port: int, portal_user: str,
-                   portal_password: str, rscp_password: str) -> dict:
-    """
-    Fragt generelle EMS-Daten ab (z.B. SOC).
-    """
-    conn = RscpConnection(host, port, rscp_password)
-    result = {'soc': None}
-
-    try:
-        conn.connect()
-        conn.authenticate(portal_user, portal_password)
-
-        ems_req = [
-            {'tag': RscpTag.EMS_REQ_BAT_SOC, 'type': RscpType.Nil, 'value': None}
-        ]
-
-        ems_resp = conn.request(ems_req)
-        soc = find_tag_value(ems_resp, RscpTag.EMS_BAT_SOC)
-        if soc is not None:
-            result['soc'] = float(soc)
-
-    finally:
-        conn.close()
-
-    return result
-
-
-# ---------------------------------------------------------------------------
-# Power Control (Setzen von Lade/Entlade-Modus)
-# ---------------------------------------------------------------------------
-
-def set_e3dc_power(host: str, port: int, portal_user: str,
-                   portal_password: str, rscp_password: str,
-                   mode: int, value: int) -> bool:
-    """
-    Sendet das Kommando, um den Betriebsmodus und die Leistung des EMS zu steuern.
-    mode: 0 = NORMAL (Auto), 1 = IDLE (Sperre), 2 = ENTLADEN, 3 = LADEN, 4 = NETZ_LADE
-    value: Leistung in Watt
-    Gibt True bei Erfolg zurück, sonst False.
-    """
-    conn = RscpConnection(host, port, rscp_password)
-    try:
-        conn.connect()
-        conn.authenticate(portal_user, portal_password)
-
-        set_req = [
-            {'tag': RscpTag.EMS_REQ_SET_POWER, 'type': RscpType.Container, 'value': [
-                {'tag': RscpTag.EMS_REQ_SET_POWER_MODE,  'type': RscpType.UChar8, 'value': mode},
-                {'tag': RscpTag.EMS_REQ_SET_POWER_VALUE, 'type': RscpType.Int32,  'value': value},
-            ]},
-            # Zusätzlich MODE abfragen um sicherzugehen und den Status bei E3/DC zu refreshen
-            {'tag': RscpTag.EMS_REQ_MODE, 'type': RscpType.Nil, 'value': None}
-        ]
-
-        conn.request(set_req)
-        return True
-    except Exception as e:
-        log.error(f"Fehler bei set_e3dc_power: {e}")
-        return False
-    finally:
-        conn.close()
 
 
 # ---------------------------------------------------------------------------

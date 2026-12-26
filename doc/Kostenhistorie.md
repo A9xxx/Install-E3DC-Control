@@ -18,6 +18,20 @@ Bei Direktvermarktung wird der Marktpreis um den konfigurierten Erlösaufschlag 
 
 Mindestens zehn Proben und eine vollständige Intervallabdeckung sind nötig. Messabstände über zwei Minuten gelten als Lücke. Unvollständige Viertelstunden erhalten unbekannte Energiemengen und Kosten mit Begründung. Zeitstempel unterscheiden auch die doppelte Herbststunde; Tagesaggregate umfassen entsprechend 23 oder 25 Stunden.
 
+## Zweite Vergütung und negative Börsenpreise
+
+Unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Messsystem und bei Bedarf eine Erweiterung eintragen. Die Dachflächen beschreiben die Gesamtanlage. E3DC-Control zieht die Leistung des zweiten Teils davon ab und wendet die bisherigen Stufen auf den ersten Teil an. Für die Erweiterung gilt der eingetragene Satz oder bei leerem Feld der Tabellensatz nach Datum, Leistung, Anlagenart, Einspeiseart und Vergütungsgrundlage. Außerhalb des Tabellenzeitraums ist ein eigener Satz nötig. Sind Datum, Leistung oder Satz der Erweiterung unvollständig, zählt die Gesamtanlage bis dahin mit der ersten Vergütung. Am gemeinsamen Zähler gewichtet E3DC-Control die Sätze nach installierter Leistung (§ 24 Abs. 3 EEG). Für eine einzelne Viertelstunde ist das eine Näherung. Die Langzeitbilanz zeigt den Vergleich zum gewichteten Satz, die Kostenhistorie berücksichtigt die einzelnen Preiszeiten.
+
+Ab Inbetriebnahme am 25.02.2025 entfällt die Förderung für negative Viertelstunden. Unter 100 kWp beginnt die Regel frühestens am 1. Januar nach dem Einbau des intelligenten Messsystems. Teile unter 2 kWp bleiben ausgenommen. Für ältere Teile setzt die Rechnung einen freiwilligen Wechsel voraus. Der mögliche Zuschlag von 0,6 ct/kWh steht unter EU-Vorbehalt und wird nicht automatisch berücksichtigt. Ältere Mehrstundenregeln ab 400 bzw. 500 kW bildet die Kostenhistorie nicht ab (§§ 9, 51 und 100 EEG). Ausgesetzte Vergütung verlängert die Förderdauer (§ 51a EEG, Solar-Faktor 0,5). E3DC-Control rechnet den späteren Vorteil nicht in Euro gegen.
+
+Der Day-Ahead-Preis zählt vor Steuern und Aufschlägen. Null ist nicht negativ. Tibber liefert nur Endkundenpreise. Bei eingeschalteter Einspeisevergütung und Kostenhistorie lädt E3DC-Control den Day-Ahead-Preis deshalb zusätzlich; der Tarifpreis bleibt unverändert. Liefert die Quelle nur Stundenpreise, können einzelne Viertelstunden falsch eingeordnet sein. Fehlt der Börsenpreis, bleibt die Einordnung unbekannt. Die Kostenhistorie ändert festgeschriebene Viertelstunden nicht. Sie zeigt je Kennzahl die fehlenden Viertelstunden und bewertet die PV-Ladung des Akkus mit der tatsächlich entgangenen Vergütung. Der Saldo ohne Fixkosten entspricht den Bezugskosten abzüglich Einspeiseerlös. Der zweite Saldo enthält zusätzlich die erfassten Monatsgebühren für Bezug und Direktvermarktung nach Zeitanteil. Ein leerer Grundpreis bleibt unberücksichtigt.
+
+### Möglicher Gewinn durch Freihalten (Schätzung)
+
+Die Kostenhistorie ordnet jeder negativen Viertelstunde höchstens die zuvor am selben Tag bei mindestens null Cent geladene PV-Energie zu. Jede Kilowattstunde zählt einmal. Einspeisung und noch verfügbare Ladeleistung begrenzen die Menge. Bei 2 kWh früherer Ladung, 3 kWh Einspeisung und 4 kW freier Leistung während einer Viertelstunde bleibt 1 kWh verschiebbar. Bei einem betroffenen Anteil von 50 % und 8 ct/kWh ergibt das geschätzt 4 Cent.
+
+Monate und Jahre summieren nur vollständige Ortstage. Die Anzeige nennt ausgelassene Tage und zeigt ohne Messsystem zusätzlich eine getrennte Schätzung für den Fall, dass die Regel bereits gilt. Verluste, ein zwischenzeitlich benötigter Akkuinhalt und weitere Ladegrenzen können den Gewinn verringern. Ausgelassene Tage können die Summe verkleinern. Die Schätzung steuert keine Geräte. Das Freihalten selbst übernimmt der experimentelle Schalter „Akkuplatz vor negativen Börsenpreisen freihalten“ (siehe `V4_Konfiguration_und_Regelung.md`).
+
 ## Einmaliger Rückblick auf 30 abgeschlossene Tage
 
 Vorher den experimentellen Schalter einschalten. Im Installationsverzeichnis ausführen:

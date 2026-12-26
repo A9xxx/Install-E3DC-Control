@@ -220,14 +220,6 @@ def temp_from_doc(registers: list[int], base_doc_address: int, *doc_addresses: i
     return None
 
 
-def temp_from(registers: list[int], base_address: int, *addresses: int) -> float | None:
-    for address in addresses:
-        value = temp_01k(value_at(registers, base_address, address))
-        if value is not None:
-            return value
-    return None
-
-
 def read_regs(ip: str, port: int, unit_id: int, function: int, address: int, count: int) -> list[int]:
     tid = int(time.time() * 1000) & 0xFFFF
     pdu = struct.pack(">BHH", function, int(address), int(count))

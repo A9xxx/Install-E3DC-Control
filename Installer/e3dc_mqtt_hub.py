@@ -513,7 +513,7 @@ def mqtt_budget_state(state, budget):
     return result
 
 
-def update_inbound_telemetry(device, key, value, source_topic):
+def update_inbound_telemetry(device, key, value, source_topic, retained=False):
     if not _mqtt_context_valid(refresh=True):
         return _write_disabled_mqtt_state()
 
@@ -586,6 +586,9 @@ def update_inbound_telemetry(device, key, value, source_topic):
     dev["topic"] = source_topic
     dev.setdefault("_updated", {})[key] = now
     dev.setdefault("_topics", {})[key] = source_topic
+    if device == "heatpump" and key == "outside_temp" and not retained:
+        # Der eigene Außenfühler zählt nur neu gesendete Werte, nicht den beim Verbinden zugestellten alten.
+        dev.setdefault("_live", {})[key] = {"value": value, "ts": now}
     data["ts"] = now
 
     try:
@@ -647,7 +650,7 @@ def heatpump_inbound_power(source, cfg):
     return None
 
 
-def handle_inbound_telemetry(base_topic, topic, payload, enabled=True):
+def handle_inbound_telemetry(base_topic, topic, payload, enabled=True, retained=False):
     if not _mqtt_context_valid(refresh=True):
         return _write_disabled_mqtt_state()
     prefix = f"{base_topic}/in/"
@@ -661,7 +664,7 @@ def handle_inbound_telemetry(base_topic, topic, payload, enabled=True):
         return True
     device = parts[0]
     key = parts[-1]
-    update_inbound_telemetry(device, key, payload, topic)
+    update_inbound_telemetry(device, key, payload, topic, retained=retained)
     return True
 
 def mqtt_home_power_w(live):
@@ -719,6 +722,9 @@ def heatpump_ha_power(live, source, cfg):
     # Ein ausgewählter PM bekommt keinen Ersatz aus einer anderen Quelle.
     if wp_type == "6":
         return max(0.0, value) if fresh and origin == "e3dc_pm" else None
+    # OVUM ist nur Anzeige: ohne frische eigene Messung unbekannt, nie 0 W und kein Fremdwert.
+    if wp_type == "8":
+        return max(0.0, value) if fresh and origin == "ovum_live" else None
     if fresh and origin in {"e3dc_pm", "luxtronik_live", "stiebel_live",
                             "idm_live", "dimplex_live", "shelly_live", "native_live"}:
         return max(0.0, value)
@@ -1178,7 +1184,8 @@ def on_message(client, userdata, msg):
     sub_topic = userdata.get('sub_topic', '')
     sub_topic2 = userdata.get('sub_topic2', '')
 
-    if handle_inbound_telemetry(base_topic, topic, val, userdata.get('inbound_enable', True)):
+    if handle_inbound_telemetry(base_topic, topic, val, userdata.get('inbound_enable', True),
+                                retained=bool(getattr(msg, "retain", False))):
         return
 
     # Format: e3dc/vehicle/tesla/soc

@@ -1197,12 +1197,16 @@ function isWebAuthenticated() {
     return $tokenResults[$resultKey] = ($decision['authenticated'] === true);
 }
 
-/** Dashboard-Daten bleiben im Heimnetz lesbar; lokale Proxys benötigen die Anmeldung. */
-function requireDashboardReadAuth($isAjax = true) {
+/** Dashboard-Daten bleiben im Heimnetz lesbar; lokale Proxys benötigen die Anmeldung. Gilt für Seiten und Datenabrufe. */
+function e3dcDashboardReadAllowed() {
     $remote = trim((string)($_SERVER['REMOTE_ADDR'] ?? ''));
-    if ($remote !== '' && !e3dcWebAuthIsLoopbackAddress($remote)
-        && e3dcHostClientIsLocal() && e3dcHostIsLocalName((string)($_SERVER['HTTP_HOST'] ?? ''))) return;
-    requireWebAuth($isAjax);
+    return ($remote !== '' && !e3dcWebAuthIsLoopbackAddress($remote)
+        && e3dcHostClientIsLocal() && e3dcHostIsLocalName((string)($_SERVER['HTTP_HOST'] ?? '')))
+        || isWebAuthenticated();
+}
+
+function requireDashboardReadAuth($isAjax = true) {
+    if (!e3dcDashboardReadAllowed()) requireWebAuth($isAjax);
 }
 
 function requireWebAuth($isAjax = true) {
@@ -3393,14 +3397,24 @@ function e3dcWpViewFromCookie($cookies = null) {
  * Nur-Laden-Seite, Schalter wp_page_preview_enable an).
  */
 
-/** Die MQTT-Detailansichten nehmen keine Steueraufträge entgegen. */
+/** Reine Anzeigetypen: MQTT-Wärmepumpe (7) und OVUM mit MIRA-Regler (8). */
+function e3dcHeatpumpDisplayOnly(int $wpType): bool {
+    return $wpType === 7 || $wpType === 8;
+}
+
+function e3dcHeatpumpDisplayTitle(int $wpType): string {
+    return $wpType === 8 ? 'OVUM-Wärmepumpe' : 'MQTT-Wärmepumpe';
+}
+
+/** Die Detailansichten der reinen Anzeigetypen nehmen keine Steueraufträge entgegen. */
 function e3dcGuardMqttHeatpumpRequest(): void {
     if (!in_array($_GET['seite'] ?? '', ['waermepumpe', 'waermepumpe_vorschau'], true)
         || in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'HEAD'], true)) return;
     $result = loadE3dcConfig();
-    if (getHeatpumpTypeConfig($result['config'] ?? []) !== 7) return;
+    $wpType = getHeatpumpTypeConfig($result['config'] ?? []);
+    if (!e3dcHeatpumpDisplayOnly($wpType)) return;
     http_response_code(403);
-    echo 'MQTT-Wärmepumpe: nur Anzeige.';
+    echo e3dcHeatpumpDisplayTitle($wpType) . ': nur Anzeige.';
     exit;
 }
 
@@ -4986,6 +5000,65 @@ function energyFlowDefaultLabels() {
     ];
 }
 
+/** Namen der weiteren E3DC einer Farm nach Position ab 1; ohne Eintrag leer. */
+function e3dcFarmDeviceNames($cfg) {
+    $list = $cfg['farm_devices_config'] ?? '';
+    if (is_string($list)) $list = json_decode($list, true);
+    $names = [];
+    foreach (is_array($list) ? $list : [] as $entry) {
+        if (!is_array($entry)) continue;
+        $name = sanitizeEnergyFlowLabel($entry['name'] ?? '');
+        if ($name === '' && trim((string)($entry['ip'] ?? '')) === '') continue;
+        $slot = count($names) + 1;
+        $names[$slot] = $name !== '' ? $name : 'E3DC ' . $slot;
+    }
+    return $names;
+}
+
+/** Gespeicherte Schlüssel der Farmkreise (farm_1 bis farm_99) in Reihenfolge der Geräte. */
+function energyFlowFarmKeys($values) {
+    $keys = preg_grep('/^farm_[1-9][0-9]?$/D', array_map('strval', array_keys($values)));
+    natsort($keys);
+    return array_values($keys);
+}
+
+/** Stil der Farmkreise und der Farm-Karte; wird nur bei eingetragenen Geräten ausgegeben. */
+function energyFlowFarmStyles($rows, $layout) {
+    $size = $layout !== 'desktop' ? '84px' : ($rows > 3 ? 'min(130px, 16cqw)' : '130px');
+    if ($layout === 'desktop' && $rows > 3) $rows = ceil($rows / 2);
+    $height = $layout === 'desktop' ? '' : '#flow-view.flow-has-farm { min-height: max(520px, calc(var(--flow-farm-rows) * 100px + 60px)); } #flow-view .node-generation { width: 72px; height: 72px; }';
+    $wide = $layout === 'desktop' ? '' : '@media (min-width: 700px) { #flow-view { --flow-farm-size: 116px; } }';
+    return '<style>
+#flow-view { --flow-farm-rows: ' . (int)$rows . '; --flow-farm-size: ' . $size . '; }
+' . $height . $wide . '
+#flow-view .flow-canvas { container-type: size; }
+#flow-view .node-farm { width: var(--flow-farm-size); height: var(--flow-farm-size); width: min(var(--flow-farm-size), calc(86cqh / var(--flow-farm-rows))); height: min(var(--flow-farm-size), calc(86cqh / var(--flow-farm-rows))); }
+#flow-view .node-farm, #flow-view .node-generation { cursor: pointer; }
+#flow-view .node-farm:focus-visible, #flow-view .node-generation:focus-visible { outline: 2px solid var(--bs-body-color); outline-offset: 4px; }
+#flow-view .node-farm .label { max-width: calc(100% - 8px); line-height: 1.3; }
+#flow-view .node-farm .flow-farm-soc { color: var(--bs-body-color); text-transform: none; letter-spacing: 0; margin-top: 2px; }
+#flow-view .node-farm.is-missing { color: #8a939d !important; border-color: #8a939d !important; border-style: dashed; box-shadow: none !important; }
+.flow-farm-warn { position: absolute; top: 2px; right: 8%; width: 18px; height: 18px; border-radius: 50%; background: #ffb74d; color: #1e1e1e; font: 700 13px/18px sans-serif; }
+.flow-farm-section { border-top: 1px solid rgba(148,163,184,0.32); margin-top: 8px; padding-top: 4px; }
+.flow-farm-alert { color: #ffb74d; margin-top: 6px; }
+.flow-farm-missing { color: #ff7b72; white-space: nowrap; }
+[data-bs-theme="light"] .flow-farm-alert { color: #9a5300; }
+[data-bs-theme="light"] .flow-farm-missing { color: #b3261e; }
+.flow-hover-panel.flow-farm-below { position: static; min-width: 0; max-width: none; margin: 0 0 10px; box-shadow: none; }
+.farm-card { width: min(860px, calc(100% - 24px)); max-height: calc(100% - 24px); padding: 16px; overflow: auto; border: 1px solid var(--bs-border-color); border-radius: 14px; background: var(--bs-body-bg); color: var(--bs-body-color); }
+.farm-card::backdrop { background: rgba(0,0,0,0.55); }
+.farm-card-head, .farm-card-device-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+.farm-card-head h2, .farm-card-device-head h3 { margin: 0; font-size: 1.05rem; font-weight: 700; overflow-wrap: anywhere; }
+.farm-card-devices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+.farm-card-device { border: 1px solid var(--bs-border-color); border-radius: 10px; padding: 12px 14px; background: var(--bs-tertiary-bg); font-size: 0.85rem; }
+.farm-card-pv { color: #ffc107; white-space: nowrap; }
+[data-bs-theme="light"] .farm-card-pv { color: #8a5f00; }
+.farm-card-bar { position: relative; height: 7px; margin: 3px 0 7px; border-radius: 4px; background: var(--bs-border-color); }
+.farm-card-bar i { display: block; height: 100%; border-radius: 4px; }
+.farm-card-bar u { position: absolute; top: -4px; width: 2px; height: 15px; background: var(--bs-body-color); }
+</style>';
+}
+
 function sanitizeEnergyFlowLabel($value) {
     if (!is_scalar($value)) return '';
     $value = trim(strip_tags((string)$value));
@@ -4997,7 +5070,7 @@ function sanitizeEnergyFlowLabel($value) {
 function sanitizeEnergyFlowLabels($labels) {
     $clean = [];
     if (!is_array($labels)) return $clean;
-    foreach (array_keys(energyFlowDefaultLabels()) as $key) {
+    foreach (array_merge(array_keys(energyFlowDefaultLabels()), energyFlowFarmKeys($labels)) as $key) {
         if (!array_key_exists($key, $labels)) continue;
         $alias = sanitizeEnergyFlowLabel($labels[$key]);
         if ($alias !== '') $clean[$key] = $alias;
@@ -5024,7 +5097,7 @@ function sanitizeEnergyFlowNodes($nodes) {
     $allowed = ['pv', 'external_pv', 'grid', 'battery', 'home', 'wallbox', 'wallbox2', 'heatpump', 'heater', 'climate', 'generation', 'consumption', 'center'];
     $clean = [];
     if (!is_array($nodes)) return $clean;
-    foreach ($allowed as $key) {
+    foreach (array_merge($allowed, energyFlowFarmKeys($nodes)) as $key) {
         if (!isset($nodes[$key]) || !is_array($nodes[$key])) continue;
         $clean[$key] = [
             'x' => normalizeEnergyFlowPercent($nodes[$key]['x'] ?? null, 50),
@@ -5148,7 +5221,7 @@ function saveEnergyFlowUiPatchLocked($layout, $nodes, $colorPatch, $labelPatch, 
             $storedLabels = (isset($ui['labels']) && is_array($ui['labels'])) ? $ui['labels'] : [];
             if (is_array($labelPatch)) {
                 foreach ($labelPatch as $key => $value) {
-                    if (!array_key_exists($key, energyFlowDefaultLabels())) continue;
+                    if (!array_key_exists($key, energyFlowDefaultLabels()) && !energyFlowFarmKeys([$key => 1])) continue;
                     $alias = sanitizeEnergyFlowLabel($value);
                     if ($alias === '') unset($storedLabels[$key]);
                     else $storedLabels[$key] = $alias;
@@ -5395,6 +5468,16 @@ function hasWallbox1Config($cfg) {
 
     // Ohne positiven Capability-/Konfigurationsbeleg gibt es keine Wallbox-Kachel.
     return false;
+}
+
+/**
+ * Auswahl für Wallbox 1, solange kein Typ gespeichert ist: neue Anlagen beginnen ohne Wallbox. Läuft die Regelung schon
+ * oder liegt ein Altbestand vor, bleibt die automatische E3/DC-Erkennung, damit Speichern keine Wallbox abschaltet.
+ */
+function e3dcWallbox1UnsetTypeDefault($cfg) {
+    if (!is_array($cfg)) return 'none';
+    unset($cfg['wb_native_type']);
+    return (cfgBool($cfg['wb_native_enable'] ?? null, false) || hasWallbox1Config($cfg)) ? 'e3dc_auto' : 'none';
 }
 
 /** Lesender Einzelbeleg entsprechend dem veröffentlichten Wallbox-Messvertrag. */
@@ -6194,6 +6277,7 @@ function isHeatpumpEnabledConfig($cfg) {
             || (!array_key_exists('luxtronik', $cfg) && cfgHasAddress($cfg['dimplex_ip'] ?? ''));
     }
     if ($wpType === 7) return true; // MQTT-Anzeige auch vor der ersten Nachricht.
+    if ($wpType === 8) return true; // OVUM-Anzeige auch vor der ersten Messung.
     if ($wpType === 6) {
         // E3DC-Leistungsmesser: keine Adresse nötig. Der Live-Dienst und der
         // Storage Manager lesen den PM allein anhand von wp_type=6.
@@ -6854,6 +6938,84 @@ function e3dcMqttHeatpumpFields(array $cfg, string $file = '/var/www/html/ramdis
     return ['type' => 7, 'fields' => $fields, 'power' => $power];
 }
 
+/**
+ * Anzeigevertrag der OVUM-Wärmepumpe mit MIRA-Regler (wp_type=8) aus dem Block `ovum_heatpump` der Live-Daten.
+ * Aufbau wie e3dcMqttHeatpumpFields. Fehlende oder zu alte Werte sind null mit Grund, nie 0.
+ */
+function e3dcOvumHeatpumpFields(string $file = '/var/www/html/ramdisk/live_data_py.json', ?int $now = null): array {
+    $now = $now ?? time();
+    clearstatcache(true, $file);
+    $live = is_file($file) ? @json_decode((string)@file_get_contents($file), true) : null;
+    $mtime = is_file($file) ? @filemtime($file) : false;
+    $fileAge = $mtime !== false ? $now - $mtime : null;
+    $block = is_array($live['ovum_heatpump'] ?? null) ? $live['ovum_heatpump'] : [];
+    $number = static fn($value) => (is_int($value) || is_float($value)) && is_finite((float)$value) ? (float)$value : null;
+    $ts = $number($block['ts'] ?? null);
+    // Der Zeitstempel trägt Sekundenbruchteile, $now nicht: weniger als eine Sekunde voraus gilt als eben gemessen.
+    $age = $ts === null ? null : ($now - $ts > -1 ? max(0.0, $now - $ts) : $now - $ts);
+    $loginHint = 'am Display des MIRA-Reglers den Modbus-Login-Code ausschalten';
+    $blockReason = !$block ? 'Der Live-Dienst liefert noch keine Daten der OVUM-Wärmepumpe' : null;
+    if ($blockReason === null && ($block['valid'] ?? null) !== true) {
+        $blockReason = [
+            'no_address' => 'IP-Adresse der OVUM-Wärmepumpe fehlt oder ist ungültig',
+            'login_required' => 'Zugriff gesperrt: ' . $loginHint,
+            'unreachable' => 'Nicht erreichbar: IP-Adresse prüfen und Modbus TCP am Display des MIRA-Reglers einschalten',
+            'timeout' => 'Keine Antwort der Wärmepumpe',
+            'no_sample_yet' => 'Noch keine Messung',
+        ][(string)($block['error'] ?? '')] ?? 'Lesen der Wärmepumpe gescheitert';
+    }
+    if ($blockReason === null && ($age === null || $age < 0 || $age > ($number($block['max_age_s'] ?? null) ?? 0))) {
+        $blockReason = 'Messwerte veraltet';
+    }
+    $states = [0 => 'Störung', 1 => 'Inverter offline', 3 => 'Sperrzeit', 4 => 'Ölvorheizen', 5 => 'Bereit', 6 => 'Start',
+        7 => 'Warmwasser', 8 => 'Heizen', 9 => 'Kühlen', 10 => 'Abtauen', 11 => 'Manuell enteisen', 12 => 'Stoppt',
+        13 => 'Einsatzgrenze unterschritten', 14 => 'Inverter wird zurückgesetzt'];
+    $requests = [0 => 'Neutral', 1 => 'Leistung erhöhen', 2 => 'Leistung reduzieren'];
+    $managerBlocked = ($block['manager_login_ok'] ?? null) === false;
+    $fields = [];
+    // Feld => [Schlüssel im Block, Bezeichnung, Einheit, Teiler oder Textliste, Wert des Wärmepumpenmanagers]
+    foreach ([
+        'state' => ['state_code', 'Status', '', $states, false],
+        'electric_w' => ['power_w', 'Leistung ohne Heizstab', ' W', 1, false],
+        'heat_kw' => ['heat_w', 'Wärmeleistung (berechnet, nicht geeicht)', ' kW', 1000, false],
+        'flow_temp' => ['flow_c', 'Vorlauf', ' °C', 1, false],
+        'return_temp' => ['return_c', 'Rücklauf', ' °C', 1, false],
+        'ww_temp' => ['ww_c', 'Warmwasser oben', ' °C', 1, true],
+        'ww_target_temp' => ['ww_target_c', 'Warmwasser Soll', ' °C', 1, true],
+        'buffer_temp' => ['buffer_c', 'Heizungspuffer unten', ' °C', 1, true],
+        'outside_temp' => ['outside_c', 'Außentemperatur', ' °C', 1, true],
+        'compressor_h' => ['compressor_min', 'Betriebszeit Verdichter', ' h', 60, false],
+        'pv_request' => ['pv_request_code', 'PV-Vorgabe eines anderen Systems', '', $requests, true],
+    ] as $key => [$source, $label, $unit, $scale, $fromManager]) {
+        $raw = $number($block[$source] ?? null);
+        $value = null;
+        $reason = $blockReason;
+        if ($reason === null && $raw === null) {
+            $reason = $fromManager && $managerBlocked ? 'Zugriff auf den Wärmepumpenmanager gesperrt: ' . $loginHint
+                : (($block['state_code'] ?? null) === 1 && in_array($key, ['electric_w', 'heat_kw'], true)
+                    ? 'Inverter offline' : 'Messwert fehlt');
+        } elseif ($reason === null) {
+            $value = is_array($scale) ? ($scale[(int)$raw] ?? null) : $raw / $scale;
+            if ($value === null) $reason = 'Unbekannter Wert ' . (int)$raw;
+        }
+        $fields[$key] = ['value' => $value, 'valid' => $reason === null, 'reason' => $reason, 'ts' => $ts, 'age_s' => $age,
+            'file_age_s' => $fileAge, 'source' => 'ovum_live', 'topic' => 'OVUM MIRA (nur gelesen)', 'label' => $label, 'unit' => $unit];
+    }
+    $heat = $fields['heat_kw'];
+    $power = $fields['electric_w'];
+    $cop = $heat['valid'] && $power['valid'] && $power['value'] > 0 ? $heat['value'] * 1000 / $power['value'] : null;
+    $fields['cop'] = ['value' => $cop, 'valid' => $cop !== null,
+        'reason' => $cop !== null ? null : 'Wärmeleistung und Leistung über 0 erforderlich',
+        'label' => 'Leistungszahl ohne Heizstab (berechnet, nicht geeicht)', 'unit' => ''] + $power;
+    return ['type' => 8, 'fields' => $fields, 'power' => $power];
+}
+
+/** Anzeigevertrag des gewählten reinen Anzeigetyps. */
+function e3dcHeatpumpDisplayContract(array $cfg, ?int $now = null, string $liveFile = '/var/www/html/ramdisk/live_data_py.json'): array {
+    return getHeatpumpTypeConfig($cfg) === 8 ? e3dcOvumHeatpumpFields($liveFile, $now)
+        : e3dcMqttHeatpumpFields($cfg, '/var/www/html/ramdisk/mqtt_ha_inbound.json', $now);
+}
+
 /** Identische Darstellung für beide Detailansichten, ohne Schreib- oder Bedienelemente. */
 function e3dcRenderMqttHeatpump(array $contract): string {
     $h = static function($text) { return htmlspecialchars((string)$text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); };
@@ -6862,8 +7024,13 @@ function e3dcRenderMqttHeatpump(array $contract): string {
         'ww_temp' => ['Warmwasser Ist', ' °C'], 'ww_target_temp' => ['Warmwasser Soll', ' °C'],
         'flow_temp' => ['Vorlauf', ' °C'], 'return_temp' => ['Rücklauf', ' °C'],
         'outside_temp' => ['Außentemperatur', ' °C'], 'boost_active' => ['Boost', '']];
-    $html = '<section class="card mqtt-heatpump"><div class="card-body"><h2>MQTT-Wärmepumpe (nur Anzeige)</h2>'
-        . '<p>Steuerung weiter über SG-Ready/Shelly bzw. extern.</p><div class="table-responsive"><table class="table"><thead><tr><th>Wert</th><th>Messung</th><th>Alter</th><th>Herkunft / Hinweis</th></tr></thead><tbody>';
+    $note = 'Steuerung weiter über SG-Ready/Shelly bzw. extern.';
+    if ($contract['type'] === 8) {
+        $labels = array_map(static fn($field) => [$field['label'], $field['unit']], $contract['fields']);
+        $note = 'E3DC-Control liest diese Wärmepumpe nur und steuert sie nicht. Der Heizstab ist in der Leistung nicht enthalten; er zählt zum Hausverbrauch.';
+    }
+    $html = '<section class="card mqtt-heatpump"><div class="card-body"><h2>' . $h(e3dcHeatpumpDisplayTitle($contract['type'])) . ' (nur Anzeige)</h2>'
+        . '<p>' . $h($note) . '</p><div class="table-responsive"><table class="table"><thead><tr><th>Wert</th><th>Messung</th><th>Alter</th><th>Herkunft / Hinweis</th></tr></thead><tbody>';
     foreach ($labels as $key => [$label, $unit]) {
         $field = $key === 'power_w' ? $contract['power'] : $contract['fields'][$key];
         $v = $field['value'];
@@ -6875,28 +7042,30 @@ function e3dcRenderMqttHeatpump(array $contract): string {
     return $html . '</tbody></table></div></div></section>';
 }
 
-/** Nur Typ 7 projizieren; Bestandsprovider behalten ihren eigenen Vertrag. */
-function e3dcApplyMqttHeatpump(array &$data, array $cfg, ?int $now = null): void {
-    $c = e3dcMqttHeatpumpFields($cfg, '/var/www/html/ramdisk/mqtt_ha_inbound.json', $now);
+/** Nur die Typen 7 und 8 projizieren; Bestandsprovider behalten ihren eigenen Vertrag. */
+function e3dcApplyMqttHeatpump(array &$data, array $cfg, ?int $now = null, string $liveFile = '/var/www/html/ramdisk/live_data_py.json'): void {
+    $c = e3dcHeatpumpDisplayContract($cfg, $now, $liveFile);
+    $source = $c['power']['source'];
     $data['wp_mqtt'] = $c;
     $power = $c['power'];
     $data['wp'] = $power['value'];
     $data['wp_power_valid'] = $power['valid'];
     $data['wp_power_reason'] = $power['reason'];
-    $data['wp_source'] = 'mqtt_ha';
+    $data['wp_source'] = $source;
     $data['wp_power_estimated'] = false;
     $data['home_includes_wp'] = !$power['valid'];
     $data['mqtt_wp_power_w'] = $power['value'];
     $data['mqtt_wp_power_reason'] = $power['reason'];
-    $data['wp_power_binding'] = ['source' => 'mqtt_ha', 'valid' => $power['valid'], 'power_w' => $power['value'],
+    $data['wp_power_binding'] = ['source' => $source, 'valid' => $power['valid'], 'power_w' => $power['value'],
         'topic' => $power['topic'], 'field_ts' => $power['ts'], 'file_ts' => $power['file_age_s'] !== null ? ($now ?? time()) - $power['file_age_s'] : null];
     foreach (['electric_w'=>'wp_electric_w','heat_kw'=>'wp_heat_kw','ww_temp'=>'wp_ww_temp',
         'ww_target_temp'=>'wp_ww_soll','flow_temp'=>'wp_vl_temp','return_temp'=>'wp_rl_temp',
         'outside_temp'=>'wp_zuluft_temp','state'=>'wp_state_text','mode'=>'wp_mode_text',
-        'boost_active'=>'wp_boost_active','cop'=>'wp_cop'] as $key => $dest) $data[$dest] = $c['fields'][$key]['value'];
+        'boost_active'=>'wp_boost_active','cop'=>'wp_cop'] as $key => $dest) $data[$dest] = $c['fields'][$key]['value'] ?? null;
+    if ($c['type'] === 8) $data['wp_mode_text'] = $data['wp_state_text'] ?? 'unbekannt';
     $data['wp_mode'] = null;
     $data['wp_compressor_observation_valid'] = false;
-    $data['wp_live_source'] = 'mqtt_ha';
+    $data['wp_live_source'] = $source;
     $data['wp_live_fresh'] = $power['valid'];
     $data['Leistungsaufnahme'] = $data['wp_electric_w'] !== null ? $data['wp_electric_w'] / 1000 : null;
     $data['Heizleistung Ist'] = $data['wp_heat_kw'];
@@ -10734,6 +10903,53 @@ function parseNumericConfigValue($value, $default) {
     return is_numeric($normalized) ? (float)$normalized : (float)$default;
 }
 
+/**
+ * Abrechnungspreis eines lokal eingestellten Tarifs zur Uhrzeit in ct/kWh, gleiche Auslegung wie
+ * configured_billing_price_for_timestamp in tariff_schedule.py; Börsentarife liefern null.
+ */
+function e3dcConfiguredTariffPriceCt($config, $ts) {
+    $config = is_array($config) ? $config : [];
+    $tariff = strtolower(trim((string)($config['stromtarif_typ'] ?? 'static')));
+    if ($tariff === '') $tariff = 'static';
+    $static = ['static', 'fix', 'fixed', 'flat'];
+    $special = ['special', 'spezial', 'special_tariff'];
+    if (!in_array($tariff, $static, true) && $tariff !== 'octopus_heat' && !in_array($tariff, $special, true)) return null;
+    $basis = parseNumericConfigValue($config['strompreis_basis'] ?? 25.0, 25.0);
+    if (in_array($tariff, $static, true)) return $basis;
+    try {
+        $zeit = (new DateTimeImmutable('@' . (int)$ts))->setTimezone(new DateTimeZone('Europe/Berlin'));
+    } catch (Exception $e) {
+        return $basis;
+    }
+    $hour = (int)$zeit->format('G');
+    if ($tariff === 'octopus_heat') {
+        if (($hour >= 2 && $hour < 6) || ($hour >= 12 && $hour < 16)) return parseNumericConfigValue($config['strompreis_cheap'] ?? $basis, $basis);
+        if ($hour >= 18 && $hour < 21) return parseNumericConfigValue($config['strompreis_uht'] ?? $basis, $basis);
+        return $basis;
+    }
+    // Sondertarif: Paare „Startzeit Preis“; vor dem ersten Eintrag gilt der letzte Preis des Vortags.
+    $raw = $config['strompreis_spezial'] ?? '';
+    $text = is_scalar($raw) ? trim((string)$raw) : '';
+    $entries = [];
+    if ($text !== '' && preg_match_all('/(?<!\d)([0-2]?\d)(?:[:.](\d{1,2}))?\s+(-?\d+(?:[,.]\d+)?)/u', $text, $matches, PREG_SET_ORDER)) {
+        foreach ($matches as $match) {
+            $h = (int)$match[1];
+            $m = (isset($match[2]) && $match[2] !== '') ? (int)$match[2] : 0;
+            if ($h > 23 || $m > 59) continue;
+            $entries[$h * 60 + $m] = (float)str_replace(',', '.', $match[3]);
+        }
+    }
+    if (!$entries) return $basis;
+    ksort($entries);
+    $minute = $hour * 60 + (int)$zeit->format('i');
+    $price = end($entries);
+    foreach ($entries as $start => $value) {
+        if ($minute < $start) break;
+        $price = $value;
+    }
+    return (float)$price;
+}
+
 /** Tarif mit Börsenpreis je Slot (Tibber, EPEX); dieselbe Liste wie SPOT_MARKET_TARIFF_TYPES in tariff_schedule.py. */
 function e3dcDynamicTariff($config) {
     $tariff = strtolower(trim((string)($config['stromtarif_typ'] ?? 'static')));
@@ -10911,38 +11127,96 @@ function e3dcEegWeightedTariffCt($tiers, $capacityKwp) {
     return $weighted / $capacity;
 }
 
-function e3dcBuildEegRevenueConfig($config) {
+/** Die Dachflächen umfassen beide Teile. Die Erweiterung gehört bereits zur Gesamtleistung. */
+function e3dcBuildEegRevenueConfig($config, $day = null) {
     require_once __DIR__ . '/eeg_tariff_tables.php';
-
-    $enabled = e3dcEegConfigBool($config, 'direct_marketing_eeg_enable', false);
-    $rateSource = e3dcEegConfigString($config, 'direct_marketing_eeg_rate_source', 'manual');
-    $autoRateSource = in_array($rateSource, ['bnetza_archive', 'bnetza_current_2026_02'], true);
-    $tiers = $autoRateSource
+    $day = $day ?? date('Y-m-d');
+    $key = 'direct_marketing_eeg_';
+    $enabled = e3dcEegConfigBool($config, $key . 'enable', false);
+    $rateSource = e3dcEegConfigString($config, $key . 'rate_source', 'manual');
+    $tiers = in_array($rateSource, ['bnetza_archive', 'bnetza_current_2026_02'], true)
         ? e3dc_eeg_tariff_tiers_for_config($config)
-        : e3dcEegParseTariffTiers(e3dcEegConfigString($config, 'direct_marketing_eeg_tariff_tiers', ''));
-    $capacityKwp = e3dcEegForecastCapacityKwp($config);
-    $tariffCt = e3dcEegWeightedTariffCt($tiers, $capacityKwp);
-    $commissioning = e3dcEegConfigString($config, 'direct_marketing_eeg_commissioning_date', '');
-    $supportYears = max(0, (int)round(e3dcEegConfigFloat($config, 'direct_marketing_eeg_support_years', 20)));
-    $supportUntil = '';
-    $inSupport = true;
-
-    if ($commissioning !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $commissioning)) {
-        $year = (int)substr($commissioning, 0, 4);
-        $supportUntil = sprintf('%04d-12-31', $year + $supportYears);
-        $end = DateTimeImmutable::createFromFormat('Y-m-d', $supportUntil) ?: null;
-        $inSupport = $end ? (new DateTimeImmutable('today') <= $end) : true;
+        : e3dcEegParseTariffTiers(e3dcEegConfigString($config, $key . 'tariff_tiers', ''));
+    $total = e3dcEegForecastCapacityKwp($config);
+    $first = e3dcEegConfigString($config, $key . 'commissioning_date');
+    $second = e3dcEegConfigString($config, $key . 'part2_commissioning_date');
+    $power = e3dcEegConfigString($config, $key . 'part2_kwp');
+    $manual = e3dcEegConfigString($config, $key . 'part2_tariff_ct');
+    $meter = e3dcEegConfigString($config, $key . 'smart_meter_date');
+    $voluntary = e3dcEegConfigBool($config, $key . 'negative_price_voluntary');
+    $years = max(0, (int)round(e3dcEegConfigFloat($config, $key . 'support_years', 20)));
+    $valid = static function($date) {
+        return preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date)
+            && checkdate((int)substr($date, 5, 2), (int)substr($date, 8), (int)$date);
+    };
+    $until = static fn($date) => sprintf('%04d-12-31', (int)$date + $years);
+    $expanded = $second !== '' || $power !== '' || $manual !== '';
+    $kw2 = $expanded ? e3dcEegParseDecimal($power) : 0.0;
+    $warnings = [];
+    if ($expanded && (!$valid($second) || !is_finite($kw2 ?? 0) || $kw2 <= 0))
+        $warnings[] = 'Für die Erweiterung Datum und positive Leistung eintragen.';
+    if ($kw2 > $total) $warnings[] = 'Die zweite Leistung übersteigt die Gesamtleistung der Dachflächen.';
+    if ($meter !== '' && !$valid($meter)) $warnings[] = 'Einbaudatum des Messsystems prüfen.';
+    if ($first !== '' && !$valid($first)) $warnings[] = 'Erstes Inbetriebnahmedatum prüfen.';
+    $table = $config;
+    $table[$key . 'rate_source'] = 'bnetza_archive';
+    $table[$key . 'commissioning_date'] = $second;
+    $tiers2 = $expanded ? e3dc_eeg_tariff_tiers_for_config($table) : [];
+    $auto = $tiers2 && $kw2 > 0 && is_finite($kw2) ? round(e3dcEegWeightedTariffCt($tiers2, $kw2), 4) : null;
+    $rate2 = $manual === '' ? $auto : e3dcEegParseDecimal($manual);
+    if ($expanded && ($rate2 === null || !is_finite($rate2) || $rate2 < 0)) {
+        $warnings[] = $manual === '' && $valid($second) && !$tiers2
+            ? 'Für dieses Inbetriebnahmedatum der Erweiterung ist keine amtliche Tabelle hinterlegt. Vergütung von Hand eintragen.'
+            : 'Kein gültiger Satz für die Erweiterung. Vergütung von Hand eintragen.';
     }
-
+    $usable = !$warnings;
+    if (!$usable && $expanded) $warnings[] = 'Bis dahin zählt die Gesamtanlage mit der ersten Vergütung.';
+    if ($second !== '' && $second < $first) $warnings[] = 'Die Erweiterung liegt vor dem ersten Inbetriebnahmedatum.';
+    if (max($second, $first, $meter) > $day) $warnings[] = 'Ein eingetragenes Datum liegt in der Zukunft.';
+    if (!$usable) $kw2 = 0.0;
+    $kw1 = max(0, $total - $kw2);
+    $rate1 = round(e3dcEegWeightedTariffCt($tiers, $kw1), 4);
+    if ($expanded && $kw1 > 0 && !$tiers) {
+        $warnings[] = 'Für den ersten Teil fehlen Vergütungsstufen.';
+        $usable = false;
+    }
+    $legacy = !$expanded && !$voluntary && $meter === '';
+    $activePower = $weighted = $affected = $loss = $possible = 0.0;
+    $starts = [];
+    $supported = false;
+    foreach ([[$first, $kw1, $rate1, $voluntary], [$second, $kw2, $rate2, false]] as $i => [$date, $kw, $rate, $opt]) {
+        if ($i === 1 && !$expanded) continue;
+        $eligible = $kw >= 2 && ($opt || $date >= '2025-02-25');
+        $from = $kw >= 100 ? $date : ($valid($meter) ? max($date, ((int)$meter + 1) . '-01-01') : null);
+        if ($eligible && $from !== null && (!$valid($date) || max($from, $day) <= $until($date))) {
+            $starts[$from] = ($starts[$from] ?? 0) + $kw;
+        }
+        if ($date > $day && !$legacy) continue;
+        $activePower += $kw;
+        if ($valid($date) && $day > $until($date)) continue;
+        $supported = $supported || ($rate > 0 && ($kw > 0 || !$expanded));
+        $weighted += $kw * $rate;
+        if (!$eligible) continue;
+        $possible += $kw * $rate;
+        if ($from !== null && $day >= $from) {
+            $affected += $kw;
+            $loss += $kw * $rate;
+        }
+    }
+    ksort($starts);
+    $tariff = $expanded && $usable ? ($activePower > 0 ? round($weighted / $activePower, 4) : null) : $rate1;
+    $known = $usable && $enabled && $supported;
     return [
-        'enabled' => $enabled,
-        'capacity_kwp' => round($capacityKwp, 3),
-        'tariff_ct' => round($tariffCt, 4),
-        'rate_source' => $rateSource,
-        'commissioning_date' => $commissioning,
-        'support_years' => $supportYears,
-        'support_until' => $supportUntil,
-        'in_support' => $enabled && $tariffCt > 0.0 && $inSupport,
+        'enabled' => $enabled, 'capacity_kwp' => round($total, 3),
+        'tariff_ct' => $tariff, 'rate_source' => $rateSource,
+        'commissioning_date' => $first, 'support_years' => $years,
+        'support_until' => $valid($first) ? $until($first) : '',
+        'in_support' => $known || (($legacy || !$usable) && $enabled && $rate1 > 0 && (!$valid($first) || $day <= $until($first))),
+        'part2_table_ct' => $auto, 'warnings' => $warnings, 'starts' => $starts,
+        'affected_from' => array_key_first($starts),
+        'affected_share' => $known && $activePower > 0 && ($first !== '' || $voluntary || !$kw1) ? $affected / $activePower : null,
+        'loss_ct' => $known && $activePower > 0 ? $loss / $activePower : null,
+        'if_active_ct' => $known && $activePower > 0 && $meter === '' ? $possible / $activePower : null,
     ];
 }
 
@@ -11144,6 +11418,8 @@ function renderEnergyFlow($layout = 'mobile', $extraClass = '', $extraAttributes
     if ($showHs) $consumerKeys[] = 'heater';
     if ($showClimate) $consumerKeys[] = 'climate';
     $aggregateGeneration = $showExternalWr;
+    $farm = e3dcFarmDeviceNames($cfg);
+    if ($farm) $aggregateGeneration = true;
     $aggregateConsumption = count($consumerKeys) > 1;
 
     $wb1_type_raw = isset($cfg['wb_native_type']) && !empty($cfg['wb_native_type']) ? normalizeWallboxTypeConfig($cfg['wb_native_type']) : 'e3dc';
@@ -11186,7 +11462,9 @@ function renderEnergyFlow($layout = 'mobile', $extraClass = '', $extraAttributes
     $pct = function($value) {
         return rtrim(rtrim(number_format((float)$value, 2, '.', ''), '0'), '.');
     };
-    $pos = function($key, $defaultX, $defaultY) use ($storedNodes) {
+    $defaultPositions = [];
+    $pos = function($key, $defaultX, $defaultY) use ($storedNodes, &$defaultPositions) {
+        $defaultPositions[$key] = ['x' => $defaultX, 'y' => $defaultY];
         $node = (isset($storedNodes[$key]) && is_array($storedNodes[$key])) ? $storedNodes[$key] : [];
         return [
             'x' => normalizeEnergyFlowPercent($node['x'] ?? null, $defaultX),
@@ -11261,7 +11539,28 @@ function renderEnergyFlow($layout = 'mobile', $extraClass = '', $extraAttributes
         $positions['battery'] = $pos('battery', 50, $layout === 'desktop' ? 16 : 14);
         $positions['grid'] = $pos('grid', 50, $layout === 'desktop' ? 84 : 86);
     }
+    $farmMobile = $farm && $layout !== 'desktop';
+    if ($farm) {
+        // Je Gerät ein Kreis in der linken Spalte; auf dem Handy rücken Summe, Mitte und Verbraucher nach rechts.
+        $farmColumn = array_map(fn($slot) => 'farm_' . $slot, array_keys($farm));
+        if ($showExternalWr) $farmColumn[] = 'external_pv';
+        $rows = count($farmColumn);
+        $rowStart = [1 => 50, 2 => 30, 3 => 18][$rows] ?? 16;
+        // Ab vier Kreisen stehen sie am breiten Bild versetzt in zwei Spalten; auf dem Handy wächst das Bild in die Höhe.
+        $staggered = !$farmMobile && $rows > 3;
+        foreach ($farmColumn as $idx => $key) {
+            $positions[$key] = $pos($key, $farmMobile ? 14 : ($staggered ? ($idx % 2 ? 21 : 7.5) : 15), $rowStart + $idx * ((100 - 2 * $rowStart) / max(1, $rows - 1)));
+        }
+        $positions['generation'] = $pos('generation', $farmMobile ? 37 : 35, 50);
+        if (!$aggregateConsumption) $positions['home'] = $pos('home', $farmMobile ? 85 : 78, 50);
+        if ($farmMobile) {
+            if ($aggregateConsumption) $positions['consumption'] = $pos('consumption', 73, 50);
+            $positions['battery'] = $pos('battery', 55, 14);
+            $positions['grid'] = $pos('grid', 55, 86);
+        }
+    }
     $positions['center'] = $pos('center', 50, 50);
+    if ($farmMobile) $positions['center'] = $pos('center', 55, 50);
 
     $nodeStyle = function($nodeKey, $colorKey, $extra = '') use ($positions, $colors, $pct, $rgba, $nodeGlow) {
         $p = $positions[$nodeKey];
@@ -11283,7 +11582,13 @@ function renderEnergyFlow($layout = 'mobile', $extraClass = '', $extraAttributes
             'aggregate' => ['x' => $layout === 'desktop' ? 35 : 30, 'y' => 50],
         ],
     ];
-    $nodeAttrs = function($nodeKey) use ($positions, $pct, $storedNodes, $generationPositionPresets) {
+    if ($farm) {
+        // Der Summenkreis bleibt bei einer Farm immer sichtbar, unabhängig von einem Zusatzwechselrichter.
+        foreach (['external_pv', 'generation'] as $key) {
+            $generationPositionPresets[$key] = ['direct' => $defaultPositions[$key], 'aggregate' => $defaultPositions[$key]];
+        }
+    }
+    $nodeAttrs = function($nodeKey) use ($positions, $pct, $storedNodes, $generationPositionPresets, $farm, $defaultPositions) {
         $p = $positions[$nodeKey] ?? ['x' => 50.0, 'y' => 50.0];
         $attrs = 'data-flow-x="' . $pct($p['x']) . '" data-flow-y="' . $pct($p['y']) . '"';
         if (isset($generationPositionPresets[$nodeKey])) {
@@ -11295,6 +11600,9 @@ function renderEnergyFlow($layout = 'mobile', $extraClass = '', $extraAttributes
                 . ' data-flow-direct-y="' . $pct($preset['direct']['y']) . '"'
                 . ' data-flow-aggregate-x="' . $pct($preset['aggregate']['x']) . '"'
                 . ' data-flow-aggregate-y="' . $pct($preset['aggregate']['y']) . '"';
+        }
+        if ($farm) {
+            $attrs .= ' data-flow-default-x="' . $pct($defaultPositions[$nodeKey]['x']) . '" data-flow-default-y="' . $pct($defaultPositions[$nodeKey]['y']) . '"';
         }
         return $attrs;
     };
@@ -11323,7 +11631,7 @@ function renderEnergyFlow($layout = 'mobile', $extraClass = '', $extraAttributes
     if ($showWp) $colorOptions['heatpump'] = 'WP';
     if ($showHs) $colorOptions['heater'] = 'Heizstab';
     if ($showClimate) $colorOptions['climate'] = 'Klima';
-    $colorOptions['generation'] = 'Erzeugung';
+    $colorOptions['generation'] = $farm ? 'Farm' : 'Erzeugung';
     if ($aggregateConsumption) $colorOptions['consumption'] = 'Verbrauch';
     $colorOptions['center'] = 'E3DC-Control';
     $colorSelect = '';
@@ -11331,14 +11639,36 @@ function renderEnergyFlow($layout = 'mobile', $extraClass = '', $extraAttributes
         $colorSelect .= '<option value="' . htmlspecialchars($key) . '">' . htmlspecialchars($label) . '</option>';
     }
 
-    $flowFlags = trim(($showWb2 ? ' flow-has-wb2' : '') . ($showWp ? ' flow-has-wp' : '') . ($showHs ? ' flow-has-hs' : '') . ($showClimate ? ' flow-has-climate' : '') . ($showExternalWr ? ' flow-has-external-wr' : '') . ($aggregateGeneration ? ' flow-has-generation-aggregate' : '') . ($aggregateConsumption ? ' flow-has-consumption-aggregate' : ''));
+    $flowFlags = trim(($showWb2 ? ' flow-has-wb2' : '') . ($showWp ? ' flow-has-wp' : '') . ($showHs ? ' flow-has-hs' : '') . ($showClimate ? ' flow-has-climate' : '') . ($showExternalWr ? ' flow-has-external-wr' : '') . ($aggregateGeneration ? ' flow-has-generation-aggregate' : '') . ($aggregateConsumption ? ' flow-has-consumption-aggregate' : '') . ($farm ? ' flow-has-farm' : ''));
     $flowClasses = trim('flow-container ' . trim($extraClass) . ' ' . $flowFlags);
     // Verweis auf das Anlagenbild (Vorschau), nur mit eingeschaltetem Schalter der Ansichten mit Anlagenbild
     $previewLink = cfgBool($cfg['wp_page_preview_enable'] ?? false, false)
         ? '<a class="btn btn-sm btn-outline-info" data-flow-preview-link href="' . htmlspecialchars(e3dcWpViewEntrypoint() . '?seite=energiefluss_vorschau', ENT_QUOTES, 'UTF-8') . '" title="Energiefluss als Anlagenbild (Vorschau)"><i class="fas fa-house-chimney me-1"></i>Anlagenbild</a>'
         : '';
 
-    return '
+    // Ertrag und 0-W-Hinweis hängen am PV-Kreis, bei einer Farm am Summenkreis.
+    $pvBadges = '<div class="price-tag" id="f-val-pv-yield" style="display:none;"></div><span class="flow-zero-export-badge" id="f-pv-zero-export-badge" role="status" aria-live="polite" hidden><i class="fas fa-shield-alt" aria-hidden="true"></i><span id="f-pv-zero-export-label">LUOX 0 W</span></span>';
+    $farmLines = $farmNodes = $farmBefore = $farmAfter = '';
+    foreach ($farm as $slot => $name) {
+        $key = 'farm_' . $slot;
+        $name = htmlspecialchars($name, ENT_QUOTES, 'UTF-8');
+        $farmLines .= $linePair($key, $key, 'generation', 'pv', 'flow-line-farm-' . $slot, 'flow-dot-farm-' . $slot) . '
+            ';
+        $farmNodes .= '<div class="flow-node node-farm is-missing" id="f-node-farm-' . $slot . '" role="button" tabindex="0" aria-expanded="false" data-flow-node="' . $key . '" data-flow-farm-slot="' . $slot . '" data-flow-default-label="' . $name . '" data-flow-color-key="pv" ' . $nodeAttrs($key) . ' style="' . $nodeStyle($key, 'pv') . '"><i class="fas fa-sun fa-icon"></i><div class="val">--</div><div class="label" data-flow-label-key="' . $key . '">' . $labelFor($key, $farm[$slot]) . '</div><div class="label flow-farm-soc">keine Daten</div><span class="flow-farm-warn" title="Unter der Hausreserve" hidden>!</span></div>
+        ';
+    }
+    if ($farm) {
+        $extraAttributes .= ' data-flow-farm="' . count($farm) . '"';
+        $farmBefore = energyFlowFarmStyles(count($farmColumn), $layout);
+        $farmAfter = '
+    <div class="flow-hover-panel flow-farm-below" data-flow-farm-below></div>
+    <dialog class="farm-card" id="farm-card" aria-labelledby="farm-card-title">
+        <div class="farm-card-head"><h2 id="farm-card-title">Farm</h2><div class="d-flex gap-2">' . ($layout === 'desktop' ? '' : '<button type="button" class="btn btn-sm btn-outline-info" data-farm-card-diagram>PV-Verlauf</button>') . '<button type="button" class="btn btn-sm btn-outline-secondary" data-farm-card-close>Schließen</button></div></div>
+        <div class="farm-card-devices" data-farm-card-devices></div>
+    </dialog>';
+    }
+
+    return $farmBefore . '
     <div id="flow-view" class="' . $flowClasses . '" data-flow-layout="' . htmlspecialchars($layout) . '" ' . $extraAttributes . '>
         <div class="flow-editor-toolbar" data-flow-toolbar>
             <span class="flow-save-status" data-flow-save-status role="status" aria-live="polite"></span>' . $previewLink . '
@@ -11354,8 +11684,8 @@ function renderEnergyFlow($layout = 'mobile', $extraClass = '', $extraAttributes
         </div>
         <div class="flow-canvas" data-flow-canvas>
         <svg class="flow-svg">
-            ' . $linePair('pv', 'pv', $aggregateGeneration ? 'generation' : 'center', 'pv', 'flow-line-pv', 'flow-dot-pv') . '
-            ' . $linePair('external_pv', 'external_pv', $aggregateGeneration ? 'generation' : 'center', 'external_pv', 'flow-line-external-pv', 'flow-dot-external-pv', $showExternalWr ? '' : 'style="display:none"') . '
+            ' . $linePair('pv', 'pv', $aggregateGeneration ? 'generation' : 'center', 'pv', 'flow-line-pv', 'flow-dot-pv', $farm ? 'style="display:none"' : '') . '
+            ' . $farmLines . $linePair('external_pv', 'external_pv', $aggregateGeneration ? 'generation' : 'center', 'external_pv', 'flow-line-external-pv', 'flow-dot-external-pv', $showExternalWr ? '' : 'style="display:none"') . '
             ' . $linePair('generation', 'generation', 'center', 'generation', 'flow-line-generation', 'flow-dot-generation', 'data-flow-generation-aggregate="1"' . ($aggregateGeneration ? '' : ' style="display:none"')) . '
             ' . $linePair('grid', 'grid', 'center', 'grid', 'flow-line-grid', 'flow-dot-grid') . '
             ' . $linePair('battery', 'battery', 'center', 'battery', 'flow-line-bat', 'flow-dot-bat') . '
@@ -11370,10 +11700,10 @@ function renderEnergyFlow($layout = 'mobile', $extraClass = '', $extraAttributes
 
         <div class="flow-node-back" id="f-node-bat-back" data-flow-back="battery" ' . $nodeAttrs('battery') . ' style="top: '.$pct($positions['battery']['y']).'%; left: '.$pct($positions['battery']['x']).'%;"></div>
 
-        <div class="flow-node node-aggregate node-generation" id="f-node-generation" data-flow-node="generation" data-flow-optional="1" data-flow-color-key="generation" ' . ($aggregateGeneration ? '' : 'hidden ') . $nodeAttrs('generation') . ' style="' . $nodeStyle('generation', 'generation') . '"><i class="fas fa-bolt fa-icon"></i><div class="val" id="f-val-generation">0W</div><div class="label" data-flow-label-key="generation">' . $labelFor('generation', 'Erzeugung') . '</div></div>
-        ' . ($aggregateConsumption ? '<div class="flow-node node-aggregate node-consumption" id="f-node-consumption" data-flow-node="consumption" data-flow-color-key="consumption" ' . $nodeAttrs('consumption') . ' style="' . $nodeStyle('consumption', 'consumption') . '"><i class="fas fa-gauge-high fa-icon"></i><div class="val" id="f-val-consumption">0W</div><div class="label" data-flow-label-key="consumption">' . $labelFor('consumption', 'Verbrauch') . '</div></div>' : '') . '
+        <div class="flow-node node-aggregate node-generation" id="f-node-generation" data-flow-node="generation" data-flow-optional="1" data-flow-color-key="generation" ' . ($farm ? 'data-flow-default-label="Farm" role="button" tabindex="0" aria-haspopup="dialog" ' : '') . ($aggregateGeneration ? '' : 'hidden ') . $nodeAttrs('generation') . ' style="' . $nodeStyle('generation', 'generation') . '"><i class="fas fa-bolt fa-icon"></i><div class="val" id="f-val-generation">0W</div><div class="label" data-flow-label-key="generation">' . $labelFor('generation', $farm ? 'Farm' : 'Erzeugung') . '</div>' . ($farm ? $pvBadges : '') . '</div>
+        ' . $farmNodes . ($aggregateConsumption ? '<div class="flow-node node-aggregate node-consumption" id="f-node-consumption" data-flow-node="consumption" data-flow-color-key="consumption" ' . $nodeAttrs('consumption') . ' style="' . $nodeStyle('consumption', 'consumption') . '"><i class="fas fa-gauge-high fa-icon"></i><div class="val" id="f-val-consumption">0W</div><div class="label" data-flow-label-key="consumption">' . $labelFor('consumption', 'Verbrauch') . '</div></div>' : '') . '
 
-        <div class="flow-node node-pv" id="f-node-pv" data-flow-node="pv" data-flow-color-key="pv" ' . $nodeAttrs('pv') . ' style="' . $nodeStyle('pv', 'pv') . '"><i class="fas fa-sun fa-icon"></i><div class="val" id="f-val-pv">0W</div><div class="label flow-pv-split" id="f-val-pv-split" style="display:none;"></div><div class="label" data-flow-label-key="pv">' . $labelFor('pv', 'E3DC-PV') . '</div><div class="price-tag" id="f-val-pv-yield" style="display:none;"></div><span class="flow-zero-export-badge" id="f-pv-zero-export-badge" role="status" aria-live="polite" hidden><i class="fas fa-shield-alt" aria-hidden="true"></i><span id="f-pv-zero-export-label">LUOX 0 W</span></span></div>
+        <div class="flow-node node-pv" id="f-node-pv" data-flow-node="pv" data-flow-color-key="pv" ' . ($farm ? 'data-flow-optional="1" hidden ' : '') . $nodeAttrs('pv') . ' style="' . $nodeStyle('pv', 'pv') . '"><i class="fas fa-sun fa-icon"></i><div class="val" id="f-val-pv">0W</div><div class="label flow-pv-split" id="f-val-pv-split" style="display:none;"></div><div class="label" data-flow-label-key="pv">' . $labelFor('pv', 'E3DC-PV') . '</div>' . ($farm ? '' : $pvBadges) . '</div>
         <div class="flow-node node-external-pv" id="f-node-external-pv" data-flow-node="external_pv" data-flow-color-key="external_pv" data-external-pv-configured="' . ($showExternalWr ? '1' : '0') . '" data-external-pv-topology="' . (!empty($externalPvTopology['topology_present']) ? '1' : '0') . '" data-external-pv-control-configured="' . ($externalPvControlConfigured ? '1' : '0') . '" ' . ($showExternalWr ? '' : 'hidden ') . $nodeAttrs('external_pv') . ' style="' . $nodeStyle('external_pv', 'external_pv') . '"><i class="fas fa-solar-panel fa-icon"></i><div class="val" id="f-val-external-pv">0W</div><div class="label" id="f-label-external-pv" data-flow-label-key="external_pv">' . $labelFor('external_pv', 'Zusatz-WR') . '</div><i class="fas fa-lock" id="f-external-pv-lock" style="display:none;"></i><button type="button" class="external-wr-lock-btn" id="f-external-pv-lock-btn" title="Zusatz-WR manuell sperren" aria-label="Zusatz-WR manuell sperren" aria-pressed="false" onclick="event.stopPropagation(); toggleDirectMarketingAuxInverterShellyLock(this);"' . ($externalPvControlConfigured ? '' : ' hidden disabled') . '><i class="fas fa-lock"></i></button></div>
         <div class="flow-node node-grid" id="f-node-grid" data-flow-node="grid" data-flow-color-key="grid" ' . $nodeAttrs('grid') . ' style="' . $nodeStyle('grid', 'grid') . '"><i class="fas fa-network-wired fa-icon"></i><div class="val" id="f-val-grid">0W</div><div class="label" data-flow-label-key="grid">' . $labelFor('grid', 'Netz') . '</div><div class="price-tag" id="f-val-price" style="display:none;"></div></div>
         <div class="flow-node node-bat" id="f-node-bat" data-flow-node="battery" data-flow-color-key="battery" ' . $nodeAttrs('battery') . ' style="' . $nodeStyle('battery', 'battery') . '"><i class="fas fa-battery-half fa-icon"></i><div class="val" id="f-val-bat">0W</div><div class="label" data-flow-label-key="battery">' . $labelFor('battery', 'Speicher') . '</div><div class="label flow-secondary-label" id="f-lbl-soc">0%</div></div>
@@ -11384,10 +11714,10 @@ function renderEnergyFlow($layout = 'mobile', $extraClass = '', $extraAttributes
         ' . ($showHs ? '<div class="flow-node node-hs" id="f-node-hs" data-flow-node="heater" data-flow-color-key="heater" ' . $nodeAttrs('heater') . ' style="' . $nodeStyle('heater', 'heater', $hsSize) . '"><i class="fas fa-fire-burner fa-icon" style="'.$hsIconSize.'"></i><div class="val" id="f-val-hs" style="'.$hsValSize.'">0W</div><div class="label" data-flow-label-key="heater" style="'.($showWp ? 'font-size: 0.5rem;' : '').'">' . $labelFor('heater', 'Heizstab') . '</div><div class="price-tag text-warning border-warning" id="f-val-hs-temp" style="display:none; bottom:-26px; background:rgba(253,126,20,0.12);"></div></div>' : '') . '
         ' . ($showClimate ? '<div class="flow-node node-climate" id="f-node-climate" data-flow-node="climate" data-flow-color-key="climate" ' . $nodeAttrs('climate') . ' style="' . $nodeStyle('climate', 'climate') . '"><i class="fas fa-snowflake fa-icon"></i><div class="val" id="f-val-climate">0W</div><div class="label" data-flow-label-key="climate">' . $labelFor('climate', 'Klima') . '</div></div>' : '') . '
 
-        <div class="flow-node node-center" data-flow-node="center" data-flow-color-key="center" ' . $nodeAttrs('center') . ' style="cursor:pointer;" onclick="if (!this.closest(\'.flow-container\').classList.contains(\'flow-editing\')) { showDiagnoseLog(\'storage_manager\'); }" title="Storage Manager Protokoll anzeigen"><img src="app-icon-512.png" alt="Hub"></div>
+        <div class="flow-node node-center" data-flow-node="center" data-flow-color-key="center" ' . $nodeAttrs('center') . ' style="cursor:pointer;' . ($farmMobile ? 'left:' . $pct($positions['center']['x']) . '%;top:' . $pct($positions['center']['y']) . '%;' : '') . '" onclick="if (!this.closest(\'.flow-container\').classList.contains(\'flow-editing\')) { showDiagnoseLog(\'storage_manager\'); }" title="Storage Manager Protokoll anzeigen"><img src="app-icon-512.png" alt="Hub"></div>
         <div class="flow-hover-panel" data-flow-hover-panel aria-hidden="true"></div>
         </div>
-    </div>';
+    </div>' . $farmAfter;
 }
 
 /**

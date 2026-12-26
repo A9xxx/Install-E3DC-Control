@@ -1176,7 +1176,8 @@ if (isset($_POST['save_wb_status_ajax'])) {
         $updates["wb{$wbId}_battery_departure_window_h"] = normalizeWallboxDepartureWindowHours($_POST['wb_battery_departure_window_h']);
     }
     $txOptions = [
-        'operation' => isset($newMode) ? ($newMode === '0' ? 'clear' : 'plan') : 'preserve',
+        'operation' => ['0' => 'clear', '5' => 'plan'][$newMode ?? ''] ?? 'preserve',
+        'plan_box' => $wbId,
         'emergency_flag' => $removeEmergency ? 'remove' : 'preserve',
         'reject_emergency_release' => $removeEmergency && ($_POST['wb_lock_surface'] ?? '') === 'simple',
     ];
@@ -1201,7 +1202,9 @@ if (isset($_POST['save_wb_status_ajax'])) {
     // Interaktive Moduswechsel folgen oft dicht aufeinander; eine laufende
     // Transaktion (Planer-Unterprozess) hält die Sperre mehrere Sekunden.
     $txOptions['lock_timeout'] = 6.0;
-    $tx = e3dcWallboxPlanTransaction($updates, $txOptions);
+    $tx = ($updates["wb{$wbId}_locked"] ?? '') === '1'
+        ? wallboxUserStopTransaction($updates, $txOptions, 'save_wb_status_ajax', $wbId)
+        : e3dcWallboxPlanTransaction($updates, $txOptions);
     if (!empty($tx['success'])) {
         echo "OK";
     } elseif (($tx['code'] ?? '') === 'emergency_release_requires_advanced') {
@@ -1218,13 +1221,23 @@ if (isset($_POST['save_wb_status_ajax'])) {
     exit;
 }
 
+/** Ausschalten durch den Nutzer: Scheitert es nur an einem gleichzeitigen Speichern, folgt sofort genau ein zweiter Versuch. */
+function wallboxUserStopTransaction(array $updates, array $options, $handler = 'abort_all_charging', $wbId = null) {
+    // Zwei Versuche überbrücken zusammen auch die Zeitgrenze einer hängenden Ladeplanung aus einem anderen Klick.
+    $options['lock_timeout'] = 10.0;
+    $tx = e3dcWallboxPlanTransaction($updates, $options);
+    if (!empty($tx['success']) || !in_array($tx['code'] ?? '', ['concurrent_change', 'lock_busy'], true)) return $tx;
+    e3dcWbTxRecordFailure($tx, $handler, $wbId);
+    return e3dcWallboxPlanTransaction($updates, $options);
+}
+
 if (isset($_POST['save_wb_manual_pause_ajax'])) {
     $wbId = wallboxRequestedIdOrReject($_POST['wb_id'] ?? 1);
     $pause = wallboxTruthy($_POST['manual_pause'] ?? '0') ? '1' : '0';
-    $tx = e3dcWallboxPlanTransaction(
-        ["wb{$wbId}_manual_pause" => $pause],
-        ['operation' => 'preserve']
-    );
+    $updates = ["wb{$wbId}_manual_pause" => $pause];
+    $tx = $pause === '1'
+        ? wallboxUserStopTransaction($updates, ['operation' => 'preserve'], 'save_wb_manual_pause_ajax', $wbId)
+        : e3dcWallboxPlanTransaction($updates, ['operation' => 'preserve']);
     if (!empty($tx['success'])) {
         $updatedConf = loadE3dcConfig($base_path);
         $updatedConfig = $updatedConf['config'] ?? [];
@@ -1239,6 +1252,7 @@ if (isset($_POST['save_wb_manual_pause_ajax'])) {
             'wb2_manual_pause' => $wb2Pause,
         ], JSON_UNESCAPED_UNICODE);
     } else {
+        e3dcWbTxRecordFailure($tx, 'save_wb_manual_pause_ajax', $wbId);
         header("HTTP/1.1 500 Internal Server Error");
         echo "Schreibfehler";
     }
@@ -1412,7 +1426,8 @@ if (isset($_POST['save_simple_wallbox_mode_ajax'])) {
 
     $tx = e3dcWallboxPlanTransaction($updates, [
         'operation' => $instantPrice ? 'plan' : 'clear',
-        'abort_flag' => $instantPrice ? 'remove' : 'create',
+        'plan_box' => $wbId,
+        'abort_flag' => $instantPrice ? 'remove' : 'preserve',
         // Schnelle Folgeklicks warten auf die laufende Transaktion, statt in
         // die 2-s-Sperre zu laufen (Planer-Unterprozess braucht 2–4 s).
         'lock_timeout' => 6.0,
@@ -1526,7 +1541,8 @@ if (isset($_POST['save_simple_wallbox'])) {
 
     $tx = e3dcWallboxPlanTransaction($updates, [
         'operation' => $instantPrice || $smartEnabled === '1' ? 'plan' : 'clear',
-        'abort_flag' => $instantPrice || $smartEnabled === '1' ? 'remove' : 'create',
+        'plan_box' => $wbId,
+        'abort_flag' => $instantPrice || $smartEnabled === '1' ? 'remove' : 'preserve',
         'manual_soc' => $manualSoc,
         'mode_transition' => [
             'wb_id' => $wbId,
@@ -1847,7 +1863,7 @@ if (isset($_POST['abort_all_charging'])) {
     ];
 
     // 1. Physische Sperre in Config schreiben
-    $tx = e3dcWallboxPlanTransaction($updates, [
+    $tx = wallboxUserStopTransaction($updates, [
         'operation' => 'clear',
         'abort_flag' => 'create',
         'emergency_flag' => 'create',
@@ -1878,6 +1894,7 @@ if (isset($_POST['abort_all_charging'])) {
         $details .= ' Zum Freigeben in der erweiterten Ansicht beim jeweiligen Ladepunkt den Schalter mit dem Power-Symbol einschalten.';
         $message = errorMessage('NOT-AUS', $details);
     } else {
+        e3dcWbTxRecordFailure($tx, 'abort_all_charging');
         $message = errorMessage('NOT-AUS nicht vollständig übernommen', (string)($tx['message'] ?? 'Die transaktionale Sperre ist fehlgeschlagen.'));
     }
 }
@@ -3634,7 +3651,7 @@ if ($hasWb2) {
 
                         <div class="row g-2">
                             <div class="col-6 col-md-3">
-                                <label class="form-label small fw-bold text-muted mb-1">Fertig bis</label>
+                                <label class="form-label small fw-bold text-muted mb-1" data-bs-toggle="tooltip" title="Gilt jeden Tag: Mit Netz erlaubt wird nach dem Anstecken bis zur nächsten Fertig-Uhrzeit geplant, danach erst wieder, wenn das Auto neu angesteckt wird. Wurde es bis zur Uhrzeit nicht voll, lädt es in der nächsten Nacht nicht weiter aus dem Netz.">Fertig bis</label>
                                 <input type="time" name="simple_ready_by" class="form-control form-control-sm rounded-pill fw-bold" data-simple-ready-by
                                        value="<?= htmlspecialchars($simplePanel['ready']) ?>">
                             </div>
@@ -3891,7 +3908,7 @@ if ($hasWb2) {
         '2'  => ['label' => 'PV-Kurve ruhig', 'help' => 'Lädt entlang der Speicher-Ladekurve mit Hysterese. Kurze Lastwechsel werden geglättet, damit das Schütz nicht flattert.'],
         '3'  => ['label' => 'Grundladung stabil', 'help' => 'Hält eine ruhige Mindestladung gegen Takten. Gestoppt wird erst, wenn wbminSoC bzw. das Speicherziel sonst nicht erreichbar bleibt.'],
         '4'  => ['label' => 'PV + Akku bis Untergrenze', 'help' => 'Das Auto darf PV und Hausakku bis zur Hausakku-Reserve nutzen. Bis zu dieser Untergrenze lädt das Auto normal. Netz bleibt aus; wenn die Wallbox mehr Leistung will, stützt der Akku nur Hausverbrauch und Wärmepumpe.'],
-        '5'  => ['label' => 'Sofort bis Preislimit', 'help' => 'Startet bei ausreichender Leistung mit PV und Hausakku bis zur Hausakku-Reserve. Das Preislimit gilt für spontanen Netzstrom. Geplante Ladefenster haben eine eigene Netzfreigabe.'],
+        '5'  => ['label' => 'Sofort bis Preislimit', 'help' => 'Startet bei ausreichender Leistung mit PV und Hausakku bis zur Hausakku-Reserve. Das Preislimit gilt für spontanen Netzstrom. Geplante Ladefenster haben eine eigene Netzfreigabe. Mit der neuen Speicherregelung (experimentell) lädt die Wallbox außerhalb des Netzfensters beim Hausakku wie PV-Kurve ruhig: Sonne und Wolkenkontingent, kein Start aus dem Akku.'],
         '12' => ['label' => 'Akku bis Abfahrt', 'help' => 'Startet im Freigabefenster bis zur Abfahrtszeit mit PV und Hausakku. Netzladen bleibt gesperrt; gestoppt wird bei Abfahrt, vollem Fahrzeug oder wbminSoC.'],
     ];
     $wb1ModeOptions = $wbModeOptionsBase;
@@ -4838,7 +4855,7 @@ if ($hasWb2) {
                                     </div>
                                 </div>
                                 <div class="col-6">
-                                    <label class="form-label text-muted small fw-bold mb-1" data-bs-toggle="tooltip" title="Bis zu dieser Uhrzeit soll das geplante Laden fertig sein. Liegt die Uhrzeit schon vorbei, wird automatisch der nächste Tag genommen."><i class="fas fa-flag-checkered me-1"></i>Fertig bis</label>
+                                    <label class="form-label text-muted small fw-bold mb-1" data-bs-toggle="tooltip" title="Bis zu dieser Uhrzeit soll das geplante Laden fertig sein. Liegt die Uhrzeit schon vorbei, wird automatisch der nächste Tag genommen. Mit „Jetzt“ und „Ziel-SoC berechnet Dauer“ gilt das jeden Tag: Nach dem Anstecken wird bis zur nächsten Fertig-Uhrzeit geplant, danach erst wieder nach neuem Anstecken."><i class="fas fa-flag-checkered me-1"></i>Fertig bis</label>
                                     <input type="time" name="wbbis_time_wb<?= $planWb ?>" class="form-control form-control-sm rounded-pill"
                                            value="<?= htmlspecialchars($planPanel['to']) ?>">
                                 </div>

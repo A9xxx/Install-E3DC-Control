@@ -2,7 +2,7 @@ import os
 import shlex
 import tempfile
 from .core import register_command
-from .utils import run_command
+from .utils import APT_OPTIONS, PACKAGE_TIMEOUT_S, run_command
 from .logging_manager import get_or_create_logger, log_task_completed, log_error
 from .installer_config import get_install_path
 
@@ -23,11 +23,14 @@ def install_local_mqtt_menu():
     print("\n→ Installiere Mosquitto-Pakete (via apt)...")
     logger.info("Starte Mosquitto Installation.")
     
-    update_result = run_command("sudo apt-get update")
+    update_result = run_command(f"sudo apt-get update {APT_OPTIONS}", timeout=PACKAGE_TIMEOUT_S)
     if not isinstance(update_result, dict) or not update_result.get("success"):
         print("✗ Paketquellen konnten nicht aktualisiert werden.")
         return False
-    res = run_command("sudo DEBIAN_FRONTEND=noninteractive apt-get install -y mosquitto mosquitto-clients")
+    res = run_command(
+        f"sudo DEBIAN_FRONTEND=noninteractive apt-get install {APT_OPTIONS} -y mosquitto mosquitto-clients",
+        timeout=PACKAGE_TIMEOUT_S,
+    )
     
     if not isinstance(res, dict) or not res.get('success'):
         print(f"✗ Fehler bei der Installation: {(res or {}).get('stderr', '')}")

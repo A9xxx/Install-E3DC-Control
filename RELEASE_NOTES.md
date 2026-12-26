@@ -1,3 +1,55 @@
+# E3DC-Control v5.6.6
+
+E3DC-Control 5.6.6 ist ein Funktions- und Korrekturupdate zu 5.6.5. Schwerpunkte sind das verlässliche Ausschalten der Wallbox, bessere Ladepläne, die Web-PIN bei Zugriff von außen, experimentelle Funktionen für negative Börsenpreise und die neue Speicherregelung.
+
+## Vor dem Update und geändertes Verhalten
+
+- **Während des Updates kein Fahrzeug anstecken.** Solange die Dienste neu starten, regelt E3DC-Control keine Wallbox.
+- **Ladekurve ohne Zwischenziele:** Stehen beide Zwischenziele auf 0 (Vorgabe) und ist „Prognose auf 100 %“ nicht gewählt, behält die Ladekurve ihren Verlauf über den Tag. Der Speicher lädt dadurch vormittags oft früher als bisher.
+- **„Fertig bis“:** Nach der eingestellten Uhrzeit plant E3DC-Control erst wieder, wenn das Auto neu angesteckt wird. Bleibt es stecken, lädt es bei bekanntem Ladestand nur aus Sonne und Akku weiter. Wer das Auto über Nacht stecken lässt und jeden Morgen fertig geladen haben will, steckt es einmal neu an oder nutzt einen täglich wiederholten Ladeplan.
+- **Pre-Dump gegen Abregeln:** Der Hausverbrauch bis zum Fensterende zählt jetzt genau einmal. Vor sonnigen Tagen mit Abregelung entlädt der Akku nachts deshalb tiefer als bisher; Pre-Dump-Untergrenze und Notstromreserve gelten unverändert.
+- **Web-PIN:** Bei Zugriff von außen verlangt jede Seite mit Anlagendaten die Anmeldung, auch beim Aufruf über localhost oder eine eigene Domain. Beim direkten Aufruf im Heimnetz über die IP-Adresse ändert sich nichts.
+- **„Zentrale PV-Aufteilung Akku/Wallbox (experimentell)“ entfällt.** War sie eingeschaltet, gilt die normale Speicher- und Wallbox-Regelung; einzustellen ist nichts.
+- **Reserve-Netzladen (experimentell):** Es beginnt erst, wenn mindestens 3 % der Speicherkapazität fehlen, und lässt sich in der Ladeleistung begrenzen.
+
+## Neu
+
+- **Negative Börsenpreise (experimentell, ab Werk aus):** Entfällt die Einspeisevergütung, kann der Speicher Platz für diese Stunden freihalten, bei Bedarf vorher ins Netz entladen, der Heizstab nur dann heizen und das Warmwasser auf das Preisfenster warten. Die Angaben stehen unter „Netz & Tarif › Einspeisevergütung (EEG)“. Die Kostenhistorie zeigt die ausgesetzte Vergütung und den geschätzten Gewinn.
+- **OVUM-Wärmepumpe mit MIRA-Regler (experimentell):** nur Anzeige, keine Steuerung.
+- **E3DC-Farm (experimentell):** Die einzelnen Geräte hinter einem Farm Controller lassen sich im Energiefluss anzeigen; geregelt wird weiter über den Farm Controller.
+- **Eigener Außentemperaturfühler für die Wärmepumpe (experimentell):** Shelly oder MQTT-Wert.
+- **Einspeisevergütung:** amtliche Sätze für Inbetriebnahmen bis 31.12.2026 und eine zweite Vergütung für Erweiterungen.
+
+## Korrekturen
+
+- **Wallbox:** Pause, Sperre und Not-Aus gelingen auch bei gleichzeitigem Speichern, fehlenden Preisen und gestörter Ladeplanung. Ladepläne nutzen nach dem Eintreffen neuer Preise auch die Stunden nach Mitternacht. Bei zwei Wallboxen bleibt der Ladeplan der anderen erhalten. Der Mindeststrom bleibt bei Updates erhalten. Auf langsamen Geräten startet das Laden aus Sonne wieder.
+- **Wärmepumpe:** Bei Wolken nimmt zuerst das Auto zurück, der PV-Boost der Luxtronik läuft über kurze Wolken weiter, und eine iDM führt ihre Anforderung nach einem Dienstneustart zu Ende.
+- **Preise und Planung:** Fehlende SMARD-Tage und gescheiterte Preisabrufe leeren Anzeige und Planung nicht mehr; die Preiskachel zeigt Tiefst- und Höchstpreis richtig.
+- **Installer:** längere Wartezeiten bei langsamem Internet, unterbrochene Paketinstallationen werden zu Ende geführt, neue Anlagen beginnen mit „Keine Wallbox“.
+- **Rückweg ohne Docker:** Das beim Update angelegte Backup lässt sich wieder über das Hauptmenü einspielen; bisher brach das ab.
+- **Neue Speicherregelung (experimentell, ab Werk aus):** ruhigere Starts von Auto, Wärmepumpe und Heizstab, schnellere Erholung nach Wolken, volles Laden, wenn das Tagesziel nicht erreichbar oder die Ladekurve zu Ende ist.
+
+Die vollständige Liste steht im Changelog.
+
+## Bekannte Grenzen
+
+- Die mit „experimentell“ gekennzeichneten Funktionen sind ab Werk ausgeschaltet beziehungsweise reine Anzeigen. Rückmeldungen dazu sind willkommen.
+- Das Freihalten für negative Börsenpreise richtet sich nach der Prognose: Scheint die Sonne schwächer als vorhergesagt, kann abends Ladung fehlen.
+- Der Weg „Heizstab der Wärmepumpe heizt im Fenster“ ist vom Hersteller Luxtronik nicht dokumentiert.
+- Zwei Wallboxen mit der neuen Speicherregelung: Steht das Netzfenster der einen offen, bekommt die andere in „PV + Akku bis Untergrenze“ keinen Akku.
+
+## Updatehinweise
+
+- **Bare Metal:** Über „System Update“ aktualisieren und anschließend die Seite neu laden.
+- **Docker:** Den bestehenden Updateweg verwenden. Einen festen Versionsstand bei Veröffentlichung bewusst auf 5.6.6 ändern; eine reine Image-Aktualisierung ohne Neuerstellen des Containers aktiviert die neue Version nicht.
+- **Von älteren Versionen:** Die Updatehinweise der übersprungenen Versionen gelten weiter.
+
+## Rückfall
+
+Auf Bare Metal das beim Update angelegte verifizierte Backup verwenden. Bei Docker den bestehenden Updateweg mit der vorherigen Version 5.6.5 nutzen und den Container neu erstellen. Einzelheiten stehen in der Rollback-Anleitung.
+
+---
+
 # E3DC-Control v5.6.5
 
 E3DC-Control 5.6.5 ist ein Funktions- und Korrekturupdate zu 5.6.4a. Die wichtigsten Änderungen betreffen die Börsenpreise des Folgetags, die PV-Einstellungen im Config-Editor mit einer gemeinsamen Quelle für die Gesamtleistung der Anlage und die neue Speicherregelung.

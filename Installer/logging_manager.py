@@ -199,20 +199,3 @@ def print_installation_summary():
     logger.info("\n" + summary)
     
     return _session_stats
-
-
-def get_session_stats():
-    """Gibt aktuelle Session-Statistiken zurück."""
-    return _session_stats.copy()
-
-
-def reset_session_stats():
-    """Setzt Session-Statistiken zurück."""
-    global _session_stats
-    _session_stats = {
-        "menu_actions": [],
-        "errors": [],
-        "completed_tasks": [],
-        "skipped_tasks": [],
-        "warnings": []
-    }

@@ -126,6 +126,7 @@ VERBRAUCHER_CONFIG_FELDER = (
     "consumer_priority_order", "consumer_priority_wp_runon_s",
     "wb_soc_hysterese_pct", "wb_hysterese_pct", "wb_target_restart_above_wbminsoc_pct",
     "wp_type", "luxtronik", "heizstab", "wbminsoc", "auto_mode", "hs_auto_mode", "hs_min_soc",
+    "hs_min_surplus_w", "shelly_heiz_w",   # Startschwelle des Heizstabs wie im Heizstab-Dienst
 )
 
 

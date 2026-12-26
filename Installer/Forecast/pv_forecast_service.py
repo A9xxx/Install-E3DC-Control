@@ -1554,14 +1554,6 @@ class EnsemblePVForecaster:
     def _solcast_credential_id(api_key):
         return hashlib.sha256(str(api_key or "").encode("utf-8")).hexdigest()
 
-    def _solcast_limit_for_api_key(self, api_key):
-        limits = []
-        if api_key and api_key == self.solcast_api_key:
-            limits.append(self.solcast_calls_per_day)
-        if api_key and api_key == self.solcast_api_key_2:
-            limits.append(self.solcast_calls_per_day_2)
-        return min(limits) if limits else self.solcast_calls_per_day
-
     def _solcast_credential_groups(self):
         groups = {}
         api_keys = getattr(self, "solcast_api_keys", {1: self.solcast_api_key, 2: self.solcast_api_key_2})
@@ -4481,54 +4473,6 @@ def _cap_daily_forecast_totals(
             )
         )
     return corrected, summaries
-
-
-def _compute_forecast_accuracy(current_forecast):
-    """
-    Vergleicht den heutigen Ist-Ertrag (aus live_data_py.json) gegen die Prognose
-    für diese Stunde und gibt ein Dict mit Abweichungsinformationen zurück.
-    Wird in pv_forecast_meta.json gespeichert (Diagnose / zukuenftige Gewichtsanpassung).
-    """
-    try:
-        import time as _t
-        live_path = os.path.join(RAMDISK_DIR, "live_data_py.json")
-        if not os.path.exists(live_path):
-            return {}
-        with open(live_path, 'r') as f:
-            live = json.load(f)
-        actual_pv_w = float(live.get('PV_Power', live.get('pv_power', 0)))
-        actual_kwh_today = float(live.get('PV_Energy_kWh', live.get('pv_energy_kwh', 0)))
-
-        # Welcher Forecast-Slot entspricht der aktuellen Stunde?
-        now_ms = int(_t.time() * 1000)
-        matching = [s for s in current_forecast
-                    if s['start_timestamp'] <= now_ms < s['end_timestamp']]
-        if not matching:
-            return {"status": "kein passender Slot"}
-        predicted_kwh = matching[0]['predicted_kwh']
-        actual_slot_kwh = actual_pv_w / 1000.0 * 0.25  # 15-Min-Slot -> kWh Schaetzung
-
-        error_pct = 0.0
-        if predicted_kwh > 0:
-            error_pct = round((actual_slot_kwh - predicted_kwh) / predicted_kwh * 100, 1)
-
-        result = {
-            "slot_predicted_kwh": round(predicted_kwh, 3),
-            "slot_actual_kwh_est": round(actual_slot_kwh, 3),
-            "error_pct": error_pct,
-            "today_actual_total_kwh": round(actual_kwh_today, 2),
-            "ts": int(_t.time())
-        }
-        if abs(error_pct) > 25:
-            logger.warning(
-                f"Prognose-Abweichung: {error_pct:+.1f}% "
-                f"(Prognose {predicted_kwh:.3f} kWh vs Ist-Schaetzung {actual_slot_kwh:.3f} kWh). "
-                f"Tages-Ist bisher: {actual_kwh_today:.1f} kWh."
-            )
-        return result
-    except Exception as e:
-        logger.debug(f"Accuracy-Check fehlgeschlagen: {e}")
-        return {}
 
 
 # HINWEIS: 'datetime' ist bereits oben mit 'from datetime import datetime, timedelta' importiert.

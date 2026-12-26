@@ -13,6 +13,9 @@ SCHEMA = 'storage_backup_hold_observation_v1'
 KEYS = ('storage_backup_hold_enable', 'storage_backup_energy_kwh',
         'storage_backup_reference_time', 'storage_backup_until_time',
         'storage_backup_grid_charge_enable', 'storage_backup_grid_price_limit_ct')
+GRID_MAX_KEY = 'storage_backup_grid_max_w'  # Leer oder 0: volle Ladeleistung.
+GRID_MIN_W = 500  # Über der Startschwelle des Netzladens (300 W plus Schreibtotband).
+GRID_START_PCT = 3.0  # Nachladen beginnt erst ab diesem Fehlbetrag und endet am Ziel.
 POINT_FACTOR = 0.8  # Sichtbare Heuristik, keine kalibrierte Wahrscheinlichkeit.
 SLOT_MS = 900000
 LIVE_MAX_AGE_MS = 30000  # Dieselbe Messfrist für Erzeuger und Leser.
@@ -51,6 +54,8 @@ def config_contract(config):
     reference = str(cfg.get(KEYS[2], '20:00')).strip()
     until = str(cfg.get(KEYS[3]) or '').strip()
     price = number(cfg.get(KEYS[5]))
+    power_text = str(cfg.get(GRID_MAX_KEY) if cfg.get(GRID_MAX_KEY) is not None else '').strip()
+    power = number(power_text) if power_text else 0
     reasons = []
     if not enabled_valid or not grid_valid:
         reasons.append('backup_switch_invalid')
@@ -62,7 +67,12 @@ def config_contract(config):
             reasons.append('backup_reference_times_missing_or_invalid')
         if grid and price is None:
             reasons.append('backup_grid_price_missing_or_invalid')
+        if grid and (power is None or power < 0):
+            reasons.append('backup_grid_power_invalid')
     values = dict(zip(KEYS, (2 if mode == 2 else enabled, energy, reference, until, grid, price if grid else None)))
+    if grid and power:
+        # Nur ein gesetztes Limit gehört zum Vertrag; ohne Eintrag bleibt die Bindung unverändert.
+        values[GRID_MAX_KEY] = max(GRID_MIN_W, power)
     revision_material = values if mode != 2 else dict(values=values,
         tariff={k: v for k, v in cfg.items() if k.startswith(('strom', 'tariff_', 'octopus_'))})
     return dict(enabled=enabled, mode=mode, valid=not reasons, reasons=reasons,
@@ -211,6 +221,8 @@ def grid_diagnostic(config, plan, now_ms, deadline_ms, need_wh, charge_w, effici
         result['reason'] = preisvertrag['reason']
         return result
     prices = preisvertrag['prices']
+    # Das Limit gilt schon für die Auswahl: Kleinere Leistung belegt entsprechend mehr Viertelstunden.
+    charge_w = min(charge_w, values.get(GRID_MAX_KEY, charge_w))
     # Materialisiere die vollständige Viertelstundenachse. Fehlende Zeilen
     # bleiben ebenso Lücken wie vorhandene Zeilen ohne gültigen Preis.
     first = int(now_ms // SLOT_MS * SLOT_MS)
@@ -649,6 +661,7 @@ def konto_fortschreiben(config, plan, *, now_s, monotonic_s, live, reserve_wh,
         price_limit_ct=contract['values'][KEYS[5]],
         locked=True, coverage_since_mono=None, takeover_since_mono=None,
         source_confirmation_since_mono=None, source_identities=[], approved_curve=[],
+        grid_refill=previous.get('grid_refill') is True,
         closed_account=dict(previous.get('closed_account') or {}))
     if not valid:
         return result
@@ -804,6 +817,9 @@ def konto_fortschreiben(config, plan, *, now_s, monotonic_s, live, reserve_wh,
             need = max(0, candidate - account_energy)
             residual = min(max(0, capacity_wh - account_energy),
                 max(need, execution['target_wh'] - min(capacity_wh, account_energy + potential), 0))
+            # Hysterese: Beginn ab dem Mindestfehlbetrag, danach bis zum Ziel. Ein Neustart beginnt an der Schwelle.
+            result['grid_refill'] = residual > 0 and (result['grid_refill']
+                or residual >= capacity_wh * GRID_START_PCT / 100)
             result.update(grid_required_wh=residual, grid_reason='grid_charge_disabled')
             contract['raw'] = config
             diagnostic = grid_diagnostic(contract, plan, now_ms, execution['deadline_ts_ms'],
@@ -813,8 +829,11 @@ def konto_fortschreiben(config, plan, *, now_s, monotonic_s, live, reserve_wh,
             if stable_since is not None:
                 result['grid_reason'] = 'backup_forecast_change_pending'
                 current = None
-            if current and residual > 0:
+            if current and not result['grid_refill']:
+                result['grid_reason'] = 'backup_refill_waiting'
+            elif current:
                 result['grid_job'] = dict(current, remaining_storage_wh=residual,
+                    max_charge_w=contract['values'].get(GRID_MAX_KEY),
                     efficiency=execution['efficiency'], deadline_ts_ms=execution['deadline_ts_ms'],
                     target_energy_wh=min(capacity_wh, account_energy + residual),
                     execution_binding=execution['binding'], source_scope=execution['source_scope'])

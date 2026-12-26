@@ -1,6 +1,6 @@
 # E3DC-Control Web-Portal & Installer
 
-Ein hochperformantes, modulares Dashboard und Installations-System für die **native Python-Architektur** [A9xxx/Install-E3DC-Control](https://github.com/A9xxx/Install-E3DC-Control) <kbd>Version 5.6.5</kbd>. Es verwandelt das System in ein intelligentes Smart-Home-Zentrum mit moderner Web-Oberfläche, eigenem Energy Manager und proaktivem Systemschutz.
+Ein hochperformantes, modulares Dashboard und Installations-System für die **native Python-Architektur** [A9xxx/Install-E3DC-Control](https://github.com/A9xxx/Install-E3DC-Control) <kbd>Version 5.6.6</kbd>. Es verwandelt das System in ein intelligentes Smart-Home-Zentrum mit moderner Web-Oberfläche, eigenem Energy Manager und proaktivem Systemschutz.
 
 ![E3DC-Control Dashboard](html/app-icon-512.png)
 
@@ -8,7 +8,9 @@ Ein hochperformantes, modulares Dashboard und Installations-System für die **na
 
 ## Aktuelle Version und Update
 
-Die aktuelle stabile Version ist **5.6.5**. Hinweise zum Web-, Konsolen- und Docker-Update sowie zur Wiederherstellung stehen in [doc/Update.md](doc/Update.md). Die vollständigen Änderungen dokumentieren [RELEASE_NOTES.md](RELEASE_NOTES.md) und [CHANGELOG.md](CHANGELOG.md). Der sanitierte Root **v5.3.2b** bleibt ausschließlich als Docker-Rückfall-Image verfügbar. Ein Bare-Metal-Programm-Rückfall auf diesen Stand wird nicht angeboten; dort bleibt die Wiederherstellung aus einem verifizierten Datei-Backup der sichere Rückweg.
+Die aktuelle stabile Version ist **5.6.6**. Hinweise zum Web-, Konsolen- und Docker-Update sowie zur Wiederherstellung stehen in [doc/Update.md](doc/Update.md). Die vollständigen Änderungen dokumentieren [RELEASE_NOTES.md](RELEASE_NOTES.md) und [CHANGELOG.md](CHANGELOG.md). Der sanitierte Root **v5.3.2b** bleibt ausschließlich als Docker-Rückfall-Image verfügbar. Ein Bare-Metal-Programm-Rückfall auf diesen Stand wird nicht angeboten; dort bleibt die Wiederherstellung aus einem verifizierten Datei-Backup der sichere Rückweg.
+
+5.6.6 ist ein Funktions- und Korrekturupdate: Pause, Sperre und Not-Aus der Wallbox gelingen auch bei gestörter Ladeplanung, Ladepläne rechnen nach dem Anstecken und nach neuen Preisen richtig weiter, und von außen verlangt jede Seite mit Anlagendaten die Web-PIN. Neu sind experimentelle Funktionen für negative Börsenpreise und die Anzeige einer OVUM-Wärmepumpe und einer E3DC-Farm. Bestehende Installationen aktualisieren wie gewohnt über **System Update** bzw. das Docker-Update; während des Updates kein Fahrzeug anstecken.
 
 5.6.5 ist ein Funktions- und Korrekturupdate: Fehlende Börsenpreise des Folgetags ergänzt E3DC-Control aus Energy-Charts, die PV-Einstellungen im Config-Editor sind übersichtlicher, und Auswertungen, Speicherplan und Anlagenbild lesen die Dachflächen aus derselben Einstellung wie die Prognose. Bestehende Installationen aktualisieren wie gewohnt über **System Update** bzw. das Docker-Update; während des Updates kein Fahrzeug anstecken.
 
@@ -81,6 +83,8 @@ sondern eine eindeutige Auswahl verlangt.
 > **Config-Schutz:** Standardinstallationen speichern `data/e3dc_v4.json` und lokale Config-Backups mit `660` für Install-User und `www-data`, damit WebUI und Dienste weiter automatisch starten, die Datei aber nicht mehr weltlesbar ist. Der normale Config-Download „Einstellungen ohne Zugangsdaten“ enthält keine Zugangsdaten, aber weiterhin IP-Adressen und Gerätekennungen und ist nicht zum Teilen gedacht; der Raw-Download enthält Zugangsdaten und wird nur mit gesetzter Web-PIN und nach Bestätigung angeboten. Im Config-Editor und auf der Wallbox-Seite bleiben Geheimnisfelder leer; leer speichern erhält den Wert, eine neue Eingabe ersetzt ihn und „Wert löschen“ leert ihn ausdrücklich. Der Kompatibilitätsmodus (`664`) ist nur für eigene externe Leser gedacht. Import, Rollback und normales Speichern im Config-Editor prüfen die fertig zusammengeführte JSON-Datei auf höchstens 64 KiB; eine bestandene Rollenprüfung beweist keinen laufenden Regelbetrieb. Für HA-Sicherungen und Ersatzhardware gilt [Rolle und Rollenanker](doc/High_Availability_Dokumentation.md#rolle-und-rollenanker).
 
 > **Bedienansichten:** Config-Editor und Wallbox-Seite unterscheiden zwischen einfacher Ansicht für Einrichtung und täglichen Betrieb sowie erweiterter Ansicht für alle Detailparameter. Die Logik und Abgrenzung sind in [doc/Frontend_Ansichten.md](doc/Frontend_Ansichten.md) dokumentiert.
+
+> **Neu in 5.6.6:** Verlässliches Ausschalten der Wallbox und bessere Ladepläne, Web-PIN für alle Anlagendaten bei Zugriff von außen, Ladekurve ohne Zwischenziele behält ihren Verlauf, Akkuplatz, Heizstab und Warmwasser für negative Börsenpreise (experimentell, ab Werk aus), eigener Außentemperaturfühler, Anzeige für OVUM-Wärmepumpe und E3DC-Farm sowie viele Verbesserungen der neuen Speicherregelung (experimentell). Einzelheiten stehen in den [Release Notes](RELEASE_NOTES.md).
 
 > **Neu in 5.6.5:** Börsenpreise des Folgetags aus Energy-Charts, wenn SMARD sie verspätet veröffentlicht, übersichtlichere PV-Einstellungen mit Solcast-Anleitung in der Hilfe, Gesamtleistung der PV-Anlage aus der Flächentabelle für Auswertungen und Speicherplan, Netzfrequenz im Anlagenbild und offene Ladegrenze im Markthalten der neuen Speicherregelung (experimentell). Einzelheiten stehen in den [Release Notes](RELEASE_NOTES.md).
 
@@ -226,6 +230,8 @@ Die folgenden Werte sind Richtwerte für einen stabilen Dauerbetrieb:
 | **Arbeitsspeicher** | 1 GB RAM | 2 GB RAM |
 | **Swap-Speicher** | mindestens 512 MB | 1 GB |
 | **Speicherplatz** | 8 GB freier Speicher | 16 GB oder mehr |
+
+Raspberry Pi Zero, Zero W und Zero 2 W haben nur 512 MB Arbeitsspeicher und liegen damit unter dem Minimum. Der Installer weist bei zu wenig Arbeitsspeicher darauf hin und fährt nach der Bestätigung fort.
 
 > **Hinweis zu Speicherplatz und RAM-Disk:** Eine normale Installation kann inklusive Paketen, Webdateien, Python-Umgebung, Logs, Diagnose- und Backupdaten bereits mehr als 4 GB belegen. Unter 8 GB freiem Speicher wird der Betrieb schnell eng. Werden temporäre Daten und Logfiles in einer RAM-Disk gehalten, schont das SD-Karten und SSDs, belegt aber direkt physischen Arbeitsspeicher. Für RAM-Disk, Docker, ML-Prognose oder größere Diagnosepakete sind 2 GB RAM dringend empfohlen.
 >
@@ -379,6 +385,9 @@ deines normalen Benutzers:
 cd "$E3DC_INSTALL_PATH"
 bash ./e3dc-setup
 ```
+
+Nach einem Abbruch E3DC-Control nicht neu herunterladen, sondern das Setup-Skript
+im selben Ordner mit demselben Benutzer erneut starten.
 
 `fix_bom.py` ist bei einem normalen Git-Clone nicht erforderlich. Nur wenn der
 Quellbaum zuvor über Windows kopiert und dabei tatsächlich beschädigt wurde,
@@ -692,7 +701,7 @@ sudo docker compose logs --tail=80 e3dc-control
 > `ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}`. Ohne Eintrag
 > folgt sie dem geprüften Stable-Tag `latest`. Ein fester Versions-Tag wechselt
 > bei `pull` absichtlich nicht; für einen bewussten Pin oder Rückfall wird
-> `E3DC_IMAGE_TAG=v5.6.5` in `.env` gesetzt und `sudo docker compose up -d`
+> `E3DC_IMAGE_TAG=v5.6.6` in `.env` gesetzt und `sudo docker compose up -d`
 > ausgeführt. `config --images` zeigt vor dem Pull das tatsächlich gewählte
 > Image.
 

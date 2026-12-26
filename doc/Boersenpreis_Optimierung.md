@@ -56,7 +56,9 @@ Netzstrom auf; jeder Verbraucher hat einen eigenen Schalter:
   Betriebsarten. Beobachten, Pause und die Ladepunktsperre bleiben unberührt.
 - **Wärmepumpe** und **Heizstab** (`cheap_grid_heatpump_enable`,
   `cheap_grid_heater_enable`): einzeln freigebbar, ab Werk aus; ihre
-  Mindestlaufzeiten gelten weiter.
+  Mindestlaufzeiten gelten weiter. Einen Heizstab, der nur bei negativem
+  Börsenpreis und nur mit eigenem Überschuss läuft, beschreibt
+  `doc/V4_Konfiguration_und_Regelung.md`, „Heizstab nur bei negativem Börsenpreis“.
 
 Notstromreserve, Hausanschluss je Phase und die Leistungsgrenzen gelten vor dem
 Boost. Fehlen Preis, Ladestand oder Kapazität, gibt der Boost nichts frei: Bei

@@ -12,7 +12,10 @@ from .kern_uebergabe import auftauen
 
 NAME = "speicherkern.wds"
 SCHEMA = "speicherkern.vergleich"
-VERSION = 2  # 2: Auftrag.pv_laedt_weiter (Halten rund ums Markt-Netzladen)
+# 2: Auftrag.pv_laedt_weiter (Halten rund ums Markt-Netzladen); 3: Kurve.zielstatus (Tagesziel);
+# 4: Verbraucher.modus (Akkurecht je Box, ganze Zahl oder leer);
+# 5: Kurve.platz_halten (Freihalten vor negativen Börsenpreisen, ja/nein).
+VERSION = 5
 GRENZE = 8 * 1024 * 1024
 # Feste Typen und Reihenfolge des Drahtformats. Keine Klassen aus der Datei laden.
 TYPEN = (k.Eingang, k.Messwert, k.Verbraucher, k.HaltezonenEingang, k.Kurve, k.Netzpunkt,
@@ -22,7 +25,7 @@ TYPEN = (k.Eingang, k.Messwert, k.Verbraucher, k.HaltezonenEingang, k.Kurve, k.N
 FELDER = {typ: tuple(f.name for f in fields(typ)) for typ in TYPEN}
 # Versionsbindung der Positivliste. Neue Felder (auch numerische Kennungen) brauchen eine eigene Prüfung.
 SIGNATUR = "|".join(typ.__name__ + ":" + ",".join(namen) for typ, namen in FELDER.items())
-if hashlib.sha256(SIGNATUR.encode()).hexdigest() != "2ded3405f6f3118e997372e6aca0030802673592673092d72e35da4b4c9590a3":
+if hashlib.sha256(SIGNATUR.encode()).hexdigest() != "bfebe7a700f8235a83afe447aa18488cbb59ffdfbf7cf8bd4982d68176fc155b":
     raise ValueError("Geänderte Kernfelder benötigen eine neue Satzversion")
 WORTE = frozenset((*k.AUFTRAGSMODI, *k.GANZ_GETRAGEN, "", "FREI", "KURVE", "LADEN",
     "manual", "wallbox, gewolltes Netzladen", "akku", "netz", "eigene", "geraet", "vorhalt",
@@ -30,6 +33,9 @@ WORTE = frozenset((*k.AUFTRAGSMODI, *k.GANZ_GETRAGEN, "", "FREI", "KURVE", "LADE
     "fehlend oder ungültig", "BILANZQUELLE_UNGUELTIG", "wallbox_nativ", "wallbox_extern",
     "waermepumpe", "heizstab", "floor_contingent", "full", "pv_only", "floor_closed",
     "reserve_hold", "active_cap", "halten", "stuetzen",
+    # Zielstatus des Plans (Kurve.zielstatus): der Kern öffnet bei „unreachable_auto“ und nach dem Kurvenende die
+    # Ladegrenze.
+    "reachable", "evidence_limit", "unreachable_auto", k.KURVE_BEENDET,
     # Der Kern übernimmt den gehaltenen PV-Grund und vergleicht die Restlastzuordnung am Stützpunkt.
     "PV_NACH_HAUS_UND_ANSPRUCH", "PV_ODER_HAUS_UNGUELTIG", "PV_HALTEZONE", "EMS_ANLAGENMESSUNG_UNBEKANNT",
     "WALLBOX_MESSUNG_UNBEKANNT", "AKKU_FREIGEGEBEN",

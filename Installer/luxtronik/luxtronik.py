@@ -255,6 +255,44 @@ class LuxtronikModbus:
             return self._send_request(6, 10006, int(temp * 10)) # 10006: WW Sollwert in 0.1 °C
         return res1
     
+    # --- Betriebsart Warmwasser (inoffizielle Schnittstelle, Port 8889, vom Hersteller nicht dokumentiert) ---------
+    # Der Wert liegt im Dauerspeicher des Reglers. Der Treiber übersetzt nur; Anlass und Anzahl der Schreibvorgänge
+    # verantwortet der Energy Manager. Je Vorgang eine kurze eigene Verbindung, ohne die SHI-Verbindung zu berühren.
+    PARAMETER_PORT = 8889
+    PARAMETER_WW_MODE = 4
+
+    def _parameter_request(self, *numbers, reply):
+        try:
+            with socket.create_connection((self.host, self.PARAMETER_PORT), timeout=3) as link:
+                link.sendall(struct.pack('>%di' % len(numbers), *numbers))
+
+                def ints(count):
+                    data = b''
+                    while len(data) < 4 * count:
+                        chunk = link.recv(4 * count - len(data))
+                        if not chunk:
+                            raise OSError('Verbindung beendet')
+                        data += chunk
+                    return struct.unpack('>%di' % count, data)
+                return reply(ints)
+        except (OSError, struct.error, ValueError):
+            return None
+
+    def read_ww_operating_mode(self):
+        """Betriebsart Warmwasser: 0 Automatik, 1 zweiter Wärmeerzeuger, weitere Werte wie Party oder Ferien."""
+        def reply(ints):
+            command, count = ints(2)
+            if command != 3003 or not self.PARAMETER_WW_MODE < count <= 5000:
+                return None
+            return ints(count)[self.PARAMETER_WW_MODE]
+        return self._parameter_request(3003, 0, reply=reply)
+
+    def write_ww_operating_mode(self, mode):
+        """Schreibt nur 0 oder 1. Ob der Regler den Wert übernommen hat, zeigt allein das Rücklesen."""
+        if mode not in (0, 1):
+            raise ValueError('invalid_ww_operating_mode')
+        return self._parameter_request(3002, self.PARAMETER_WW_MODE, mode, reply=lambda ints: ints(2)[0] == 3002) is True
+
     def write_zirkulation(self, mode):
         """
         Schreibt Werte in das SHI fuer Zirkulationspumpe (Register 10070).

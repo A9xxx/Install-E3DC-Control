@@ -623,10 +623,6 @@ def record_end(switch_id: str, activation_id: str, reason: str, now_s: float, pa
     _atomic_write_json(path, {"schema": END_SCHEMA, "ends": ends})
 
 
-def active_signature(active: Mapping[str, Mapping[str, Any]]) -> list:
-    return sorted("%s:%s" % (key, value.get("activation_id")) for key, value in active.items())
-
-
 def state_signature(state: Mapping[str, Mapping[str, Any]]) -> list:
     """Was die Anzeige zeigt und die Prognose bestimmt: Wunsch, Einschaltung, aktiv, Ende."""
     return sorted(json.dumps([key, value.get("wish_state"), value.get("activation_id"), value.get("active"),

@@ -774,7 +774,7 @@ class LuxtronikChannelController:
                 or name == "hz" and state["owner"] == "tariff"
                 or name == "hz" and state["owner"] == "pv"
                 and (not runtime_current or producer_gap_scoped
-                     or protection_reason in ("bridge_source_disabled", "user_off", "emergency_reserve")
+                     or protection_reason in ("user_off", "emergency_reserve")
                      or user_off or not automatic
                      or desired[name] and desired[name]["owner"] == "price"
                      and str(desired[name].get("request_id") or "").startswith(("price_pause:", "pv_pause:"))
@@ -814,7 +814,7 @@ class LuxtronikChannelController:
                     island_veto or operating == 3 or self.clock_fault
                     or not (runtime_current or runtime_gap_hold) or gap_expired
                     or ctx.get("heatpump_signal_typed_protection_stop")
-                    or (protection_reason not in ("", "user_off", "emergency_reserve", "bridge_source_disabled")
+                    or (protection_reason not in ("", "user_off", "emergency_reserve")
                         and not (wp_gap_scoped and runtime_gap_hold or producer_gap_scoped))
                     or (state["owner"] == "tariff" and (tariff.get("storage_safety_veto") is True
                         or any(reason in tariff.get("blockers", []) for reason in (

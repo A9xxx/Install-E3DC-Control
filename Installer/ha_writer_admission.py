@@ -760,7 +760,3 @@ def evaluate_writer_admission(
         if lock_fd >= 0:
             os.close(lock_fd)
         os.close(directory_fd)
-
-
-def writer_admission_allowed(**kwargs: Any) -> bool:
-    return evaluate_writer_admission(**kwargs).get("allowed") is True

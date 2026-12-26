@@ -8,6 +8,14 @@ import math
 
 from .phase_transition import planned_reservation_power_w
 
+# Führt die neue Speicherregelung, braucht ein Start aus Sonne 60 s lang das 1,1-Fache der Mindestladeleistung, der
+# Stopp bleibt beim 1,0-Fachen (R-WB-31): Die Lücke dazwischen ist die Start-/Stopphysterese. Starts aus Netz oder
+# Akkuanteil und alle Starts unter dem bisherigen Speicherregler bleiben beim 1,0-Fachen.
+START_FACTOR = 1.1
+# Budgetquelle der neuen Speicherregelung (Quellenbuchung des Kerns) in der Budgetdatei des Speicherdienstes. Fehlt sie,
+# ist sie eine andere oder ist das Budget nicht frisch und gültig, gilt das 1,0-Fache.
+STORAGE_CORE_BUDGET_SOURCE = "consumer_source_booking"
+
 
 def number(value):
     """Unbekannte Werte bleiben unbekannt, insbesondere bool und NaN."""
@@ -660,7 +668,7 @@ def decide(snapshot, state, now, previous_snapshot=None):
     if (last_tick is not None and now - last_tick < 10 - 1e-6
             and not (not active and s.get("source") == "grid")):
         return result(reason="cycle_wait", sentence="Nächsten Regeltakt abwarten", status=state.get("state", "idle"))
-    if last_tick is not None and now - last_tick > 15:
+    if last_tick is not None and now - last_tick > 30:
         state.pop("start_since", None)
         state.pop("phase_since", None)
         state["import_count"] = 0
@@ -705,8 +713,15 @@ def decide(snapshot, state, now, previous_snapshot=None):
         started = number(state.get("last_start_ts"))
     stop_due = (active and share < need and under_age >= 180 and started is not None
         and now-started >= minimum_time and not phase_hold)
+    # Startschwelle: 1,1-fache Mindestladeleistung beim Start aus Sonne unter der neuen Speicherregelung, sonst und bei
+    # Netz- und Akkuanteil 1,0-fach (R-WB-31); höchstens die Höchstleistung der Box, denn ihr Anteil endet dort
+    # (Höchststrom unter dem 1,1-Fachen des Mindeststroms).
+    core_led = (s.get("budget_pv_source") == STORAGE_CORE_BUDGET_SOURCE and s.get("budget_valid") is True
+                and s.get("budget_stale") is False)
+    start_factor = (1.0 if s.get("source") != "pv" or not core_led else
+        min(START_FACTOR, max(1.0, maximum / minimum)) if maximum and minimum else START_FACTOR)
     if not active:
-        qualified = _since(state, "start_since", now, share >= target_need
+        qualified = _since(state, "start_since", now, share >= target_need * start_factor
             and (ceiling >= minimum or target_phases != phases)
             and (s.get("mode") != 4 or s.get("soc_valid") is True))
     phase_target = target_phases if target_phases != phases else None
@@ -729,10 +744,10 @@ def decide(snapshot, state, now, previous_snapshot=None):
     if not active:
         if phases != target_phases:
             return result(reason="start_wait", sentence="Startqualifizierung und Phasenwahl laufen gemeinsam", status="start_wait")
-        if share < need or ceiling < minimum or (s.get("mode") == 4 and s.get("soc_valid") is not True):
+        if share < need * start_factor or ceiling < minimum or (s.get("mode") == 4 and s.get("soc_valid") is not True):
             return result(reason="start_budget", sentence="Budget reicht noch nicht zum Start")
         if qualified < 60 and s.get("source") != "grid":
-            return result(reason="start_wait", sentence="Start in %d s, Budget %.0f W ≥ %.0f W" % (math.ceil(60-qualified), share, need), status="start_wait")
+            return result(reason="start_wait", sentence="Start in %d s, Budget %.0f W ≥ %.0f W" % (math.ceil(60-qualified), share, need * start_factor), status="start_wait")
         return result("start", min(ceiling, max(minimum, _floor(share/watts_per_amp, step))),
                       "start_qualified", "Start mit Netzfreigabe" if s.get("source") == "grid" else "Start nach 60 s Budgetfreigabe", "start_wait")
 

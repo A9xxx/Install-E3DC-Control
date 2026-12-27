@@ -381,6 +381,18 @@ def decide(snapshot, state, now, previous_snapshot=None):
             state['last_start_ts'] = now
             state['external_takeover'] = True
         state.get('native_edges', {}).update(event={}, own_stop_confirmed=False, restart_seen=False)
+    native = (state.get("native_edges") or {}) if s.get("native") is True else {}
+    stop_event = native.get("event") or {}
+    taken_over, confirmed_at, sent_at = (number(v) for v in (
+        state.get("stop_taken_over_at"), native.get("confirmed_mono"), stop_event.get("mono")))
+    if (s.get("abort_stop_confirmed") is True and s.get("charging") is not True and state.get("session_active")
+            and stop_event.get("action") == "stop" and s.get("phase_in_progress") is not True
+            and None not in (taken_over, confirmed_at, sent_at)
+            and taken_over <= confirmed_at <= sent_at + 45):
+        # Der eigene Stopp wirkt an der E3DC-Box verzögert (bis 30 s, Statusprobe bis 15 s). Kommt seine Bestätigung
+        # erst nach der Übernahme, beendet sie die Sitzung; danach gilt der normale Start (R-WB-01). Ein späterer
+        # Abbruch ist ein Stopp an der Box und startet nichts.
+        acknowledge(state, {"action": "stop", "reason": state.get("stop_reason") or "simple_core_stop"}, now)
     active = bool((s.get("charging") is True)
                   or state.get("session_active") or s.get("phase_in_progress") is True)
     if "session_active" not in state and s.get("status_valid") is True:
@@ -650,7 +662,7 @@ def decide(snapshot, state, now, previous_snapshot=None):
             and s.get("charging") is True):
         # Der Stoppgrund ist entfallen: laufende Sitzung übernehmen, ohne
         # daraus einen Startbefehl oder eine neue Wiederanlaufsperre abzuleiten.
-        state.update(stop_acknowledged=False, session_active=True)
+        state.update(stop_acknowledged=False, session_active=True, stop_taken_over_at=now)
         state.pop("stop_reason", None)
         if offered is not None:
             base = offered
@@ -874,7 +886,7 @@ def acknowledge(state, decision, now, executed_amp=None):
         state.pop("phase_resume_target", None)
         state.pop("under_since", None)
         state.pop("charge_seen_ts", None)
-        for key in ("reserve_phases", "phase_target", "phase_since"):
+        for key in ("reserve_phases", "phase_target", "phase_since", "stop_taken_over_at"):
             state.pop(key, None)
     elif action == "set_phases":
         state.pop("phase_since", None)

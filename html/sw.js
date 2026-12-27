@@ -1,4 +1,4 @@
-const CACHE_NAME = 'e3dc-control-v5-6-6-static';
+const CACHE_NAME = 'e3dc-control-v5-6-7-static';
 const ASSETS = [
   'assets/vendor/bootstrap/css/bootstrap.min.css',
   'assets/vendor/fontawesome/css/all.min.css',

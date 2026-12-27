@@ -135,26 +135,6 @@ class NarrowRuntimeContext:
             return ContextVerdict(False, f"context_error:{type(exc).__name__}")
 
 
-class InMemoryLeaseBackend:
-    """Deterministisches Backend für fokussierte Tests ohne Datei- oder Hardware-I/O."""
-
-    def __init__(self):
-        self.owners: Dict[str, str] = {}
-
-    def acquire(self, key: str, owner: str) -> bool:
-        current = self.owners.get(key)
-        if current is None:
-            self.owners[key] = owner
-            return True
-        return current == owner
-
-    def release(self, key: str, owner: str) -> bool:
-        if self.owners.get(key) != owner:
-            return False
-        del self.owners[key]
-        return True
-
-
 class DenyLeaseBackend:
     """Fail-closed-Standard für Aufrufer ohne vorerzeugten Kernel-Lock."""
 
@@ -163,13 +143,6 @@ class DenyLeaseBackend:
 
     def release(self, _key: str, _owner: str) -> bool:
         return False
-
-
-class FileOwnerLeaseBackend(DenyLeaseBackend):
-    """Entfernte /tmp-Kompatibilitätsoberfläche; jede Freigabe bleibt gesperrt."""
-
-    def __init__(self, *_args, **_kwargs):
-        pass
 
 
 DEFAULT_FILE_LEASE_BACKEND = DenyLeaseBackend()

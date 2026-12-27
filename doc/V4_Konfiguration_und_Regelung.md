@@ -608,9 +608,10 @@ Datenwächter behalten Vorrang.
 - openWB-Serien- und native MQTT-Wallboxen liefern reale Zählerwerte, wenn
   vorhanden. Langzeitberechnung und Hausverbrauch rechnen mit echten
   Wallbox-Messwerten, nicht mit interpolierten Sollwerten.
-- Wiederanlauf, Mindestladezeit und Wolken-Halten folgen dem wirksamen
-  Geräteprofil und der jeweiligen Konfiguration; es gibt keine universelle
-  Herstellergrenze. Die Sperre für einen weiteren Phasenwechsel ist von der
+- Die Mindestladezeit ist einstellbar und beträgt mindestens fünf Minuten; es
+  gibt keine universelle Herstellergrenze. Nach einem Stopp startet die Ladung
+  erst nach erneuter Startqualifizierung und frühestens nach dem Mindestabstand
+  des Geräteprofils (45 bis 180 s). Die Sperre für einen weiteren Phasenwechsel ist von der
   CP-Unterbrechung getrennt und beträgt beim gebundenen Vertrag mindestens
   480 s.
 - Phasenfähigkeit der Wallbox, erlaubtes Schaltziel und tatsächlich vom
@@ -2223,6 +2224,24 @@ ist der Rückweg; je Zyklus gibt es einen Entscheider und einen Ausgang.
   lädt), die Ladesperre, die Ladereservierung der Direktvermarktung und
   „Speicherladung auf E3DC-DC begrenzen“; mit dieser Einstellung bleibt es bei
   der Ladekurve.
+- **Komfort-Untergrenze großer Speicher:** Ab 25 kWh hebt die Planung die
+  Untergrenze der Ladekurve auf 80 % an, soweit kein Platz für eine erwartete
+  Abregelung gebraucht wird. Vorrang vor Wallbox, Wärmepumpe und Heizstab hat der
+  Speicher nur bis zur Tageskurve, also bis zum Kurvenverlauf ohne diese
+  Anhebung. Darüber bekommen die Verbraucher den Überschuss zuerst; was sie nicht
+  nehmen, lädt der Speicher bis zur Komfort-Untergrenze, statt es einzuspeisen.
+  Ladegrenze, Notstromreserve, Ladesperre und das Freihalten von Akkuplatz vor
+  negativen Börsenpreisen bleiben gleich. Ein Ladeanker von Hand gilt für beides.
+- **Pre-Dump nur für fehlenden Platz:** Vor einer erwarteten Abregelung entlädt
+  der Speicher bei jeder Größe nur so weit, dass in jeder Viertelstunde des
+  Druckfensters der restliche Druck noch hineinpasst. Was die Tageskurve bis dahin
+  lädt, ist eingerechnet, der Hausverbrauch der Nacht zählt genau einmal. Gerechnet
+  wird höchstens doppelt so viel Platz, wie der Druck braucht; vor allem bei
+  später Abregelung kann deshalb ein Teil davon bestehen bleiben.
+  Hard-Pre-Dump und das Entladen vor negativen Börsenpreisen bleiben unverändert.
+  Der Speicherplan folgt dem Schalter: Nach einem Rückweg gilt diese Rechnung bis
+  zum Ausschalten weiter. Einzelheiten in `Pre_Dump.md`, Abschnitt „Rechnung unter
+  der neuen Speicherregelung“.
 - **Nach dem Ende der Ladekurve:** Das Tagesziel ist ein Mindeststand. Ist das
   Ende der Ladekurve vorbei, begrenzt sie das Laden nicht mehr: Der Speicher lädt
   mit der restlichen Sonne bis zur Gerätegrenze, auch über das Tagesziel hinaus,

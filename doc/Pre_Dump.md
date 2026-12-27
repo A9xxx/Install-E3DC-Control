@@ -44,10 +44,7 @@ das wirtschaftliche Pre-Dump-Ziel fallen, nie unter die Notstromreserve.
 Eine laufende Ladung folgt anschließend den normalen PV- und Stoppregeln.
 Pause, Not-Aus und Ladepunktsperre stoppen weiterhin sofort.
 
-Das separate Wallbox-Bodenhysteresetor mit den Schlüsseln
-`predump_wallbox_floor_release_pct` und `predump_wallbox_floor_stop_pct`
-wird nicht mehr verwendet. Die Akkustützung nutzt die bestehende Hysterese
-des wbminSoC-Tors.
+Die Akkustützung nutzt die bestehende Hysterese des wbminSoC-Tors.
 
 ## Planung
 
@@ -135,6 +132,46 @@ Pre-Dump-Bedarf = max(0, 6,0 kWh - 1,05 kWh) = 4,95 kWh
 
 Hier reicht der vorhandene Headroom nicht. Pre-Dump schafft nur den fehlenden
 Restplatz plus einen kleinen Regelpuffer, nicht pauschal den gesamten Rohdruck.
+
+### Rechnung unter der neuen Speicherregelung (experimentell)
+
+Ist die neue Speicherregelung eingeschaltet, schafft Pre-Dump bei jeder
+Speichergröße nur den Platz, der für die erwartete Abregelung fehlt. Bei
+eingeschalteter Direktvermarktung gilt das nur zusammen mit deren Testschalter.
+Der Speicherplan prüft dafür jede Viertelstunde des Druckfensters:
+
+```text
+Rest = Rohdruck ab dieser Viertelstunde
+geladen = Anteil der Tageskurve, der bis dahin schon geladen ist
+Platz am Kurvenstart = größter Wert von Rest / (1 - geladen), höchstens 2 x Rohdruck
+Pre-Dump-Bedarf = Platz am Kurvenstart - freier Platz nach dem Hausverbrauch der Nacht
+```
+
+- Die Ladekurve füllt einen Teil des Platzes wieder auf, bevor die Abregelung
+  beginnt und während sie läuft. Dieser Anteil ist eingerechnet.
+- Gerechnet wird höchstens doppelt so viel Platz, wie der Rohdruck braucht. Das
+  wirkt, wenn die Ladekurve bis dahin schon mehr als die Hälfte des Platzes wieder
+  gefüllt hat, meist bei später Abregelung. Mehr Entladung in der Nacht würde dann
+  wenig Sonne retten, und bei weniger Sonne als vorhergesagt fehlte der Strom am
+  Abend. Ein Teil der Abregelung kann deshalb bestehen bleiben.
+- Der Hausverbrauch bis zum Ende des Entladefensters zählt genau einmal: Er leert
+  den Speicher ohnehin.
+- Dazu kommt der Regelpuffer von 2 % der Speichergröße
+  (`eco_dump_regelbuffer_pct`).
+- Eine feste Untergrenze von 80 % für große Speicher gibt es beim Pre-Dump dann
+  nicht. Es gelten das Pre-Dump-Minimum und die Notstromreserve.
+- Ein Bedarf unter 300 Wh löst keinen Pre-Dump aus. Beginnt der Druck erst nach
+  dem Ende der Ladekurve, bleibt der Pre-Dump ebenfalls aus.
+
+Beispiel: 20 kWh Speicher, Tagesziel 95 %, Rohdruck 4 kWh, die Tageskurve hat zu
+Beginn des Drucks 20 % ihrer Ladung erledigt, und diese Viertelstunde ist die
+engste. Am Kurvenstart sind 4 kWh / 0,8 = 5 kWh Platz nötig. Mit Regelpuffer
+entlädt der Pre-Dump bis rund 67,5 %.
+
+Hard-Pre-Dump, das Entladen vor negativen Börsenpreisen und die Ladekurve selbst
+bleiben dabei unverändert. Die Rechnung folgt dem Schalter der neuen
+Speicherregelung: Führt nach einem Rückweg die bestehende Regelung, gilt sie bis
+zum Ausschalten weiter. Ohne den Schalter gilt die Grundberechnung oben.
 
 ## Headroom ist nicht automatisch Pre-Dump
 

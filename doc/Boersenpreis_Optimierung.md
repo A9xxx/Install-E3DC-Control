@@ -92,8 +92,8 @@ setzen es fest (Abschnitt 5, „Ladeprofil“). Für Octopus-Heat- oder EPEX-Nut
 ist dieser Wert zugleich die Preistoleranz dafür, ob nur der günstigste Bereich
 genutzt wird oder auch angrenzende Stunden als Folgefenster mitlaufen dürfen.
 
-Das ältere Feld **Preis-Reserve (%)** (`awreserve`) wird von den aktuellen
-Reglern und vom Webportal nicht ausgewertet.
+Den älteren Schlüssel `awreserve` (Preis-Reserve) wertet E3DC-Control nicht aus.
+Der Config-Editor zeigt ihn nicht an; ein gespeicherter Wert bleibt erhalten.
 
 ## 4. Was die Preislogik nicht errät
 

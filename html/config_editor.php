@@ -843,22 +843,11 @@ $tooltips = [
     "storm_guard_grid_morning_soc" => "Eigener Morgenpuffer für nächtliches Unwetter-Netzladen. Dieser Wert ist unabhängig vom normalen Morgenanker, damit hohe PV-Morgenanker nicht aus dem Netz geladen werden.",
     // Trajectory-Clamping
     "tl_tolerance_pct"  => "Toleranzband (% SoC) oberhalb der Soll-Kurve bevor die Bremse greift. Beispiel: 3.0 = Bremse bei SoC > Kurve + 3%. Empfehlung: 3.0-5.0.",
-    "tl_emergency_tolerance_pct" => "Mindestabstand für die harte TL-Notbremse. Schützt vor alten 3%-Configs, damit die TL-Kurve nicht zum Alltagsregler wird. Empfehlung: 30.0.",
     "tl_lookahead_h"    => "Vorausschau-Horizont in Stunden für das iFc-Zwischenziel. Der Storage Manager zielt beim Laden immer auf den Kurven-Punkt in dieser Zeit voraus (statt sofort auf 95% um 21:45 Uhr). Kleinerer Wert = aggressivere Kurzzeit-Regelung. Empfehlung: 2.0.",
     "tl_grid_limit_w"   => "Grid-Wächter: Maximal erlaubter Netzbezug (Watt) bevor die TL-Bremse automatisch aufgehoben wird. Wenn die Batterie im IDLE-Modus trotzdem Strom aus dem Netz zieht (z.B. wegen einer Wolke), hebt der Manager die Bremse auf und lässt die Batterie entladen. 100 W = Standard (filtert Messrauschen). 0 W = sehr sensitiv.",
-    "wb_restart_delay_s" => "Pause nach einem Wallbox-Stopp, bevor bei PV-Betrieb wieder gestartet wird (Sekunden). Schützt das Schütz vor Flattern bei wechselnder Sonne. Geplante Ladefenster starten sofort.",
-    "wb_min_charge_time_s" => "So lange läuft eine gestartete Ladung mindestens (Sekunden), auch wenn der Überschuss kurz einbricht. Harte Stopps – Nutzer-Aus, Ladefenster-Ende, Schutzgrenzen – haben Vorrang.",
-    "wb_cloud_stop_delay_s" => "Wolken-Halt: So lange darf eine laufende Ladung bei 0 W PV-Budget am Mindeststrom weiterlaufen (Sekunden), bevor gestoppt wird. Überbrückt Wolkenlücken ohne Schützwechsel.",
-    // Schlüssel gilt zusätzlich für den Wiederanlauf nach einem Kaskaden-Stop des Gruppen-Defizitreglers.
-    "wb_pv_only_release_hold_s" => "PV-only Halt-Freigabe (Sekunden, Standard 120, mindestens 30): Hat die Mehrfach-Wallbox-Zuteilung eine laufende Wallbox in der PV-only-Klasse auf den Mindeststrom gesetzt (Slot 0), wird eine Slot-Erhöhung erst übernommen, wenn der Slot so lange ununterbrochen über dem Mindeststrom stand; Slot 0 hält sofort wieder. Verhindert das Pendeln zwischen Mindeststrom und vollem Slot, wenn das Budget um das 3p-Minimum der anderen Wallbox liegt. Gilt ebenso für den Wiederanlauf nach einem Kaskaden-Stop des Gruppen-Defizitreglers (Netz- oder Akku-Wh-Konto): Der Start erfolgt erst, wenn das PV-Budget die Mindestleistung der erwarteten Phasenzahl (1p 1380 W, 3p 4140 W) so lange durchgehend deckt – eine einzelne Wolkenlücke startet nicht.",
-    "wb_pv_only_hold_stale_guard_s" => "PV-only Halt-Gnadenfrist (Sekunden, Standard 45, 10 bis 300): So lange trägt ein einzelner Poll-Aussetzer der Wallbox (kein frischer Status) oder eine kurz nicht bereite Gruppenzuteilung den Halt-Zustand weiter, ohne einen neuen Halt zu erteilen. Ohne Gnadenfrist setzt ein Aussetzer die Halt-Freigabe zurück und der nächste Zyklus gibt den vollen Slotstrom auf den Draht. Dauert der Aussetzer länger, endet die Halt-Episode.",
-    "wb_grid_import_settle_s" => "Einschwingfrist nach neuem Netzbezug (Sekunden, Standard 10, 0 bis 30, 0 = aus): Der Hausspeicher gleicht eine Laständerung erst nach einigen Sekunden aus (E3DC etwa 5 bis 8 s). Solange neuer Netzbezug – etwa nach einer Anhebung der Wallbox oder bei einem Induktionskochfeld – kürzer ansteht und in der Reichweite des Speichers liegt, senkt die Wallbox nicht ab; angehoben wird erst nach Beruhigung in Schritten bis 2 A. Hausanschluss je Phase, Nutzer-Aus und Bezug über der Speicherreichweite wirken sofort; in der PV-only-Klasse und an der Notstromreserve gilt keine Frist.",
-    "wb1_restart_delay_s" => "Abweichende Wiedereinschalt-Pause nur für Wallbox 1 (Sekunden). Leer = globaler Wert.",
-    "wb1_min_charge_time_s" => "Abweichende Mindestladezeit nur für Wallbox 1 (Sekunden). Leer = globaler Wert.",
-    "wb1_cloud_stop_delay_s" => "Abweichender Wolken-Halt nur für Wallbox 1 (Sekunden). Leer = globaler Wert.",
-    "wb2_restart_delay_s" => "Abweichende Wiedereinschalt-Pause nur für Wallbox 2 (Sekunden). Leer = globaler Wert.",
-    "wb2_min_charge_time_s" => "Abweichende Mindestladezeit nur für Wallbox 2 (Sekunden). Leer = globaler Wert.",
-    "wb2_cloud_stop_delay_s" => "Abweichender Wolken-Halt nur für Wallbox 2 (Sekunden). Leer = globaler Wert.",
+    "wb_min_charge_time_s" => "So lange läuft eine gestartete Ladung mindestens (Sekunden, Untergrenze 300), auch wenn der Überschuss kurz einbricht. Harte Stopps – Nutzer-Aus, Ladefenster-Ende, Schutzgrenzen – haben Vorrang.",
+    "wb1_min_charge_time_s" => "Abweichende Mindestladezeit nur für Wallbox 1 (Sekunden, Untergrenze 300). Leer = globaler Wert.",
+    "wb2_min_charge_time_s" => "Abweichende Mindestladezeit nur für Wallbox 2 (Sekunden, Untergrenze 300). Leer = globaler Wert.",
     "wb_openwb_zero_budget_hold_s" => "Legacy-Fallback für openWB Pro 0W-Haltezeit; neue Installationen nutzen die Wallbox-Zeitparameter oben.",
     "openwb_pro_phase_cp_interrupt_duration_s" => "Kurze Unterbrechung des Steuersignals (CP) beim Phasenwechsel, 2 bis 30 Sekunden – nur so lange, wie das Gerät braucht. Ein alter Wert 480 wird auf 5 migriert; die 480-Sekunden-Sperre ist fest.",
     "openwb_pro_phase_restart_delay_s" => "Zusätzliche Wartezeit nach dem CP-Impuls des Phasenwechsels, bevor wieder Strom angeboten wird (Sekunden). Strom fließt außerdem erst nach frischem Readback von CP-inaktiv und Zielphasen.",
@@ -868,7 +857,6 @@ $tooltips = [
     // Startfenster und Wiederholzyklus der openWB Pro.
     "openwb_pro_start_hold_s" => "So lange bleibt das Stromangebot nach dem bestätigten Angebot der Box (Readback ≥ 6 A) stehen: kein 0 A und keine Anhebung, bis das Auto Leistung aufnimmt (wie die Abschaltverzögerung von evcc, 3 min). Eine Absenkung ab 6 A, etwa nach einem Neustart der Box, folgt sofort. Nur Nutzer-Aus, Pause, Sperre, Notaus, Hausanschlussgrenze oder ungültige Messwerte stoppen früher. Dieselbe Zeit gilt als Abschaltverzögerung ohne PV-Budget.",
     "openwb_pro_start_retry_cycle_s" => "Wirkt derzeit nicht: Der Regelkern sendet beim Start keinen Weckimpuls, er bietet den Strom an und hält das Angebot. Die Einstellung bleibt gespeichert.",
-    "wb_native_floor_retry_enable" => "E3DC-Wallbox: Darf nach einem eigenen Stopp (wbminSoC-Untergrenze, Wolke, Akku- oder Netzstopp) in derselben Stecksession wieder gestartet werden? Aus (Standard): gesperrt bis zum Dienstneustart. Ein: neuer Startimpuls nur nach frischem Leerlauf-Readback, mit Budget und Überschuss über dem Phasenminimum, ohne Netzbezug oder Entladung – geprüft unmittelbar vor dem Impuls.",
     "wb_openwb_auto_discovery" => "Liest openWB Software 2.x read-only aus und erkennt vorhandene Ladepunkte automatisch.",
     "wb_openwb_auto_role_enable" => "Passt den openWB-Treiber an die erkannte Primary-/Secondary-Rolle an, ohne die openWB-Konfiguration zu ändern.",
     "wb_openwb_plan_forecast_enable" => "Experimentell, Standard aus. Ein: Ist an der openWB Zielladen eingestellt und das Auto angesteckt, zeigt die Prognose den Plan von jetzt bis zur Zielzeit mit Ziel-Ladestand oder Energiemenge. Quelle ist die Vorlage am Ladepunkt der openWB. Nur Anzeige: Speicherplan, Hauslast und Wallbox-Regelung bleiben unverändert; wann die openWB innerhalb des Zeitraums lädt, zeigt sie in ihrer Statusmeldung.",
@@ -945,7 +933,6 @@ $tooltips = [
     "awattar"                => "Alte aWATTar-Einstellung (1 = an, 0 = aus). Den Anbieter unter „Börsen-Datenquelle“ auswählen.",
     "awmwst"                 => "Mehrwertsteuer-Satz für aWATTar/Börsenpreise (z.B. 19.0).",
     "awnebenkosten"          => "Zusätzliche Nebenkosten in ct/kWh (Netzentgelte, Umlagen etc.).",
-    "awreserve"              => "Aufschlag in % für Preis-Toleranz.",
     "awsimulation" => "Historischer Schalter für die Preissimulation, Editorstandard: 0. Der aktuelle Preisleser wertet ihn nicht aus; auch leer oder 0 verändert dort keine Preise.",
     "cheap_grid_boost_enable" => "Negativpreis-Boost: Zusatz im Marktpfad für negative Gesamtpreise (Arbeitspreis einschließlich Netzentgelt, Umlagen und Steuern unter 0 ct/kWh). Freigegebene Verbraucher nehmen dann zusätzlich Netzstrom auf. Der Boost wirkt nur bei geöffnetem Marktpfad; ist der Marktpfad geschlossen, nennt die Konfigurationsprüfung das als Hinweis. Normale günstige Fenster gehören zum Marktpfad.",
     "cheap_grid_battery_enable" => "Gibt den Speicher für den Negativpreis-Boost frei: Bei negativem Gesamtpreis lädt der Speicher aus dem Netz bis zum Speicherziel und hält danach. Speicherziel = Höchst-SoC oder, wenn niedriger, Ladeziel abzüglich der erwarteten PV nach dem Negativfenster und des PV-Puffers. Der normale Marktpfad hat eigene, standardmäßig ausgeschaltete Speicherfreigaben.",
@@ -1055,7 +1042,6 @@ $tooltips = [
     "direct_marketing_low_price_curtail_enable" => "Erlaubt als letzten Schritt das Unterbinden von Netzeinspeisung ausschließlich bei negativen Marktpreisen. Positive EEG-/Billigpreisfenster bleiben weich und erlauben PV-Einspeisung.",
     "direct_marketing_low_price_curtail_limit_w" => "Ziel-Netzexport in Watt während der harten Negativpreis-Sperre. 0 bedeutet möglichst keine Einspeisung; höhere Werte erlauben einen kleinen Restexport.",
     "direct_marketing_market_value_solar_enable" => "Experimentellen Marktwert-Solar-Monitor aktivieren. Vorläufigen Monatswert-Trend aus Netztransparenz-Solarhochrechnung und Day-Ahead-Preisen DE/LU des Monats von SMARD berechnen; keine Regelwirkung.",
-    "direct_marketing_market_value_solar_source" => "Datenquelle für den vorläufigen Marktwert-Solar-Trend. Netztransparenz-Solarhochrechnung mit Day-Ahead-Preisen DE/LU des Monats von SMARD gewichten.",
     "direct_marketing_aux_inverter_shelly_override" => "Steuerung für einen ungeregelten AC-Zusatzwechselrichter über Shelly-Schütz. Local/off lässt das lokale Shelly-Skript als Fallback zuständig. Central/on schaltet per E3DC-Control bei negativen DV-Preisen.",
     "direct_marketing_aux_inverter_shelly_ip" => "IPv4-Adresse des Shelly-Aktors für den Zusatzwechselrichter. Nur relevant, wenn die zentrale Shelly-Steuerung aktiv ist.",
     "direct_marketing_aux_inverter_shelly_invert" => "Invertiert die Relaislogik für NC-Schütze: Shelly EIN schaltet den Wechselrichter aus, Shelly AUS lässt ihn laufen.",
@@ -1260,8 +1246,6 @@ $tooltips = [
     "wb2_max_amp"            => "Eigener Maximalstrom für Wallbox 2 (A). Leer = Standard-Maximalstrom.",
     "wb1_current_step_amp"   => "Schrittweite für den von E3DC-Control gesetzten Ladestrom der Wallbox 1. Im autonomen Betrieb bestimmt die Wallbox die Schrittweite. Bei openWB Pro sind 0,1 A möglich. Bei openWB Secondary gilt ab Werk 1 A. 0,5 A oder 0,1 A nur wählen, wenn die Box und ihre Firmware die Werte umsetzen.",
     "wb2_current_step_amp"   => "Schrittweite für den von E3DC-Control gesetzten Ladestrom der Wallbox 2. Im autonomen Betrieb bestimmt die Wallbox die Schrittweite. Bei openWB Pro sind 0,1 A möglich. Bei openWB Secondary gilt ab Werk 1 A. 0,5 A oder 0,1 A nur wählen, wenn die Box und ihre Firmware die Werte umsetzen.",
-    "wb_surplus_target_grid_w" => "Zielwert am Netzanschluss für die schnelle PV-Regelung der Wallbox (W). Negativ = kleine Resteinspeisung als Sicherheitsabstand zum Netzbezug, z. B. −125 W.",
-    "wb_surplus_noise_w"     => "Totbereich der schnellen PV-Regelung (W): Abweichungen unterhalb dieses Werts werden ignoriert, damit der Ladestrom nicht auf Messrauschen reagiert.",
     "phase_transition_safety_margin_w" => "Zusätzliche Leistungsreserve während eines Phasenwechsels (W). 0 = automatisch aus Mindeststrom und Phasenzahl berechnet.",
     "heatpump_start_settle_s" => "Nach einem erkannten Wärmepumpenstart wird die Wallbox so lange nicht weiter hochgeregelt (Sekunden), damit der Verdichter seinen Anlaufstrom sicher bekommt.",
     "wb_curve_pv_only_house_reserve_w" => "Reserve unter der Ladekurve (W): Liegt der Hausspeicher unter seinem Zielkorridor und ist das Stützkontingent der Wallbox-Ladung verbraucht, deckt der Akku nur noch Hauslast und Wärmepumpe – plus diese Reserve, die er zusätzlich zur Hauslast liefern darf, damit Lastsprünge nicht ins Netz gehen. Die Wallboxen bekommen dann nur echten PV-Überschuss. Standard 300 W, Mindestwert 300 W (kleinere Werte hebt die Regelung automatisch an).",
@@ -1330,7 +1314,6 @@ $tooltips = [
     "push_notify_soc"        => "Web-Push wenn der Ziel-SoC erreicht wurde (Ladevorgang abgeschlossen).",
     "push_notify_plugged"     => "Web-Push wenn das Auto angesteckt wurde (mit Action-Buttons für sofortigen Ladestart).",
     "push_notify_unplugged"   => "Web-Push Erinnerung wenn Auto nicht angesteckt aber Ladeplanung aktiv ist.",
-    "push_notify_autostart"   => "Web-Push wenn automatischer Ladestart durch Zeitplan ausgelöst wurde.",
     "push_notify_warnings"    => "Web-Push bei Systemwarnungen, Verbindungsfehlern oder kritischen Ereignissen.",
     "push_notify_notstrom"    => "Web-Push bei Netzausfall / Inselbetrieb-Wechsel.",
     "push_notify_updates"     => "Web-Push wenn ein System-Update verfügbar oder durchgeführt wurde.",
@@ -4985,12 +4968,10 @@ $groups = [
         "wb1_grid_phase", "wb2_grid_phase", "wb1_openwb_pro_1p_max_amp", "wb2_openwb_pro_1p_max_amp",
         "wb1_openwb_pro_unplug_offer", "wb2_openwb_pro_unplug_offer",
         "wb_pcc_phase_basis", "grid_pcc_imbalance_max_a",
-        "wb_surplus_target_grid_w", "wb_surplus_noise_w", "phase_transition_safety_margin_w", "heatpump_start_settle_s",
+        "phase_transition_safety_margin_w", "heatpump_start_settle_s",
         "wb_curve_pv_only_house_reserve_w",
         "storage_home_wp_split",
-        "wb_restart_delay_s", "wb_min_charge_time_s", "wb_cloud_stop_delay_s", "wb_pv_only_release_hold_s", "wb_pv_only_hold_stale_guard_s",
-        "wb_grid_import_settle_s",
-        "wb1_restart_delay_s", "wb1_min_charge_time_s", "wb1_cloud_stop_delay_s", "wb2_restart_delay_s", "wb2_min_charge_time_s", "wb2_cloud_stop_delay_s", "smart_wbhour_enable", "car_capacity", "car_target_unit", "car_target_kwh", "car_target_soc", "car_max_soc_si", "car_charge_power",
+        "wb_min_charge_time_s", "wb1_min_charge_time_s", "wb2_min_charge_time_s", "smart_wbhour_enable", "car_capacity", "car_target_unit", "car_target_kwh", "car_target_soc", "car_max_soc_si", "car_charge_power",
         "bluelink_user", "bluelink_password", "bluelink_pin", "bluelink_brand", "bluelink_vin", "bluelink_car_name", "bluelink_interval", "bluelink_ignore_plug_status",
         "v2h_enable", "v2h_min_soc", "v2h_bat_soc_limit"
     ],
@@ -5034,8 +5015,8 @@ $groups = [
     ],
     "Erweitertes Feintuning" => [
         // Trajektorienbegrenzung (Ladekurve aktiv verfolgen)
-        "tl_tolerance_pct", "tl_emergency_tolerance_pct", "tl_lookahead_h", "tl_grid_limit_w",
-        "wb_openwb_zero_budget_hold_s", "openwb_pro_phase_cp_interrupt_duration_s", "openwb_pro_phase_restart_delay_s", "openwb_pro_start_wakeup_delay_s", "openwb_pro_automatic_start_cp_enable", "openwb_pro_start_cp_grace_s", "openwb_pro_start_hold_s", "openwb_pro_start_retry_cycle_s", "wb_native_floor_retry_enable", "wb_openwb_primary_enable", "wb_openwb_auto_discovery", "wb_openwb_auto_role_enable", "wb_openwb_command_fail_limit", "wb_openwb_command_block_s", "wb_openwb_modbus_secondary_enable", "wb_openwb_modbus_port", "wb_openwb_modbus_unit", "wb_openwb_modbus_connector", "wb_openwb_modbus_offset",
+        "tl_tolerance_pct", "tl_lookahead_h", "tl_grid_limit_w",
+        "wb_openwb_zero_budget_hold_s", "openwb_pro_phase_cp_interrupt_duration_s", "openwb_pro_phase_restart_delay_s", "openwb_pro_start_wakeup_delay_s", "openwb_pro_automatic_start_cp_enable", "openwb_pro_start_cp_grace_s", "openwb_pro_start_hold_s", "openwb_pro_start_retry_cycle_s", "wb_openwb_primary_enable", "wb_openwb_auto_discovery", "wb_openwb_auto_role_enable", "wb_openwb_command_fail_limit", "wb_openwb_command_block_s", "wb_openwb_modbus_secondary_enable", "wb_openwb_modbus_port", "wb_openwb_modbus_unit", "wb_openwb_modbus_connector", "wb_openwb_modbus_offset",
         "wb_shadow_start_delay_s", "wb_shadow_power_ramp_s", "wb_shadow_meter_delay_s", "wb_shadow_meter_ramp_s", "wb_shadow_phase_pause_s", "wb_shadow_zero_budget_stop_s", "wb_shadow_zero_budget_grid_stop_s",
         // Feinabstimmung für Vorentladung und Abregelschutz
         "pd_eco_min", "pd_eco_max", "pd_max_hours",
@@ -5044,7 +5025,7 @@ $groups = [
     ],
     "Tarif & Strompreise" => [
         "cost_accounting_quarterhour_enable",
-        "stromtarif_typ", "strompreis_basis", "strompreis_cheap", "strompreis_uht", "strompreis_spezial", "grid_friendly_mode", "tariff_provider", "tibber_api_token", "tibber_home_id", "entsoe_api_token", "awattar", "awmwst", "awnebenkosten", "awreserve", "awsimulation",
+        "stromtarif_typ", "strompreis_basis", "strompreis_cheap", "strompreis_uht", "strompreis_spezial", "grid_friendly_mode", "tariff_provider", "tibber_api_token", "tibber_home_id", "entsoe_api_token", "awattar", "awmwst", "awnebenkosten", "awsimulation",
         "peak_shaving_enable", "peak_shaving_grid_import_limit_w", "peak_shaving_reserve_soc_pct", "peak_shaving_max_discharge_w",
         "peak_shaving_grid_recharge_enable", "peak_shaving_recharge_max_w", "peak_shaving_control_margin_w",
         "peak_shaving_hysteresis_w", "peak_shaving_soc_hysteresis_pct", "peak_shaving_max_sample_gap_s",
@@ -5094,7 +5075,7 @@ $groups = [
         "direct_marketing_passive_normal_zero_charge_enable", "direct_marketing_low_price_no_export",
         "direct_marketing_keep_headroom_pct", "direct_marketing_negative_price_charge_target_soc_pct",
         "direct_marketing_low_price_curtail_enable", "direct_marketing_low_price_curtail_limit_w",
-        "direct_marketing_market_value_solar_enable", "direct_marketing_market_value_solar_source",
+        "direct_marketing_market_value_solar_enable",
         "direct_marketing_aux_inverter_shelly_override", "direct_marketing_aux_inverter_shelly_ip", "direct_marketing_aux_inverter_shelly_invert",
         "direct_marketing_aux_inverter_shelly_dynamic_unblock_enable", "direct_marketing_aux_inverter_shelly_unblock_threshold_w",
         "netztransparenz_client_id", "netztransparenz_client_secret",
@@ -5112,7 +5093,7 @@ $groups = [
     ],
     "Benachrichtigungen" => [
         "telegram_token", "telegram_chat_id", "telegram_device_name", "telegram_status_enable", "telegram_status_time", "telegram_stats_enable", "telegram_stats_time", "telegram_weekly_enable", "telegram_weekly_time", "telegram_weekly_day",
-        "push_notify_soc", "push_notify_plugged", "push_notify_unplugged", "push_notify_autostart", "push_notify_warnings", "push_notify_notstrom", "push_notify_updates"
+        "push_notify_soc", "push_notify_plugged", "push_notify_unplugged", "push_notify_warnings", "push_notify_notstrom", "push_notify_updates"
     ],
     "Schnittstellen & MQTT" => [
         "mqtt_hub_ip", "mqtt_hub_port", "mqtt_hub_user", "mqtt_hub_pass", "mqtt_hub_topic", "mqtt_hub_repeat_interval_s", "mqtt_hub_sub_soc_topic", "mqtt_hub_sub_soc_name", "mqtt_hub_sub_soc_topic_2", "mqtt_hub_sub_soc_name_2",
@@ -5162,6 +5143,14 @@ $frontendHiddenKeys = [
     'wb_phase_change_hold_s', 'wb1_phase_change_hold_s', 'wb2_phase_change_hold_s',
     // Zusatzwechselrichter bei knapper Prognose entfallen im ersten Release nach 5.6.5 (gab nie etwas frei); zwei Releases danach entfernbar.
     'storage_forecast_shortfall_aux_ac_charge_enable',
+    // Wallbox-Felder ohne Einfluss auf Start, Strom und Stopp des Regelkerns; im ersten Release nach 5.6.6 ausgeblendet, zwei Releases danach entfernbar.
+    'wb_restart_delay_s', 'wb1_restart_delay_s', 'wb2_restart_delay_s',
+    'wb_cloud_stop_delay_s', 'wb1_cloud_stop_delay_s', 'wb2_cloud_stop_delay_s',
+    'wb_surplus_target_grid_w', 'wb_surplus_noise_w', 'wb_native_floor_retry_enable',
+    'wb_pv_only_release_hold_s', 'wb_pv_only_hold_stale_guard_s', 'wb_grid_import_settle_s',
+    // Schlüssel ohne Auswertung oder ohne Auswahl; im ersten Release nach 5.6.6 ausgeblendet, zwei Releases danach entfernbar.
+    'awreserve', 'tl_emergency_tolerance_pct', 'push_notify_autostart',
+    'direct_marketing_market_value_solar_source',
 
     'e3dc_device_family',
     "direct_marketing_e3dc_export_execution_owner",
@@ -9713,14 +9702,6 @@ async function readConfirmedConfigJson(response) {
                                 <input type="number" min="0" max="100" name="values[wbminsoc]" class="form-control config-input" value="<?= $val('wbminsoc') ?>" placeholder="<?= $defaults['wbminsoc'] ?>">
                             </div>
                             <div class="col-6 col-lg-2">
-                                <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb_surplus_target_grid_w'] ?? '') ?>">PV-Netzziel (W)</label>
-                                <input type="number" min="-1000" max="500" step="25" name="values[wb_surplus_target_grid_w]" class="form-control config-input" value="<?= $val('wb_surplus_target_grid_w') ?>" placeholder="<?= $defaults['wb_surplus_target_grid_w'] ?>">
-                            </div>
-                            <div class="col-6 col-lg-2">
-                                <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb_surplus_noise_w'] ?? '') ?>">PV-Totbereich (W)</label>
-                                <input type="number" min="0" max="2000" step="10" name="values[wb_surplus_noise_w]" class="form-control config-input" value="<?= $val('wb_surplus_noise_w') ?>" placeholder="<?= $defaults['wb_surplus_noise_w'] ?>">
-                            </div>
-                            <div class="col-6 col-lg-2">
                                 <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['phase_transition_safety_margin_w'] ?? '') ?>">Phasenreserve (W)</label>
                                 <input type="number" min="0" max="5000" step="50" name="values[phase_transition_safety_margin_w]" class="form-control config-input" value="<?= $val('phase_transition_safety_margin_w') ?>" placeholder="<?= $defaults['phase_transition_safety_margin_w'] ?>">
                             </div>
@@ -9769,7 +9750,6 @@ async function readConfirmedConfigJson(response) {
                                     <div class="config-flow-title fw-bold mb-3"><i class="fas fa-route me-1"></i>Wie verteilt E3DC-Control den PV-Überschuss?</div>
                                     <div class="config-flow">
                                         <?= $flowStep('amber', '&#128267;', 'Hausakku unter ' . $flowVal('wbminsoc', '70') . ' %', 'die Wallbox bekommt keinen Strom aus dem Speicher, nur echten PV-Überschuss. Darüber darf der Akku im Rahmen der Ladekurve mithelfen.') ?>
-                                        <?= $flowStep('sky', '&#9728;', 'Netzpunkt-Ziel ' . $flowVal('wb_surplus_target_grid_w', '-125') . ' W', 'der schnelle Regler hält diese kleine Resteinspeisung; Schwankungen unter ' . $flowVal('wb_surplus_noise_w', '100') . ' W werden ignoriert, damit der Ladestrom nicht zappelt.') ?>
                                         <?= $flowStep('violet', '&#8646;', 'Phasenwechsel steht an', 'zusätzlich ' . $flowVal('phase_transition_safety_margin_w', '0') . ' W Reserve vorhalten (0 = automatisch berechnet).') ?>
                                         <?= $flowStep('amber', '&#9889;', 'Speicher unter der Ladekurve, Stützkontingent verbraucht', 'die Wallboxen bekommen nur echten PV-Überschuss; der Akku deckt Hauslast und Wärmepumpe plus ' . $flowVal('wb_curve_pv_only_house_reserve_w', '300') . ' W Reserve, nicht die Autos.') ?>
                                         <?= $flowStep('violet', '&#9832;', 'Wärmepumpe im Hauswert: <span class="config-flow-value" data-flow-key="storage_home_wp_split" data-flow-fallback="Wärmepumpe steckt im Hauswert">' . htmlspecialchars($wpSplitFlowLabel) . '</span>', 'Feste Einbindung wählen: „steckt im Hauswert“ führt die bereits enthaltene Wärmepumpe getrennt; „getrennt gemessen“ zählt ihre außerhalb gemessene Leistung dazu. Bisherige automatische und unbekannte Werte gelten als im Hausverbrauch bis zum nächsten Speichern.') ?>
@@ -9784,43 +9764,23 @@ async function readConfirmedConfigJson(response) {
                 <div class="wallbox-limits-grid" data-wallbox-count="<?= $hasSecondWallbox ? '2' : '1' ?>">
                     <details class="col-12 mt-2" data-wallbox-common>
                         <summary class="small fw-bold text-muted">Schaltzeiten: Start, Wolken, Stopp</summary>
+                        <?php // Der Regelkern rechnet mit mindestens 300 s; kleinere Altwerte so anzeigen, wie sie wirken.
+                              $wbMinChargeVal = function($k) use ($val) {
+                                  $v = trim((string)$val($k));
+                                  return is_numeric($v) && (float)$v < 300 ? '300' : $v;
+                              }; ?>
                         <div class="row g-2 mt-2">
                             <div class="col-6 col-lg-3">
-                                <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb_restart_delay_s'] ?? '') ?>">Wiedereinschalten (s)</label>
-                                <input type="number" min="0" max="1800" name="values[wb_restart_delay_s]" class="form-control config-input" value="<?= $val('wb_restart_delay_s') ?>" placeholder="<?= $defaults['wb_restart_delay_s'] ?>">
-                            </div>
-                            <div class="col-6 col-lg-3">
                                 <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb_min_charge_time_s'] ?? '') ?>">Mindestladezeit (s)</label>
-                                <input type="number" min="0" max="7200" name="values[wb_min_charge_time_s]" class="form-control config-input" value="<?= $val('wb_min_charge_time_s') ?>" placeholder="<?= $defaults['wb_min_charge_time_s'] ?>">
-                            </div>
-                            <div class="col-6 col-lg-3">
-                                <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb_cloud_stop_delay_s'] ?? '') ?>">Wolken-Halt (s)</label>
-                                <input type="number" min="0" max="3600" name="values[wb_cloud_stop_delay_s]" class="form-control config-input" value="<?= $val('wb_cloud_stop_delay_s') ?>" placeholder="<?= $defaults['wb_cloud_stop_delay_s'] ?>">
-                            </div>
-                            <?php /* Freigabe-Hysterese + Gnadenfrist des PV-only-Laufhalts bei Mehrfach-Wallbox. */ ?>
-                            <div class="col-6 col-lg-3">
-                                <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb_pv_only_release_hold_s'] ?? '') ?>">PV-only Halt-Freigabe (s)</label>
-                                <input type="number" min="30" max="3600" step="10" name="values[wb_pv_only_release_hold_s]" class="form-control config-input" value="<?= $val('wb_pv_only_release_hold_s') ?>" placeholder="<?= $defaults['wb_pv_only_release_hold_s'] ?>">
-                                <?= $configValidationMarker('wb_pv_only_release_hold_s') ?>
-                            </div>
-                            <div class="col-6 col-lg-3">
-                                <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb_pv_only_hold_stale_guard_s'] ?? '') ?>">PV-only Halt-Gnadenfrist (s)</label>
-                                <input type="number" min="10" max="300" step="5" name="values[wb_pv_only_hold_stale_guard_s]" class="form-control config-input" value="<?= $val('wb_pv_only_hold_stale_guard_s') ?>" placeholder="<?= $defaults['wb_pv_only_hold_stale_guard_s'] ?>">
-                                <?= $configValidationMarker('wb_pv_only_hold_stale_guard_s') ?>
-                            </div>
-                            <?php /* Einschwingfrist des Defizitreglers nach neuem Netzbezug (0 = aus). */ ?>
-                            <div class="col-6 col-lg-3">
-                                <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb_grid_import_settle_s'] ?? '') ?>">Einschwingfrist Netzbezug (s)</label>
-                                <input type="number" min="0" max="30" step="1" name="values[wb_grid_import_settle_s]" class="form-control config-input" value="<?= $val('wb_grid_import_settle_s') ?>" placeholder="<?= $defaults['wb_grid_import_settle_s'] ?>">
-                                <?= $configValidationMarker('wb_grid_import_settle_s') ?>
+                                <input type="number" min="300" max="7200" name="values[wb_min_charge_time_s]" class="form-control config-input" value="<?= $wbMinChargeVal('wb_min_charge_time_s') ?>" placeholder="<?= $defaults['wb_min_charge_time_s'] ?>">
                             </div>
                             <div class="col-12">
                                 <div class="config-flow-help rounded-3 p-3">
                                     <div class="config-flow-title fw-bold mb-3"><i class="fas fa-route me-1"></i>Wann startet, hält und stoppt die Wallbox?</div>
                                     <div class="config-flow">
-                                        <?= $flowStep('green', '&#9654;', 'Überschuss reicht für den Mindeststrom', 'die Wallbox startet – nach einem Stopp aber frühestens nach ' . $flowVal('wb_restart_delay_s', '60') . ' s, damit das Schütz nicht flattert.') ?>
-                                        <?= $flowStep('sky', '&#9729;', 'Eine Wolke nimmt den Überschuss weg', 'die laufende Ladung wird bis zu ' . $flowVal('wb_cloud_stop_delay_s', '180') . ' s am Mindeststrom gehalten; die Mindestladezeit von ' . $flowVal('wb_min_charge_time_s', '300') . ' s schützt zusätzlich vor Takten.') ?>
-                                        <?= $flowStep('red', '&#9632;', 'Wolken-Halt und Mindestladezeit sind abgelaufen', 'die Ladung stoppt. Ein Ladefenster-Ende, Nutzer-Aus und Schutzgrenzen stoppen immer sofort.', true) ?>
+                                        <?= $flowStep('green', '&#9654;', 'Überschuss reicht 60 s lang für den Mindeststrom', 'die Wallbox startet. Eine freigegebene Netzquelle startet ohne diese Wartezeit. Nach einem Stopp gilt dieselbe Regel; je nach Wallbox liegen mindestens 45 bis 180 s zwischen Stopp und neuem Start.') ?>
+                                        <?= $flowStep('sky', '&#9729;', 'Eine Wolke nimmt den Überschuss weg', 'die laufende Ladung bleibt 180 s am Mindeststrom, mindestens aber bis zum Ende der Mindestladezeit von ' . $flowVal('wb_min_charge_time_s', '300') . ' s.') ?>
+                                        <?= $flowStep('red', '&#9632;', '180 s Unterdeckung und die Mindestladezeit sind abgelaufen', 'die Ladung stoppt. Ein Ladefenster-Ende, Nutzer-Aus und Schutzgrenzen stoppen immer sofort.', true) ?>
                                     </div>
                                 </div>
                             </div>
@@ -9830,28 +9790,12 @@ async function readConfirmedConfigJson(response) {
                                 </small>
                             </div>
                             <div class="col-6 col-lg-3" data-wallbox-column="1">
-                                <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb1_restart_delay_s'] ?? '') ?>">WB1 Wiederein. (s)</label>
-                                <input type="number" min="0" max="1800" name="values[wb1_restart_delay_s]" class="form-control config-input" value="<?= $val('wb1_restart_delay_s') ?>" placeholder="global">
-                            </div>
-                            <div class="col-6 col-lg-3" data-wallbox-column="1">
                                 <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb1_min_charge_time_s'] ?? '') ?>">WB1 Mindest (s)</label>
-                                <input type="number" min="0" max="7200" name="values[wb1_min_charge_time_s]" class="form-control config-input" value="<?= $val('wb1_min_charge_time_s') ?>" placeholder="global">
-                            </div>
-                            <div class="col-6 col-lg-3" data-wallbox-column="1">
-                                <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb1_cloud_stop_delay_s'] ?? '') ?>">WB1 Wolken (s)</label>
-                                <input type="number" min="0" max="3600" name="values[wb1_cloud_stop_delay_s]" class="form-control config-input" value="<?= $val('wb1_cloud_stop_delay_s') ?>" placeholder="global">
-                            </div>
-                            <div class="col-6 col-lg-3" data-wallbox-column="2" <?= $hasSecondWallbox ? '' : 'hidden' ?>>
-                                <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb2_restart_delay_s'] ?? '') ?>">WB2 Wiederein. (s)</label>
-                                <input type="number" min="0" max="1800" name="values[wb2_restart_delay_s]" class="form-control config-input" value="<?= $val('wb2_restart_delay_s') ?>" placeholder="global">
+                                <input type="number" min="300" max="7200" name="values[wb1_min_charge_time_s]" class="form-control config-input" value="<?= $wbMinChargeVal('wb1_min_charge_time_s') ?>" placeholder="global">
                             </div>
                             <div class="col-6 col-lg-3" data-wallbox-column="2" <?= $hasSecondWallbox ? '' : 'hidden' ?>>
                                 <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb2_min_charge_time_s'] ?? '') ?>">WB2 Mindest (s)</label>
-                                <input type="number" min="0" max="7200" name="values[wb2_min_charge_time_s]" class="form-control config-input" value="<?= $val('wb2_min_charge_time_s') ?>" placeholder="global">
-                            </div>
-                            <div class="col-6 col-lg-3" data-wallbox-column="2" <?= $hasSecondWallbox ? '' : 'hidden' ?>>
-                                <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb2_cloud_stop_delay_s'] ?? '') ?>">WB2 Wolken (s)</label>
-                                <input type="number" min="0" max="3600" name="values[wb2_cloud_stop_delay_s]" class="form-control config-input" value="<?= $val('wb2_cloud_stop_delay_s') ?>" placeholder="global">
+                                <input type="number" min="300" max="7200" name="values[wb2_min_charge_time_s]" class="form-control config-input" value="<?= $wbMinChargeVal('wb2_min_charge_time_s') ?>" placeholder="global">
                             </div>
                         </div>
                     </details>
@@ -9926,13 +9870,6 @@ async function readConfirmedConfigJson(response) {
                                 <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['openwb_pro_start_wakeup_delay_s'] ?? '') ?>">Pro Wake-up-Nachlauf (s, derzeit ohne Wirkung)</label>
                                 <input type="number" min="0" max="120" name="values[openwb_pro_start_wakeup_delay_s]" class="form-control config-input" value="<?= $val('openwb_pro_start_wakeup_delay_s') ?>" placeholder="5">
                             </div>
-                            <div class="col-6 col-lg-3">
-                                <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['wb_native_floor_retry_enable'] ?? '') ?>">E3DC Floor-Wiederanlauf</label>
-                                <select name="values[wb_native_floor_retry_enable]" class="form-select config-input">
-                                    <option value="0" <?= !$isTrue('wb_native_floor_retry_enable') ? 'selected' : '' ?>>Aus (gesperrt bis Neustart)</option>
-                                    <option value="1" <?= $isTrue('wb_native_floor_retry_enable') ? 'selected' : '' ?>>Ein (revalidierter Wiederanlauf)</option>
-                                </select>
-                            </div>
                             <div class="col-12">
                                 <div class="config-flow-help rounded-3 p-3">
                                     <div class="config-flow-title fw-bold mb-3"><i class="fas fa-route me-1"></i>Was passiert, wenn das Auto nicht anspringt?</div>
@@ -9940,7 +9877,7 @@ async function readConfirmedConfigJson(response) {
                                         <?php /* Ablauf des Regelkerns, gleicher Wortlaut wie doc/Native_Wallbox.md, „Start und Fahrzeugbereitschaft“. */ ?>
                                         <?= $flowStep('sky', '&#128268;', 'Anstecken', 'Reicht der PV-Anteil 60 s lang, folgt genau ein Startangebot. Eine freigegebene Netzquelle startet ohne diese Wartezeit.') ?>
                                         <?= $flowStep('sky', '&#9200;', 'Strom ist freigegeben, das Auto nimmt ihn nicht an', 'Das Angebot bleibt stehen, ohne Weckimpuls und ohne Wiederholung. Spätestens nach 30 s nennt die Entscheidung den fehlenden Ladebeginn. Ein volles Auto oder ein eigener Ladeplan sehen genauso aus. Beginnt das Auto später selbst zu laden, wird die Sitzung übernommen.') ?>
-                                        <?= $flowStep('violet', '&#128260;', 'E3DC-Wallbox hat wegen wbminSoC, Wolke oder Netzbezug selbst gestoppt', 'Wiederanlauf „' . $flowVal('wb_native_floor_retry_enable', 'Aus') . '“: Aus = gesperrt bis zum Dienstneustart; Ein = neuer Startimpuls erst nach frischem Leerlauf-Readback, Budget über dem Phasenminimum und ohne Netzbezug.') ?>
+                                        <?= $flowStep('violet', '&#128260;', 'Die Ladung hat wegen fehlender Deckung gestoppt', 'Reicht der PV-Anteil wieder 60 s lang, folgt ein neues Startangebot, auch in derselben Stecksession.') ?>
                                         <?= $flowStep('green', '&#10003;', 'Auto lädt', 'ab hier regelt die normale Überschuss-Logik den Strom.', true) ?>
                                     </div>
                                 </div>
@@ -10660,10 +10597,6 @@ async function readConfirmedConfigJson(response) {
                         <input type="number" step="0.001" name="values[awnebenkosten]" class="form-control config-input" value="<?= $val('awnebenkosten') ?>">
                     </div>
                     <div class="col-md-3">
-                        <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['awreserve'] ?? '') ?>">Preis-Reserve (%)</label>
-                        <input type="number" step="0.1" name="values[awreserve]" class="form-control config-input" value="<?= $val('awreserve') ?>">
-                    </div>
-                    <div class="col-md-3">
                         <label class="config-label text-muted" data-tooltip="<?= htmlspecialchars($tooltipMap['awattar'] ?? '') ?>">aWATTar (Legacy)</label>
                         <select class="form-select config-input" name="values[awattar]">
                             <option value="0" <?= ($val('awattar') === '0') ? 'selected' : '' ?>>0 - Aus</option>
@@ -10979,10 +10912,8 @@ async function readConfirmedConfigJson(response) {
                             </div>
                             <div class="row g-3 mt-1">
                                 <div class="col-md-4">
-                                    <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['direct_marketing_market_value_solar_source'] ?? '') ?>">Quelle</label>
-                                    <select class="form-select config-input" name="values[direct_marketing_market_value_solar_source]">
-                                        <option value="netztransparenz_hochrechnung_solar" <?= ($val('direct_marketing_market_value_solar_source') === 'netztransparenz_hochrechnung_solar') ? 'selected' : '' ?>>Netztransparenz Solar-Hochrechnung</option>
-                                    </select>
+                                    <div class="small fw-bold mb-1">Quelle</div>
+                                    <div class="small text-muted">Netztransparenz Solar-Hochrechnung</div>
                                 </div>
                                 <div class="col-md-4">
                                     <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['netztransparenz_client_id'] ?? '') ?>">Netztransparenz Client-ID</label>
@@ -11803,7 +11734,7 @@ async function readConfirmedConfigJson(response) {
                 }
                 $pushKeys = [
                     'push_notify_soc', 'push_notify_plugged', 'push_notify_unplugged',
-                    'push_notify_autostart', 'push_notify_warnings', 'push_notify_notstrom',
+                    'push_notify_warnings', 'push_notify_notstrom',
                     'push_notify_updates'
                 ];
                 $pushEnabledCount = 0;
@@ -11833,7 +11764,7 @@ async function readConfirmedConfigJson(response) {
                                 Reports <?= $telegramEnabledCount ?>/3
                             </span>
                             <span class="badge rounded-pill <?= $pushEnabledCount > 0 ? 'text-bg-warning' : 'text-bg-secondary' ?>">
-                                Web-Push <?= $pushEnabledCount ?>/7
+                                Web-Push <?= $pushEnabledCount ?>/<?= count($pushKeys) ?>
                             </span>
                         </div>
                     </div>
@@ -11957,13 +11888,6 @@ async function readConfirmedConfigJson(response) {
                                     </div>
                                     <div class="col-12 col-md-6">
                                         <div class="form-check form-switch config-item border-0 p-0 ps-5">
-                                            <input type="hidden" name="values[push_notify_autostart]" value="0">
-                                            <input class="form-check-input" type="checkbox" name="values[push_notify_autostart]" value="1" id="conf_push_autostart" <?= $isTrue('push_notify_autostart') ? 'checked' : '' ?> style="transform: scale(1.2); margin-left: -2.5em;">
-                                            <label class="form-check-label ms-2 config-label" for="conf_push_autostart" data-tooltip="<?= htmlspecialchars($tooltipMap['push_notify_autostart'] ?? '') ?>">Automatischer Start</label>
-                                        </div>
-                                    </div>
-                                    <div class="col-12 col-md-6">
-                                        <div class="form-check form-switch config-item border-0 p-0 ps-5">
                                             <input type="hidden" name="values[push_notify_warnings]" value="0">
                                             <input class="form-check-input" type="checkbox" name="values[push_notify_warnings]" value="1" id="conf_push_warnings" <?= $isTrue('push_notify_warnings') ? 'checked' : '' ?> style="transform: scale(1.2); margin-left: -2.5em;">
                                             <label class="form-check-label ms-2 config-label text-danger" for="conf_push_warnings" data-tooltip="<?= htmlspecialchars($tooltipMap['push_notify_warnings'] ?? '') ?>">System-Warnungen</label>
@@ -12043,6 +11967,13 @@ async function readConfirmedConfigJson(response) {
                     const rawKey = vapidData.public_key.trim();
                     renderConfigStatus(status, '4/5 Kontaktiere Apple/Google Push-Server...', '', 'fas fa-spinner fa-spin');
                     const applicationServerKey = await urlBase64ToUint8Array(rawKey);
+
+                    // Eine Anmeldung mit einem früheren Schlüsselpaar lehnt der Browser als Konflikt ab: erst lösen.
+                    const vorhanden = await reg.pushManager.getSubscription();
+                    const alterSchluessel = new Uint8Array(vorhanden?.options?.applicationServerKey ?? 0);
+                    if (vorhanden && alterSchluessel.join() !== applicationServerKey.join()) {
+                        await vorhanden.unsubscribe();
+                    }
 
                     // Fange Timeout oder Hänger explizit mit Race auf
                     const subscribePromise = reg.pushManager.subscribe({
@@ -14160,32 +14091,10 @@ async function readConfirmedConfigJson(response) {
                     if (panel) { panel.style.opacity='0.4'; panel.style.pointerEvents='none'; }
                 }
 
-                function applyScKey(n) {
-                    const val = document.getElementById('wiz_sc_key'+n).value.trim();
-                    const key = n === 1 ? 'solcast_api_key' : 'solcast_api_key_2';
-                    const el = document.querySelector('input[name="values['+key+']"]');
-                    if (el) { el.value = val; showScResult('API Key ' + n + ' eingetragen.'); }
-                    else { showScResult('Feld ' + key + ' nicht gefunden — bitte oben manuell eintragen.', true); }
-                }
-
-                function applyScRes(n) {
-                    const val = document.getElementById('wiz_sc_res'+n).value.trim();
-                    const key = n === 1 ? 'solcast_resource_id' : 'solcast_resource_id_'+n;
-                    const el = document.querySelector('input[name="values['+key+']"]');
-                    if (el) { el.value = val; showScResult('Resource ID ' + n + ' ('+key+') eingetragen.'); }
-                    else { showScResult('Feld ' + key + ' nicht vorhanden — wird beim Speichern angelegt.', false); }
-                }
-
                 function showWizResult(msg, isErr) {
                     const r = document.getElementById('wizard-result');
                     if (!r) return;
                     renderConfigStatus(r, msg, '', isErr ? 'fas fa-exclamation-triangle text-danger me-1' : 'fas fa-check-circle text-success me-1');
-                    setTimeout(() => { if(r) r.textContent = ''; }, 7000);
-                }
-                function showScResult(msg, isErr) {
-                    const r = document.getElementById('solcast-result');
-                    if (!r) return;
-                    renderConfigStatus(r, msg, '', isErr ? 'fas fa-exclamation-triangle text-warning me-1' : 'fas fa-check-circle text-success me-1');
                     setTimeout(() => { if(r) r.textContent = ''; }, 7000);
                 }
 
@@ -14953,11 +14862,6 @@ async function readConfirmedConfigJson(response) {
                             <input type="number" step="0.5" name="values[tl_lookahead_h]" class="form-control config-input" value="<?= $sv('tl_lookahead_h') ?>" placeholder="2.0">
                             <div class="text-muted" style="font-size:0.72rem;">Lookahead-Horizont</div>
                         </div>
-                        <div class="col-6 col-md-4 d-none" data-legacy-curve-tuning>
-                            <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['tl_emergency_tolerance_pct'] ?? '') ?>">Mindest-Notbremse (%)</label>
-                            <input type="number" step="0.5" name="values[tl_emergency_tolerance_pct]" class="form-control config-input" value="<?= $sv('tl_emergency_tolerance_pct') ?>" placeholder="30.0">
-                            <div class="text-muted" style="font-size:0.72rem;">Schützt alte 3%-Configs</div>
-                        </div>
                         <div class="col-6 col-md-4">
                             <label class="config-label" data-tooltip="<?= htmlspecialchars($tooltipMap['tl_grid_limit_w'] ?? '') ?>">Netz-Limit (W)</label>
                             <input type="number" name="values[tl_grid_limit_w]" class="form-control config-input" value="<?= $sv('tl_grid_limit_w') ?>" placeholder="100">
@@ -15346,15 +15250,6 @@ function configAutoInstallComparableValue(value) {
 function configAutoInstallEnabledValue(value) {
     const normalized = String(value || '').trim().toLowerCase();
     return ['1', 'true', 'yes', 'on', 'ja', 'ein'].includes(normalized);
-}
-
-function configAutoInstallEnabled(form, key) {
-    return configAutoInstallEnabledValue(configAutoInstallFieldValue(form, key));
-}
-
-function configAutoInstallHasAddress(form, key) {
-    const value = configAutoInstallFieldValue(form, key).trim().toLowerCase();
-    return value !== '' && value !== '0' && value !== '0.0.0.0' && value !== 'none' && value !== 'null';
 }
 
 function configAutoInstallRuleMatches(form, rule, baseline = CONFIG_AUTO_INSTALL_BASELINE) {
@@ -16935,8 +16830,7 @@ const STORAGE_CURVE_PREVIEW_KEYS = [
     'storage_headroom_discharge_target_plateau_margin_pct',
     'hard_predump_enable', 'hard_predump_target_soc', 'hard_predump_grid_enable',
     'hard_predump_grid_max_w',
-    'pd_max_hours', 'tl_tolerance_pct',
-    'tl_emergency_tolerance_pct'
+    'pd_max_hours', 'tl_tolerance_pct'
 ];
 const DIRECT_MARKETING_PREVIEW_KEYS = [
     'speichergroesse', 'maximumladeleistung', 'maximaleentladeleistung', 'ep_reserve_pct',
@@ -18531,13 +18425,6 @@ function directMarketingPreviewFormatW(value) {
     return `${Math.round(Number(value)).toLocaleString('de-DE')} W`;
 }
 
-function directMarketingPreviewModeLabel(mode) {
-    if (mode === 'eco') return 'Eco';
-    if (mode === 'eco_plus') return 'Eco+';
-    if (mode === 'arbitrage') return 'Arbitrage';
-    return 'Safe';
-}
-
 function directMarketingPreviewLabelAt(t) {
     const total = Math.round(Number(t) || 0);
     const day = Math.floor(total / 1440);
@@ -18564,27 +18451,6 @@ function directMarketingPreviewStrictNumber(value) {
     if (value === null || value === undefined || value === '') return null;
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
-}
-
-function directMarketingPreviewMarketRange(slots) {
-    let first = -1;
-    let last = -1;
-    (slots || []).forEach((slot, idx) => {
-        if (directMarketingPreviewStrictNumber(slot?.marketPrice) === null) return;
-        if (first < 0) first = idx;
-        last = idx;
-    });
-    return first < 0 ? null : {first, last};
-}
-
-function directMarketingPreviewScore(slot, minMarket, maxMarket) {
-    const explicitScore = directMarketingPreviewStrictNumber(slot.score);
-    if (explicitScore !== null) return storageCurvePreviewClamp(explicitScore, 0, 100);
-    const market = directMarketingPreviewStrictNumber(slot.marketPrice);
-    if (market === null) return null;
-    if (market < 0) return 100;
-    const span = Math.max(0.01, maxMarket - minMarket);
-    return storageCurvePreviewClamp(100 - (((market - minMarket) / span) * 100), 0, 100);
 }
 
 function directMarketingPreviewReadConfig() {
@@ -18676,94 +18542,6 @@ function directMarketingPreviewReadConfig() {
     };
 }
 
-function directMarketingPreviewEconomics(slots, cfg) {
-    const marketValues = slots
-        .map(slot => directMarketingPreviewStrictNumber(slot.marketPrice))
-        .filter(value => value !== null);
-    if (!marketValues.length) {
-        return {
-            available: false,
-            grid_spread_ct_per_kwh: 0,
-            grid_margin_pct: 0,
-            grid_profit_ok: false,
-            pv_shift_spread_ct_per_kwh: 0,
-            pv_shift_margin_pct: 0,
-            pv_shift_profit_ok: false
-        };
-    }
-    const minMarket = Math.min(...marketValues);
-    const maxMarket = Math.max(...marketValues);
-    const annotated = slots
-        .map(slot => {
-            const marketCt = directMarketingPreviewStrictNumber(slot.marketPrice);
-            if (marketCt === null) return null;
-            const billingCt = directMarketingPreviewStrictNumber(slot.price) ?? marketCt;
-            const score = directMarketingPreviewScore(slot, minMarket, maxMarket);
-            const netSellCt = directMarketingPreviewNetSellCt(marketCt, cfg);
-            const isNegative = marketCt < 0;
-            const isScoreLow = (score ?? 0) >= cfg.profile.lowScoreMin;
-            const isThresholdLow = cfg.pvStoreThresholdCt !== null && netSellCt <= cfg.pvStoreThresholdCt;
-            const isThresholdSoft = isThresholdLow && !isNegative;
-            const isScorePvStore = isScoreLow && cfg.pvStoreThresholdCt === null;
-            return {
-                slot,
-                marketCt,
-                billingCt,
-                score: score ?? 50,
-                isNegative,
-                isScoreLow,
-                isScorePvStore,
-                isThresholdLow,
-                isThresholdSoft,
-                isLow: isNegative || isScoreLow || isThresholdLow,
-                isPvStore: isNegative || isThresholdLow || isScorePvStore,
-                isHigh: (score ?? 100) <= cfg.profile.highScoreMax,
-                grossSellCt: marketCt + cfg.revenueOffsetCt,
-                netSellCt
-            };
-        })
-        .filter(Boolean);
-    if (!annotated.length) {
-        return {available: false, grid_spread_ct_per_kwh: 0, grid_margin_pct: 0, grid_profit_ok: false, pv_shift_spread_ct_per_kwh: 0, pv_shift_margin_pct: 0, pv_shift_profit_ok: false};
-    }
-    const bestLow = annotated.reduce((best, item) => item.billingCt < best.billingCt ? item : best, annotated[0]);
-    const bestLowMarket = annotated.reduce((best, item) => item.netSellCt < best.netSellCt ? item : best, annotated[0]);
-    const bestHigh = annotated.reduce((best, item) => item.netSellCt > best.netSellCt ? item : best, annotated[0]);
-    const lowImportCost = bestLow.billingCt / Math.max(0.01, cfg.efficiency);
-    const gridSpread = bestHigh.netSellCt - lowImportCost - cfg.degradationCt - cfg.safetyMarginCt;
-    const gridMargin = (gridSpread / Math.max(1, Math.abs(lowImportCost))) * 100;
-    const gridProfitOk = gridSpread >= cfg.minProfitCt && gridMargin >= cfg.minMarginPct;
-    const pvShiftRevenue = bestHigh.netSellCt * cfg.efficiency;
-    const pvShiftOpportunityCt = Math.max(bestLowMarket.netSellCt, bestLowMarket.grossSellCt);
-    const pvShiftCostBasisCt = Math.abs(pvShiftOpportunityCt) + cfg.degradationCt + cfg.safetyMarginCt;
-    const pvSpread = pvShiftRevenue - pvShiftOpportunityCt - cfg.degradationCt - cfg.safetyMarginCt;
-    const pvMargin = (pvSpread / Math.max(1, pvShiftCostBasisCt)) * 100;
-    const pvProfitOk = pvSpread >= cfg.minProfitCt && pvMargin >= cfg.minMarginPct;
-    return {
-        available: true,
-        annotated,
-        minMarket,
-        maxMarket,
-        best_low_t: bestLow.slot.label,
-        best_low_market_t: bestLowMarket.slot.label,
-        best_high_t: bestHigh.slot.label,
-        best_low_billing_ct: bestLow.billingCt,
-        best_low_market_ct: bestLowMarket.marketCt,
-        best_low_net_sell_ct: bestLowMarket.netSellCt,
-        pv_shift_opportunity_ct: pvShiftOpportunityCt,
-        pv_shift_cost_basis_ct: pvShiftCostBasisCt,
-        best_high_market_ct: bestHigh.marketCt,
-        best_high_net_sell_ct: bestHigh.netSellCt,
-        best_high_effective_pv_sell_ct: pvShiftRevenue,
-        grid_spread_ct_per_kwh: gridSpread,
-        grid_margin_pct: gridMargin,
-        grid_profit_ok: gridProfitOk,
-        pv_shift_spread_ct_per_kwh: pvSpread,
-        pv_shift_margin_pct: pvMargin,
-        pv_shift_profit_ok: pvProfitOk
-    };
-}
-
 function directMarketingPreviewPalette(canvas) {
     const root = canvas?.closest?.('[data-direct-marketing-preview]') || canvas?.parentElement || document.documentElement;
     const style = window.getComputedStyle ? window.getComputedStyle(root) : null;
@@ -18805,415 +18583,6 @@ function directMarketingPreviewActionMeta(action, palette = null) {
         curtail_low_price_candidate: {label: 'Export begrenzen', color: p.curtailBg || 'rgba(220, 38, 38, 0.22)', badge: 'bg-danger'}
     };
     return map[action] || {label: action || 'Regelfrei', color: p.freeBg || 'rgba(100, 116, 139, 0.18)', badge: 'bg-secondary'};
-}
-
-function directMarketingPreviewSlotAction(item, cfg, economics) {
-    if (!item) return null;
-    if (item.isLow) {
-        const reason = item.isNegative ? 'negative_price' : (item.isThresholdLow ? 'threshold_below_eeg' : 'low_price');
-        const softThreshold = !!item.isThresholdSoft;
-        const hardExportLimit = !!(item.isNegative && (cfg.noExportNegative || cfg.lowPriceCurtailEnable));
-        const exportConstraint = {
-            export_constraint_class: hardExportLimit ? 'negative_hard' : (item.isNegative ? 'negative_allowed' : (softThreshold ? 'eeg_soft' : 'low_price_soft')),
-            hard_export_limit_active: hardExportLimit,
-            hard_export_limit_w: hardExportLimit ? (cfg.lowPriceCurtailEnable ? cfg.lowPriceCurtailLimitW : 0) : null,
-            export_constraint_scope: hardExportLimit ? 'grid_connection' : 'storage_priority',
-            pv_export_allowed: !hardExportLimit
-        };
-        if (cfg.mode === 'arbitrage') {
-            if (cfg.arbitrageReleaseAllowed && cfg.gridChargeEnable && cfg.maxGridChargeW > 0 && economics.grid_profit_ok) {
-                return {
-                    action: 'arbitrage_grid_charge_candidate',
-                    reason: 'profitable_low_price',
-                    max_power_w: cfg.maxGridChargeW,
-                    target_soc_pct: item.isNegative ? cfg.negativeChargeTarget : cfg.headroomCeiling,
-                    soc_ceiling_pct: cfg.headroomCeiling,
-                    ...exportConstraint
-                };
-            }
-            if (hardExportLimit) {
-                return {action: 'keep_headroom', reason, soc_ceiling_pct: cfg.headroomCeiling, curtailment_allowed: true, curtail_export_limit_w: exportConstraint.hard_export_limit_w, ...exportConstraint};
-            }
-        }
-        if (cfg.mode === 'eco' || cfg.mode === 'eco_plus') {
-            const headroomRequired = hardExportLimit;
-            const pvStoreProfitOk = economics.pv_shift_profit_ok || item.isNegative || item.isThresholdLow || headroomRequired;
-            if (!cfg.pvStoreEnable || !item.isPvStore || !pvStoreProfitOk) return null;
-            const maxPowerW = cfg.pvStoreMaxW > 0 ? cfg.pvStoreMaxW : cfg.maxChargeW;
-            const targetSoc = item.isNegative ? cfg.negativeChargeTarget : (softThreshold ? Math.min(cfg.targetSoc, cfg.headroomCeiling) : cfg.targetSoc);
-            return {
-                action: 'eco_plus_store_pv_candidate',
-                reason,
-                target_soc_pct: targetSoc,
-                ...(headroomRequired ? {soc_ceiling_pct: cfg.headroomCeiling, headroom_limited: true} : {}),
-                ...(maxPowerW > 0 ? {max_power_w: maxPowerW} : {}),
-                ...(cfg.pvStoreThresholdCt !== null ? {pv_store_threshold_ct: cfg.pvStoreThresholdCt} : {}),
-                pv_store_threshold_source: cfg.pvStoreThresholdSource,
-                pv_store_price_class: item.isNegative ? 'negative_price' : (softThreshold ? 'eeg_soft' : 'low_price'),
-                pv_store_soft_threshold: softThreshold,
-                pv_store_min_surplus_w: cfg.pvStoreMinSurplusW,
-                pv_store_import_guard_w: cfg.pvStoreImportGuardW,
-                pv_store_min_hold_s: cfg.pvStoreMinHoldS,
-                pv_store_ramp_step_w: cfg.pvStoreRampStepW,
-                pv_store_dc_only_enable: cfg.pvStoreDcOnlyEnable,
-                pv_store_external_ac_guard_w: cfg.pvStoreExternalAcGuardW,
-                pv_store_export_limit_guard_w: cfg.pvStoreExportLimitGuardW,
-                pv_store_export_limit_ramp_bypass_w: cfg.pvStoreExportLimitRampBypassW,
-                storage_action: 'pv_only_charge',
-                curtailment_allowed: hardExportLimit,
-                curtail_export_limit_w: hardExportLimit ? exportConstraint.hard_export_limit_w : 0,
-                ...exportConstraint,
-                economic_basis: 'pv_shift'
-            };
-        }
-        if (hardExportLimit) {
-            return {
-                action: 'keep_headroom',
-                reason,
-                soc_ceiling_pct: cfg.headroomCeiling,
-                curtailment_allowed: true,
-                curtail_export_limit_w: exportConstraint.hard_export_limit_w,
-                ...exportConstraint
-            };
-        }
-    }
-    if (!item.isHigh) return null;
-    if (cfg.mode === 'safe') {
-        return {action: 'safe_house_supply', reason: 'high_price_house_supply', max_power_w: 0};
-    }
-    if (cfg.mode === 'eco') {
-        return {action: 'eco_house_supply', reason: 'high_price_house_supply', max_power_w: 0};
-    }
-    if (cfg.mode === 'eco_plus') {
-        if (cfg.exportEnable && cfg.maxExportW > 0 && economics.pv_shift_profit_ok) {
-            return {action: 'eco_plus_export_candidate', reason: 'profitable_high_price', max_power_w: cfg.maxExportW, economic_basis: 'pv_shift', reserve_floor_soc_pct: cfg.reserveSoc};
-        }
-        return {action: 'eco_plus_house_supply', reason: 'high_price_house_supply', max_power_w: 0};
-    }
-    if (cfg.arbitrageReleaseAllowed && cfg.exportEnable && cfg.maxExportW > 0 && economics.grid_profit_ok) {
-        return {action: 'arbitrage_export_candidate', reason: 'profitable_high_price', max_power_w: cfg.maxExportW, reserve_floor_soc_pct: cfg.reserveSoc};
-    }
-    if (cfg.exportEnable && cfg.maxExportW > 0 && economics.pv_shift_profit_ok) {
-        return {action: 'eco_plus_export_candidate', reason: 'profitable_high_price', max_power_w: cfg.maxExportW, economic_basis: 'pv_shift', reserve_floor_soc_pct: cfg.reserveSoc};
-    }
-    return {action: 'eco_plus_house_supply', reason: 'high_price_house_supply', max_power_w: 0};
-}
-
-function directMarketingPreviewApplyNegativeHeadroom(slots, entries, cfg) {
-    if (!cfg.negativeHeadroomEnable || !['eco', 'eco_plus'].includes(cfg.mode) || !cfg.pvStoreEnable || (!cfg.noExportNegative && !cfg.lowPriceHeadroomEnable)) {
-        return {entries, count: 0};
-    }
-    const lookaheadMin = Math.max(0, Number(cfg.negativeHeadroomLookaheadMin || 0));
-    const minWindowMin = Math.max(0, Number(cfg.negativeHeadroomMinWindowMin || 0));
-    const minSurplusWh = Math.max(0, Number(cfg.negativeHeadroomMinSurplusWh || 0));
-    if (lookaheadMin <= 0 || minWindowMin <= 0) return {entries, count: 0};
-    const groups = [];
-    let current = null;
-    entries.forEach((entry, idx) => {
-        if (!entry || entry.action !== 'eco_plus_store_pv_candidate') return;
-        const isNegative = entry.reason === 'negative_price';
-        if (!isNegative && (!cfg.lowPriceHeadroomEnable || entry.reason !== 'low_price')) return;
-        const hours = storageCurvePreviewSlotHours(slots, idx);
-        const wh = Math.max(0, Number(entry.max_power_w || cfg.maxChargeW || 0)) * hours;
-        const kind = isNegative ? 'negative_price' : 'low_price';
-        if (current && current.kind === kind && idx <= current.lastIdx + 1) {
-            current.lastIdx = idx;
-            current.durationMin += hours * 60;
-            current.surplusWh += wh;
-            return;
-        }
-        current = {firstIdx: idx, lastIdx: idx, kind, durationMin: hours * 60, surplusWh: wh};
-        groups.push(current);
-    });
-    const eligible = groups.filter(group => group.durationMin + 0.001 >= minWindowMin && group.surplusWh + 1 >= minSurplusWh);
-    if (!eligible.length) return {entries, count: 0};
-    let count = 0;
-    const adjusted = entries.slice();
-    adjusted.forEach((entry, idx) => {
-        if (!entry) return;
-        const group = eligible.find(candidate => {
-            if (candidate.firstIdx <= idx) return false;
-            const deltaMin = (candidate.firstIdx - idx) * storageCurvePreviewSlotHours(slots, idx) * 60;
-            return deltaMin > 0 && deltaMin <= lookaheadMin;
-        });
-        if (!group) return;
-        if (entry.action === 'eco_plus_store_pv_candidate' && (group.kind !== 'negative_price' || entry.reason === 'negative_price')) return;
-        const requiredPct = storageCurvePreviewClamp((group.surplusWh / Math.max(1, cfg.capKwh * 1000)) * 100 + cfg.negativeHeadroomBufferPct, 0, 100);
-        const ceiling = storageCurvePreviewClamp(Math.min(cfg.headroomCeiling, 100 - requiredPct), cfg.reserveSoc, 100);
-        adjusted[idx] = {
-            ...entry,
-            action: 'eco_plus_negative_headroom_hold',
-            reason: group.kind === 'negative_price' ? 'negative_price_headroom' : 'low_price_headroom',
-            max_power_w: 0,
-            soc_ceiling_pct: ceiling,
-            headroom_limited: true,
-            negative_headroom_limited: group.kind === 'negative_price',
-            pv_store_headroom_limited: true,
-            pv_store_headroom_next_reason: group.kind,
-            negative_headroom_window_min: Math.round(group.durationMin * 10) / 10,
-            negative_headroom_forecast_surplus_wh: Math.round(group.surplusWh),
-            negative_headroom_required_pct: Math.round(requiredPct * 10) / 10,
-            negative_headroom_next_start_idx: group.firstIdx,
-            storage_action: 'charge_block_auto_limit'
-        };
-        count += 1;
-    });
-    return {entries: adjusted, count};
-}
-
-function directMarketingPreviewGroupWindows(entries) {
-    const groups = [];
-    entries.forEach((entry, idx) => {
-        if (!entry || !entry.action) return;
-        const current = groups[groups.length - 1];
-        const mergeable = current
-            && current.action === entry.action
-            && current.reason === entry.reason
-            && current.lastIndex === idx - 1
-            && current.max_power_w === entry.max_power_w
-            && current.target_soc_pct === entry.target_soc_pct
-            && current.soc_ceiling_pct === entry.soc_ceiling_pct
-            && current.curtailment_allowed === entry.curtailment_allowed
-            && current.curtail_export_limit_w === entry.curtail_export_limit_w
-            && current.export_constraint_class === entry.export_constraint_class
-            && current.hard_export_limit_active === entry.hard_export_limit_active
-            && current.hard_export_limit_w === entry.hard_export_limit_w
-            && current.export_constraint_scope === entry.export_constraint_scope
-            && current.pv_export_allowed === entry.pv_export_allowed
-            && current.headroom_limited === entry.headroom_limited
-            && current.negative_headroom_next_start_idx === entry.negative_headroom_next_start_idx
-            && current.negative_headroom_required_pct === entry.negative_headroom_required_pct
-            && current.pv_store_headroom_next_reason === entry.pv_store_headroom_next_reason;
-        if (!mergeable) {
-            groups.push({
-                action: entry.action,
-                reason: entry.reason,
-                start: directMarketingPreviewLabelAt(entry.slot.t),
-                end: entry.endLabel || entry.slot.label,
-                startT: entry.slot.t,
-                endT: entry.slot.t,
-                lastIndex: idx,
-                slot_count: 1,
-                max_power_w: entry.max_power_w,
-                target_soc_pct: entry.target_soc_pct,
-                soc_ceiling_pct: entry.soc_ceiling_pct,
-                curtailment_allowed: entry.curtailment_allowed,
-                curtail_export_limit_w: entry.curtail_export_limit_w,
-                export_constraint_class: entry.export_constraint_class,
-                hard_export_limit_active: entry.hard_export_limit_active,
-                hard_export_limit_w: entry.hard_export_limit_w,
-                export_constraint_scope: entry.export_constraint_scope,
-                pv_export_allowed: entry.pv_export_allowed,
-                economic_basis: entry.economic_basis,
-                headroom_limited: entry.headroom_limited,
-                negative_headroom_limited: entry.negative_headroom_limited,
-                pv_store_headroom_limited: entry.pv_store_headroom_limited,
-                pv_store_headroom_next_reason: entry.pv_store_headroom_next_reason,
-                negative_headroom_next_start_idx: entry.negative_headroom_next_start_idx,
-                negative_headroom_window_min: entry.negative_headroom_window_min,
-                negative_headroom_forecast_surplus_wh: entry.negative_headroom_forecast_surplus_wh,
-                negative_headroom_required_pct: entry.negative_headroom_required_pct,
-                energy_limited: !!entry.energy_limited,
-                market: [entry.marketCt],
-                net_sell: [entry.netSellCt],
-                billing: [entry.billingCt],
-                score: [entry.score]
-            });
-            return;
-        }
-        current.end = entry.endLabel || entry.slot.label;
-        current.endT = entry.slot.t;
-        current.lastIndex = idx;
-        current.slot_count += 1;
-        current.energy_limited = current.energy_limited || !!entry.energy_limited;
-        current.market.push(entry.marketCt);
-        current.net_sell.push(entry.netSellCt);
-        current.billing.push(entry.billingCt);
-        current.score.push(entry.score);
-    });
-    groups.forEach(group => {
-        const avg = values => {
-            const finite = values.map(value => Number(value)).filter(value => Number.isFinite(value));
-            return finite.length ? finite.reduce((sum, value) => sum + value, 0) / finite.length : null;
-        };
-        group.avg_market_ct = avg(group.market);
-        group.avg_net_sell_ct = avg(group.net_sell);
-        group.avg_billing_ct = avg(group.billing);
-        group.avg_score = avg(group.score);
-    });
-    return groups;
-}
-
-function directMarketingPreviewPrioritizeExportEntries(slots, storageResult, entries, cfg) {
-    const exportActions = new Set(['eco_plus_export_candidate', 'arbitrage_export_candidate']);
-    const candidates = [];
-    entries.forEach((entry, idx) => {
-        if (!entry || !exportActions.has(entry.action)) return;
-        const hours = storageCurvePreviewSlotHours(slots, idx);
-        const maxPowerW = Math.max(0, Number(entry.max_power_w || 0));
-        const energyKwh = (maxPowerW * hours) / 1000;
-        if (energyKwh <= 0.001) return;
-        candidates.push({
-            idx,
-            energyKwh,
-            maxPowerW,
-            netSellCt: Number.isFinite(Number(entry.netSellCt)) ? Number(entry.netSellCt) : Number(entry.marketCt || 0),
-            marketCt: Number.isFinite(Number(entry.marketCt)) ? Number(entry.marketCt) : 0,
-            t: slots[idx]?.t ?? idx
-        });
-    });
-    if (!candidates.length) return {entries, energyLimitedSlots: 0};
-
-    const targetFloor = cfg.morningTarget !== null
-        ? Math.max(cfg.reserveSoc, cfg.morningTarget)
-        : cfg.reserveSoc;
-    const preview = storageResult?.preview || [];
-    let soc = directMarketingPreviewInitialSoc(slots, preview, cfg);
-    const naturalState = {balanceW: null};
-    const socBefore = [];
-    for (let i = 0; i < slots.length; i++) {
-        socBefore[i] = soc;
-        const slot = slots[i];
-        const hours = storageCurvePreviewSlotHours(slots, i);
-        const entry = entries[i];
-        if (entry?.action === 'arbitrage_grid_charge_candidate') {
-            const gainPct = ((Math.max(0, cfg.maxGridChargeW) * hours * cfg.efficiency) / 1000) / cfg.capKwh * 100;
-            soc = storageCurvePreviewClamp(soc + gainPct, 0, entry.target_soc_pct ?? cfg.negativeChargeTarget);
-        } else if (entry?.action === 'keep_headroom' || entry?.action === 'eco_plus_negative_headroom_hold' || (entry?.action === 'eco_plus_store_pv_candidate' && Number.isFinite(Number(entry.soc_ceiling_pct)))) {
-            const naturalSoc = storageCurvePreviewNaturalSoc(soc, slot, hours, cfg.capKwh, naturalState);
-            soc = directMarketingPreviewApplyHeadroomCeiling(soc, naturalSoc, entry.soc_ceiling_pct ?? cfg.headroomCeiling);
-        } else if (entry?.action === 'eco_plus_store_pv_candidate') {
-            const naturalSoc = storageCurvePreviewNaturalSoc(soc, slot, hours, cfg.capKwh, naturalState);
-            const targetSoc = Number.isFinite(Number(entry.target_soc_pct)) ? Number(entry.target_soc_pct) : cfg.targetSoc;
-            soc = storageCurvePreviewClamp(naturalSoc, 0, targetSoc);
-        } else if (!entry || entry.action === 'safe_house_supply' || entry.action === 'eco_house_supply' || entry.action === 'eco_plus_house_supply') {
-            soc = storageCurvePreviewNaturalSoc(soc, slot, hours, cfg.capKwh, naturalState);
-        }
-        soc = storageCurvePreviewClamp(soc, 0, 100);
-    }
-
-    const availableKwh = Math.max(
-        0,
-        ...candidates.map(candidate => ((Math.max(0, (socBefore[candidate.idx] ?? soc) - targetFloor) / 100) * cfg.capKwh))
-    );
-    const cycleLimitKwh = cfg.maxCyclesPerDay > 0 ? cfg.capKwh * cfg.maxCyclesPerDay : availableKwh;
-    let budgetKwh = Math.min(availableKwh, cycleLimitKwh);
-    const selected = new Map();
-    candidates
-        .slice()
-        .sort((a, b) => (b.netSellCt - a.netSellCt) || (b.marketCt - a.marketCt) || (b.t - a.t))
-        .forEach(candidate => {
-            if (budgetKwh <= 0.02) return;
-            const takeKwh = Math.min(candidate.energyKwh, budgetKwh);
-            if (takeKwh <= 0.02) return;
-            selected.set(candidate.idx, takeKwh);
-            budgetKwh -= takeKwh;
-        });
-
-    let energyLimitedSlots = 0;
-    const adjusted = entries.map((entry, idx) => {
-        if (!entry || !exportActions.has(entry.action)) return entry;
-        const takeKwh = selected.get(idx) || 0;
-        const hours = storageCurvePreviewSlotHours(slots, idx);
-        if (takeKwh <= 0.02 || hours <= 0) {
-            energyLimitedSlots += 1;
-            return {
-                ...entry,
-                action: 'eco_plus_house_supply',
-                reason: 'reserve_for_higher_profit',
-                max_power_w: 0,
-                energy_limited: true
-            };
-        }
-        const originalW = Math.max(0, Number(entry.max_power_w || 0));
-        const nextPowerW = Math.round(Math.min(originalW, (takeKwh * 1000) / Math.max(0.01, hours)));
-        if ((nextPowerW + 1) < originalW) {
-            energyLimitedSlots += 1;
-            return {...entry, max_power_w: nextPowerW, energy_limited: true};
-        }
-        return entry;
-    });
-    return {entries: adjusted, energyLimitedSlots};
-}
-
-function directMarketingPreviewInitialSoc(slots, preview, cfg) {
-    const slotSoc = slots.find(slot => Number.isFinite(Number(slot.soc)))?.soc;
-    if (Number.isFinite(Number(slotSoc))) {
-        return storageCurvePreviewClamp(Number(slotSoc), 0, 100);
-    }
-    const previewSoc = (preview || []).find(value => Number.isFinite(Number(value)));
-    if (Number.isFinite(Number(previewSoc))) {
-        return storageCurvePreviewClamp(Number(previewSoc), 0, 100);
-    }
-    return storageCurvePreviewClamp(cfg.targetSoc, 0, 100);
-}
-
-function directMarketingPreviewApplyHeadroomCeiling(currentSoc, naturalSoc, ceilingSoc) {
-    const current = storageCurvePreviewClamp(Number(currentSoc), 0, 100);
-    const natural = storageCurvePreviewClamp(Number(naturalSoc), 0, 100);
-    const ceiling = storageCurvePreviewClamp(Number(ceilingSoc), 0, 100);
-    return storageCurvePreviewClamp(Math.min(natural, Math.max(current, ceiling)), 0, 100);
-}
-
-function directMarketingPreviewSimSoc(slots, storageResult, entries, cfg) {
-    const preview = storageResult?.preview || [];
-    let soc = directMarketingPreviewInitialSoc(slots, preview, cfg);
-    const adjustedEntries = entries.map(entry => entry ? {...entry} : null);
-    const values = [];
-    let energyLimitedSlots = 0;
-    const naturalState = {balanceW: null};
-    for (let i = 0; i < slots.length; i++) {
-        const slot = slots[i];
-        const base = Number.isFinite(Number(preview[i])) ? Number(preview[i]) : soc;
-        const hours = storageCurvePreviewSlotHours(slots, i);
-        let entry = adjustedEntries[i];
-        if (entry?.action === 'arbitrage_grid_charge_candidate') {
-            const gainPct = ((cfg.maxGridChargeW * hours * cfg.efficiency) / 1000) / cfg.capKwh * 100;
-            soc = storageCurvePreviewClamp(soc + gainPct, 0, entry.target_soc_pct ?? cfg.negativeChargeTarget);
-        } else if (entry?.action === 'eco_plus_export_candidate' || entry?.action === 'arbitrage_export_candidate') {
-            const targetFloor = cfg.morningTarget !== null
-                ? Math.max(cfg.reserveSoc, cfg.morningTarget)
-                : cfg.reserveSoc;
-            const dropPct = ((Math.max(0, entry.max_power_w || cfg.maxExportW) * hours) / 1000) / cfg.capKwh * 100;
-            const availablePct = Math.max(0, soc - targetFloor);
-            if (availablePct <= 0.05) {
-                entry = {
-                    ...entry,
-                    action: 'eco_plus_house_supply',
-                    reason: 'reserve_floor_reached',
-                    max_power_w: 0,
-                    energy_limited: true
-                };
-                adjustedEntries[i] = entry;
-                energyLimitedSlots += 1;
-                soc = storageCurvePreviewClamp(soc, 0, 100);
-            } else {
-                const effectiveDropPct = Math.min(dropPct, availablePct);
-                soc = storageCurvePreviewClamp(soc - effectiveDropPct, targetFloor, 100);
-                if (effectiveDropPct + 0.001 < dropPct) {
-                    entry.energy_limited = true;
-                    entry.max_power_w = Math.round((effectiveDropPct / 100) * cfg.capKwh * 1000 / Math.max(0.01, hours));
-                    energyLimitedSlots += 1;
-                }
-            }
-        } else if (entry?.action === 'keep_headroom' || entry?.action === 'eco_plus_negative_headroom_hold' || (entry?.action === 'eco_plus_store_pv_candidate' && Number.isFinite(Number(entry.soc_ceiling_pct)))) {
-            const naturalSoc = storageCurvePreviewNaturalSoc(soc, slot, hours, cfg.capKwh, naturalState);
-            soc = directMarketingPreviewApplyHeadroomCeiling(soc, naturalSoc, entry.soc_ceiling_pct ?? cfg.headroomCeiling);
-        } else if (entry?.action === 'eco_plus_store_pv_candidate') {
-            const naturalSoc = storageCurvePreviewNaturalSoc(soc, slot, hours, cfg.capKwh, naturalState);
-            const targetSoc = Number.isFinite(Number(entry.target_soc_pct)) ? Number(entry.target_soc_pct) : cfg.targetSoc;
-            soc = storageCurvePreviewClamp(naturalSoc, 0, targetSoc);
-        } else if (entry?.action === 'safe_house_supply' || entry?.action === 'eco_house_supply' || entry?.action === 'eco_plus_house_supply') {
-            const naturalSoc = storageCurvePreviewNaturalSoc(soc, slot, hours, cfg.capKwh, naturalState);
-            soc = storageCurvePreviewClamp(naturalSoc, 0, 100);
-        }
-        if (!entry && Number.isFinite(Number(base))) {
-            soc = storageCurvePreviewNaturalSoc(soc, slot, hours, cfg.capKwh, naturalState);
-        }
-        soc = storageCurvePreviewClamp(soc, 0, 100);
-        values.push(soc);
-    }
-    return {values, entries: adjustedEntries, energyLimitedSlots};
 }
 
 function directMarketingPreviewPlanFromData(data) {
@@ -19441,110 +18810,6 @@ function directMarketingPreviewCompute(data, storageResult = null) {
         summary: 'Kein frischer kanonischer DV-Plan verfügbar. Die frühere lokale Browser-Neuberechnung ist deaktiviert; angezeigt werden keine erfundenen Verkaufs-, Lade- oder Headroomfenster.',
         state: 'blocked',
         source: 'canonical_plan_missing'
-    };
-}
-
-/* Historische lokale Simulationslogik bleibt vorerst als Referenz im
-   Quelltext, ist aber ohne einen ausdrücklich typisierten
-   Konfigurationssimulationsvertrag nicht mehr aufrufbar. */
-function directMarketingPreviewComputeLocalSimulation(data, storageResult = null) {
-    const cfg = directMarketingPreviewReadConfig();
-    const baseSlots = storageResult?.slots?.length ? storageResult.slots : storageCurvePreviewSlots(data || {});
-    const marketRange = directMarketingPreviewMarketRange(baseSlots);
-    const slots = marketRange ? baseSlots.slice(marketRange.first, marketRange.last + 1) : baseSlots.slice();
-    const alignedStorageResult = storageResult && marketRange
-        ? {
-            ...storageResult,
-            slots,
-            preview: Array.isArray(storageResult.preview)
-                ? storageResult.preview.slice(marketRange.first, marketRange.last + 1)
-                : storageResult.preview
-        }
-        : storageResult;
-    if (slots.length < 4) {
-        return {active: false, cfg, slots, entries: [], windows: [], dvSoc: [], economics: {}, summary: 'Zu wenige Prognosedaten für die Direktvermarktungs-Vorschau.', state: 'blocked'};
-    }
-    const economics = directMarketingPreviewEconomics(slots, cfg);
-    if (!economics.available) {
-        return {active: false, cfg, slots, entries: [], windows: [], dvSoc: [], economics, summary: 'Keine Börsenpreise für die Direktvermarktungs-Vorschau verfügbar.', state: 'blocked'};
-    }
-    const entries = new Array(slots.length).fill(null);
-    economics.annotated.forEach(item => {
-        const idx = slots.indexOf(item.slot);
-        if (idx < 0) return;
-        const action = directMarketingPreviewSlotAction(item, cfg, economics);
-        if (!action) return;
-        const endLabel = directMarketingPreviewLabelAt(item.slot.t + (storageCurvePreviewSlotHours(slots, idx) * 60));
-        entries[idx] = {...action, slot: item.slot, endLabel, marketCt: item.marketCt, billingCt: item.billingCt, score: item.score, netSellCt: item.netSellCt};
-    });
-    const headroomAdjusted = directMarketingPreviewApplyNegativeHeadroom(slots, entries, cfg);
-    const prioritized = directMarketingPreviewPrioritizeExportEntries(slots, alignedStorageResult, headroomAdjusted.entries, cfg);
-    const limited = directMarketingPreviewSimSoc(slots, alignedStorageResult, prioritized.entries, cfg);
-    const adjustedEntries = limited.entries;
-    const windows = directMarketingPreviewGroupWindows(adjustedEntries);
-    const dvSoc = limited.values;
-    const pvStoreWindows = windows.filter(w => w.action === 'eco_plus_store_pv_candidate').length;
-    const exportWindows = windows.filter(w => ['eco_plus_export_candidate', 'arbitrage_export_candidate'].includes(w.action)).length;
-    const gridWindows = windows.filter(w => w.action === 'arbitrage_grid_charge_candidate').length;
-    const blockers = [];
-    if (cfg.mode === 'arbitrage') blockers.push('Arbitrage ist derzeit nicht freigegeben');
-    if (cfg.mode === 'arbitrage' && (!cfg.gridChargeEnable || cfg.maxGridChargeW <= 0)) blockers.push('Netzladen nicht freigegeben');
-    const eegRiskBlocked = cfg.mode === 'arbitrage' && cfg.eegEnable && cfg.gridChargeEnable && cfg.exportEnable && !cfg.eegGridExportRiskAck;
-    if (eegRiskBlocked) blockers.push('EEG-Netzstrom-Risiko nicht bestätigt');
-    if (cfg.mode === 'eco' && !cfg.pvStoreEnable) blockers.push('PV-Speichern nicht freigegeben');
-    if (cfg.mode === 'eco_plus' && !cfg.pvStoreEnable && (!cfg.exportEnable || cfg.maxExportW <= 0)) blockers.push('PV-Speichern und Batterieeinspeisung nicht freigegeben');
-    if (cfg.mode === 'arbitrage' && (!cfg.exportEnable || cfg.maxExportW <= 0)) blockers.push('Batterieeinspeisung nicht freigegeben');
-    if (cfg.mode === 'eco_plus' && cfg.exportEnable && !economics.pv_shift_profit_ok) blockers.push('PV-Spread unter Schwelle');
-    if (cfg.mode === 'arbitrage' && cfg.arbitrageReleaseAllowed && !economics.grid_profit_ok) blockers.push('Grid-Spread unter Schwelle');
-    if (prioritized.energyLimitedSlots > 0) blockers.push('Verkaufsfenster nach Nettoerlös priorisiert');
-    if (headroomAdjusted.count > 0) blockers.push('Headroom vor Preisfenster priorisiert');
-    if (limited.energyLimitedSlots > 0) blockers.push('Verkaufsfenster durch Reserve gekürzt');
-    const variableFeeBasisValid = cfg.variableFeeBasis === 'sell_revenue'
-        || (cfg.variableFeeBasis === 'manual' && cfg.variableFeeBasisCt > 0)
-        || (cfg.variableFeeBasis === 'eeg_compensation' && Number.isFinite(cfg.eegCompensationCt));
-    if (cfg.feePct > 0 && !variableFeeBasisValid) blockers.push('Basis der variablen Gebühr fehlt');
-    if (!windows.length) blockers.push('keine passenden Preisfenster');
-    const summaryParts = [
-        `${directMarketingPreviewModeLabel(cfg.mode)} Shadow`,
-        `PV-Spread ${directMarketingPreviewFormatCt(economics.pv_shift_spread_ct_per_kwh)} (${directMarketingPreviewFormatPct(economics.pv_shift_margin_pct)})`,
-        `Grid-Spread ${directMarketingPreviewFormatCt(economics.grid_spread_ct_per_kwh)} (${directMarketingPreviewFormatPct(economics.grid_margin_pct)})`,
-        `Reserve ${directMarketingPreviewFormatPct(cfg.reserveSoc)}`
-    ];
-    if (cfg.pvStoreThresholdCt !== null) {
-        summaryParts.push(`PV-Schwelle ${directMarketingPreviewFormatCt(cfg.pvStoreThresholdCt)}`);
-    }
-    if (cfg.feePct > 0) {
-        const feeBasisLabel = cfg.variableFeeBasis === 'eeg_compensation'
-            ? 'EEG-/Marktprämienvergütung'
-            : (cfg.variableFeeBasis === 'manual' ? 'Vertragswert' : 'Verkaufserlös');
-        summaryParts.push(`Variable Gebühr ${cfg.feePct.toFixed(1).replace('.', ',')}% auf ${feeBasisLabel}`);
-    }
-    const serviceCostMultiplier = cfg.inputVatRecoverable ? 1 : 1 + (cfg.serviceVatPct / 100);
-    const monthlyFixedEffectiveEur = (
-        cfg.monthlyFeeEur + (cfg.installedKwp * cfg.balancingCostEurPerKwpMonth)
-    ) * serviceCostMultiplier;
-    if (monthlyFixedEffectiveEur > 0) {
-        summaryParts.push(`Fixkosten-Schätzung ${monthlyFixedEffectiveEur.toFixed(2).replace('.', ',')} €/Monat`);
-    }
-    if (cfg.balancingActualEurPerKwpMonth !== null && cfg.balancingActualEurPerKwpMonth >= 0 && cfg.installedKwp > 0) {
-        const actualEffectiveEur = cfg.installedKwp * cfg.balancingActualEurPerKwpMonth * serviceCostMultiplier;
-        summaryParts.push(`Ausgleichskosten tatsächlich ${actualEffectiveEur.toFixed(2).replace('.', ',')} €`);
-    }
-    if (pvStoreWindows > 0) summaryParts.push(`${pvStoreWindows} PV-Speicherfenster`);
-    if (exportWindows > 0) summaryParts.push(`${exportWindows} Verkaufsfenster`);
-    if (gridWindows > 0) summaryParts.push(`${gridWindows} Netzladefenster`);
-    if (blockers.length) summaryParts.push(`Blocker: ${blockers.join(', ')}`);
-    const state = eegRiskBlocked ? 'blocked' : ((pvStoreWindows > 0 || exportWindows > 0 || gridWindows > 0) ? 'profit' : (blockers.length ? 'blocked' : 'neutral'));
-    return {
-        active: windows.length > 0,
-        cfg,
-        slots,
-        entries: adjustedEntries,
-        windows,
-        dvSoc,
-        economics,
-        summary: `${summaryParts.join(' | ')}. Nach dem Speichern kann der Storage-Manager-Owner aktiv werden; die Vorschau sendet selbst keine Befehle.`,
-        state
     };
 }
 

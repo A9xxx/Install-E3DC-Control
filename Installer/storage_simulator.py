@@ -3050,6 +3050,51 @@ class StorageSimulator:
             ),
         )
 
+    def _new_storage_regulation_leads(self):
+        """Neue Speicherregelung eingeschaltet (Regel wie ``speicherkern_fuehrung`` im Speicherdienst).
+
+        Für sie schafft das Vorentladen bei jeder Speichergröße nur den Platz, der für die Abregelung fehlt. Die
+        Ladekurve samt Komfort-Untergrenze großer Speicher bleibt dieselbe.
+        """
+        return self._cfg_bool(self.v4_config.get("speicherkern_fuehrung_enable"), False) and (
+            not self._cfg_bool(self.v4_config.get("direct_marketing_enable"), False)
+            or self._cfg_bool(self.v4_config.get("speicherkern_fuehrung_dv_test_enable"), False))
+
+    @staticmethod
+    def _predump_missing_room(
+        pressure_wh,
+        charged_share,
+        soc_before_curve,
+        min_soc,
+        target_soc,
+        capacity_wh,
+        regelbuffer_wh,
+        min_need_wh=300.0,
+    ):
+        """Fehlender Platz am Ende des Entladefensters, bezogen auf den Beginn der Abregelung.
+
+        ``charged_share`` ist der Anteil der Tageskurve, der bis dahin schon geladen ist: Um ihn füllt die Kurve
+        den Platz wieder auf, vorher muss er entsprechend größer sein. Dafür wird höchstens doppelt so viel Platz
+        gerechnet, wie der Druck braucht: Hat die Kurve bis dahin schon mehr als die Hälfte geladen, ginge für wenig
+        gerettete Sonne viel Strom aus dem Akku ins Netz, und an einem trüberen Tag fehlte er am Abend. Beginnt der
+        Druck erst nach dem Kurvenende, ist der ganze Platz schon wieder voll: Dann gibt es kein Vorentladen.
+        ``soc_before_curve`` enthält den Hausverbrauch bis zum Fensterende bereits.
+        """
+        keep = 1.0 - float(charged_share)
+        if keep > 0.0:
+            keep = max(0.5, keep)
+        free_wh = (float(target_soc) - float(soc_before_curve)) * capacity_wh / 100.0
+        need_wh = max(0.0, pressure_wh / keep - free_wh) if keep > 0.0 else 0.0
+        dump_wh = 0.0
+        if need_wh >= min_need_wh:
+            dump_wh = min(max(0.0, float(soc_before_curve) - float(min_soc)) * capacity_wh / 100.0,
+                          (pressure_wh + regelbuffer_wh) / keep - free_wh)
+        return {
+            "safe_headroom_wh": max(0.0, pressure_wh - need_wh),
+            "need_without_buffer_wh": need_wh,
+            "dump_target_wh": dump_wh,
+        }
+
     @staticmethod
     def _adaptive_headroom_band(
         target_timeline,
@@ -6631,8 +6676,10 @@ class StorageSimulator:
                             _old_raw_pressure_wh,
                             self.capacity_wh * _old_regelbuffer_pct / 100.0,
                         )
-                        _old_adaptive_floor_invalid = _old_curve_soc < _old_adaptive_min_soc - 0.5
                         _old_price_dump = (_old_meta.get("negative_price_hold") or {}).get("grid_discharge") is True
+                        # Beim Vorentladen nur um den fehlenden Platz gibt es diese Unterkante nicht.
+                        _old_adaptive_floor_invalid = _old_curve_soc < _old_adaptive_min_soc - 0.5 and (
+                            _old_price_dump or self.hard_predump_enabled or not self._new_storage_regulation_leads())
                         _price_dump_now = self._negative_price_dump(
                             midnight_today,
                             [s for s in timeline if midnight_today <= s["ts"] < midnight_today + 86400000],
@@ -6771,6 +6818,61 @@ class StorageSimulator:
 
         # Alias fuer Section 6 (Kurvenstart-Fix nach Dump)
         _existing_dump_active = _dump_lock_today
+
+        # Der Storage Manager öffnet die EMS-Ladegrenze vor dem Freilauf
+        # bereits weich. Der Simulator-Puffer bleibt deshalb nur noch ein
+        # Prognose-/Sonnenuntergangspuffer. Relevant ist nicht das letzte
+        # 200-W-Restlicht, sondern der letzte nutzbare Überschuss, damit kleine
+        # Speicher das Abendziel nicht erst in einer optimistischen Abendfahne
+        # erreichen sollen.
+        _default_relevant_surplus_w = max(500.0, min(900.0, float(self.max_charge_w) * 0.12))
+        _curve_relevant_surplus_w = max(
+            200.0,
+            min(
+                2500.0,
+                self._safe_float(
+                    self.v4_config.get("storage_curve_relevant_surplus_w", _default_relevant_surplus_w),
+                    _default_relevant_surplus_w,
+                ),
+            ),
+        )
+
+        if self._forecast_only_curve_enabled():
+            _curve_tail_frontload_factor = max(
+                1.0,
+                min(
+                    2.5,
+                    self._safe_float(
+                        self.v4_config.get("storage_forecast100_tail_frontload_factor", 1.0),
+                        1.0,
+                    ),
+                ),
+            )
+        else:
+            _curve_tail_frontload_factor = max(
+                1.0,
+                min(
+                    2.5,
+                    self._safe_float(self.v4_config.get("storage_curve_tail_frontload_factor", 1.35), 1.35),
+                ),
+            )
+
+        def _slot_charge_w(s):
+            """Wetter/ML-Nettoenergie fuer eine glatte Sollkurve."""
+            raw_surplus_w = (
+                float(s.get('pv_w', 0))
+                - float(s.get('home_w', 0))
+                - float(s.get('wp_w', 0))
+                - float(s.get('climate_w', 0))
+                - _slot_planned_load_w(s)
+            )
+            weather_w = min(float(self.max_charge_w), max(0.0, raw_surplus_w))
+            planned_w = 0.0
+            if 'target_charge_w' in s:
+                planned_w = max(0.0, float(s.get('target_charge_w', 0)))
+            elif float(s.get('charge_w', 0)) > 0:
+                planned_w = max(0.0, float(s.get('charge_w', 0)))
+            return max(weather_w, planned_w)
 
         for day_ms in days:
             day_end_ms = day_ms + 86400000
@@ -6918,6 +7020,7 @@ class StorageSimulator:
             first_pressure_ts = None
             soc_at_first_pressure = None
             raw_clipping_pressure_wh = 0.0
+            druck_bis = []
             unavoidable_clipping_wh = 0.0
             for s in day_slots:
                 slot_hours = remaining_h(s)
@@ -6952,6 +7055,7 @@ class StorageSimulator:
                 if preventable_pressure_w > 0.0 and first_pressure_ts is None:
                     first_pressure_ts = s["ts"]
                     soc_at_first_pressure = hw_soc
+                druck_bis.append((s["ts"], raw_clipping_pressure_wh))
                 raw_clipping_pressure_wh += preventable_pressure_w * slot_hours
                 unavoidable_clipping_wh += unavoidable_pressure_w * slot_hours
                 hw_surplus = s["pv_w"] - home_sink_w - wp_sink_w
@@ -6990,8 +7094,18 @@ class StorageSimulator:
             # soll der Akku nicht exakt auf Kante geplant werden.
             regelbuffer_pct  = max(0.0, self._safe_float(self.v4_config.get("eco_dump_regelbuffer_pct", 2.0), 2.0))
             regelbuffer_wh   = 0.0 if day_ms in _dump_price_by_day else self.capacity_wh * regelbuffer_pct / 100.0
+            # Aktiver Pre-Dump ist ein Vorab-Pfad und endet am Kurvenstart.
+            # Nach Kurvenstart darf nur noch die Ladekurve Speicherplatz halten.
+            predump_deadline_ts = _predump_deadline_ts(
+                day_ms,
+                pv_start_ts,
+                battery_full_ts=battery_full_ts,
+                morning_soc=self.morning_soc,
+                morning_hour=self.morning_hour,
+            )
             base_min_soc_allowed = max(0.0, min(100.0, float(self.predump_min_soc)))
-            min_soc_allowed = self._configured_predump_adaptive_min_soc(
+            only_missing_room = self._new_storage_regulation_leads() and day_ms not in _dump_price_by_day
+            min_soc_allowed = base_min_soc_allowed if only_missing_room else self._configured_predump_adaptive_min_soc(
                 base_min_soc_allowed,
                 raw_clipping_pressure_wh,
                 regelbuffer_wh,
@@ -7008,15 +7122,55 @@ class StorageSimulator:
                         float(start_soc_day),
                     )
                 )
-            max_dumpable_wh  = self.capacity_wh * max(0.0, start_soc_day - min_soc_allowed) / 100.0
-            headroom_need = self._predump_dump_need_from_headroom(
-                raw_clipping_pressure_wh,
-                soc_at_first_pressure,
-                self.target_soc,
-                self.capacity_wh,
-                regelbuffer_wh,
-                max_dumpable_wh,
-            )
+            # Bezug für das Ziel im laufenden Fenster; beim fehlenden Platz der Ladestand am Fensterende nach Hausverbrauch.
+            dump_from_soc = start_soc_day
+            if only_missing_room:
+                dump_from_soc = next((s.get("soc_start", start_soc_day) for s in day_slots
+                                      if s["ts"] >= predump_deadline_ts), start_soc_day)
+                pv_slots_ts = [s["ts"] for s in day_slots if s["pv_w"] > 100]
+                day_curve_end_ts = self._conservative_curve_end_ts(
+                    day_slots, pv_slots_ts[0], pv_slots_ts[-1], LADEENDE_OFFSET_MS, _curve_relevant_surplus_w)
+                if forecast_only_curve and self._cfg_bool(self.v4_config.get("storage_forecast100_late_full_guard_enable"), True):
+                    late_end_ts = self._forecast100_late_full_curve_end_ts(pv_slots_ts[0], pv_slots_ts[-1], LADEENDE_OFFSET_MS)
+                    if late_end_ts > day_curve_end_ts + 15 * 60000:
+                        day_curve_end_ts = late_end_ts
+                # Anteil der Tageskurve (0 = Start, 100 = Tagesziel) mit denselben Stundenpunkten und derselben
+                # Tagesziel-Glättung wie die veröffentlichte Kurve: Die Glättung lädt früher als die Energiesumme.
+                curve_start_ts = pv_slots_ts[0]
+                morning_ts = day_ms + max(0.0, min(23.75, float(self.morning_hour))) * 3600000
+                if self.morning_soc > 0 and not forecast_only_curve and curve_start_ts < morning_ts < day_curve_end_ts:
+                    curve_start_ts = morning_ts
+                curve_charge_wh = lambda until_ts: sum(_slot_charge_w(s) * 0.25 for s in day_slots if s["ts"] < until_ts)
+                curve_total_wh = max(1.0, curve_charge_wh(day_curve_end_ts))
+                curve_share = [{"ts": ts, "soc": 100.0 * curve_charge_wh(ts) / curve_total_wh}
+                               for ts in range(int(curve_start_ts), int(day_curve_end_ts), 3600000)]
+                curve_share[0]["soc"] = 0.0
+                curve_share.append({"ts": int(day_curve_end_ts), "soc": 100.0})
+                self._smooth_tail_target_anchors(
+                    curve_share, curve_start_ts, 100.0, frontload_factor=_curve_tail_frontload_factor)
+                # Platz am Kurvenstart, damit zu jedem Zeitpunkt des Drucks der restliche Druck noch hineinpasst. Die
+                # Komfort-Untergrenze großer Speicher lässt diesen Rest selbst frei und braucht hier keinen Zuschlag.
+                platz_wh = max(((raw_clipping_pressure_wh - vorher) / max(0.01, 1.0 - self._curve_soc_at_points(curve_share, ts) / 100.0)
+                                for ts, vorher in druck_bis if first_pressure_ts <= ts < day_curve_end_ts), default=0.0)
+                headroom_need = self._predump_missing_room(
+                    raw_clipping_pressure_wh,
+                    1.0 - raw_clipping_pressure_wh / platz_wh if platz_wh > 0.0 else 1.0,
+                    dump_from_soc,
+                    base_min_soc_allowed,
+                    self.target_soc,
+                    self.capacity_wh,
+                    regelbuffer_wh,
+                )
+            else:
+                max_dumpable_wh  = self.capacity_wh * max(0.0, start_soc_day - min_soc_allowed) / 100.0
+                headroom_need = self._predump_dump_need_from_headroom(
+                    raw_clipping_pressure_wh,
+                    soc_at_first_pressure,
+                    self.target_soc,
+                    self.capacity_wh,
+                    regelbuffer_wh,
+                    max_dumpable_wh,
+                )
             preventable_clipping_wh = headroom_need["need_without_buffer_wh"]
             safe_headroom_wh = headroom_need["safe_headroom_wh"]
             dump_wh_target = headroom_need["dump_target_wh"]
@@ -7039,16 +7193,6 @@ class StorageSimulator:
                 )
 
             now_ms      = time.time() * 1000
-            # Aktiver Pre-Dump ist ein Vorab-Pfad und endet am Kurvenstart.
-            # Nach Kurvenstart darf nur noch die Ladekurve Speicherplatz halten.
-            predump_deadline_ts = _predump_deadline_ts(
-                day_ms,
-                pv_start_ts,
-                battery_full_ts=battery_full_ts,
-                morning_soc=self.morning_soc,
-                morning_hour=self.morning_hour,
-            )
-
             predump_window_h_raw = self._safe_float(self.v4_config.get("pd_max_hours", 5.0), 5.0)
             predump_window_h = predump_window_h_raw if predump_window_h_raw > 0 else 5.0
             predump_window_start_ts = predump_deadline_ts - max(0.25, predump_window_h) * 3600000
@@ -7102,7 +7246,7 @@ class StorageSimulator:
             if not dump_slots:
                 hold_target_soc = max(
                     min_soc_allowed,
-                    start_soc_day - ((dump_wh_target / self.capacity_wh) * 100.0 if self.capacity_wh > 0 else 0.0),
+                    dump_from_soc - ((dump_wh_target / self.capacity_wh) * 100.0 if self.capacity_wh > 0 else 0.0),
                 )
                 _dump_target_soc_by_day[day_ms] = hold_target_soc
                 _dump_dump_wh_by_day[day_ms] = 0.0
@@ -7147,7 +7291,7 @@ class StorageSimulator:
             p_last  = _positive_dump_slots[-1].get("grid_dump_w", 0) if _positive_dump_slots else 0
             dump_target_soc = max(
                 min_soc_allowed,
-                start_soc_day - ((dumped_wh / self.capacity_wh) * 100.0 if self.capacity_wh > 0 else 0.0),
+                dump_from_soc - ((dumped_wh / self.capacity_wh) * 100.0 if self.capacity_wh > 0 else 0.0),
             )
             _dump_target_soc_by_day[day_ms] = dump_target_soc
             _dump_dump_wh_by_day[day_ms] = dumped_wh
@@ -7240,42 +7384,6 @@ class StorageSimulator:
         morning_soc_tl  = current_soc
         q_ratio         = None
         curve_end_ts    = None
-        # Der Storage Manager öffnet die EMS-Ladegrenze vor dem Freilauf
-        # bereits weich. Der Simulator-Puffer bleibt deshalb nur noch ein
-        # Prognose-/Sonnenuntergangspuffer. Relevant ist nicht das letzte
-        # 200-W-Restlicht, sondern der letzte nutzbare Überschuss, damit kleine
-        # Speicher das Abendziel nicht erst in einer optimistischen Abendfahne
-        # erreichen sollen.
-        _default_relevant_surplus_w = max(500.0, min(900.0, float(self.max_charge_w) * 0.12))
-        _curve_relevant_surplus_w = max(
-            200.0,
-            min(
-                2500.0,
-                self._safe_float(
-                    self.v4_config.get("storage_curve_relevant_surplus_w", _default_relevant_surplus_w),
-                    _default_relevant_surplus_w,
-                ),
-            ),
-        )
-        if self._forecast_only_curve_enabled():
-            _curve_tail_frontload_factor = max(
-                1.0,
-                min(
-                    2.5,
-                    self._safe_float(
-                        self.v4_config.get("storage_forecast100_tail_frontload_factor", 1.0),
-                        1.0,
-                    ),
-                ),
-            )
-        else:
-            _curve_tail_frontload_factor = max(
-                1.0,
-                min(
-                    2.5,
-                    self._safe_float(self.v4_config.get("storage_curve_tail_frontload_factor", 1.35), 1.35),
-                ),
-            )
         try:
             # PV-Start/-Ende: erster/letzter Slot mit pv_estimate > 100W.
             # Robustheit: Nach Sonnenuntergang hat der aktuelle Tag kein
@@ -8084,23 +8192,6 @@ class StorageSimulator:
                 # until_ts: Zeitpunkt bis zu dem integriert wird
                 # Basis immer morning_soc_tl + geplante Ladeenergie bis until_ts.
                 # (base_soc/base_ts Parameter entfernt - immer ab Tag-Start rechnen)
-                def _slot_charge_w(s):
-                    """Wetter/ML-Nettoenergie fuer eine glatte Sollkurve."""
-                    raw_surplus_w = (
-                        float(s.get('pv_w', 0))
-                        - float(s.get('home_w', 0))
-                        - float(s.get('wp_w', 0))
-                        - float(s.get('climate_w', 0))
-                        - _slot_planned_load_w(s)
-                    )
-                    weather_w = min(float(self.max_charge_w), max(0.0, raw_surplus_w))
-                    planned_w = 0.0
-                    if 'target_charge_w' in s:
-                        planned_w = max(0.0, float(s.get('target_charge_w', 0)))
-                    elif float(s.get('charge_w', 0)) > 0:
-                        planned_w = max(0.0, float(s.get('charge_w', 0)))
-                    return max(weather_w, planned_w)
-
                 def _energy_between(start_ts, end_ts):
                     return sum(
                         _slot_charge_w(s) * 0.25

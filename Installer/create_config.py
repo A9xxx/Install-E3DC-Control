@@ -280,7 +280,7 @@ def _standard_konfiguration():
         "WPMin": "", "WPMax": "", "heizstab": "0", "heizstab_ip": "",
         # Awattar
         "awattar": True, "awmwst": "19", "awnebenkosten": "15.915", "awaufschlag": "10",
-        "awland": "de", "awreserve": "20",
+        "awland": "de",
         # OpenMeteo und Prognose
         "openmeteo": True,
         "hoehe": str(DEFAULT_LATITUDE),
@@ -739,7 +739,6 @@ def write_e3dc_config(cfg, *, install_path=None, install_user=None):
             write_param(f, "awnebenkosten", cfg.get("awnebenkosten", ""), cfg["awattar"])
             write_param(f, "awaufschlag", cfg.get("awaufschlag", ""), cfg["awattar"])
             write_param(f, "awland", cfg.get("awland", ""), cfg["awattar"])
-            write_param(f, "awreserve", cfg.get("awreserve", ""), cfg["awattar"])
 
             # Telegram
             f.write("\n# Telegram Benachrichtigungen\n")

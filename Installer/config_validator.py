@@ -2576,11 +2576,6 @@ def validate_storage_config(
     pv_only_release_hold_message = (
         f"Mehr PV-Ladestrom oder ein Wiederanlauf nach einer Leistungsreduzierung wird erst nach {pv_only_release_hold_effective:g} s durchgehend ausreichender PV-Leistung freigegeben. Bei fehlender Leistungszuteilung wird sofort wieder angehalten."
     )
-    if pv_only_release_hold_configured is not None and pv_only_release_hold_configured < 30.0:
-        pv_only_release_hold_severity = "warning"
-        pv_only_release_hold_message = (
-            f'Die Wartezeit vor erneuter PV-Ladefreigabe liegt unter 30 s und wird auf 30 s angehoben, um häufiges Anhalten und Anlaufen zu vermeiden. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „PV-only Halt-Freigabe (s)“ prüfen.'
-        )
     wallbox["wb_pv_only_release_hold_s"] = _entry(
         key="wb_pv_only_release_hold_s",
         label='Wartezeit vor erneuter PV-Ladefreigabe',
@@ -2610,11 +2605,6 @@ def validate_storage_config(
     pv_only_stale_guard_message = (
         f"Kurze Datenlücken werden für {pv_only_stale_guard_effective:g} s überbrückt; die bisherige PV-Ladefreigabe bleibt währenddessen erhalten."
     )
-    if pv_only_stale_guard_configured is not None and not 10.0 <= pv_only_stale_guard_configured <= 300.0:
-        pv_only_stale_guard_severity = "warning"
-        pv_only_stale_guard_message = (
-            f'Die Überbrückungszeit bei kurz fehlenden Daten liegt außerhalb 10 bis 300 s; wirksam sind {pv_only_stale_guard_effective:g} s. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „PV-only Halt-Gnadenfrist (s)“ prüfen.'
-        )
     wallbox["wb_pv_only_hold_stale_guard_s"] = _entry(
         key="wb_pv_only_hold_stale_guard_s",
         label='Überbrückung kurzer Datenlücken bei PV-Ladefreigabe',

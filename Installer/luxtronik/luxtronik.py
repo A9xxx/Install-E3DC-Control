@@ -7,15 +7,6 @@ import threading
 import logging
 
 
-SHI_MODE_NO_INFLUENCE = 0
-SHI_MODE_SETPOINT = 1
-SHI_MODE_OFFSET = 2
-
-STATUS_OFF = 0
-STATUS_NO_DEMAND = 1
-STATUS_DEMAND = 2
-STATUS_ACTIVE = 3
-
 def _read_e3dc_config_value(key, default=None):
     """Liest einen Wert aus e3dc_v4.json (Single Source of Truth)."""
     try:

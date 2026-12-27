@@ -985,37 +985,6 @@ function applyPhysicalSocFilter(soc, bat) {
     return filtered.map(v => v !== null && v !== undefined ? Number(v.toFixed(2)) : v);
 }
 
-function applyForecastSocSmoothing(soc, startIndex = 0) {
-    if (!soc || soc.length < 5) return soc;
-
-    const values = soc.map(v => (v === null || v === undefined || Number.isNaN(Number(v))) ? null : Number(v));
-    const smoothed = [...values];
-    const weights = [1, 2, 3, 2, 1];
-    const start = Math.max(0, Math.min(values.length - 1, startIndex));
-
-    for (let i = start; i < values.length; i++) {
-        if (values[i] === null) {
-            smoothed[i] = values[i];
-            continue;
-        }
-
-        let total = 0;
-        let weightSum = 0;
-        for (let k = -2; k <= 2; k++) {
-            const idx = i + k;
-            if (idx < start || idx < 0 || idx >= values.length || values[idx] === null) continue;
-            const w = weights[k + 2];
-            total += values[idx] * w;
-            weightSum += w;
-        }
-        smoothed[i] = weightSum > 0 ? Math.max(0, Math.min(100, total / weightSum)) : values[i];
-    }
-
-    if (values[start] !== null) smoothed[start] = values[start];
-    if (values[values.length - 1] !== null) smoothed[values.length - 1] = values[values.length - 1];
-    return smoothed.map(v => v !== null && v !== undefined ? Number(v.toFixed(2)) : v);
-}
-
 function vehicleSocBadgeAgeText(ageSeconds) {
     if (ageSeconds === null || ageSeconds === undefined) return '';
     const age = Number(ageSeconds);
@@ -2326,44 +2295,6 @@ function storageTrajectoryViewModel(data = {}) {
         planId,
         base: storageBaseTrajectoryEvidence(rawBase, planId, status),
         directMarketing: directMarketingTrajectoryViewModel(data)
-    };
-}
-
-function directMarketingTrajectorySeriesForTimestamps(data, timestamps) {
-    const view = directMarketingTrajectoryViewModel(data);
-    const empty = () => Array.isArray(timestamps) ? timestamps.map(() => null) : [];
-    if (!['complete', 'actions_only'].includes(view.state) || !Array.isArray(timestamps)) {
-        return {view, soc: empty(), pvStoreW: empty(), economicExportW: empty(), headroomProjectionW: empty(), chargeBlock: empty()};
-    }
-    const slotIndexAt = ts => view.slots.findIndex(slot => slot.startTs <= ts && ts < slot.endTs);
-    const mapped = timestamps.map(rawTs => {
-        const ts = Number(rawTs);
-        if (!Number.isFinite(ts)) return null;
-        const slotIndex = slotIndexAt(ts);
-        if (slotIndex < 0) return null;
-        const slot = view.slots[slotIndex];
-        return {
-            slot,
-            soc: view.state === 'complete' ? slot.socStartPct : null,
-            pvStoreW: view.series.pvStoreW[slotIndex] ?? null,
-            economicExportW: view.series.economicExportW[slotIndex] ?? null,
-            headroomProjectionW: slot.plannedRole === 'projection'
-                && Number.isFinite(slot.projectionEffectiveStartTs)
-                && Number.isFinite(slot.projectionEffectiveDurationS)
-                && ts >= slot.projectionEffectiveStartTs
-                && ts < slot.projectionEffectiveStartTs + slot.projectionEffectiveDurationS * 1000
-                    ? (view.series.headroomProjectionW[slotIndex] ?? null)
-                    : null,
-            chargeBlock: view.series.chargeBlock[slotIndex] ?? null
-        };
-    });
-    return {
-        view,
-        soc: mapped.map(point => point ? point.soc : null),
-        pvStoreW: mapped.map(point => point ? point.pvStoreW : null),
-        economicExportW: mapped.map(point => point ? point.economicExportW : null),
-        headroomProjectionW: mapped.map(point => point ? point.headroomProjectionW : null),
-        chargeBlock: mapped.map(point => point ? point.chargeBlock : null)
     };
 }
 
@@ -3774,21 +3705,6 @@ function setRingText(id, text) {
     if (el) el.textContent = text;
 }
 
-function setRingSegment(id, value, maxValue, maxLength, dashOffset) {
-    const el = document.getElementById(id);
-    if (!el) return;
-    const raw = Math.abs(parseFloat(value) || 0);
-    if (raw < 20 || maxValue <= 0) {
-        el.style.strokeDasharray = '0 100';
-        el.style.opacity = '0';
-        return;
-    }
-    const length = Math.max(3, Math.min(maxLength, (raw / maxValue) * maxLength));
-    el.style.strokeDasharray = length.toFixed(1) + ' ' + (100 - length).toFixed(1);
-    el.style.strokeDashoffset = String(dashOffset);
-    el.style.opacity = '0.96';
-}
-
 function setRingPathSegment(id, length, offset) {
     const el = document.getElementById(id);
     if (!el) return;
@@ -3839,14 +3755,6 @@ function placeRingRow(rowId, listId) {
     const row = document.getElementById(rowId);
     const list = document.getElementById(listId);
     if (row && list && row.parentElement !== list) list.appendChild(row);
-}
-
-function pickMobileRingVehicle(data) {
-    const vehicles = Array.isArray(data && data.vehicles) ? data.vehicles : [];
-    if (vehicles.length === 0) return null;
-    const plugged = vehicles.find(v => v && (v.is_plugged_in === true || v.is_plugged_in === 1 || v.is_charging === true));
-    const withSoc = vehicles.find(v => v && vehicleSocKnown(v));
-    return plugged || withSoc || vehicles[0];
 }
 
 function updateMobileRingFlow(data, values) {
@@ -4514,18 +4422,6 @@ function directMarketingSelectedExportKwh(plan) {
     return energyWh > 0 ? energyWh / 1000 : 0;
 }
 
-function directMarketingBlockerSummary(reasons, limit = 2) {
-    if (!Array.isArray(reasons) || !reasons.length) return '';
-    const labels = reasons
-        .map(directMarketingBlockerLabel)
-        .filter(Boolean)
-        .filter((label, idx, arr) => arr.indexOf(label) === idx);
-    if (!labels.length) return '';
-    const shown = labels.slice(0, limit);
-    const rest = labels.length - shown.length;
-    return shown.join(', ') + (rest > 0 ? ` +${rest}` : '');
-}
-
 function directMarketingProfitText(value) {
     const n = parseFloat(value);
     if (!Number.isFinite(n)) return '';
@@ -4612,16 +4508,6 @@ function directMarketingKwhText(value) {
     const n = parseFloat(value);
     if (!Number.isFinite(n)) return '';
     return n.toLocaleString('de-DE', {minimumFractionDigits: 1, maximumFractionDigits: 1}) + ' kWh';
-}
-
-function directMarketingTopCountsText(counts, limit = 2, mapper = value => value) {
-    if (!counts || typeof counts !== 'object') return '';
-    const entries = Object.entries(counts)
-        .filter(([, count]) => parseFloat(count) > 0)
-        .sort((a, b) => parseFloat(b[1]) - parseFloat(a[1]))
-        .slice(0, limit)
-        .map(([key, count]) => mapper(key) + ' ' + Math.round(parseFloat(count)));
-    return entries.join(', ');
 }
 
 function directMarketingHtmlEscape(value) {
@@ -6776,157 +6662,6 @@ function renderDirectMarketingDashboardStatus(data = null) {
     }
 }
 
-function formatDirectMarketingDailyReportSummary(report, compact = false) {
-    if (!report || typeof report !== 'object' || !report.cycles) return '';
-    const windows = Array.isArray(report.windows) ? report.windows.length : 0;
-    const exportKwh = parseFloat(report.theoretical_export_kwh || 0);
-    const pvStoreKwh = parseFloat(report.theoretical_pv_store_kwh || 0);
-    const gridKwh = parseFloat(report.theoretical_grid_charge_kwh || 0);
-    const realExportKwh = parseFloat(report.real_export_kwh || 0);
-    const realPvStoreKwh = parseFloat(report.real_pv_store_kwh || 0);
-    const economics = report.latest_economics && typeof report.latest_economics === 'object' ? report.latest_economics : {};
-    const pvSpread = directMarketingProfitText(economics.pv_shift_spread_ct_per_kwh);
-    const gridSpread = directMarketingProfitText(economics.grid_spread_ct_per_kwh);
-    const blockerText = directMarketingTopCountsText(report.blocker_counts, compact ? 1 : 2, directMarketingBlockerLabel);
-    const energyParts = [];
-    if (realPvStoreKwh > 0) energyParts.push('Ist PV speichern ' + directMarketingKwhText(realPvStoreKwh));
-    if (realExportKwh > 0) energyParts.push('Ist Export ' + directMarketingKwhText(realExportKwh));
-    if (pvStoreKwh > 0) energyParts.push('Plan PV speichern ' + directMarketingKwhText(pvStoreKwh));
-    if (exportKwh > 0) energyParts.push('Plan Export ' + directMarketingKwhText(exportKwh));
-    if (gridKwh > 0) energyParts.push('Plan Netzladen ' + directMarketingKwhText(gridKwh));
-    if (!energyParts.length && windows > 0) energyParts.push(windows + ' Fenster');
-    const spreadParts = [];
-    if (pvSpread) spreadParts.push('PV ' + pvSpread);
-    if (gridSpread) spreadParts.push('Netz ' + gridSpread);
-    const prefix = compact ? 'DV-Report' : 'DV-Tagesreport';
-    const main = energyParts.length ? energyParts.join(', ') : 'noch keine Fenster';
-    const tail = [spreadParts.join(' | '), blockerText ? 'Begrenzt: ' + blockerText : ''].filter(Boolean).join(' | ');
-    return tail ? `${prefix}: ${main} | ${tail}` : `${prefix}: ${main}`;
-}
-
-function formatDirectMarketingDailyReportTitle(report) {
-    if (!report || typeof report !== 'object' || !report.cycles) return '';
-    const lines = [formatDirectMarketingDailyReportSummary(report, false)];
-    lines.push('Zyklen: ' + report.cycles + ' | Beobachtung: ' + (report.shadow_cycles || 0) + ' | aktiv: ' + (report.active_cycles || 0));
-    if (report.commands_allowed_cycles) lines.push('Steuerung erlaubt in Zyklen: ' + report.commands_allowed_cycles);
-    const modes = directMarketingTopCountsText(report.mode_counts, 4, directMarketingModeLabel);
-    if (modes) lines.push('Modi: ' + modes);
-    const actions = directMarketingTopCountsText(report.window_action_counts, 5, directMarketingActionLabel);
-    if (actions) lines.push('Fenster: ' + actions);
-    const blockers = directMarketingTopCountsText(report.blocker_counts, 5, directMarketingBlockerLabel);
-    if (blockers) lines.push('Begrenzt: ' + blockers);
-    if (report.best_pv_shift_spread_ct_per_kwh != null) lines.push('Bester PV-Verschiebespread: ' + directMarketingProfitText(report.best_pv_shift_spread_ct_per_kwh));
-    if (report.best_grid_spread_ct_per_kwh != null) lines.push('Bester Netz-Verschiebespread: ' + directMarketingProfitText(report.best_grid_spread_ct_per_kwh));
-    if (parseFloat(report.theoretical_window_profit_eur || 0) > 0) {
-        lines.push('Theoretischer Fensterwert: ' + parseFloat(report.theoretical_window_profit_eur).toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' EUR');
-    }
-    if (parseFloat(report.real_export_revenue_eur || 0) > 0) {
-        lines.push('Realisierter Exporterlös: ' + parseFloat(report.real_export_revenue_eur).toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' EUR');
-    }
-    if (parseFloat(report.real_expected_profit_eur || 0) !== 0) {
-        lines.push('Realisierte Policy-Marge: ' + parseFloat(report.real_expected_profit_eur).toLocaleString('de-DE', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' EUR');
-    }
-    return lines.filter(Boolean).join('\n');
-}
-
-function formatDirectMarketingMonitorSummary(monitor, plan = null, compact = false) {
-    if (!monitor || typeof monitor !== 'object') return '';
-    const modeRaw = String(monitor.mode || (plan && plan.mode) || 'off').toLowerCase();
-    const mode = directMarketingModeLabel(modeRaw);
-    const state = String(monitor.state || '').toLowerCase();
-    if (modeRaw === 'off' || monitor.enabled === false || state === 'off') {
-        return compact ? 'DV aus' : 'Direktvermarktung aus';
-    }
-    const shadow = monitor.shadow === true || monitor.commands_allowed === false;
-    const prefix = compact ? 'DV ' + mode : 'Direktvermarktung ' + mode;
-    const status = monitor.active === true ? ' aktiv' : (shadow ? ' Beobachtung' : '');
-    const windowEntry = monitor.current_window || (Array.isArray(monitor.upcoming_windows) ? monitor.upcoming_windows[0] : null);
-    const actionText = windowEntry ? directMarketingWindowText(windowEntry) : '';
-    const blockers = directMarketingBlockerSummary(monitor.blocked_reasons, compact ? 1 : 2);
-    const profit = directMarketingProfitText(monitor.expected_profit_ct_per_kwh);
-    const salesWindow = directMarketingSalesWindowContract(monitor, plan);
-    if (salesWindow.candidate) {
-        const margin = directMarketingMarginGateText(monitor, plan, salesWindow.action);
-        if (salesWindow.active) {
-            return `${prefix}: Verkaufsfenster aktiv${margin ? ' | ' + margin : ''}`;
-        }
-        return `${prefix}: keine Verkaufsfreigabe${margin ? ' | ' + margin : ''}`;
-    }
-    if (monitor.active === true && actionText) {
-        return `${prefix}${status}: ${actionText}${profit ? ' ' + profit : ''}`;
-    }
-    if (blockers) {
-        return `${prefix}${status}: ${blockers}${profit ? ' (' + profit + ')' : ''}`;
-    }
-    return actionText ? `${prefix}${status}: ${actionText}` : `${prefix}${status}: wartet`;
-}
-
-function formatDirectMarketingSummary(plan, compact = false) {
-    if (!plan || typeof plan !== 'object') return '';
-    const monitor = getDirectMarketingMonitor(null);
-    if (monitor && typeof monitor === 'object' && Object.keys(monitor).length) {
-        const monitorSummary = formatDirectMarketingMonitorSummary(monitor, plan, compact);
-        if (monitorSummary) return monitorSummary;
-    }
-    const mode = directMarketingModeLabel(plan.mode);
-    if (String(plan.mode || '').toLowerCase() === 'off' || plan.reason === 'disabled') {
-        return compact ? 'DV aus' : 'Direktvermarktung aus';
-    }
-    const shadow = plan.shadow === true || (plan.flags && plan.flags.commands_allowed === false);
-    const windows = Array.isArray(plan.windows) ? plan.windows : [];
-    const policy = plan.policy_decision && typeof plan.policy_decision === 'object' ? plan.policy_decision : {};
-    const budget = policy.storage_budget && typeof policy.storage_budget === 'object' ? policy.storage_budget : {};
-    const executableSale = policy.commands_allowed === true
-        && policy.blocked !== true
-        && String(policy.dv_target_state || '').toUpperCase() === 'FORCE_EXPORT'
-        && (parseFloat(budget.export_budget_w) || 0) > 0;
-    const nextWindow = executableSale && windows.length ? directMarketingWindowText(windows[0]) : '';
-    const prefix = compact ? 'DV ' + mode : 'Direktvermarktung ' + mode;
-    const suffix = shadow ? ' Beobachtung' : '';
-    return nextWindow ? `${prefix}${suffix}: ${nextWindow}` : `${prefix}${suffix}: keine Fenster`;
-}
-
-function formatDirectMarketingMonitorTitle(monitor, plan = null) {
-    if (!monitor || typeof monitor !== 'object') return '';
-    const lines = [formatDirectMarketingMonitorSummary(monitor, plan, false)];
-    lines.push('Regler: Speicherregelung');
-    lines.push('Plan: ' + directMarketingModeLabel((plan && plan.mode) || monitor.mode));
-    lines.push('Steuerung erlaubt: ' + (monitor.commands_allowed === true ? 'ja' : 'nein'));
-    if (monitor.current_action) lines.push('Aktuelles Fenster: ' + directMarketingActionLabel(monitor.current_action));
-    const reserve = monitor.reserve && typeof monitor.reserve === 'object' ? monitor.reserve : {};
-    const economics = monitor.economics && typeof monitor.economics === 'object' ? monitor.economics : {};
-    if (reserve.effective_min_soc_pct != null) lines.push('Reserve: ' + parseFloat(reserve.effective_min_soc_pct).toFixed(1).replace('.', ',') + ' %');
-    if (reserve.available_export_wh != null) lines.push('Spielraum: ' + mobileStorageKwhFromWh(reserve.available_export_wh));
-    if (economics.pv_shift_spread_ct_per_kwh != null) lines.push('PV-Verschiebespread: ' + directMarketingProfitText(economics.pv_shift_spread_ct_per_kwh));
-    if (economics.grid_spread_ct_per_kwh != null) lines.push('Netz-Verschiebespread: ' + directMarketingProfitText(economics.grid_spread_ct_per_kwh));
-    if (Array.isArray(monitor.blocked_reasons) && monitor.blocked_reasons.length) {
-        lines.push('Blockiert: ' + monitor.blocked_reasons.map(directMarketingBlockerLabel).join(', '));
-    }
-    return lines.filter(Boolean).join('\n');
-}
-
-function formatDirectMarketingTitle(plan) {
-    if (!plan || typeof plan !== 'object') return '';
-    const monitor = getDirectMarketingMonitor(null);
-    if (monitor && typeof monitor === 'object' && Object.keys(monitor).length) {
-        const monitorTitle = formatDirectMarketingMonitorTitle(monitor, plan);
-        if (monitorTitle) return monitorTitle;
-    }
-    const lines = [formatDirectMarketingSummary(plan, false)];
-    const flags = plan.flags && typeof plan.flags === 'object' ? plan.flags : {};
-    const reserve = plan.reserve && typeof plan.reserve === 'object' ? plan.reserve : {};
-    const economics = plan.economics && typeof plan.economics === 'object' ? plan.economics : {};
-    lines.push('Regler: Speicherregelung');
-    lines.push('Steuerung erlaubt: ' + (flags.commands_allowed === true ? 'ja' : 'nein'));
-    if (reserve.effective_min_soc_pct != null) lines.push('Reserve: ' + parseFloat(reserve.effective_min_soc_pct).toFixed(1).replace('.', ',') + ' %');
-    if (reserve.available_export_wh != null) lines.push('Spielraum: ' + mobileStorageKwhFromWh(reserve.available_export_wh));
-    if (economics.best_spread_ct_per_kwh != null) lines.push('Verschiebespanne nach Kosten: ' + parseFloat(economics.best_spread_ct_per_kwh).toFixed(2).replace('.', ',') + ' ct/kWh');
-    if (Array.isArray(plan.blocked_reasons) && plan.blocked_reasons.length) {
-        lines.push('Blockiert: ' + plan.blocked_reasons.map(directMarketingBlockerLabel).join(', '));
-    }
-    return lines.filter(Boolean).join('\n');
-}
-
 function setMobileStorageText(id, text, visible = true) {
     const el = document.getElementById(id);
     if (!el) return;
@@ -7254,11 +6989,6 @@ function updateWpTempBadges(data) {
 function climateLivePower(data) {
     if (data.climate_power_valid === false) return null;
     return Math.max(0, parseFloat(data.climate_power_w ?? data.climate ?? 0) || 0);
-}
-
-function climateMeterSummary(data) {
-    if (!Array.isArray(data.climate_meters)) return '';
-    return data.climate_meters.map(m => `${m.name}: ${m.power_valid ? flowPlainWatts(m.power_w) : 'unbekannt'} · heute ${m.energy_valid ? formatKwh(m.daily_kwh, 2) : 'unbekannt'}`).join(' | ');
 }
 
 function climateMeterRowsHtml(data) {
@@ -16774,247 +16504,6 @@ function _renderStorageCurveChart(socPoints) {
     } else {
         doRender();
     }
-}
-
-function _renderDirectMarketingTrajectoryChart() {
-    const wrap = document.getElementById('sc-direct-marketing-chart-wrap');
-    const canvas = document.getElementById('directMarketingTrajectoryChart');
-    const stateEl = document.getElementById('sc-direct-marketing-chart-state');
-    if (!wrap || !canvas) return;
-    const data = window._storageLiveData || {};
-    const view = directMarketingTrajectoryViewModel(data);
-    if (view.active !== true) {
-        wrap.style.display = 'none';
-        if (stateEl) stateEl.textContent = '';
-        if (_directMarketingTrajectoryChartInstance) {
-            _directMarketingTrajectoryChartInstance.destroy();
-            _directMarketingTrajectoryChartInstance = null;
-        }
-        return;
-    }
-
-wrap.style.display = '';
-    if (_directMarketingTrajectoryChartInstance) {
-        _directMarketingTrajectoryChartInstance.destroy();
-        _directMarketingTrajectoryChartInstance = null;
-    }
-    // Gemeinsame Zeitachse: Wir erzeugen exakt dasselbe feste 15-Minuten Raster für den ganzen Tag (00:00 - 24:00),
-    // damit Standard-Ladekurve und Direktvermarktungs-Fahrplan 1:1 vertikal gekoppelt und direkt vergleichbar sind.
-    const meta = window._storagePlanMeta || {};
-    const displayStart = meta.display_day_start ? parseInt(meta.display_day_start, 10) : null;
-    const today0 = displayStart ? new Date(displayStart) : new Date();
-    today0.setHours(0,0,0,0);
-    const fixedGrid = [];
-    for (let m = 0; m <= 24 * 60; m += 15) {
-        fixedGrid.push(today0.getTime() + m * 60000);
-    }
-    const sortedTs = fixedGrid;
-    const isDark = document.documentElement.getAttribute('data-bs-theme') === 'dark';
-    const gridColor = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.07)';
-    const tickColor = isDark ? '#adb5bd' : '#6c757d';
-    const timeContext = buildCompactChartTimeContext(sortedTs, [], gridColor, tickColor, isDark, 7);
-
-    const rawSlots = Array.isArray(view.slots) ? view.slots : [];
-    const interpDvPvStore = ts => {
-        const slot = rawSlots.find(s => ts >= s.startTs && ts < s.endTs);
-        if (slot && slot.plannedAllowed && (slot.action === 'PV_STORE' || slot.action === 'DV_CURVE_CHARGE')) {
-            return slot.plannedW && slot.plannedW > 0 ? slot.plannedW / 1000 : null;
-        }
-        return null;
-    };
-    const interpDvExport = ts => {
-        const slot = rawSlots.find(s => ts >= s.startTs && ts < s.endTs);
-        if (slot && slot.plannedAllowed && slot.action === 'ECONOMIC_EXPORT') {
-            return slot.plannedW && slot.plannedW > 0 ? slot.plannedW / 1000 : null;
-        }
-        return null;
-    };
-    const interpHeadroomProjection = ts => {
-        const slot = rawSlots.find(s => ts >= s.startTs && ts < s.endTs);
-        if (!slot || slot.plannedRole !== 'projection' || slot.action !== 'HEADROOM_EXPORT') return null;
-        return Number.isFinite(slot.projectedW) && slot.projectedW >= 0 ? slot.projectedW / 1000 : null;
-    };
-    const interpDvHold = ts => {
-        const slot = rawSlots.find(s => ts >= s.startTs && ts < s.endTs);
-        if (slot && slot.plannedAllowed && slot.action === 'CHARGE_BLOCK_WAIT') {
-            return 1;
-        }
-        return null;
-    };
-
-    const socData = view.state === 'complete'
-        ? directMarketingSocProjectionForTimestamps(view, sortedTs)
-        : sortedTs.map(() => null);
-    const pvStoreKw = sortedTs.map(ts => interpDvPvStore(ts));
-    const exportKw = sortedTs.map(ts => interpDvExport(ts));
-    const headroomProjectionKw = sortedTs.map(ts => interpHeadroomProjection(ts));
-    const chargeBlock = sortedTs.map(ts => interpDvHold(ts));
-
-    // Jetzt-Linie: Index des ersten Timestamps >= nowMs
-    const nowMs = Date.now();
-    const nowIdx = (nowMs >= sortedTs[0] && nowMs <= sortedTs[sortedTs.length - 1])
-        ? sortedTs.findIndex(ts => ts >= nowMs)
-        : -1;
-    const chartLiveSoc = currentLiveSocForChart();
-    const currentSocData = sortedTs.map((ts, index) => (
-        index === nowIdx && chartLiveSoc !== null ? chartLiveSoc : null
-    ));
-
-    if (stateEl) {
-        const currentSocText = chartLiveSoc !== null ? ` · aktueller SoC ${chartLiveSoc.toFixed(1)}%` : '';
-        stateEl.textContent = view.state === 'actions_only'
-            ? `SoC-Prognose EVIDENCE_LIMIT · nur ausgewählte Planaktionen${currentSocText}`
-            : `Kanonischer DV-Plan · Ausführung und Hardwarewirkung separat${currentSocText}`;
-    }
-
-    _directMarketingTrajectoryChartInstance = new Chart(canvas, {
-        type: 'line',
-        data: {
-            labels: timeContext.labels,
-            datasets: [
-                ...(view.state === 'complete' ? [{
-                    label: 'DV-SoC-Prognose',
-                    data: socData,
-                    borderColor: '#8b5cf6',
-                    backgroundColor: 'rgba(139,92,246,0.08)',
-                    borderWidth: 2.5,
-                    pointRadius: 0,
-                    tension: 0,
-                    stepped: false,
-                    spanGaps: false,
-                    yAxisID: 'ySoc',
-                    order: 1
-                }] : []),
-                ...(chartLiveSoc !== null && nowIdx >= 0 ? [{
-                    label: 'Aktueller SoC (Messwert)',
-                    data: currentSocData,
-                    showLine: false,
-                    borderColor: '#22c55e',
-                    backgroundColor: '#22c55e',
-                    pointRadius: 6,
-                    pointHoverRadius: 8,
-                    pointStyle: 'circle',
-                    yAxisID: 'ySoc',
-                    order: 0
-                }] : []),
-                {
-                    label: 'PV speichern (Plan)',
-                    data: pvStoreKw,
-                    type: 'bar',
-                    borderColor: '#3b82f6',
-                    backgroundColor: 'rgba(59,130,246,0.38)',
-                    borderWidth: 1,
-                    borderSkipped: false,
-                    yAxisID: 'yPower',
-                    order: 3
-                },
-                {
-                    label: 'Wirtschaftlicher Export (Plan)',
-                    data: exportKw,
-                    type: 'bar',
-                    borderColor: '#10b981',
-                    backgroundColor: 'rgba(16,185,129,0.38)',
-                    borderWidth: 1,
-                    borderSkipped: false,
-                    yAxisID: 'yPower',
-                    order: 3
-                },
-                {
-                    label: 'Headroom-Export (Prognose, keine Ausführung)',
-                    data: headroomProjectionKw,
-                    type: 'bar',
-                    borderColor: '#06b6d4',
-                    backgroundColor: 'rgba(6,182,212,0.28)',
-                    borderWidth: 1,
-                    borderDash: [4, 3],
-                    borderSkipped: false,
-                    yAxisID: 'yPower',
-                    order: 4
-                },
-                {
-                    label: 'Laden gesperrt / Halten (Plan)',
-                    data: chargeBlock,
-                    type: 'bar',
-                    borderColor: '#f59e0b',
-                    backgroundColor: 'rgba(245,158,11,0.16)',
-                    borderWidth: 0,
-                    borderSkipped: false,
-                    barPercentage: 1,
-                    categoryPercentage: 1,
-                    yAxisID: 'yState',
-                    order: 10
-                }
-            ]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            animation: false,
-            interaction: {mode: 'index', intersect: false},
-            plugins: {
-                legend: {display: true, position: 'top', labels: {color: tickColor, boxWidth: 12, font: {size: 11}}},
-                tooltip: {
-                    callbacks: {
-                        title: timeContext.tooltipTitle,
-                        label: ctx => {
-                            const label = ctx.dataset && ctx.dataset.label ? ctx.dataset.label : '';
-                            if (ctx.raw === null) return '';
-                            if (label === 'DV-SoC-Prognose') return `DV-SoC: ${Number(ctx.raw).toFixed(1)}%`;
-                            if (label === 'Aktueller SoC (Messwert)') return `Aktueller SoC: ${Number(ctx.raw).toFixed(1)}%`;
-                            if (label === 'Laden gesperrt / Halten (Plan)') return label;
-                            return `${label}: ${Number(ctx.raw).toFixed(2)} kW`;
-                        }
-                    }
-                }
-            },
-            scales: {
-                x: timeContext.xScale,
-                ySoc: {
-                    type: 'linear',
-                    position: 'left',
-                    min: 0,
-                    max: 100,
-                    ticks: {color: '#8b5cf6', callback: e => e + '%'},
-                    grid: {color: gridColor},
-                    title: {display: true, text: 'DV-SoC (%)', color: '#8b5cf6'}
-                },
-                yPower: {
-                    type: 'linear',
-                    position: 'right',
-                    min: 0,
-                    ticks: {color: tickColor, callback: e => e + ' kW'},
-                    grid: {display: false},
-                    title: {display: true, text: 'geplante Leistung (kW)', color: tickColor}
-                },
-                yState: {type: 'linear', display: false, min: 0, max: 1, grid: {display: false}}
-            }
-        },
-        plugins: [{
-            // Vertikale "Jetzt"-Linie (exakt deckungsgleich zur oberen Ladekurve)
-            id: 'nowLine',
-            afterDraw: chart => {
-                if (nowIdx < 0) return;
-                const meta = chart.getDatasetMeta(0);
-                if (!meta.data[nowIdx]) return;
-                const x = meta.data[nowIdx].x;
-                const ctx = chart.ctx;
-                const yAxis = chart.scales.ySoc;
-                if (!yAxis) return;
-                ctx.save();
-                ctx.beginPath();
-                ctx.strokeStyle = 'rgba(255,255,255,0.5)';
-                ctx.lineWidth = 1.5;
-                ctx.setLineDash([4, 4]);
-                ctx.moveTo(x, yAxis.top);
-                ctx.lineTo(x, yAxis.bottom);
-                ctx.stroke();
-                ctx.fillStyle = 'rgba(255,255,255,0.7)';
-                ctx.font = '11px sans-serif';
-                ctx.fillText('Jetzt', x + 4, yAxis.top + 14);
-                ctx.restore();
-            }
-        }]
-    });
 }
 
 // Signalisiert den Inline-Transportgates, dass alle Live-Consumer definiert sind.

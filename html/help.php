@@ -125,7 +125,7 @@ $paths = getInstallPaths();
     <div class="container">
         <div class="d-flex justify-content-between align-items-center mb-4">
             <a href="index.php" class="nav-link-back"><i class="fas fa-arrow-left me-2"></i>Dashboard</a>
-            <span class="badge bg-success text-light">v5.6.6 Stable</span>
+            <span class="badge bg-success text-light">v5.6.7 Stable</span>
         </div>
         <h1 class="display-4 fw-bold">Hilfe & Support</h1>
         <p class="lead opacity-75">Häufige Fragen und Lösungen rund um E3DC-Control.</p>
@@ -145,7 +145,7 @@ $paths = getInstallPaths();
         <div class="col-12 faq-item" data-tags="docker image stable rollback update">
             <div class="card bg-card border-0 shadow-sm"><div class="card-body">
                 <h5 class="card-title"><span class="tag">Docker</span> Wie prüfe ich Image und Update?</h5>
-                <p>Die mitgelieferte Compose-Datei verwendet standardmäßig <code>image: "ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}"</code>. Ohne Pin folgt sie dem Stable-Tag <code>latest</code>. Ein fester Tag bleibt bei <code>pull</code> absichtlich fest; für einen bewussten Pin wird zum Beispiel <code>E3DC_IMAGE_TAG=v5.6.6</code> in <code>.env</code> gesetzt.</p>
+                <p>Die mitgelieferte Compose-Datei verwendet standardmäßig <code>image: "ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}"</code>. Ohne Pin folgt sie dem Stable-Tag <code>latest</code>. Ein fester Tag bleibt bei <code>pull</code> absichtlich fest; für einen bewussten Pin wird zum Beispiel <code>E3DC_IMAGE_TAG=v5.6.7</code> in <code>.env</code> gesetzt.</p>
                 <p><strong>Update-Knopf und Auto-Update:</strong> Der Container tauscht sein Image nicht selbst. Läuft das Compose-Profil <code>auto-update</code> (Watchtower-Fork <code>ghcr.io/nicholas-fedor/watchtower</code>), gibt der Knopf <strong>System Update</strong> Watchtower über dessen lokale HTTP-API das Signal: Watchtower lädt das Image, erstellt den Container neu, und die Oberfläche lädt nach dem Start neu. Mit <strong>Auto-Update</strong> im Config-Editor passiert dasselbe täglich zur eingestellten Uhrzeit; Watchtower selbst pollt nicht. Gibt es kein neues Image, passiert nichts.</p>
                 <p>Einmalige Freischaltung auf dem Docker-Host im Compose-Ordner (Token für beide Dienste in <code>.env</code>, Container mit Token neu erstellen, Watchtower starten):</p>
                 <pre>cd "${E3DC_DOCKER_PATH:-$HOME/e3dc-docker}"
@@ -319,6 +319,17 @@ sudo docker compose logs --tail=80 e3dc-control</pre>
         Ohne getrennte Nachricht unter <code>in/heatpump/electric_w</code> bleiben elektrische Einzelleistung und COP unbekannt.
         Ein getrenntes frisches <code>electric_w</code> ermöglicht den COP bei ebenfalls frischer Heizleistung.
         <?= e3dcDocLink('Smart_Home_Mqtt_Websockets.md', 'MQTT-Topics und Einheiten') ?></div>
+        <h4 class="mb-4 text-accent">Stable 5.6.7: Push-Benachrichtigungen, E3DC-Wallbox und neue Speicherregelung</h4>
+        <div class="col-12 faq-item" data-tags="5.6.7 stable push benachrichtigung nachricht registrieren vapid schlüssel handy e3dc wallbox stopp start wolke sonne ladestrom openwb hauptgerät secondary docker bridge config-editor felder mindestladezeit pre-dump speicher 25 kwh neue speicherregelung">
+            <div class="card bg-card border-0 shadow-sm"><div class="card-body">
+                <h5 class="card-title">Was bringt Stable-Release 5.6.7?</h5>
+                <p><strong>Push-Benachrichtigungen:</strong> Updates und Neustarts löschen die Schlüssel für den Versand nicht mehr. Kommen keine Nachrichten mehr an, das Gerät im Config-Editor einmal mit „Dieses Gerät registrieren“ neu anmelden.</p>
+                <p><strong>E3DC-Wallbox:</strong> Bestätigt die Box einen Stopp erst verspätet, startet die Ladung danach wieder, sobald sie freigegeben ist.</p>
+                <p><strong>Config-Editor:</strong> Felder ohne Einfluss auf die Regelung werden nicht mehr angezeigt. Gespeicherte Werte bleiben erhalten.</p>
+                <p><strong>Neue Speicherregelung (experimentell, ab Werk aus):</strong> Das Auto lädt nach einer Wolke wieder mit der Sonne. Speicher ab 25 kWh lassen Auto, Wärmepumpe und Heizstab über der Tageskurve den Vortritt. Pre-Dump entlädt nur so weit, wie Platz fehlt.</p>
+                <p><strong>Update:</strong> Wie gewohnt über <strong>System Update</strong> beziehungsweise das Docker-Update; während des Updates kein Fahrzeug anstecken.</p>
+            </div></div>
+        </div>
         <h4 class="mb-4 text-accent">Stable 5.6.6: Wallbox, Ladepläne, negative Börsenpreise und neue Speicherregelung</h4>
         <div class="col-12 faq-item" data-tags="5.6.6 stable wallbox pause sperre not-aus ladeplan fertig bis anstecken mitternacht web-pin negative börsenpreise negativpreis akkuplatz freihalten heizstab warmwasser einspeisevergütung eeg ovum mira farm außentemperatur fühler ladekurve zwischenziele reserve-netzladen neue speicherregelung">
             <div class="card bg-card border-0 shadow-sm"><div class="card-body">
@@ -2082,23 +2093,6 @@ journalctl -u e3dc-live -n 80 --no-pager</pre>
                     <p><strong>Einmaliger Altstandsübergang:</strong> Auch bei einem fehlenden oder defekten lokalen Updater wird ausschließlich der oben gezeigte Ein-Datei-Bootstrap verwendet. Ein fester Installationspfad, ein vorgeschaltetes <code>chmod</code> oder ein direkter Aufruf von <code>installer_main.py</code> ist nicht erforderlich.</p>
                     <p>Für den einmaligen Wechsel auf die bereinigte Historie den Installer verwenden. Den manuellen Schritt <code>git pull --ff-only</code> dabei überspringen. Der Installer erstellt und prüft zuerst das externe Backup und validiert anschließend Zielstand, Dienste und Weboberfläche.</p>
                     Updates werden im Changelog oben rechts im Dashboard signalisiert.
-                </div>
-            </div>
-        </div>
-
-        <!-- E3DC Classic vs V4 -->
-        <div class="col-12 faq-item" data-tags="c++ classic v4 python version kern unterschied">
-            <div class="faq-card">
-                <div class="faq-question">
-                    <div>
-                        <span class="tag">System</span>
-                        Was ist der Unterschied zwischen "E3DC Classic" und "V4"?
-                    </div>
-                    <i class="fas fa-chevron-down"></i>
-                </div>
-                <div class="faq-answer">
-                    <p><strong>E3DC-Control V4</strong> (dieses System) verwendet native Python-Dienste für Live-Daten, Speicherplanung, Wallbox, Wärmeintegration und Prognosen. Die Installationszentrale zeigt, welche Dienste auf dem eigenen System aktiviert sind.</p>
-                    <p>Für Nutzer, die diesen modernen Funktionsumfang nicht benötigen und <strong>ausschließlich</strong> das bewährte ursprüngliche C++-Steuerungsprogramm von Eba-M (Sonnenmodus-Steuerung) laufen lassen wollen, wurde das Projekt <strong>E3DC-Classic</strong> ausgegliedert. Beide Varianten werden weiterhin supportet.</p>
                 </div>
             </div>
         </div>

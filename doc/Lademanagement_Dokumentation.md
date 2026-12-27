@@ -22,40 +22,12 @@ Die Einstellungen für beide Modi finden Sie im Web-Interface im **Config Editor
 
 ---
 
-## 2. Legacy: Intelligenter Morgen-Boost
+## 2. Abgelöst: Morgen-Boost
 
-> **Hinweis:** Der Morgen-Boost ist abgelöst. Die prognosebasierte Vorab-Entladung
-> übernimmt Pre-Dump im Storage Manager (Abschnitt 3 und `Pre_Dump.md`). Der
-> Schlüssel `morning_boost_enable` wird vom Energy Manager nur noch gelesen, um
-> einen Hinweis ins Log zu schreiben; der Config-Editor bietet dafür kein Feld
-> mehr an. Die folgende Beschreibung dokumentiert das frühere Verhalten.
-
-Dies war die frühere Funktion für die prognosebasierte Entladung.
-
-### Das Ziel
-Der Speicher soll bis zu einer definierten **Ziel-Zeit** (z.B. 08:00 Uhr) auf einen einstellbaren **Ziel-SoC** (z.B. 20%) entladen werden.
-
-### Die Bedingung
-Die Funktion wird nur aktiv, wenn die PV-Prognose für den Tag gut ist. Die Bedingungen sind konfigurierbar:
-*   **Dauer 99% SoC:** Wie viele Stunden wird der Speicher laut Prognose auf 99% sein?
-*   **PV-Ertrag in diesen Stunden:** Wie viel Prozent der Speicherkapazität wird in dieser Zeit als Überschuss erwartet?
-
-### Die "Just-in-Time" Intelligenz
-Der entscheidende Vorteil ist die Berechnung des **optimalen Startzeitpunkts**. Anstatt den Speicher sofort um Mitternacht zu leeren (und danach teuren Netzstrom für den Hausverbrauch beziehen zu müssen), rechnet das System rückwärts:
-
-1.  **Energiebedarf:** `(Aktueller SoC - Ziel-SoC) * Speicherkapazität in kWh`
-2.  **Annahme der Entladeleistung:**
-    *   **Wallbox:** Konfigurierte Ladeleistung (z.B. 7.0 kW) + angenommene Haus-Grundlast (ca. 0.5 kW).
-*   **Wärmepumpe:** konfiguriertes WP-Budget bzw. `wpmax` aus `e3dc_v4.json` + Grundlast.
-3.  **Benötigte Dauer:** `Energiebedarf / Entladeleistung`
-4.  **Startzeit:** `Ziel-Zeit - Benötigte Dauer`
-
-**Ergebnis:** Der Speicher versorgt das Haus so lange wie möglich über Nacht und beginnt erst zum optimalen Zeitpunkt mit der Entladung, um pünktlich zum Sonnenaufgang leer zu sein.
-
-### Prioritäten-Auswahl
-*   **Wallbox (mit Fallback):** Das System versucht, das E-Auto zu laden. Ist es nicht angeschlossen, wird automatisch die Wärmepumpe als "Notfall-Verbraucher" gestartet. Ideal, um die Energie in jedem Fall zu nutzen.
-*   **Nur Wallbox (kein Fallback):** Das System versucht ausschließlich, das Auto zu laden. Ist es nicht angeschlossen, passiert nichts. Perfekt für Anlagen ohne steuerbare Wärmepumpe.
-*   **Wärmepumpe:** Das System startet direkt den Wärmepumpen-Boost.
+Den früheren Morgen-Boost gibt es nicht mehr. Die prognosebasierte Vorab-Entladung
+übernimmt Pre-Dump im Storage Manager (Abschnitt 3 und `Pre_Dump.md`). Steht der
+Schlüssel `morning_boost_enable` noch in der Konfiguration, schreibt der Energy
+Manager einen Hinweis ins Log.
 
 ---
 

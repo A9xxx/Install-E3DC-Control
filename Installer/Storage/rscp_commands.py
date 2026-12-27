@@ -165,6 +165,7 @@ class BattCtrl:
         self._settings_pending_deadline_monotonic = 0.0
         self._settings_pending_started_ts = 0
         self._settings_pending_response_codes: Optional[list] = None
+        self._settings_null_gesendet = False
         self._settings_last_reconcile_fresh = False
         self._settings_set_requests = 0
         self._settings_get_requests = 0
@@ -268,7 +269,9 @@ class BattCtrl:
         if self._settings_limits_used is False and limits_used is False:
             return True
         charge_matches = abs(charge_w - self._settings_charge_cap) < RSCP_POWER_SETTINGS_TOLERANCE_W
-        if limits_used and charge_w == 0 and bounded_zero_w > 0:
+        if limits_used and charge_w == 0 and bounded_zero_w > 0 and self._settings_null_gesendet:
+            # Ein kleiner Rückmeldewert gilt erst als 0 W, wenn die 0 selbst gesendet wurde. Vorher ist er der alte
+            # Auftrag und bliebe sonst stehen.
             charge_matches = 0 <= self._settings_charge_cap <= bounded_zero_w
         return bool(
             self._settings_limits_used is limits_used
@@ -471,6 +474,7 @@ class BattCtrl:
         # zum Nachweis.
         before = self._confirmed_power_settings_contract()
         self._settings_own_verified = None
+        self._settings_null_gesendet = bool(limits_used and charge_w == 0)
         self._settings_set_requests += 1
         response = self._c.request([{
             "tag": RscpTag.EMS_REQ_SET_POWER_SETTINGS,
@@ -1402,20 +1406,6 @@ class BattCtrl:
                 self._note_settings_transport_failure(target, bounded_zero_w)
             self.close()
             return False
-
-    def set_max_discharge_power(self, val: int, force: bool = False) -> None:
-        val = int(val)
-        if not self._c and not self._conn():
-            return
-        if not force and abs(val - self._discharge_cap) < 50:
-            return
-        try:
-            self._c.request([{"tag": RscpTag.EMS_REQ_SET_MAX_DISCHARGE_POWER, "type": RscpType.Int32, "value": val}])
-            self._discharge_cap = val
-            log.info("RSCP MAX_DISCHARGE_POWER: %dW", val)
-        except Exception as exc:
-            log.error("RSCP set_max_discharge: %s", exc)
-            self._c = None
 
     def _send_set_power_receipt(
         self,

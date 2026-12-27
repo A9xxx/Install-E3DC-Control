@@ -92,27 +92,23 @@ Register `1006` ist ein read-only Smart-Grid-Status. Der manuelle Scanner liest 
 
 Die in `e3dc_v4.json` konfigurierten Grenzwerte (`wws`, `www`, `hz`, `khl`) kennt die iDM **nicht** als eigene interne Sollwerte. E3DC-Control nutzt sie als Software-Thermostat mit Hysterese und Nachlaufzeit.
 
-### Die zwei Steuerungs-Modi
+### Beginn und Ende der Anforderungen
 
-**`set_boost()` — PV-Überschuss-Automatik (normaler Betrieb)**
+E3DC-Control liest die Ist-Temperaturen aus dem iDM-Modbus und schaltet jede externe Anforderung mit Hysterese. Das gilt für die PV-Überschuss-Automatik und für den manuellen Boost im Dashboard gleichermaßen:
 
-Prüft die Ist-Temperaturen aus dem IDM-Modbus und aktiviert die externe Anforderung nur mit Hysterese:
-- Aktivierung: `Ist-Temp < Soll - 2°C`
-- Deaktivierung: `Ist-Temp >= Soll`
+| Anforderung | Ist-Temperatur aus Register | Beginn | Ende |
+| :--- | :--- | :--- | :--- |
+| Warmwasser (`1712`) | `1014`, ohne Messwert `1030` | Ist < Soll − 8 °C | Ist ≥ Soll |
+| Heizung (`1710`) | `1008` | Ist < Soll − 2 °C | Ist ≥ Soll |
+| Kühlung (`1711`) | `1010` | Ist > Soll + 2 °C | Ist ≤ Soll |
 
-> Der 2°C-Puffer verhindert häufiges Ein-/Ausschalten.
-
-**`force_boost(ww_max, hz_max)` — Manueller Boost (Dashboard-Button)**
-
-Startet sofort ohne Hysterese-Verzögerung, schützt aber trotzdem vor Überheizung:
-- Aktivierung: **sofort** wenn `Ist-Temp < Soll` (kein 2°C-Puffer)
-- Liest aktuelle Temperaturen aus Modbus-Registern `1030` (WW) und `1008` (HZ)
-- Schreibt Register nur auf `1`, wenn Temperatur **unter** dem konfigurierten Limit liegt
+Zwischen Beginn und Ende bleibt der bisherige Zustand bestehen. Fehlt die Ist-Temperatur, stellt E3DC-Control keine Anforderung.
 
 ```
-Beispiel: WW-Ist = 57°C, www = 48°C
-→ force_boost prüft: 57 >= 48 → WW-Register 1712 bleibt auf 0
-→ Wärmepumpe heizt kein Warmwasser (schon zu warm)
+Beispiel: www = 48 °C
+→ Warmwasser-Ist 45 °C: kein neuer Beginn, eine laufende Anforderung läuft weiter
+→ Warmwasser-Ist 39 °C: Register 1712 geht auf 1
+→ Warmwasser-Ist 48 °C: Register 1712 geht auf 0
 ```
 
 ### Sommer- vs. Winter-Modus

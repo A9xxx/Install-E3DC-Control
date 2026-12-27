@@ -3142,7 +3142,7 @@ from Wallbox import surplus_control as wallbox_surplus_control
 from Wallbox.phase_sequencer import PhaseSwitchSequencer
 from Wallbox.phase_sequencer import begin_phase_transition_reservation, phase_transition_reservation
 from Wallbox.diagnostics import WallboxDiagnostics, core_status_sentence
-from Wallbox.status_service import STATUS_DIAGNOSTIC_KEYS, StatusService
+from Wallbox.status_service import StatusService
 from Wallbox.storage_intent import (StorageIntentPublisher, measured_charge_state,
                                     storage_curve_can_reach_target, wallbox_type_is_e3dc)
 from Wallbox.command_executor import CommandExecutor
@@ -3204,7 +3204,6 @@ WB_PHASE_MAPPING_STATE_FILE = os.environ.get(
 )
 WB_DEFAULT_RELEASE_REQUEST_FILE = os.path.join(RAMDISK_DIR, "wallbox_default_release_request.json")
 WB_USER_MODE_REQUEST_FILE = os.path.join(RAMDISK_DIR, "wallbox_user_mode_request.json")
-WB_USER_MODE_REQUEST_LOCK_FILE = WB_USER_MODE_REQUEST_FILE + ".lock"
 OPENWB_PRO_MODE0_REQUEST_SCHEMA = "wallbox_mode0_default_release_request_v2"
 OPENWB_PRO_MODE0_OUTPUT_BINDING_SCHEMA = "openwb_pro_mode0_output_binding_v1"
 OPENWB_PRO_MODE0_STATE_DIR_ENV = "E3DC_OPENWB_PRO_CONTROL_LEASE_DIR"
@@ -3244,7 +3243,6 @@ WB_NATIVE_RSCP_SESSION_LOG_LEGACY_FILE = os.path.join(
 WB_NATIVE_RSCP_SESSION_CHECKPOINT_HEARTBEAT_S = 120.0
 
 WALLBOX_STATUS_STALE_DEFAULT_S = 45.0
-WALLBOX_STATUS_DIAG_KEYS = STATUS_DIAGNOSTIC_KEYS
 
 
 def _read_wb_native_rscp_session_state(
@@ -4189,8 +4187,6 @@ def _wallbox_group_source_envelope_contract(
     return result
 
 _write_json_atomic = _wallbox_diagnostics.write_json_atomic
-_cleanup_wallbox_decision_history = _wallbox_diagnostics.cleanup_history
-write_wallbox_decision_history = _wallbox_diagnostics.write_history
 write_wallbox_decision_snapshot = _wallbox_diagnostics.write_snapshot
 
 
@@ -40342,7 +40338,6 @@ def _wallbox_status_stale_guard_s(config, default_s=WALLBOX_STATUS_STALE_DEFAULT
 
 
 _copy_wallbox_status_diagnostics = _wallbox_status_service.copy_diagnostics
-_safe_stale_wallbox_status = _wallbox_status_service.safe_stale_status
 _wallbox_driver_status_or_stale = _wallbox_status_service.status_or_stale
 
 

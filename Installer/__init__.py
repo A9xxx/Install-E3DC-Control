@@ -4,7 +4,7 @@ E3DC-Control Installer Package
 Ein modulares Installer-System für E3DC-Control mit dynamischer Menüregistrierung.
 """
 
-__version__ = "5.6.6"
+__version__ = "5.6.7"
 
 
 
@@ -20,10 +20,7 @@ __all__ = [
     "backup",
     "update",
     "rollback",
-    "diagrammphp",
-    "config_wizard",
     "create_config",
-    "strompreis_wizard",
     "ramdisk",
     "uninstall",
     "install_all",
@@ -41,7 +38,6 @@ __all__ = [
     "venv_tools",
     "change_venv",
     "data_models",
-    "service_setup",
     "service_catalog",
     "service_load_snapshot",
     "web_installer",

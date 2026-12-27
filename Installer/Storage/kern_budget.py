@@ -177,8 +177,6 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
         if im_haus and ist is None:
             continue
         request = max(0, int(v.anfrage_w))
-        if v.klasse in ("pv_only", "floor_closed") and v.pv_only_w is not None and v.laeuft:
-            request = min(request, max(0, int(v.pv_only_w)))
         if im_haus:
             hauslast[name] += ist
             if name == "heater":

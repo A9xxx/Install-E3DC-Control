@@ -636,12 +636,6 @@ if ($elek_heute > 0) {
 }
 
 
-function getModeText($val) {
-    if (!isset($val)) return '--';
-    $modes = [0 => 'Aus', 1 => 'Setpoint', 2 => 'Offset', 3 => 'Level'];
-    return $modes[$val] ?? '--';
-}
-
 $autoMode = $json['auto_mode'] ?? $conf['auto_mode'];
 
 // Heizstab Manager Daten laden (wp_type=2 oder Heizstab ohne native WP)
@@ -1738,26 +1732,6 @@ function refreshLuxtronik() {
             console.log("Luxtronik Daten aktualisiert: " + new Date().toLocaleTimeString());
         })
         .catch(err => console.warn('Update fehlgeschlagen:', err));
-}
-
-function showEnergyManagerLog() {
-    const modal = new bootstrap.Modal(document.getElementById('energyManagerLogModal'));
-    modal.show();
-    document.getElementById('energy-manager-log-content').innerText = 'Lade Protokoll...';
-
-    // Die Aktion wird von index.php oder mobile.php verarbeitet, je nachdem, wo waermepumpe.php eingebunden ist.
-    // Wir nutzen einen relativen Pfad, der im aktuellen Kontext funktioniert.
-    fetch('?action=get_energy_manager_log')
-        .then(r => r.text())
-        .then(text => {
-            // Zeilen umkehren, damit die neuesten Einträge oben stehen
-            // (Split am Zeilenumbruch -> Array umdrehen -> Join)
-            const reversedText = text.trim().split('\n').reverse().join('\n');
-            document.getElementById('energy-manager-log-content').innerText = reversedText;
-        })
-        .catch(e => {
-            document.getElementById('energy-manager-log-content').innerText = 'Fehler beim Laden des Protokolls.';
-        });
 }
 
 // Alle 15 Sekunden aktualisieren

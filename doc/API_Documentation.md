@@ -96,25 +96,28 @@ Bei `market_soc_trajectory.slots` liefert der Liveabruf nur
 Zeitgrenzen, Ladestandsverlauf, Aktion und Herkunft; der Prognoseabruf
 enthält die vollständigen Slotfelder.
 
-Liefert die PV-Ertragsprognosen der nächsten Tage (Forecast.Solar, Open-Meteo, Solcast) sowie den EPEX/Awattar-Strompreisverlauf für die Lade- und Heizplanung.
+Liefert die PV-Prognose, den Strompreisverlauf und den Speicherplan ab der aktuellen Viertelstunde für die Lade- und Heizplanung.
 
 *   **URL:** `https://dein-tunnel.de/get_forecast_data.php`
 *   **Methode:** `GET`
-*   **Wichtige Felder im JSON-Response:**
-    *   `prices`: Array aus 24 Fließkommawerten (Börsenpreise von heute 00:00 Uhr bis 23:00 Uhr in Cent/kWh).
-    *   `tomorrow_prices`: Array aus 24 Werten für den Folgetag (verfügbar ab ca. 13:30 Uhr).
-    *   `pv_forecast`: Stundenweise prognostizierte PV-Leistung.
-    *   `plan_timeline`: Die vom System berechnete ideale Batterie-Ladekurve.
+*   **Wichtige Felder im JSON-Response:** Die Reihen sind gleich lang; gleiche Position bedeutet gleicher Zeitpunkt. Fehlende Werte sind `null`.
+    *   `timestamps`: Zeitpunkte in Millisekunden seit 1970 (UTC), dazu `labels` als Uhrzeit.
+    *   `price`: Strompreis in ct/kWh, `market_price`: Börsenpreis in ct/kWh. Die Preise des Folgetags erscheinen in denselben Reihen, sobald sie veröffentlicht sind.
+    *   `pv`: prognostizierte PV-Leistung in Watt.
+    *   `soc`: geplanter Ladestand in Prozent.
+    *   `storage_target_curve`: Ladekurve des Speichers in Prozent.
 
 ---
 
 ### 2.3. Historien-Schnittstelle (`get_chart_data.php`)
-Liefert aggregierte historische Energiewerte zur Visualisierung des Tages- oder Monatsverlaufs.
+Liefert den aufgezeichneten Verlauf der Leistungen, Ladestände und Preise für Diagramme.
 
-*   **URL:** `https://dein-tunnel.de/get_chart_data.php?days=1`
+*   **URL:** `https://dein-tunnel.de/get_chart_data.php?hours=24`
 *   **Methode:** `GET`
-*   **Parameter:** `days` (Anzahl der historischen Tage, Standard ist 1).
-*   **Response:** Ein Array aus Zeitstempeln und den zugehörigen Leistungen für eine reibungslose clientseitige Rendering-Engine (z.B. ApexCharts).
+*   **Parameter:**
+    *   `hours`: Zeitraum bis jetzt in Stunden, Standard 6.
+    *   `file`: archivierter Tag in der Form `history_JJJJ-MM-TT.txt`; `hours` entfällt dann.
+*   **Response:** Ein JSON-Objekt mit gleich langen Reihen, darunter `timestamps` (Millisekunden seit 1970, UTC), `labels`, `pv`, `home`, `bat`, `grid`, `wb`, `wb2`, `wp`, `soc` und `price`. Ohne Verlaufsdatei lautet die Antwort `{"error":"No data"}`.
 
 ---
 

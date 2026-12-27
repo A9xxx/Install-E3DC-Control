@@ -1000,11 +1000,6 @@ function openwbTotalRangeContract($openwbData, $nowTs = null) {
     ];
 }
 
-function pickOpenwbTotalRangeKm($openwbData) {
-    $contract = openwbTotalRangeContract($openwbData);
-    return is_array($contract) ? (float)$contract['range_km'] : 0.0;
-}
-
 function liveWallboxFineAmpFields($wallboxData, $fallbackAmp = 0.0) {
     if (!is_array($wallboxData)) $wallboxData = [];
     $fallback = is_numeric($fallbackAmp) ? max(0.0, (float)$fallbackAmp) : 0.0;
@@ -1045,79 +1040,6 @@ function liveApplyWallboxFineAmpFields(&$data, $prefix, $wallboxData, $fallbackA
     $data[$prefix . '_offered_current_raw'] = $fineAmp['offered_current_raw'];
     $data[$prefix . '_current_step_amp'] = $fineAmp['current_step_amp'];
     $data[$prefix . '_fractional_current_supported'] = $fineAmp['fractional_current_supported'];
-}
-
-function liveResolveE3dcMultiHomeRelation(&$data, $slot = 'wb') {
-    $slot = ($slot === 'wb2') ? 'wb2' : 'wb';
-    $powerKey = $slot;
-    $flagKey = ($slot === 'wb2') ? 'is_external_wb2' : 'is_external_wb';
-    $relationKey = ($slot === 'wb2') ? 'wb2_home_relation' : 'wb_home_relation';
-    $correctionKey = ($slot === 'wb2') ? 'wb2_home_correction_source' : 'wb_home_correction_source';
-    $sourceKey = ($slot === 'wb2') ? 'wb2_source' : 'wb_source';
-
-    $wb = isset($data[$powerKey]) && is_numeric($data[$powerKey]) ? max(0.0, (float)$data[$powerKey]) : 0.0;
-    if ($wb <= 50.0) return;
-    $pv = isset($data['pv']) && is_numeric($data['pv']) ? (float)$data['pv'] : 0.0;
-    $grid = isset($data['grid']) && is_numeric($data['grid']) ? (float)$data['grid'] : 0.0;
-    $bat = isset($data['bat']) && is_numeric($data['bat']) ? (float)$data['bat'] : 0.0;
-    $rawHome = isset($data['home_raw']) && is_numeric($data['home_raw']) ? max(0.0, (float)$data['home_raw']) : null;
-    if ($rawHome === null) return;
-
-    // Same sign convention as the live chart: positive battery means charging.
-    $totalLoad = $pv + $grid - $bat;
-    if ($totalLoad < -500.0 || $totalLoad > 60000.0) return;
-
-    $tolerance = max(250.0, min(1200.0, $wb * 0.18));
-    $netGap = $totalLoad - $rawHome;
-    $netHomeMatches = abs($netGap - $wb) <= $tolerance;
-    $grossHomeMatches = abs($totalLoad - $rawHome) <= $tolerance;
-
-    $data[$sourceKey] = $data[$sourceKey] ?? 'e3dc_multi_native';
-    if ($netHomeMatches) {
-        // E3DC Home_Power is already house-only; do not subtract the WB again.
-        $data[$flagKey] = false;
-        $data[$relationKey] = 'home_excludes_wb';
-        $data[$correctionKey] = 'e3dc_multi_home_net';
-        return;
-    }
-
-    if ($grossHomeMatches && ($rawHome + $tolerance) >= $wb) {
-        // E3DC Home_Power is gross total load; subtract WB in the clean home bucket.
-        $data[$flagKey] = true;
-        $data[$relationKey] = 'home_includes_wb';
-        $data[$correctionKey] = 'e3dc_multi_home_gross';
-        return;
-    }
-
-    if ($grossHomeMatches && ($rawHome + $tolerance) < $wb) {
-        // Native WB power is not present in the system balance anymore. Treat it
-        // as a stale handover value so it cannot pollute live history or longterm.
-        $data[($slot === 'wb2') ? 'wb2_suppressed_power_w' : 'wb_suppressed_power_w'] = $wb;
-        $data[$powerKey] = 0.0;
-        $data[$flagKey] = false;
-        $data[$relationKey] = 'stale_balance_reject';
-        $data[$correctionKey] = 'e3dc_multi_stale_balance_reject';
-        return;
-    }
-
-    $data[$relationKey] = 'uncertain';
-    $data[$correctionKey] = 'e3dc_multi_uncertain';
-}
-
-function liveApplyE3dcMultiHomeRelationFromConfig(&$data, $confData) {
-    $config = (isset($confData['config']) && is_array($confData['config'])) ? $confData['config'] : [];
-    foreach (['wb' => 'wb_native_type', 'wb2' => 'wb_native_type2'] as $slot => $configKey) {
-        $type = normalizeWallboxTypeConfig($config[$configKey] ?? '');
-        if (!in_array($type, ['e3dc_multi', 'e3dc_multi_connect'], true)) continue;
-        $relationKey = ($slot === 'wb2') ? 'wb2_home_relation' : 'wb_home_relation';
-        $sourceKey = ($slot === 'wb2') ? 'wb2_source' : 'wb_source';
-        $nativeTypeKey = ($slot === 'wb2') ? 'wb2_native_type' : 'wb_native_type';
-        $power = isset($data[$slot]) && is_numeric($data[$slot]) ? (float)$data[$slot] : 0.0;
-        $data[$nativeTypeKey] = $data[$nativeTypeKey] ?? $type;
-        if ($power <= 50.0 || !empty($data[$relationKey])) continue;
-        $data[$sourceKey] = $data[$sourceKey] ?? 'e3dc_multi_native';
-        liveResolveE3dcMultiHomeRelation($data, $slot);
-    }
 }
 
 /**
@@ -1585,14 +1507,6 @@ function compactVehicleIdentifier($value) {
     return preg_replace('/[^a-z0-9]/', '', strtolower(trim((string)$value)));
 }
 
-function firstCompactVehicleIdentifier($values) {
-    foreach ((array)$values as $value) {
-        $compact = compactVehicleIdentifier($value);
-        if ($compact !== '') return $compact;
-    }
-    return '';
-}
-
 function e3dcHeatOwnerInfo($owner) {
     $owner = strtolower(trim((string)$owner));
     switch ($owner) {
@@ -1894,12 +1808,6 @@ function wallboxVehicleSocRuleUsable($vehicle, $cloudFreshnessS = 900) {
     $sourceTs = vehicleSocRecordTimestamp($vehicle);
     return $sourceTs !== null
         && e3dcVehicleSocRuleAgeValid($vehicle, $source, $sourceTs, time(), $cloudFreshnessS);
-}
-
-// Kompatibilitätsname: "confirmed" bezeichnet historisch ausschließlich die
-// Regelzulässigkeit. Messqualität und Aktualität werden separat transportiert.
-function wallboxVehicleSocConfirmed($vehicle) {
-    return wallboxVehicleSocRuleUsable($vehicle);
 }
 
 function vehicleSocSourceClass($source, $isInterpolated = false) {

@@ -1,3 +1,46 @@
+# E3DC-Control v5.6.7
+
+E3DC-Control 5.6.7 ist ein Korrektur- und Aufräumupdate zu 5.6.6. Schwerpunkte sind die Push-Benachrichtigungen, der Wiederanlauf der E3DC-Wallbox und die neue Speicherregelung.
+
+## Vor dem Update und geändertes Verhalten
+
+- **Während des Updates kein Fahrzeug anstecken.** Solange die Dienste neu starten, regelt E3DC-Control keine Wallbox.
+- **Push-Benachrichtigungen prüfen:** Kommen keine Nachrichten mehr an, das Gerät im Config-Editor bei den Push-Benachrichtigungen einmal mit „Dieses Gerät registrieren“ neu anmelden. Das ist auf jedem betroffenen Handy oder Rechner einmal nötig.
+- **Docker mit Bridge-Netzwerk und openWB als Secondary:** Fehlt die Adresse des openWB-Hauptgeräts, bitte einmal neu eintragen. Sie bleibt danach erhalten.
+- **Weniger Felder im Config-Editor:** Einstellungen, die keinen Einfluss mehr auf die Regelung hatten, werden nicht mehr angezeigt. Gespeicherte Werte bleiben erhalten; einzustellen ist nichts.
+
+## Korrekturen
+
+- **Push-Benachrichtigungen:** Updates, Neustarts des Docker-Containers und „Rechte reparieren“ löschen die Schlüssel für den Versand nicht mehr. Die Neuanmeldung eines Geräts gelingt auch, wenn der Browser noch die alte Anmeldung gespeichert hat.
+- **E3DC-Wallbox:** Bestätigt die Box einen Stopp erst, nachdem das Laden schon wieder freigegeben ist, startet die Ladung danach wieder. Bisher blieb sie bis zum Abstecken aus.
+- **Speicher:** Eine Ladegrenze von 0 W wird auch dann gesendet, wenn der E3DC noch eine kleine frühere Grenze zurückmeldet.
+- **Anleitungen:** Update sehr alter Anlagen, API, iDM-Wärmepumpe, MQTT und Pre-Dump sind berichtigt.
+
+## Neue Speicherregelung (experimentell, ab Werk aus)
+
+- Der Ladestrom eines Autos folgt nach einer Wolke wieder der Sonne, auch unter dem Mindest-SoC der Wallbox und unter der Ladekurve. Der Speicher lädt dadurch etwas langsamer.
+- Speicher ab 25 kWh haben vor Auto, Wärmepumpe und Heizstab nur noch bis zur Tageskurve Vorrang. Was die Verbraucher nicht nehmen, lädt der Speicher weiter bis 80 %.
+- Pre-Dump entlädt vor erwarteter Abregelung bei jeder Speichergröße nur so weit, wie Platz fehlt. Notstromreserve und Pre-Dump-Minimum gelten unverändert.
+
+Die vollständige Liste steht im Changelog.
+
+## Bekannte Grenzen
+
+- Neue Speicherregelung: Lädt ein dreiphasiges Auto weniger, als ihm zusteht, startet ein Heizstab oder eine Wärmepumpe, die in der Reihenfolge hinter dem Auto steht, später oder gar nicht.
+- Neue Speicherregelung: Bei später Abregelung am Nachmittag kann trotz Pre-Dump ein Teil der Abregelung bestehen bleiben.
+
+## Updatehinweise
+
+- **Bare Metal:** Über „System Update“ aktualisieren und anschließend die Seite neu laden.
+- **Docker:** Den bestehenden Updateweg verwenden. Einen festen Versionsstand bei Veröffentlichung bewusst auf 5.6.7 ändern; eine reine Image-Aktualisierung ohne Neuerstellen des Containers aktiviert die neue Version nicht.
+- **Von älteren Versionen:** Die Updatehinweise der übersprungenen Versionen gelten weiter.
+
+## Rückfall
+
+Auf Bare Metal das beim Update angelegte verifizierte Backup verwenden. Bei Docker den bestehenden Updateweg mit der vorherigen Version 5.6.6 nutzen und den Container neu erstellen. Einzelheiten stehen in der Rollback-Anleitung.
+
+---
+
 # E3DC-Control v5.6.6
 
 E3DC-Control 5.6.6 ist ein Funktions- und Korrekturupdate zu 5.6.5. Schwerpunkte sind das verlässliche Ausschalten der Wallbox, bessere Ladepläne, die Web-PIN bei Zugriff von außen, experimentelle Funktionen für negative Börsenpreise und die neue Speicherregelung.

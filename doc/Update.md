@@ -5,12 +5,19 @@ Updates werden ausschließlich über den Installer ausgeführt. Ein manuelles
 Nutzerinstallation ist für den regulären Ziel-Updater weder Voraussetzung noch
 Updateautorität.
 
-Der aktuelle Stable-Stand ist `v5.6.6`. Das Dashboard startet ausschließlich
+Der aktuelle Stable-Stand ist `v5.6.7`. Das Dashboard startet ausschließlich
 den root-eigenen Systemjob ohne freie Argumente. Die einzige Ausnahme ist
 die tokengebundene Driftfreigabe. Dieser installiert den neuesten
 veröffentlichten Stable-Stand oder repariert dieselbe Version. Der
 Stable-Versionscheck ist nur eine Anzeige und keine Startfreigabe. Freie Pfade,
 Release-Tags, Neuinstallationen und Rückfälle bleiben im Web gesperrt.
+
+5.6.7 ist ein Korrektur- und Aufräumupdate zu 5.6.6 (Push-Benachrichtigungen,
+E3DC-Wallbox, neue Speicherregelung). Bestehende Installationen aktualisieren
+wie gewohnt über **System Update** bzw. das [Docker-Update](#docker-update).
+Während des Updates kein Fahrzeug anstecken. Ein fester Docker-Pin wird bewusst
+auf `E3DC_IMAGE_TAG=v5.6.7` geändert. Einzelheiten stehen in den
+[Release Notes](../RELEASE_NOTES.md).
 
 5.6.6 ist ein Funktions- und Korrekturupdate zu 5.6.5 (Wallbox, Ladepläne,
 Web-PIN, negative Börsenpreise, neue Speicherregelung). Bestehende
@@ -1208,9 +1215,9 @@ Scheitert ein bereits separat gestarteter **v5.4.0b-Bootstrap** mit
 `Target-Datei besitzt keine vertrauenswürdigen Eigentümer-/Schreibrechte`,
 darf derselbe alte Zwischenrunner nicht erneut verwendet und der
 Installationsbaum nicht pauschal rekursiv umgeschrieben werden. Nach
-verifizierter Wiederherstellung wird stattdessen der `e3dc-bootstrap` aus dem
-aktuellen Release-Archiv direkt mit dessen veröffentlichtem Tag und
-40-stelliger Commit-SHA gestartet. Der aktuelle Runner bindet den Zielbaum
+verifizierter Wiederherstellung wird stattdessen die aktuelle Datei
+`e3dc-update-bootstrap` verwendet (Abschnitt „Rettungsweg für heterogene
+Altinstallationen“): `sudo /bin/sh ./e3dc-update-bootstrap`. Der aktuelle Runner bindet den Zielbaum
 bytegenau an diesen Commit und startet den privilegierten Finalizer
 ausschließlich aus einem separaten root-eigenen, schreibgeschützten
 Ausführungssnapshot. Fremde Eigentümer, schreibbare Komponenten, Hardlinks,

@@ -1318,10 +1318,6 @@ function e3dcVehicleConfigRedactValue($kind, $value, $mask) {
     return installCenterDiagnosticPseudonymizeValue('vehicle', $value);
 }
 
-function installCenterIsPseudonymousDiagnosticKey($key) {
-    return installCenterDiagnosticIdentifierKind($key) !== null;
-}
-
 function installCenterIsSensitiveConfigKey($key) {
     return e3dcIsSensitiveConfigKey($key);
 }
@@ -4064,11 +4060,6 @@ function installCenterReadDiagnosticFile($path, $archiveName, $maxBytes = 90000)
     ];
 }
 
-function installCenterReadRedactedFile($path, $maxBytes = 90000) {
-    $payload = installCenterReadDiagnosticFile($path, basename((string)$path), $maxBytes);
-    return (string)($payload['data'] ?? '');
-}
-
 function installCenterDiagnosticReadLimit($id) {
     if ($id === 'ramdisk:storage_plan.json') return 150000;
     if (str_starts_with($id, 'log:')) return 90000;
@@ -4355,11 +4346,6 @@ function installCenterFinalizeDiagnosticPayload($payload) {
 
 function installCenterDiagnosticItemPayload($id, $context = []) {
     return installCenterFinalizeDiagnosticPayload(installCenterDiagnosticItemPayloadRaw($id, $context));
-}
-
-function installCenterDiagnosticItemText($id) {
-    $payload = installCenterDiagnosticItemPayload($id);
-    return is_array($payload) ? ($payload['data'] ?? null) : null;
 }
 
 function installCenterDiagnosticArchiveName($id) {
@@ -6627,69 +6613,6 @@ async function updateJobModalFromStatus() {
     } catch (err) {
         document.getElementById('jobModalBody').innerHTML = `<div class="bad">Letzter Auftrag konnte nicht gelesen werden: ${esc(err.message || err)}</div>`;
         return null;
-    }
-}
-
-function renderWriteGatePreview(data) {
-    if (!data || data.success === false) {
-        return `<div class="bad">Modulfreigabe konnte nicht gelesen werden: ${esc(data && (data.error || data.message) || 'keine Antwort')}</div>`;
-    }
-    const checks = data.checks || [];
-    const hardBlockers = data.hard_blocker_count || 0;
-    const ready = Boolean(data.privileged_installer_web_enabled && data.ready_for_manual_enable);
-    const rows = checks.map(item => {
-        const ok = Boolean(item.ok);
-        const hard = Boolean(item.hard);
-        const icon = ok ? '<i class="fas fa-check-circle ok me-1"></i>' : (hard ? '<i class="fas fa-circle-xmark bad me-1"></i>' : '<i class="fas fa-triangle-exclamation warn me-1"></i>');
-        const detail = item.issue || item.status || item.path || '';
-        return `<li>${icon}<strong>${esc(item.label || 'Check')}</strong>${detail ? ` <span class="text-secondary">- ${esc(detail)}</span>` : ''}</li>`;
-    }).join('');
-    return `
-        <div class="job-progress-box mt-3">
-            <strong><i class="fas fa-user-shield text-info me-1"></i>Aktuelle Modulfreigabe</strong>
-            <div class="result-grid mt-2">
-                <div class="result-tile"><strong>Schreibmodus</strong>${boolBadge(Boolean(data.write_actions_enabled), 'frei', 'gesperrt', true)}</div>
-                <div class="result-tile"><strong>System bereit</strong>${boolBadge(ready, 'vorbereitet', 'nicht bereit', true)}</div>
-                <div class="result-tile"><strong>Harte Blocker</strong>${boolBadge(hardBlockers === 0, 'keine', hardBlockers + ' Blocker', true)}</div>
-            </div>
-            ${rows ? `<ul class="result-list">${rows}</ul>` : ''}
-            <div class="text-secondary small mt-2">${esc(data.next_step || 'Echte Schreibjobs bleiben bis zur bewussten Freigabe gesperrt.')}</div>
-        </div>
-    `;
-}
-
-async function showBlockedInstall(moduleKey, displayName) {
-    showJobModal(
-        '<i class="fas fa-lock text-warning me-2"></i>Installation noch gesperrt',
-        `${esc(displayName || moduleKey)}: Sicherheitsstufe read-only`,
-        `
-            <div class="alert alert-warning bg-warning bg-opacity-10 border-warning text-warning mb-3">
-                Echte Modulinstallation ist bewusst noch nicht freigeschaltet. So kann die Seite auf Testsystemen geprüft werden, ohne Dienste, Config oder Historie zu verändern.
-            </div>
-            <div class="job-progress-box">
-                <strong>Freigabereihenfolge</strong>
-                <ul class="result-list">
-                    <li><i class="fas fa-check-circle ok me-1"></i>Diagnose und Dry-Run lesen nur.</li>
-                    <li><i class="fas fa-check-circle ok me-1"></i>Job-Test prüft den späteren Ramdisk-Auftrag.</li>
-                    <li><i class="far fa-circle text-secondary me-1"></i>Schreibmodus wird erst nach Wrapper-/sudoers-Freigabe aktiviert.</li>
-                    <li><i class="far fa-circle text-secondary me-1"></i>Erste echte Installation nur mit Backup auf einem Testsystem.</li>
-                </ul>
-            </div>
-            <div class="mt-3">
-                <button class="btn btn-sm btn-outline-primary" onclick="runModuleJob('${esc(moduleKey)}','install_module_dry_run')"><i class="fas fa-clipboard-check me-1"></i>Stattdessen Job-Test starten</button>
-            </div>
-            <div id="writeGatePreview" class="mt-3 text-secondary small">
-                <i class="fas fa-spinner fa-spin me-1"></i>Modulfreigabe wird gelesen...
-            </div>
-        `
-    );
-    try {
-        const data = await loadJson('install_center.php?action=write_readiness');
-        const box = document.getElementById('writeGatePreview');
-        if (box) box.innerHTML = renderWriteGatePreview(data);
-    } catch (err) {
-        const box = document.getElementById('writeGatePreview');
-        if (box) box.innerHTML = `<div class="bad">Modulfreigabe konnte nicht geladen werden: ${esc(err.message || err)}</div>`;
     }
 }
 

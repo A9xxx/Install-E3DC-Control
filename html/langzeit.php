@@ -169,40 +169,6 @@ function lzConfigBool($config, $key, $default = false) {
     return in_array($value, ['1', 'true', 'yes', 'on', 'ein'], true);
 }
 
-function lzConfigFloat($config, $key, $default = 0.0) {
-    $raw = str_replace(',', '.', lzConfigString($config, $key, ''));
-    return is_numeric($raw) ? (float)$raw : (float)$default;
-}
-
-function lzParseDecimal($value) {
-    $value = str_replace(["\xc2\xa0", ' '], '', trim((string)$value));
-    $value = str_replace(',', '.', $value);
-    return is_numeric($value) ? (float)$value : null;
-}
-
-function lzForecastCapacityKwp($config) {
-    // Flächentabelle wie Prognose und Schneeschalter, sonst die Dachflächen-Zeilen
-    $tabelle = e3dcPvTableKwp($config);
-    if ($tabelle !== null) return $tabelle;
-    $total = 0.0;
-    foreach (['forecast1', 'forecast2', 'forecast3'] as $key) {
-        $raw = lzConfigString($config, $key, '');
-        if ($raw === '') continue;
-        $parts = preg_split('/[\/;|\s]+/', str_replace(',', '.', $raw));
-        $lastNumber = null;
-        foreach ($parts as $part) {
-            $num = lzParseDecimal($part);
-            if ($num !== null && $num > 0) {
-                $lastNumber = $num;
-            }
-        }
-        if ($lastNumber !== null) {
-            $total += $lastNumber;
-        }
-    }
-    return $total;
-}
-
 function lzParseEegTariffTiers($raw) {
     return e3dcEegParseTariffTiers($raw);
 }
@@ -217,10 +183,6 @@ function lzEegCurrentTiersFromConfig($config) {
 
 function lzEegCurrentTableWarning($commissioning, $rateSource = 'bnetza_archive') {
     return e3dc_eeg_tariff_source_warning($commissioning, $rateSource);
-}
-
-function lzWeightedEegTariffCt($tiers, $capacityKwp) {
-    return e3dcEegWeightedTariffCt($tiers, $capacityKwp);
 }
 
 function lzBuildEegConfig($config) {

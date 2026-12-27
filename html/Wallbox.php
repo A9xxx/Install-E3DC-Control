@@ -381,22 +381,6 @@ function normalizeWallboxPriceLimitValue($value, $default = 0.0) {
     return (string)max(0.0, min(200.0, $limit));
 }
 
-function readWallboxManualSocValue($wbId) {
-    $wbId = max(1, min(2, (int)$wbId));
-    foreach ([
-        "/var/www/html/ramdisk/manual_soc_wb{$wbId}.json",
-        $wbId === 1 ? '/var/www/html/tmp/manual_soc.json' : '',
-    ] as $path) {
-        if ($path === '' || !is_file($path)) continue;
-        $data = json_decode((string)@file_get_contents($path), true);
-        if (!is_array($data) || !array_key_exists('soc', $data)) continue;
-        $soc = wallboxPageSocPercentValue($data['soc']);
-        if ($soc === null) continue;
-        return rtrim(rtrim(number_format($soc, 2, '.', ''), '0'), '.');
-    }
-    return '';
-}
-
 function buildWallboxManualSocSample($wbId, $socValue, $carId, $carName, $capacity, $source = 'manual_start_soc') {
     $wbId = max(1, min(2, (int)$wbId));
     if (!is_int($socValue) && !is_float($socValue) && !is_string($socValue)) return false;
@@ -822,12 +806,6 @@ function wallboxPageSocPercentValue($value) {
     $soc = (float)$value;
     if (!is_finite($soc) || $soc < 0.0 || $soc > 100.0) return null;
     return $soc;
-}
-
-function wallboxPageSocUsesOpenwbProAnchor($source) {
-    $contract = e3dcVehicleSocSourceContract($source);
-    return is_array($contract)
-        && in_array($contract['base_source'], ['openwb_pro_raw', 'openwb_pro_estimated'], true);
 }
 
 function wallboxPageSocSourceTrusted($source) {

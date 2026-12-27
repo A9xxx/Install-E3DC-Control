@@ -134,6 +134,9 @@ class Kurve:
     zielstatus: str | None = None
     # Das Freihalten vor negativen Börsenpreisen ist wirksam und sein nächstes Fenster beginnt heute noch.
     platz_halten: bool = False
+    # Ziel der Tageskurve ohne Komfort-Untergrenze zur selben Zielzeit: Danach richtet sich nur der Anspruch des Akkus
+    # am PV-Budget. Ladegrenze, Korridor und Akkurechte folgen Boden, Ziel und Deckel. None: Beide Ziele sind gleich.
+    anspruch_ziel_pct: float | None = None
 
 
 @dataclass(frozen=True)
@@ -690,6 +693,10 @@ def _vorab_anteil(v, e, soc, reserve, gesperrt, modus, kurve_ok,
         battery_w=replace(zusatz.battery_w, grund="Pre-Dump"))
 
 
+def _kurvenrate(k: Kurve, ziel, soc, jetzt) -> float:
+    return max(0.0, (ziel - soc) / 100.0 * k.kapazitaet_wh * SEKUNDEN_PRO_STUNDE / (k.zielzeit_s - jetzt))
+
+
 def _kurve_gueltig(k: Kurve | None, jetzt: float) -> bool:
     return bool(isinstance(k, Kurve) and isinstance(k.quelle, str) and k.quelle and all(_zahl(v) for v in (
         k.boden_pct, k.deckel_pct, k.ziel_pct, k.zielzeit_s,
@@ -1153,8 +1160,7 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
     if kurve_ok:
         k = e.kurve
         rate = (0.0 if soc >= k.deckel_pct else
-                min(laden, max(0.0, (k.ziel_pct - soc) / 100.0 * k.kapazitaet_wh
-                               * SEKUNDEN_PRO_STUNDE / (k.zielzeit_s - e.jetzt_s))))
+                min(laden, _kurvenrate(k, k.ziel_pct, soc, e.jetzt_s)))
         # Unter dem Korridor frei aufholen, ab dem Boden verzögert laden; im Korridorrest frei bis zum Deckel.
         modus = "FREI" if soc < k.boden_pct or korridorrest else "KURVE"
         if not faellig:
@@ -1346,7 +1352,11 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
         # Fester Ladewert bei gewolltem Netzladen einer Wallbox: Der Wert ist die Ladeleistung (SET_POWER CHRG).
         ladegrenze = lade_soll
     # Genau ein Anspruch; niemals Akku-Istleistung oder Wallboxlast als Rate.
-    anspruch = (grid if modus == "NETZLADEN" else lade_soll if modus == "LADEN" else rate if kurve_ok else 0.0)
+    # Hebt die Komfort-Untergrenze die Kurve an, geht der Akku den Verbrauchern nur bis zur Tageskurve vor; was sie nicht
+    # nehmen, lädt er bei offener Ladegrenze weiter bis zur Komfort-Untergrenze.
+    kurvenrate = (min(rate, _kurvenrate(e.kurve, e.kurve.anspruch_ziel_pct, soc, e.jetzt_s))
+                  if kurve_ok and _zahl(e.kurve.anspruch_ziel_pct) else rate)
+    anspruch = (grid if modus == "NETZLADEN" else lade_soll if modus == "LADEN" else kurvenrate if kurve_ok else 0.0)
     if korridorrest and modus in ("FREI", "KURVE"):
         anspruch = bodenrate
     if aktiv and modus in ("FREI", "KURVE", "HALTEN"):

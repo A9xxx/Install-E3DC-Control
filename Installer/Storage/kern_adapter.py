@@ -28,7 +28,7 @@ from .quellenrahmen import schatten_quellen
 from .leistungsleser import effective_power_limit_cfg, safe_float, safe_int
 from .handauftrag_leser import (manual_override_deadline, manual_override_max_age_s,
                                manual_override_expired, storage_emergency_status)
-from .kurvenleser import adaptive_curve_context
+from .kurvenleser import adaptive_curve_context, current_curve
 from .ladepunkt_leser import (belege_am_eingang, frische_absicht, storage_inputs_without_failed_wallboxes,
     wallbox_data_outage_context, wallbox_actual_power_snapshot, _wallbox_slot_types,
     wallbox_type_is_e3dc, runtime_input_age_s, AUSGESCHALTETE_BOX_TYPEN, wallbox_possible_power)
@@ -123,9 +123,16 @@ def _kurve(plan, cfg, live, jetzt):
     kurvenende = _sekunden(plan.get("ladeende_ts"))
     if kurvenende is not None and 0 < kurvenende <= raster:
         zielstatus = k.KURVE_BEENDET
+    # Hebt der Planer die Kurve großer Speicher auf die Komfort-Untergrenze an, steht die Tageskurve selbst in
+    # ``target_timeline``. Ein Ladeanker von Hand gilt für Ladegrenze und Anspruch.
+    meta = plan.get("target_curve_meta")
+    meta = meta if isinstance(meta, dict) else {}
+    anspruch_ziel = None
+    if meta.get("adaptive_comfort_active") is True and meta.get("manual_anchor_active") is not True:
+        anspruch_ziel = current_curve(plan, raster, vorschau_h, vorstart)[1]
     return k.Kurve(boden, deckel, ziel, ende, gueltig, kapazitaet * 1000.0,
                    "plan, Raster; Kapazität " + quelle, zielstatus if isinstance(zielstatus, str) else None,
-                   _platz_halten(plan, raster))
+                   _platz_halten(plan, raster), anspruch_ziel)
 
 
 def _bestand_auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_daten_gueltig, plan_revision=None,

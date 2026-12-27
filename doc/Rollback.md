@@ -16,6 +16,29 @@ export E3DC_INSTALL_PATH="/absoluter/pfad/zur/installation"
 test -f "$E3DC_INSTALL_PATH/e3dc-setup"
 ```
 
+## Rückfall von 5.6.7 auf 5.6.6
+
+**Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.6` setzen und `sudo
+docker compose up -d` ausführen; die vorhandenen Daten-Volumes bleiben erhalten.
+Beim Start bereinigt 5.6.6 die Konfiguration und löscht dabei wieder die
+Schlüssel der Push-Benachrichtigungen und die Adresse des openWB-Hauptgeräts.
+Nach einer erneuten Aktualisierung sind die Geräte neu zu registrieren und die
+Adresse neu einzutragen.
+
+**Bare Metal:** Der Rückweg ist das beim Update angelegte verifizierte Backup
+(siehe „Betriebsdaten wiederherstellen“). Nach dem Update geänderte
+Einstellungen und hinzugekommene Statistik- und Diagnosedaten sind darin nicht
+enthalten und vorher gesondert zu sichern. „Rechte reparieren“ unter 5.6.6 löscht
+die Schlüssel der Push-Benachrichtigungen und die Adresse des
+openWB-Hauptgeräts ebenfalls; danach gilt dasselbe wie bei Docker.
+
+**Config-Editor:** 5.6.6 zeigt die in 5.6.7 ausgeblendeten Felder wieder an.
+Ihre gespeicherten Werte sind noch vorhanden, wirken aber auch dort nicht auf
+die Regelung.
+
+**Daten und Dienste:** 5.6.7 ändert keine Datenbankstruktur und führt keine
+neuen systemd-Units ein.
+
 ## Rückfall von 5.6.6 auf 5.6.5
 
 **Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.5` setzen und `sudo
@@ -880,7 +903,7 @@ oder einen Prozessabbruch außerhalb des erkannten Fehlerpfads.
 
 ## Programmstand zurücksetzen
 
-Der aktuelle Stable-Stand ist `v5.6.6`.
+Der aktuelle Stable-Stand ist `v5.6.7`.
 
 Beim Rücklauf wird der tatsächliche Dateisystemzustand einer Unit weiterhin
 streng gegen reguläre Unit-Datei, kanonische `/dev/null`-Maske, unerwarteten

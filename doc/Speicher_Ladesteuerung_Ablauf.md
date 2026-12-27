@@ -251,7 +251,7 @@ Sperre besteht. Rückweg: Ursache beheben und die Sperre als Root zurücksetzen
 neu starten. Ein Neustart des E3DC setzt die Akkugrenzen auf die
 Grundeinstellung.
 
-> **Stand:** v5.6.6
+> **Stand:** v5.6.7
 >
 > **Dateien:** `Installer/storage_simulator.py`,
 > `Installer/storage_manager.py`, `Installer/storage_parallel_regulator.py`
@@ -1153,9 +1153,13 @@ zählt sie im Hauswert, `separate` über einen eigenen Zähler außerhalb des
 Hauswerts. Altwert `auto`, leer und unbekannt gelten als `include`. Ohne
 WP-Einzelmessung bleibt der Hauswert einschließlich WP erhalten.
 
-Wallbox-Start unter wbminSoC (neue Speicherregelung): Ein stehendes Auto
-bekommt zum Start den verfügbaren Sonnenanteil; die Begrenzung auf den
-PV-Anteil gilt erst während der Ladung. Das Auto startet aus Sonne nach
+Wallbox unter wbminSoC (neue Speicherregelung): Ein stehendes und ein
+ladendes Auto bekommen den verfügbaren Sonnenanteil, also PV nach dem Haus und
+dem Ladeanspruch des Akkus; die eigene Ladeleistung zählt dabei genau einmal.
+Nach einer Wolke steigt der Ladestrom wieder mit der Sonne. Der Akku lädt
+dadurch langsamer, als wenn das Auto auf seiner bisherigen Leistung bliebe.
+Dasselbe gilt in `PV-Kurve ruhig` unter dem Korridor, wenn das
+Wolken-Kontingent verbraucht ist. Das Auto startet aus Sonne nach
 60 Sekunden tragendem Budget mit dem 1,1-Fachen seiner Mindestladeleistung.
 Der Kern gibt unter wbminSoC keinen regulären Akkuanteil frei; die
 Übergangshysterese und die Entladesperre an der Notstromreserve bleiben.

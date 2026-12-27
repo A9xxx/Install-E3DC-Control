@@ -1782,17 +1782,6 @@ function forecastDirectMarketingSelectedActionFallbackForDisplay($plan, $enabled
     return $projection;
 }
 
-function forecastCanonicalDispatchSlotForTs($plan, $targetTsMs) {
-    if (!forecastCanonicalDispatchPlanValid($plan)) return null;
-    foreach ($plan['slots'] as $slot) {
-        if (!is_array($slot)) continue;
-        $start = isset($slot['start_ts_ms']) ? (float)$slot['start_ts_ms'] : 0.0;
-        $end = isset($slot['end_ts_ms']) ? (float)$slot['end_ts_ms'] : 0.0;
-        if ($start <= $targetTsMs && $targetTsMs < $end) return $slot;
-    }
-    return null;
-}
-
 function forecastCanonicalDispatchProjection($slot) {
     if (!is_array($slot)) return null;
     $projection = $slot['projection'] ?? null;
@@ -2229,59 +2218,6 @@ function forecastLegacyStorageProjection($slot) {
         'market_action' => null,
         'source' => 'legacy_projection_no_resimulation'
     ];
-}
-
-function interpolateStorageTargetSoc($timeline, $targetTsMs) {
-    if (empty($timeline) || !is_array($timeline)) {
-        return null;
-    }
-
-    $points = [];
-    foreach ($timeline as $point) {
-        if (!isset($point['ts']) || !isset($point['soc'])) {
-            continue;
-        }
-        $pointTs = e3dcTimestampMs($point['ts']);
-        if ($pointTs === null) continue;
-        $points[] = [
-            'ts' => $pointTs,
-            'soc' => (float)$point['soc']
-        ];
-    }
-    if (!$points) {
-        return null;
-    }
-
-    usort($points, function($a, $b) { return $a['ts'] <=> $b['ts']; });
-
-    // Die Ladekurve ist tagesbezogen. Nicht versehentlich die heutige Zielkurve
-    // als 72h-SOC für morgen/übermorgen fortschreiben.
-    $targetDay = date('Y-m-d', (int)floor($targetTsMs / 1000));
-    $planDay = date('Y-m-d', (int)floor($points[0]['ts'] / 1000));
-    if ($targetDay !== $planDay) {
-        return null;
-    }
-
-    $first = $points[0];
-    $last = $points[count($points) - 1];
-    if ($targetTsMs < $first['ts']) {
-        return null;
-    }
-    if ($targetTsMs > $last['ts']) {
-        return $last['soc'];
-    }
-
-    for ($i = 1; $i < count($points); $i++) {
-        $prev = $points[$i - 1];
-        $next = $points[$i];
-        if ($targetTsMs <= $next['ts']) {
-            $span = max(1, $next['ts'] - $prev['ts']);
-            $ratio = ($targetTsMs - $prev['ts']) / $span;
-            return $prev['soc'] + (($next['soc'] - $prev['soc']) * $ratio);
-        }
-    }
-
-    return null;
 }
 
 function displayCurveConfigFloat($conf, $key, $default) {

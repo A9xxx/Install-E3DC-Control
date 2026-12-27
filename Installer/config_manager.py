@@ -418,6 +418,8 @@ V4_BLOCK_WALLBOX = {
     'wb_openwb_primary_enable', 'wb_openwb_auto_discovery',
     'wb_openwb_auto_role_enable', 'wb_openwb_command_fail_limit',
     'wb_openwb_command_block_s',
+    # Adresse des openWB-Hauptgeräts, Pflicht im Docker-Bridge-Betrieb mit openWB als HTTP-Secondary.
+    'wb_openwb_parent_ip',
     'wbhour', 'wbvon', 'wbbis', 'wb_sofort', 'wb_no_time_limit',
     'wb_battery_departure_window_h',
     'wb_phase_down_delay_s', 'wb_phase_up_forecast_hold_s',
@@ -586,6 +588,8 @@ V4_BLOCK_NOTIFY = {
     'push_notify_soc', 'push_notify_plugged', 'push_notify_unplugged',
     'push_notify_autostart', 'push_notify_warnings',
     'push_notify_notstrom', 'push_notify_updates',
+    # Von webpush_api.php erzeugtes Schlüsselpaar; ohne den privaten Schlüssel sendet Web-Push nichts.
+    'push_vapid_public', 'push_vapid_private',
 }
 
 # --- Block 10: HA & Netzwerk ---

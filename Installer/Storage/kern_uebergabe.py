@@ -134,7 +134,8 @@ def plan_aufnahme(plan):
         neu["backup_hold_observation"] = lese_aufnahme(neu["backup_hold_observation"], ("execution",))
     if isinstance(neu.get("target_curve_meta"), dict):
         halten = neu["target_curve_meta"].get("negative_price_hold")
-        neu["target_curve_meta"] = lese_aufnahme(neu["target_curve_meta"], PLAN_FELDER+("curve_end_ts",))
+        neu["target_curve_meta"] = lese_aufnahme(neu["target_curve_meta"], PLAN_FELDER+("curve_end_ts",
+            "adaptive_comfort_active", "manual_anchor_active"))
         if isinstance(halten, dict):
             neu["target_curve_meta"]["negative_price_hold"] = lese_aufnahme(halten, ("start_ts",))
     return neu

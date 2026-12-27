@@ -6,7 +6,6 @@ import uuid
 import os
 import sys
 import subprocess
-import shutil
 import math
 import stat
 import socket
@@ -1341,85 +1340,6 @@ class IDMHeatpump:
         # iDM hat über diesen Treiber keine Zirkulationssteuerung. Ohne die
         # Methode bricht der Zirkulationspfad jeden Zyklus mit WW-Timer ab.
         return True
-
-    def force_boost(self, hz_on, ww_on, khl_on, ww_max=None, hz_max=None, khl_min=None):
-        """Manueller Boost: schreibt Register 1710/1711/1712 DIREKT ohne Hysterese-Check.
-        Optionale Schutz-Limits verhindern eine Aktivierung bei bereits erfülltem Ziel.
-        Externe Kühlung wird ohne gültige Kältespeicher-Mindestgrenze nie freigegeben."""
-        if not _authorize_heatpump_output(self, "idm:force_boost_preflight"):
-            return False
-        from pymodbus.client import ModbusTcpClient
-        client = ModbusTcpClient(self.ip, port=502)
-
-        connected = False
-        for _ in range(3):
-            if client.connect():
-                connected = True
-                break
-            time.sleep(1)
-
-        if not connected:
-            logger.error("IDM force_boost: Modbus Verbindung fehlgeschlagen")
-            return False
-        writes_started = False
-        try:
-            # Schutz-Check: Ist-Temperaturen direkt vor dem Modbus-Schreiben lesen.
-            if ww_max is not None or hz_max is not None:
-                ist_ww = self._read_float(client, 1030)  # Warmwasserzapftemperatur
-                ist_hz = self._read_float(client, 1008)  # Wärmespeichertemperatur
-                if ww_max is not None and ist_ww is not None and ist_ww >= ww_max:
-                    logger.info(f"IDM force_boost: WW bereits bei {ist_ww}C >= Soll {ww_max}C - WW-Anforderung deaktiviert")
-                    ww_on = False
-                if hz_max is not None and ist_hz is not None and ist_hz >= hz_max:
-                    logger.info(f"IDM force_boost: HZ bereits bei {ist_hz}C >= Soll {hz_max}C - HZ-Anforderung deaktiviert")
-                    hz_on = False
-
-            if khl_on:
-                try:
-                    target_khl = float(khl_min) if khl_min is not None else None
-                except (TypeError, ValueError):
-                    target_khl = None
-                if target_khl is None or not math.isfinite(target_khl):
-                    logger.warning("IDM force_boost: KHL-Anforderung ohne gültige Kältespeicher-Mindestgrenze abgelehnt")
-                    khl_on = False
-                else:
-                    ist_khl = self._read_float(client, 1010)  # Kältespeichertemperatur
-                    if ist_khl is None:
-                        logger.warning("IDM force_boost: Kältespeicher-Istwert fehlt - KHL-Anforderung sicherheitshalber abgelehnt")
-                        khl_on = False
-                    elif ist_khl <= target_khl:
-                        logger.info(
-                            f"IDM force_boost: Kältespeicher bereits bei {ist_khl}C <= Mindestgrenze "
-                            f"{target_khl}C - KHL-Anforderung deaktiviert"
-                        )
-                        khl_on = False
-                    elif ist_khl <= target_khl + self.COOLING_START_HYSTERESIS_C:
-                        logger.info(
-                            f"IDM force_boost: Kältespeicher bei {ist_khl}C unter Startschwelle "
-                            f"{target_khl + self.COOLING_START_HYSTERESIS_C}C - KHL-Anforderung deaktiviert"
-                        )
-                        khl_on = False
-
-            writes_started = True
-            writes_ok = (
-                self._write_register_confirmed(client, 1710, 1 if hz_on else 0, "idm:force_heat")
-                and self._write_register_confirmed(client, 1712, 1 if ww_on else 0, "idm:force_ww")
-                and self._write_register_confirmed(client, 1711, 1 if khl_on else 0, "idm:force_cooling")
-            )
-            if not writes_ok:
-                raise RuntimeError("IDM Force-Boost-Write/Readback nicht vollständig bestätigt")
-            self.curr_ext_hz  = hz_on
-            self.curr_ext_ww  = ww_on
-            self.curr_ext_khl = khl_on
-            logger.info(f"IDM force_boost: HZ={hz_on} WW={ww_on} KHL={khl_on}")
-            return True
-        except Exception as e:
-            if writes_started:
-                self._rollback_safe_state_confirmed(client, "force_boost_partial_failure")
-            logger.error(f"IDM force_boost Fehler: {e}")
-            return False
-        finally:
-            client.close()
 
     def update_surplus(self, grid_w, free_for_limbs_w=None, force_kw=None, *, owned_only=False):
         """Meldet begrenzten PV-Ueberschuss ueber Register 74 (FLOAT, kW).
@@ -3247,10 +3167,6 @@ STORAGE_BUDGET_IDENTITY_KEYS = (
     "slot_id",
 )
 HEATPUMP_SG_READY_START_RESERVATION_MAX_S = HEATPUMP_SG_READY_START_RESERVATION_S
-HEATPUMP_DIRECT_START_RESERVATION_MAX_S = HEATPUMP_DIRECT_START_RESERVATION_S
-# Kompatibilitätsname für bestehende Diagnose-/Testflächen. Neue
-# Laufzeitentscheidungen verwenden die typisierte Dauer unten.
-HEATPUMP_START_RESERVATION_MAX_S = HEATPUMP_SG_READY_START_RESERVATION_MAX_S
 HEATPUMP_POSITIVE_SIGNAL_MIN_HOLD_S = 600.0
 FLAG_FILE = "/var/www/html/ramdisk/manual_boost.flag"
 VEHICLES_JSON_FILE = "/var/www/html/ramdisk/vehicles.json"
@@ -11145,7 +11061,6 @@ def main():
     pre_pause_active = False
     deficit_start_time = None
     last_day = datetime.now().day
-    last_debug_archive_hour = datetime.now().hour
     first_run = True
     daily_boost_counter = 0
     last_pv_boost_time = 0
@@ -18466,21 +18381,6 @@ def main():
                 )
             except Exception as exc:
                 logger.debug("EMS-Decision-Surface für Energy konnte nicht geschrieben werden: %s", exc)
-
-            # --- Stündliches Datei-Backup (Ersatz für blockierte C++ system() Aufrufe) ---
-            if now.minute == 2 and last_debug_archive_hour != now.hour:
-                try:
-                    if os.path.exists(AWATTAR_DEBUG_PATH):
-                        dst = os.path.join(os.path.dirname(AWATTAR_DEBUG_PATH), f"awattardebug.{now.hour}.txt")
-                        shutil.copy2(AWATTAR_DEBUG_PATH, dst)
-
-                    if now.hour == 0:
-                        dv_src = os.path.join(os.path.dirname(AWATTAR_DEBUG_PATH), "dv.txt")
-                        if os.path.exists(dv_src):
-                            dv_dst = os.path.join(os.path.dirname(dv_src), f"dv.{now.day}.txt")
-                            shutil.copy2(dv_src, dv_dst)
-                except Exception: pass
-                last_debug_archive_hour = now.hour
 
             # Tageswechsel
             if now.day != last_day:

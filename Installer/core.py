@@ -121,7 +121,8 @@ def auto_discover_modules():
         "heizstab_manager", "climate_live", "climate_control", "stiebel", "e3dc_live",
         "storage_manager", "storage_manager_legacy", "storage_simulator", "epex_manager",
 
-        # Obsolete Installer Module verbannen (Echte Dateinamen!):
+        # Obsolete Installer Module verbannen (Echte Dateinamen!). Auch entfernte Module bleiben genannt:
+        # Auf bestehenden Anlagen kann ihre Datei liegen bleiben und darf nicht ins Menü geraten.
         "install_all", "config_wizard", "create_config", "strompreis_wizard",
         "system", "ramdisk", "self_update", "change_user", "diagrammphp", "e3dc_setup",
         # Lokale Entwicklungs- und Reparaturwerkzeuge sind keine Bedienbefehle.

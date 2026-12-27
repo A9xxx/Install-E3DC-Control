@@ -138,9 +138,6 @@ def _wb2_configured_or_discovered(config):
         return True
     return _wb2_runtime_discovery_present(config)
 
-MANUAL_SOC_UNCONFIRMED_SOURCES = frozenset({
-    "simple_view_start_soc", "config_start_soc",
-})
 # Hinweis "Kein Fahrzeug-SoC" einmal je Stecksession und
 # Wallbox als INFO (vorher WARNING alle 10 min, auch ohne Fahrzeug). Der Steckzustand
 # kommt aus dem Manager-Status; die Planung (0-%-Annahme) bleibt unverändert.

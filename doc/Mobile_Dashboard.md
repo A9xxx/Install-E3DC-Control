@@ -7,7 +7,7 @@ Die Datei `mobile.php` dient als zentrale, mobil-optimierte Oberfläche zur Übe
 ### 1. Live-Dashboard
 *   **Photovoltaik:** Anzeige der aktuellen Erzeugung.
     *   Berechnet die Summe aller konfigurierten Strings (`forecast1` bis `forecast5`).
-    *   Vergleicht die Live-Leistung mit dem theoretischen Sonnenstand (Soll) und der E3DC-Prognose aus der `awattardebug.txt`.
+    *   Vergleicht die Live-Leistung mit dem theoretischen Sonnenstand (Soll) und der PV-Prognose aus `pv_forecast.json`.
     *   Farbliches Feedback: Grün bei >90% Effizienz, Rot bei <50% der Prognose.
 *   **Batterie:** Anzeige von SoC (%) und aktueller Leistung.
     *   Dynamische Puls-Animation: Die Geschwindigkeit und Intensität des Pulsierens passt sich der Lade-/Entladeleistung an.
@@ -47,7 +47,7 @@ Die Datei `mobile.php` dient als zentrale, mobil-optimierte Oberfläche zur Übe
 
 ### Verwendete Dateien
 *   `e3dc_v4.json`: Auslesen von kWp, Speicherkapazität, Standort (Lat/Lon), maximaler Ladeleistung und UI-Einstellungen.
-*   `awattardebug.0.txt` / `awattardebug.txt`: Datenbasis für Strompreise und PV-Prognose.
+*   `eco_score.json` / `pv_forecast.json`: Datenbasis für Strompreise und PV-Prognose.
 *   `live_history.txt`: Berechnung der 24h-Mittelwerte für die Skalierung der Balken.
 *   `get_live_json.php`: Datenquelle für die Echtzeit-Werte.
 

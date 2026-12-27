@@ -783,13 +783,6 @@ function e3dcWbTxProjectLegacyArtifacts(array $artifacts, array $options = []) {
     ];
 }
 
-function e3dcWbTxTruthy($value) {
-    if (is_bool($value)) return $value;
-    if ($value === null || $value === '') return false;
-    if (is_numeric($value)) return (float)$value !== 0.0;
-    return in_array(strtolower(trim((string)$value)), ['1', 'true', 'yes', 'on'], true);
-}
-
 function e3dcWbTxRuntimeWb2CandidateContract($path, $nowTs = null) {
     $raw = e3dcReadRegularFileBound($path, 4194304);
     $payload = !is_string($raw) || strlen($raw) < 2

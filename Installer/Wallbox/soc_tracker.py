@@ -38,10 +38,6 @@ TRACKER_METER_RESET_TOLERANCE_WH = 100.0
 TRACKER_SESSION_START_TOLERANCE_S = 5.0
 HISTORY_START_RULE_LIMIT_PP = 0.5
 HISTORY_START_UNKNOWN_MAX_POWER_W = 22000.0
-# Früherer Diagnosegrund einer nach acht Stunden nur noch angezeigten Schätzung.
-# Seit der Anstiegsgrenze (SESSION_ESTIMATE_RISE_LIMIT_PP) nicht mehr erzeugt,
-# bleibt aber für gespeicherte Altzustände bekannt.
-SOC_ANCHOR_EXPIRED_REASON = "soc_anchor_expired"
 DISPLAY_ONLY_ESTIMATE_KEYS = ("estimate_unconfirmed_reason", "soc_display_only")
 # Sitzungsgebundene Fortschreibung eines Cloud-SoC: Innerhalb derselben, von der
 # Wallbox durchgehend bestätigten Stecksession zählt nicht das Ankeralter, sondern

@@ -338,7 +338,6 @@ _FRAME_MAGIC       = 0xE3DC
 _FRAME_CTRL        = 0x0011    # Bit 4 = CRC im Frame aktiv
 _FRAME_HEADER_FMT  = '<HHQIH'  # Nur Feldbreiten; Magic und CTRL werden separat als BE gelesen
 _FRAME_HEADER_SIZE = struct.calcsize(_FRAME_HEADER_FMT)  # = 18 Bytes
-_MAGIC_CHECK_FMT   = '>H'      # magic ist big-endian (E3DC Protokoll)
 
 # TLV-Tag-Header: tag(4, uint32) + type(1, uint8) + length(2, uint16) = 7 Bytes
 # Quelle: RSCPGui _rscp_utils.py -> _DATA_HEADER_FORMAT = '<IBH'
@@ -664,13 +663,6 @@ PROVISIONAL_READ_ONLY_RESPONSE_TAG_NAMES = frozenset({
     "EMS_GET_MAX_FUSE_POWER",
     "EMS_GET_WB_DISCHARGE_BAT_UNTIL",
 })
-PROVISIONAL_READ_ONLY_TAG_PROVENANCE = {
-    name: "provisional_read_only"
-    for name in (
-        PROVISIONAL_READ_ONLY_REQUEST_TAG_NAMES
-        | PROVISIONAL_READ_ONLY_RESPONSE_TAG_NAMES
-    )
-}
 
 # PM_REQ_TYPE/PM_TYPE: eba RscpTags.h und lesende Feldaufnahme;
 # Antworttyp Uint16 (0x05), ROOT=1 und ADDITIONAL=2 beobachtet.
@@ -783,62 +775,12 @@ def direct_phase_control_item_valid(item: dict) -> bool:
         return type(value) is int and value in DIRECT_PHASE_CONTROL_PHASE_VALUES
     return False
 
-RSCP_TAG_PROVENANCE_CLASS = {
-    **PROVISIONAL_READ_ONLY_TAG_PROVENANCE,
-    **{
-        name: "provisional_read_only_community"
-        for name in (
-            COMMUNITY_READ_ONLY_REQUEST_TAG_NAMES
-            | COMMUNITY_READ_ONLY_RESPONSE_TAG_NAMES
-        )
-    },
-    **{
-        name: "manufacturer_2024_list_mirror_read"
-        for name in (
-            set(MANUFACTURER_2024_MIRROR_READ_REQUEST_TYPES)
-            | set(MANUFACTURER_2024_MIRROR_READ_RESPONSE_TYPES)
-        )
-    },
-    **{
-        name: "blocked_unreleased_transition_no_send"
-        for name in BLOCKED_UNRELEASED_TRANSITION_NO_SEND_TAG_NAMES
-    },
-    **{
-        name: "blocked_type_conflict_no_send"
-        for name in BLOCKED_TYPE_CONFLICT_NO_SEND_TAG_NAMES
-    },
-    **{
-        name: "hardware_protection_no_send"
-        for name in BLOCKED_HARDWARE_PROTECTION_NO_SEND_TAG_NAMES
-    },
-}
-RSCP_TAG_PROVENANCE_SOURCE = {
-    **{
-        name: {
-            "source": "git-kick/ioBroker.e3dc-rscp@38dbdea01ef2b6eb8ae40320a405061590bb78f8",
-            "blob_sha256": "eab7e984a3ed5b17640e3a034d6acd1df29d3cf2929a2a60519a331d478ee536",
-            "qualification": "pre-2024 imported from rxhan/RSCPGui; community/field provenance only",
-        }
-        for name in (
-            COMMUNITY_READ_ONLY_REQUEST_TAG_NAMES
-            | COMMUNITY_READ_ONLY_RESPONSE_TAG_NAMES
-        )
-    },
-    **{
-        name: {
-            "source": "git-kick/ioBroker.e3dc-rscp@38dbdea01ef2b6eb8ae40320a405061590bb78f8",
-            "blob_sha256": "eab7e984a3ed5b17640e3a034d6acd1df29d3cf2929a2a60519a331d478ee536",
-            "qualification": "commit-bound mirror of 01/2024 manufacturer tag list; not a direct manufacturer artifact",
-        }
-        for name in (
-            set(MANUFACTURER_2024_MIRROR_READ_REQUEST_TYPES)
-            | set(MANUFACTURER_2024_MIRROR_READ_RESPONSE_TYPES)
-            | set(BLOCKED_UNRELEASED_TRANSITION_NO_SEND_TAG_NAMES)
-            | set(BLOCKED_TYPE_CONFLICT_NO_SEND_TAG_NAMES)
-            | set(BLOCKED_HARDWARE_PROTECTION_NO_SEND_TAG_NAMES)
-        )
-    },
-}
+# Herkunft der COMMUNITY_*, MANUFACTURER_2024_* und BLOCKED_*-Listen:
+# git-kick/ioBroker.e3dc-rscp@38dbdea01ef2b6eb8ae40320a405061590bb78f8,
+# Blob-SHA-256 eab7e984a3ed5b17640e3a034d6acd1df29d3cf2929a2a60519a331d478ee536.
+# COMMUNITY_*: vor 2024 aus rxhan/RSCPGui übernommen, nur Community-/Feldherkunft.
+# MANUFACTURER_2024_* und BLOCKED_*: commitgebundener Spiegel der Hersteller-Tagliste
+# 01/2024, kein direktes Herstellerdokument.
 
 
 def validate_outbound_rscp_items(

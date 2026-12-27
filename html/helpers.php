@@ -840,15 +840,6 @@ function e3dcWebAuthPruneFailures($data, $now = null) {
     return $pruned;
 }
 
-function e3dcWebAuthLockRemaining($clientKey = null) {
-    $clientKey = $clientKey ?? e3dcWebAuthClientKey();
-    $now = time();
-    $data = e3dcWebAuthPruneFailures(e3dcWebAuthReadFailures(), $now);
-    $record = $data[$clientKey] ?? [];
-    $lockedUntil = (int)($record['locked_until'] ?? 0);
-    return max(0, $lockedUntil - $now);
-}
-
 /** Zählt einen Fehlversuch im Eintrag eines Clients (ohne Dateizugriff). */
 function e3dcWebAuthNextFailureRecord($record, $now) {
     $record = is_array($record) ? $record : ['count' => 0, 'first_ts' => $now, 'last_ts' => 0, 'locked_until' => 0];
@@ -861,21 +852,6 @@ function e3dcWebAuthNextFailureRecord($record, $now) {
         $record['locked_until'] = $now + WEB_AUTH_FAILURE_WINDOW_S;
     }
     return $record;
-}
-
-function e3dcWebAuthRecordFailure($clientKey = null) {
-    $clientKey = $clientKey ?? e3dcWebAuthClientKey();
-    $lock = e3dcWebAuthAcquireFailureLock();
-    try {
-        $now = time();
-        $data = e3dcWebAuthPruneFailures(e3dcWebAuthReadFailures(), $now);
-        $record = e3dcWebAuthNextFailureRecord($data[$clientKey] ?? null, $now);
-        $data[$clientKey] = $record;
-        e3dcWebAuthWriteFailures($data);
-    } finally {
-        e3dcWebAuthReleaseFailureLock($lock);
-    }
-    return max(0, (int)($record['locked_until'] ?? 0) - $now);
 }
 
 /**
@@ -911,24 +887,6 @@ function e3dcWebAuthDecideAttempt($clientKey, $pinMatches) {
         $data[$clientKey] = $record;
         e3dcWebAuthWriteFailures($data);
         return ['authenticated' => false, 'lock_remaining' => max(0, (int)$record['locked_until'] - $now)];
-    } finally {
-        e3dcWebAuthReleaseFailureLock($lock);
-    }
-}
-
-function e3dcWebAuthClearFailures($clientKey = null) {
-    $clientKey = $clientKey ?? e3dcWebAuthClientKey();
-    // Ohne Eintrag wird weder gesperrt noch geschrieben (kein Schreibzugriff je Widget-Abruf).
-    if (!isset(e3dcWebAuthReadFailures()[$clientKey])) {
-        return;
-    }
-    $lock = e3dcWebAuthAcquireFailureLock();
-    try {
-        $data = e3dcWebAuthReadFailures();
-        if (isset($data[$clientKey])) {
-            unset($data[$clientKey]);
-            e3dcWebAuthWriteFailures($data);
-        }
     } finally {
         e3dcWebAuthReleaseFailureLock($lock);
     }
@@ -2134,11 +2092,6 @@ function e3dcReadTextTailLines($file, $limit = 150, $maxBytes = 1048576, $skipEm
     return $lines;
 }
 
-function e3dcReadLatestDecisionHistoryRows($prefix, $maxRows = 20) {
-    $file = e3dcLatestDecisionHistoryFile($prefix);
-    return e3dcReadJsonlTailRows($file, max(1, (int)$maxRows));
-}
-
 function e3dcWalkLatestDecisionHistoryRows($prefix, $callback) {
     $file = e3dcLatestDecisionHistoryFile($prefix);
     if (!$file || !is_readable($file) || !is_callable($callback)) return 0;
@@ -2934,59 +2887,6 @@ function handleSystemLog() {
 }
 
 /**
- * Prüft den Dateizugriff und zeigt eine benutzerfreundliche Fehlermeldung
- *
- * @param string $path Dateipfad
- * @param string $operation 'read', 'write', or 'exists'
- * @return bool|string true bei Erfolg, oder HTML mit Fehlermeldung
- */
-function checkFileAccess($path, $operation = 'read') {
-    // Sicherheit: Nur absolute Pfade oder relative im bekannten Verzeichnis
-    if (strpos($path, '..') !== false) {
-        return errorMessage("Ungültiger Pfad: Pfad-Traversal erkannt.");
-    }
-
-    if (!file_exists($path)) {
-        return errorMessage(
-            "Datei nicht gefunden",
-            "Der Zugriff auf <code>" . htmlspecialchars($path) . "</code> ist fehlgeschlagen. " .
-            "Möglicherweise existiert die Datei nicht oder der Pfad ist falsch."
-        );
-    }
-
-    if ($operation === 'read' && !is_readable($path)) {
-        return errorMessage(
-            "Leseberechtigung fehlt",
-            "Die Datei <code>" . htmlspecialchars($path) . "</code> kann nicht gelesen werden. " .
-            "Die Dateiberechtigungen prüfen (chmod 755 oder 644)."
-        );
-    }
-
-    if ($operation === 'write' && !is_writable($path)) {
-        $parent = dirname($path);
-        $isParentWritable = is_writable($parent) ? "ja" : "nein";
-
-        return errorMessage(
-            "Schreibberechtigung fehlt",
-            "Die Datei <code>" . htmlspecialchars($path) . "</code> kann nicht geschrieben werden. " .
-            "Die Dateiberechtigungen prüfen. Eltern-Verzeichnis schreibbar: " . $isParentWritable
-        );
-    }
-
-    if ($operation === 'mkdir' && !is_dir($path)) {
-        if (!@mkdir($path, 0755, true)) {
-            return errorMessage(
-                "Verzeichnis konnte nicht erstellt werden",
-                "Das Verzeichnis <code>" . htmlspecialchars($path) .
-                "</code> existiert nicht und konnte nicht erstellt werden."
-            );
-        }
-    }
-
-    return true;
-}
-
-/**
  * Formatiert eine Fehlermeldung als HTML-Box
  */
 function errorMessage($title, $details = '') {
@@ -3606,79 +3506,6 @@ function e3dcWpViewTakeFlash($now = null) {
 function successMessage($message) {
     return '<div class="success-box" style="background:#2d3d2a; border-left:4px solid #27ae60; padding:15px; margin:15px 0; border-radius:4px; color:#27ae60; font-weight:bold;">'
            . htmlspecialchars($message) . '</div>';
-}
-
-// ==================== DATEIOPERATIONEN ====================
-
-/**
- * Sichere Datei-Leseoperation mit Fehlerbehandlung
- *
- * @param string $path Dateipfad
- * @param bool $asArray true = array, false = string
- * @return array|string|false Dateiinhalt oder false bei Fehler
- */
-function safeReadFile($path, $asArray = false) {
-    $check = checkFileAccess($path, 'read');
-    if ($check !== true) {
-        return false;
-    }
-
-    if ($asArray) {
-        return file($path, FILE_IGNORE_NEW_LINES) ?: false;
-    }
-    return file_get_contents($path) ?: false;
-}
-
-/**
- * Sichere Datei-Schreiboperation mit Fehlerbehandlung
- */
-function safeWriteFile($path, $content, $flags = LOCK_EX) {
-    $check = checkFileAccess($path, 'write');
-    if ($check !== true) {
-        return false;
-    }
-
-    return @file_put_contents($path, $content, $flags) !== false;
-}
-
-// ==================== VALIDIERUNG ====================
-
-/**
- * Validiert einen Dateinamen gegen Path-Traversal-Attacken
- */
-function validateFilename($filename) {
-    // Nur alphanumerisch, Punkte, Unterstriche, Bindestriche
-    if (!preg_match('/^[a-zA-Z0-9._\-]+$/', $filename)) {
-        return false;
-    }
-    // basename() entfernt Pfade
-    if (basename($filename) !== $filename) {
-        return false;
-    }
-    return true;
-}
-
-/**
- * Sanitiert Benutzereingaben
- */
-function sanitizeInput($input) {
-    return htmlspecialchars(trim($input), ENT_QUOTES, 'UTF-8');
-}
-
-/**
- * Prüft auf erforderliche POST-Parameter
- */
-function requirePostParams($required = []) {
-    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
-        return true;
-    }
-
-    foreach ($required as $param) {
-        if (!isset($_POST[$param]) || $_POST[$param] === '') {
-            die(errorMessage("Erforderlicher Parameter fehlt", "Parameter: " . htmlspecialchars($param)));
-        }
-    }
-    return true;
 }
 
 // ==================== KONFIGURATION ====================
@@ -4896,14 +4723,6 @@ function e3dcWriteJsonAtomic($path, $json) {
     return true;
 }
 
-function e3dcReadExistingJsonOrFalse($path) {
-    if (!file_exists($path)) return [];
-    $raw = @file_get_contents($path);
-    if ($raw === false) return false;
-    $decoded = @json_decode($raw, true);
-    return is_array($decoded) ? $decoded : false;
-}
-
 /**
  * Speichert V4-Konfigurationswerte atomar in e3dc_v4.json.
  * Legacy-TXT-Dateien werden hier bewusst nicht mehr beschrieben.
@@ -4955,19 +4774,6 @@ function loadE3dcRawConfigData() {
     if (!file_exists($v4Path)) return [];
     $decoded = @json_decode(@file_get_contents($v4Path), true);
     return is_array($decoded) ? $decoded : [];
-}
-
-function saveE3dcRawConfigData($data) {
-    if (!is_array($data)) return false;
-    $v4Path = '/var/www/html/data/e3dc_v4.json';
-    $cacheFile = '/var/www/html/ramdisk/e3dc_config_cache.json';
-    $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-    if ($json === false) return false;
-
-    $ok = e3dcWriteJsonAtomic($v4Path, $json);
-
-    if ($ok && file_exists($cacheFile)) @unlink($cacheFile);
-    return $ok;
 }
 
 function energyFlowDefaultColors() {
@@ -7132,51 +6938,6 @@ function isHeaterEnabledConfig($cfg) {
         || cfgBool($cfg['heizstab'] ?? null, false)
         || cfgHasAddress($cfg['heizstab_ip'] ?? '')
         || cfgHasAddress($cfg['shelly_heiz_ip'] ?? '');
-}
-
-// ==================== LOGGING ====================
-
-/**
- * Optionales Logging (für Debugging)
- */
-function debugLog($message, $data = null) {
-    if (!defined('DEBUG_MODE') || !DEBUG_MODE) {
-        return;
-    }
-
-    $logFile = '/var/www/html/logs/debug.log';
-    $timestamp = date('Y-m-d H:i:s');
-    $logMessage = "[$timestamp] " . $message;
-
-    if ($data !== null) {
-        $logMessage .= " | " . json_encode($data);
-    }
-
-    @error_log($logMessage . "\n", 3, $logFile);
-}
-
-// ==================== HTML UTILITIES ====================
-
-/**
- * Formatiert einen Datetime-String
- */
-function formatDateTime($timestamp, $format = 'd.m.Y H:i') {
-    if (is_numeric($timestamp)) {
-        return date($format, $timestamp);
-    }
-    return htmlspecialchars($timestamp);
-}
-
-/**
- * Erstellt ein sicheres Button-HTML-Element
- */
-function createButton($label, $url = '', $class = 'form-button', $onclick = '') {
-    if ($url) {
-        return '<a href="' . htmlspecialchars($url) . '" class="' . $class . '">'
-               . htmlspecialchars($label) . '</a>';
-    }
-    return '<button type="button" class="' . $class . '" onclick="' . htmlspecialchars($onclick) . '">'
-           . htmlspecialchars($label) . '</button>';
 }
 
 /**
@@ -10613,27 +10374,6 @@ function parseConfigFloat($val) {
 }
 
 /**
- * Sucht nach archivierten awattardebug-Dateien.
- */
-function getArchivedDebugFiles($basePath) {
-    $files = [];
-    if (is_dir($basePath)) {
-        foreach (glob(rtrim($basePath, '/') . '/awattardebug.*.txt') as $f) {
-            if (preg_match('/awattardebug\.(\d+)\.txt$/', $f, $m)) {
-                $ts = filemtime($f);
-                $files[] = [
-                    'file' => basename($f),
-                    'ts' => $ts,
-                    'label' => date('d.m. H:i', $ts) . " (Run {$m[1]})"
-                ];
-            }
-        }
-        usort($files, fn($a, $b) => $b['ts'] <=> $a['ts']);
-    }
-    return $files;
-}
-
-/**
  * Speichert eine Einstellung in der V4-Konfiguration (AJAX).
  */
 function handleSaveSetting() {
@@ -12342,21 +12082,6 @@ function e3dcCleanHistoryHomePower($row) {
         return $cleanFromRaw;
     }
     return $home;
-}
-
-function e3dcCleanExactHomeEnergy($exactHome, $wbEnergy = 0.0, $wb2Energy = 0.0, $wpEnergy = 0.0, $climateEnergy = 0.0) {
-    $home = max(0.0, is_numeric($exactHome) ? (float)$exactHome : 0.0);
-    if ($home <= 0.0) return $home;
-
-    $consumerTotal =
-        max(0.0, is_numeric($wbEnergy) ? (float)$wbEnergy : 0.0)
-        + max(0.0, is_numeric($wb2Energy) ? (float)$wb2Energy : 0.0)
-        + max(0.0, is_numeric($wpEnergy) ? (float)$wpEnergy : 0.0)
-        + max(0.0, is_numeric($climateEnergy) ? (float)$climateEnergy : 0.0);
-    if ($consumerTotal <= 0.05) return $home;
-    if (($home + 0.05) < $consumerTotal) return $home;
-
-    return max(0.0, $home - $consumerTotal);
 }
 
 function e3dcFitPvSourceDestinations(&$stats, $source, $sourceTotalKey, &$availableByDestination) {

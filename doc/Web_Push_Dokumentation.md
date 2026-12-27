@@ -40,5 +40,6 @@ Die Schlüssel werden automatisch erzeugt. Das Skript `Installer/generate_vapid.
 
 - Browser muss Benachrichtigungen erlauben.
 - PWA sollte einmal neu geladen werden, wenn VAPID-Keys geändert wurden.
+- Kommen keine Nachrichten mehr an, das Gerät im Config-Editor bei den Push-Benachrichtigungen einmal mit „Dieses Gerät registrieren“ neu anmelden. Das ist auch nötig, wenn sich die Schlüssel geändert haben.
 - Bei Docker nach Aktivierung einmal den Container neu starten.
 - Logs liegen unter `/var/www/html/logs/`.

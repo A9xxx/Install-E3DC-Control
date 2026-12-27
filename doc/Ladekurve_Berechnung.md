@@ -400,7 +400,7 @@ Für die Nachvollziehbarkeit sind diese Werte entscheidend:
 | `curve_gap_pct` | Abstand zwischen gemeldetem SoC und Kurve |
 | `i_fc_w` / `ifc_w` | Grund-Ladeleistung bis zum nächsten Anker |
 | `curve_gap_catchup_w` | zusätzlicher, geglätteter Aufholterm |
-| `rscp_charge_limit_w` | tatsächlich gesetzte EMS-Ladegrenze |
+| `used_charge_limit_w` | vom E3DC zurückgelesene, tatsächlich genutzte EMS-Ladegrenze |
 | `abregel_*` | physikalischer Abregeldruck und Zielkante |
 | `adaptive_headroom_available_wh` | aktuell freier Speicherplatz im Headroom-Druckfenster |
 | `adaptive_headroom_required_wh` | rechnerischer Zusatzanteil des Reservebands, kein alleiniger Entladeauftrag |

@@ -6,6 +6,40 @@ Dieser Changelog dokumentiert die nutzerrelevante Produktgeschichte aller veröf
 
 Danke an die Community für Rückmeldungen, Praxiserfahrungen und die gemeinsame Weiterentwicklung. Historische Einzelzuordnungen werden in diesem bereinigten Changelog nicht geführt.
 
+## [5.6.7] – 2026-12-28
+
+Korrektur- und Aufräumupdate zu 5.6.6. Push-Benachrichtigungen verlieren ihre Schlüssel nicht mehr, und eine E3DC-Wallbox, die einen Stopp erst verspätet bestätigt, startet danach wieder. Die neue Speicherregelung (experimentell) lädt das Auto nach einer Wolke wieder mit der Sonne. Einstellungen ohne Wirkung und ungenutzte Programmteile sind entfernt.
+
+### Behoben
+
+- Push-Benachrichtigungen kamen nach einem Update, einem Neustart des Docker-Containers oder nach „Rechte reparieren“ nicht mehr an: Das Aufräumen der Konfiguration löschte dabei die Schlüssel, mit denen E3DC-Control die Nachrichten absendet. Sie bleiben jetzt erhalten. Sind sie schon verloren, das Gerät im Config-Editor bei den Push-Benachrichtigungen einmal mit „Dieses Gerät registrieren“ neu anmelden. Diese Neuanmeldung scheiterte bisher, solange der Browser noch die alte Anmeldung gespeichert hatte.
+- Docker mit Bridge-Netzwerk und openWB als Secondary: Die eingetragene Adresse des openWB-Hauptgeräts (`wb_openwb_parent_ip`) ging beim Start des Containers verloren und bleibt jetzt erhalten. Fehlt sie, bitte einmal neu eintragen.
+- E3DC-Wallbox: Bestätigte die Box einen Stopp erst, nachdem das Laden schon wieder freigegeben war, blieb die Ladung bis zum Abstecken aus. Jetzt endet die alte Ladung mit der Bestätigung, und die Wallbox startet nach den gewohnten Regeln neu. Ein Stopp direkt an der Box startet weiterhin nichts von selbst.
+- Ladegrenze 0 W: Meldete der E3DC noch eine kleine frühere Ladegrenze zurück, sendete E3DC-Control die 0 nicht, und der Speicher durfte in kleinem Umfang weiterladen. Die 0 wird jetzt bei jedem Wechsel einmal gesendet.
+- Config-Editor, Ablaufbild der Wallbox: Wartezeiten vor dem Start und bei Wolken stehen dort jetzt so, wie die Regelung sie anwendet (60 Sekunden bis zum Start, 180 Sekunden bis zum Stopp, mindestens die Mindestladezeit).
+
+### Neue Speicherregelung (experimentell, ab Werk aus)
+
+Diese Punkte gelten nur, wenn die neue Speicherregelung eingeschaltet ist.
+
+- Auto nach einer Wolke: Unter dem Mindest-SoC der Wallbox und unter der Ladekurve folgt der Ladestrom eines ladenden Autos wieder der Sonne. Bisher blieb er nach einer Wolke am Mindeststrom, und die Ladung stoppte öfter als nötig. Der Speicher lädt dadurch etwas langsamer. Lädt ein dreiphasiges Auto weniger, als ihm zusteht, startet ein Heizstab oder eine Wärmepumpe, die in der Reihenfolge hinter dem Auto steht, später oder gar nicht.
+- Speicher ab 25 kWh: Der Speicher hat vor Auto, Wärmepumpe und Heizstab nur noch bis zur Tageskurve Vorrang. Darüber bekommen die Verbraucher die Sonne zuerst; was sie nicht nehmen, lädt der Speicher weiter bis 80 %. Bisher ging der Speicher bis 80 % vor.
+- Pre-Dump vor erwarteter Abregelung: Der Speicher entlädt bei jeder Größe nur noch so weit, wie Platz für die erwartete Abregelung fehlt, gerechnet je Viertelstunde und mit dem Hausverbrauch der Nacht. Die feste Grenze von 80 % für große Speicher entfällt dabei; es gelten das Pre-Dump-Minimum und die Notstromreserve. Mehr als das Doppelte des nötigen Platzes wird nicht entladen; bei später Abregelung kann deshalb ein Teil davon bestehen bleiben. Hard-Pre-Dump und das Entladen vor negativen Börsenpreisen bleiben unverändert.
+
+### Geändert
+
+- Die Mindestladezeit der Wallbox zeigt der Config-Editor jetzt mit mindestens 300 Sekunden an. Damit rechnet die Regelung schon länger; kleinere Werte wirkten nicht. Beim nächsten Speichern wird aus einem kleineren Wert 300.
+
+### Entfallen
+
+- Felder im Config-Editor, die auf die Regelung keinen Einfluss mehr hatten: bei der Wallbox „PV-Netzziel“, „PV-Totbereich“, „Wiedereinschalten“, „Wolken-Halt“, „PV-only Halt-Freigabe“, „PV-only Halt-Gnadenfrist“, „Einschwingfrist Netzbezug“ und „E3DC Floor-Wiederanlauf“, dazu „Preis-Reserve“, „Mindest-Notbremse“ und die Push-Meldung „Automatischer Start“. Gespeicherte Werte bleiben erhalten; einzustellen ist nichts.
+- Ungenutzte Programmteile: zwei alte Einrichtungsassistenten für die Kommandozeile, ein altes Luxtronik-Leseprogramm und die Vorlagen im Ordner `Tunnel`. Auf bestehenden Anlagen können die Dateien liegen bleiben; sie werden nicht mehr aufgerufen. Ein bereits eingerichteter Tunnel läuft unverändert weiter.
+
+### Dokumentation
+
+- Die Anleitung für sehr alte Anlagen nennt jetzt den richtigen Befehl für das Update und Python 3.10 als Voraussetzung.
+- API, iDM-Wärmepumpe, MQTT, Pre-Dump und Mindestladezeit sind an das tatsächliche Verhalten angepasst.
+
 ## [5.6.6] – 2026-12-26
 
 Funktions- und Korrekturupdate zu 5.6.5. Pause, Sperre und Not-Aus der Wallbox gelingen auch bei gestörter Ladeplanung, Ladepläne rechnen nach dem Anstecken und nach neuen Preisen richtig weiter, und von außen verlangt jede Seite mit Anlagendaten die Web-PIN. Neu sind experimentelle Funktionen für negative Börsenpreise, die Anzeige einer OVUM-Wärmepumpe und einer E3DC-Farm. Die neue Speicherregelung (experimentell) regelt Auto, Wärmepumpe und Heizstab ruhiger und nutzt mehr Sonne.

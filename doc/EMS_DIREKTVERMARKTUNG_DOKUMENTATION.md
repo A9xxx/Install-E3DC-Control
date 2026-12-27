@@ -656,7 +656,7 @@ Architekturregel für E3DC-Control:
 | `direct_marketing_low_price_curtail_enable` | 0/1 | Historischer Schlüssel: erlaubt als letzten Schritt die harte Gesamt-Exportbegrenzung ausschließlich bei negativen Marktpreisen. Positive EEG-/Billigpreisfenster bleiben weich. |
 | `direct_marketing_low_price_curtail_limit_w` | W | Ziel-Netzexport während der harten Negativpreis-Begrenzung. `0` bedeutet möglichst keine Einspeisung. |
 | `direct_marketing_market_value_solar_enable` | 0/1 | Aktiviert den read-only Marktwert-Solar-Monitor. Keine Regelwirkung. |
-| `direct_marketing_market_value_solar_source` | Text | Aktuell `netztransparenz_hochrechnung_solar`. |
+| `direct_marketing_market_value_solar_source` | Text | Fest `netztransparenz_hochrechnung_solar`; der Config-Editor zeigt die Quelle ohne Auswahl. |
 | `direct_marketing_aux_inverter_shelly_override` | local/central | Übergibt die Schützsteuerung des ungeregelten Zusatz-WR explizit an E3DC-Control. Standard `local`; dann sendet das System keine Shelly-Befehle. |
 | `direct_marketing_aux_inverter_shelly_ip` | IPv4 | Lokale Adresse des Shelly-Aktors. |
 | `direct_marketing_aux_inverter_shelly_invert` | 0/1 | Invertiert nur den physischen Relaispegel für NC-Schütze. Der logische Zustand bleibt immer `desired_wr_on`. |

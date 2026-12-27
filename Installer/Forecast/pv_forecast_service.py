@@ -257,7 +257,6 @@ if not os.path.exists(RAMDISK_DIR):
 FORECAST_OUTPUT = os.path.join(RAMDISK_DIR, "pv_forecast.json")
 WEATHER_ALERTS_OUTPUT = os.path.join(RAMDISK_DIR, "weather_alerts.json")
 ML_PREDICTION_OUTPUT = os.path.join(RAMDISK_DIR, "ml_prediction.json")
-LEGACY_ML_MODEL_FILE = "/var/www/html/data/ml_model.pkl"  # Nur ein Signal; wird weder gelesen noch geladen.
 MODEL_CACHE_FILE = "/var/www/html/logs/forecast_model_cache.json"
 V4_CONFIG_FILE = "/var/www/html/data/e3dc_v4.json"
 FORECAST_EVAL_FILE = "/var/www/html/logs/pv_forecast_eval.json"

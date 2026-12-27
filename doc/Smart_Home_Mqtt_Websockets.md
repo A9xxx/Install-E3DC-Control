@@ -320,14 +320,12 @@ Begrenzung erhalten. Die Altersgrenzen der übrigen Quellen bleiben unverändert
 (`heizstab_data.json`: 180 s, `storage_manager_state.json`: 900 s).
 
 Unabhängig von der Wiederholung prüft die Preisfreigabeanzeige das Fenster
-bei jeder Auswertung: Am Fensterende entfällt sie sofort. Marktpreispläne
-verwenden `enabled`, `active` und `consumer_releases`; ältere Pläne ohne
-`consumer_releases` fallen auf `allow` zurück. Bei
-`tariff_axis = "configured_recurring"` gilt `enabled` und `allow` bei jetzt
-laufendem Fenster, ohne das bei Planerzeugung gespeicherte `active`.
-`cheap_price_active` prüft die gleiche Fensterregel oder eine aktuelle
-Live-Freigabe. Bei ausgeschalteter Wiederholung bleiben PV-, Pre-Dump- und
-Live-Freigaben Teil der Gesamtanzeige.
+bei jeder Auswertung: Am Fensterende entfällt sie sofort. Grundlage ist der
+Marktvertrag des Speicherplans (`market_plan` in `storage_plan.json`).
+`cheap_price_active` ist gesetzt, solange dieser Vertrag ein Fenster mit
+negativem Gesamtpreis meldet und der Negativpreis-Boost eingeschaltet ist. Bei
+ausgeschalteter Wiederholung bleiben PV-, Pre-Dump- und Live-Freigaben Teil der
+Gesamtanzeige.
 
 Zur Prüfung das Intervall auf **30 s** setzen, den Einrichtungsplan ausführen und
 `e3dc/ha/free_for_consumers_w` am Broker beobachten: Konstante Werte treffen erneut

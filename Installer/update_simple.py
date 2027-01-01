@@ -4581,6 +4581,7 @@ def _render_service_unit(
     start_condition: tuple[str, ...] = (),
     environment: tuple[str, ...] = (),
     emergency_quiesce_gate: bool = False,
+    runtime_directory_lines: tuple[str, ...] = (),
 ) -> bytes:
     """Rendert die wenigen Pflicht-Units ohne Prüfung des Altzustands."""
 
@@ -4618,6 +4619,7 @@ def _render_service_unit(
         f"User={service_user or install_user}",
         f"Group={service_group}",
         f"WorkingDirectory={working_directory}",
+        *runtime_directory_lines,
     ]
     if start_condition:
         service_lines.append(
@@ -5296,6 +5298,7 @@ def _ensure_selected_catalog_services(
             manager_lock=module.key in {"heatpump", "heizstab"},
             syslog_identifier=str(module.service or module.key),
             start_condition=start_condition,
+            runtime_directory_lines=module.runtime_directory_lines,
         )
         _atomic_write_file(
             Path("/etc/systemd/system") / unit,
@@ -7067,6 +7070,8 @@ def _repair_units_and_permissions(
         enabled = _run(["/usr/sbin/a2enconf", "e3dc-control-security"], timeout=30)
         from Installer.retired_websocket import remove_proxy
         warnings.extend(remove_proxy(_run))
+        from Installer.apache_security import ensure_apache_sudo_access
+        warnings.extend(ensure_apache_sudo_access(target_root, _run))
         syntax = _run(["/usr/sbin/apache2ctl", "configtest"], timeout=30)
         if installed.returncode != 0 or enabled.returncode != 0 or syntax.returncode != 0:
             _fail(

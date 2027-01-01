@@ -5,8 +5,7 @@
 **E3DC führt: AUTO** bezeichnet den autonomen Freilauf ohne angeforderte
 Speicherbegrenzung durch E3DC-Control. Bei aktivem DC-Laderahmen heißt die Anzeige
 **E3DC führt: DC only**: E3DC regelt autonom, während E3DC-Control den Laderahmen
-anhand der E3DC-PV-Leistung begrenzt. Ist zusätzliches Laden aus dem Überschuss
-des Zusatzwechselrichters freigegeben, erscheint **DC + Zusatz-PV**.
+anhand der E3DC-PV-Leistung begrenzt.
 
 Die Erläuterung unterscheidet eine bestätigte Ladegrenze von einer noch offenen
 Geräterückmeldung. Fehlt eine gültige Aufteilung der PV-Leistung, wird das
@@ -251,7 +250,7 @@ Sperre besteht. Rückweg: Ursache beheben und die Sperre als Root zurücksetzen
 neu starten. Ein Neustart des E3DC setzt die Akkugrenzen auf die
 Grundeinstellung.
 
-> **Stand:** v5.6.7
+> **Stand:** v5.6.8
 >
 > **Dateien:** `Installer/storage_simulator.py`,
 > `Installer/storage_manager.py`, `Installer/storage_parallel_regulator.py`
@@ -262,6 +261,12 @@ Grundeinstellung.
 > Die Änderungshistorie steht im `CHANGELOG.md`.
 
 ## Überblick
+
+> Dieses Dokument beschreibt die bestehende Speicherregelung, die ab Werk führt. Ist „Neue
+> Speicherregelung führt den Speicher (experimentell)“ eingeschaltet, sendet die neue Regelung
+> die Akkubefehle und das Verbraucherbudget. Abweichungen nennen die gekennzeichneten Absätze und
+> `V4_Konfiguration_und_Regelung.md`, Abschnitt „Neue Speicherregelung führt den Speicher
+> (experimentell)“.
 
 Die Speicherregelung besteht aus zwei Diensten:
 
@@ -299,7 +304,7 @@ Die Planung erzeugt:
 
 - `target_timeline` als Soll-SoC-Kurve,
 - Kurvenstart und Freilaufziel,
-- optionalen Mittagsanker,
+- optionale Zwischenziele,
 - adaptiven Headroom mit freiem Speicherplatz, Reserve max, Quelle und
   Abregeldruck,
 - Pre-Dump-Fenster und Pre-Dump-Energie,
@@ -574,13 +579,11 @@ laufendem Rahmen unter die Ausschaltschwelle von 150 W), gilt:
 
 - Ohne nennenswerte Zusatz-AC-PV (unter 150 W, nach einer Freigabe unter
   300 W) wird ein laufender Rahmen bei kurzen Einbrüchen, etwa durch Wolken,
-  bis zu 600 s gehalten (`storage_dc_first_low_offer_hold_s`). Dauert der
+  bis zu 600 s gehalten. Dauert der
   Einbruch länger oder läuft noch kein Rahmen, etwa morgens, gibt der Manager
   den Rahmen frei: E3/DC-AUTO ohne Ladegrenze und ohne Heartbeat. Die
-  Rückkehr verlangt ein Angebot von mindestens 300 W über 60 s
-  (`storage_dc_first_offer_return_s`) und startet direkt am Ziel.
-  `storage_dc_first_low_offer_hold_enable = 0` schaltet Halten und Freigabe
-  ab.
+  Rückkehr verlangt ein Angebot von mindestens 300 W über 60 s und startet
+  direkt am Ziel. Haltezeit und Rückkehrzeit sind fest.
 - Liefert der Zusatz-Wechselrichter selbst Leistung, gilt DC-first: Der Rahmen
   wird ohne Haltezeit auf 0 W gekappt und nicht freigegeben, weil ein
   gehaltener oder freigegebener Rahmen den Speicher aus Zusatz-AC-PV laden
@@ -592,8 +595,7 @@ laufendem Rahmen unter die Ausschaltschwelle von 150 W), gilt:
   Zusatz-Wechselrichter laden. Hoher Einspeisedruck allein zählt nicht dazu,
   ebenso wenig das planmäßige Laden vor einem noch nicht erreichten
   Kurvenanker. Beginnt die Gefährdung während einer Kappung, gibt der Manager
-  ohne Wartezeit frei. Endet sie, bleibt der Vorrang noch 600 s
-  (`storage_dc_first_low_offer_hold_s`) wirksam, damit der Rahmen nicht
+  ohne Wartezeit frei. Endet sie, bleibt der Vorrang noch 600 s wirksam, damit der Rahmen nicht
   zwischen Freigabe und Kappung pendelt; erst danach gilt wieder DC-first.
 - Ohne gültigen PV-Split gibt es weder Halten noch Freigabe; der Rahmen bleibt
   bei 0 W.
@@ -700,6 +702,16 @@ herunter. Der Sollwert nimmt dem Akku seinen Ladeanspruch (Ladekurve, „PV
 speichern“) nicht. Ein laufendes Shelly-Relais behält den Befehl seiner
 Nennleistung.
 
+Für ein angestecktes Auto gilt unter der neuen Speicherregelung dasselbe: Das
+Budget zählt nur für den Start. Nimmt das Auto länger als 30 Sekunden weniger,
+als die Wallbox ihm anbietet, belegt es nur noch seine gemessene Leistung; ein
+volles Auto belegt nichts. Der Rest geht an den nächsten Verbraucher der
+Reihenfolge. Angebot und Ladestrom der Wallbox bleiben bestehen: Will das Auto
+wieder laden, beginnt es sofort. Reicht die Sonne dann nicht für alle laufenden
+Verbraucher, senkt die Wallbox den Strom und stoppt nach der normalen Regel für
+Unterdeckung; eine laufende Wärmepumpe läuft weiter. Fehlt die Messung der
+Wallbox oder ist sie veraltet, bleibt es bei der vollen Buchung.
+
 Ein eingeschalteter Heizstab, der bei heißem Wasser nichts zieht, bucht 0 W.
 Sein Relais bzw. Sollwert bleibt auf der Startschwelle eingeschaltet, solange
 die Sonne nach dem Haus einen Anteil für ihn liefert. Schließt das Thermostat
@@ -709,11 +721,21 @@ Thermostat wieder, regelt die Wallbox hoch. Als eingeschaltet gilt der Heizstab
 nur mit gültiger, frischer Heizstab-Messung und einem eingeschalteten Relais
 oder einem bestätigten Sollwert über 0 W. Reicht die Sonne beim Schließen des
 Thermostats nicht für die Nennleistung eines Shelly-Relais, schaltet das Relais
-über die gewohnte Ausschaltlogik aus. Die Verbraucherreihenfolge entscheidet
-dabei nur über den Start: Steht die Wallbox vor dem Heizstab, bleibt ein
-eingeschalteter Heizstab trotzdem an, und schließt sein Thermostat bei wenig
-Sonne, sinkt das Auto bis auf den Mindeststrom oder pausiert nach der gewohnten
-Stopplogik.
+über die gewohnte Ausschaltlogik aus.
+
+Ein laufender Heizstab weicht dem Gerät, das in der Verbraucherreihenfolge vor
+ihm steht, aber nur so weit dieses wirklich Leistung nimmt. Steht die Wallbox
+vor ihm, gilt seine Leistung aus Sonne für das Auto als frei: Das Auto bekommt
+sein Angebot und startet nach der gewohnten Wartezeit, während der Heizstab noch
+läuft. Ab dann zieht E3DC-Control die gemessene Ladeleistung vom Sonnenanteil
+des Heizstabs ab. Ein stufenloser Heizstab regelt nach dem Wolkenpuffer
+herunter, ein Shelly-Relais schaltet einmal aus. Ein volles oder wartendes Auto
+nimmt nichts, der Heizstab läuft dann weiter. Ebenso kann die Wärmepumpe neben
+einem laufenden Heizstab starten, wenn sie vor ihm steht. Steht der Heizstab
+vor dem Auto, sinkt das Auto bis auf den Mindeststrom oder pausiert nach der
+gewohnten Stopplogik. In der Handstellung „Voll“ und mit einer
+Pre-Dump-Freigabe weicht der Heizstab nicht; das Auto bekommt dann nur, was
+neben ihm übrig bleibt.
 
 Die Freigabe endet über die gewohnte Ausschaltlogik: wenn der Überschuss nicht
 mehr reicht (Sonnenanteil plus Wolkenpuffer; ein Heizstab ohne Last ohne
@@ -1142,6 +1164,8 @@ Hausdeckel und Reihenfolge getrennt sichtbar. Der Diagnose-Export „Prognose“
 enthält beide Dateien. Notstromreserve, Hausanschluss und Gerätefreigaben
 werden durch diese Prognoseeinstellungen nicht verändert.
 
+### Netzphasen und Wärmepumpenlage
+
 Die Netzphasen werden über die eindeutige ROOT-Rolle des E3DC-Leistungsmessers
 zugeordnet. Ein gültiger Wurzelzähler-Eintrag übersteuert diese Rolle.
 Fehlt eine Phase oder die eindeutige Rolle, startet keine neue Wallboxladung;
@@ -1153,7 +1177,9 @@ zählt sie im Hauswert, `separate` über einen eigenen Zähler außerhalb des
 Hauswerts. Altwert `auto`, leer und unbekannt gelten als `include`. Ohne
 WP-Einzelmessung bleibt der Hauswert einschließlich WP erhalten.
 
-Wallbox unter wbminSoC (neue Speicherregelung): Ein stehendes und ein
+### Wallbox unter wbminSoC (neue Speicherregelung)
+
+Ein stehendes und ein
 ladendes Auto bekommen den verfügbaren Sonnenanteil, also PV nach dem Haus und
 dem Ladeanspruch des Akkus; die eigene Ladeleistung zählt dabei genau einmal.
 Nach einer Wolke steigt der Ladestrom wieder mit der Sonne. Der Akku lädt

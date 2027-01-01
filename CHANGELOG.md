@@ -6,6 +6,84 @@ Dieser Changelog dokumentiert die nutzerrelevante Produktgeschichte aller veröf
 
 Danke an die Community für Rückmeldungen, Praxiserfahrungen und die gemeinsame Weiterentwicklung. Historische Einzelzuordnungen werden in diesem bereinigten Changelog nicht geführt.
 
+## [5.6.8] – 2027-01-01
+
+Funktions- und Korrekturupdate zu 5.6.7. Neu ist eine experimentelle Automatik für Toshiba-Klimaanlagen, ab Werk aus. Die Matter-Anbindung meldet fünf Kontaktsensoren statt drei Steckdosen, und unter Ubuntu 26.04 funktionieren Update und Dienststeuerung über die Weboberfläche. Ein laufender Verdichter behält auch bei niedrigem Akkustand seine Mindestlaufzeit.
+
+### Neu
+
+- Klimasteuerung für Toshiba (experimentell, ab Werk aus): E3DC-Control heizt oder kühlt über die Toshiba-Cloud, wenn der Raum ein Grad zu kalt oder zu warm ist, der Akku laut Speicherplan die nächsten 24 Stunden fürs Haus reicht und dabei immer mindestens 2 kWh übrig bleiben und das Haus sich überwiegend selbst versorgt. Auf Wunsch läuft die Klimaanlage auch im günstigen Fenster von Octopus Heat mit Netzstrom. Jedes Ein- und Ausschalten durch die Automatik gilt mindestens 60 Minuten; Notstrombetrieb und „Ausschalten“ auf der Klima-Seite wirken sofort. Ob geheizt oder gekühlt wird, entscheidet die mittlere Außentemperatur des Tages.
+- Einzustellen ist die Klimasteuerung im Config-Editor unter „Peripherie › Verbraucher › Klimaanlage“ mit „Aus“, „Nur anzeigen“ oder „Steuern“. Die Automatik schaltet nur Innengeräte, die auf der Klima-Seite auf „Automatik“ stehen; Vorgabe ist „Beobachten“: Dort schaltet E3DC-Control nichts von selbst. Temperaturen und Ruhezeit stehen dort je Innengerät. Wird ein Gerät in der Toshiba-App oder mit der Fernbedienung ausgeschaltet, gilt „Beobachten“, bis wieder „Automatik“ gewählt wird.
+- Klimaanlage von Hand bedienen: Ein Klick auf den Namen eines Innengeräts öffnet ein Bedienfenster mit Ein und Aus, Temperatur von 18 bis 26 °C, Heizen oder Kühlen, Lüfter und Laufzeit. Läuft das Gerät, werden Änderungen rund drei Sekunden nach der letzten Eingabe gesendet. Bei „Automatik“ gelten sie bis zum nächsten Einschalten durch die Automatik; mit einer Laufzeit endet ein von Hand gestarteter Lauf spätestens dann, und die Automatik bleibt gewählt. Voraussetzung ist „Steuern“.
+- Klimaanlage, sofortige Rückmeldung: Wird ein Innengerät mit der Fernbedienung oder in der Toshiba-App bedient, liest E3DC-Control den neuen Stand gleich, statt bis zu fünf Minuten darauf zu warten. Das gilt bei „Steuern“ nach dem ersten Schaltbefehl. Fällt die Verbindung zu Toshiba aus, bleibt es beim Abruf alle fünf Minuten.
+- Grenzen der Klimasteuerung: Toshiba weist Anmeldungen und Abfragen zeitweise ab. E3DC-Control versucht es dann meist erst nach einer Stunde wieder; nach einem abgewiesenen Schaltbefehl schaltet es 24 Stunden nichts ein. Ein laufendes Gerät läuft währenddessen mit dem letzten Auftrag weiter, auch bei leerem Akku und im Notstrombetrieb, und lässt sich nur am Gerät oder in der Toshiba-App ausschalten. Beim ersten Schaltbefehl registriert sich E3DC-Control als weiteres Gerät im Toshiba-Konto; die Toshiba-App kann danach eine neue Anmeldung verlangen.
+- OVUM-Wärmepumpe (experimentell): Ein Shelly Pro 3EM kann den gesamten Stromverbrauch samt Heizstab messen. Seine Adresse steht im neuen Feld „Shelly für den Gesamtverbrauch“. E3DC-Control liest ihn nur. Hinter dem Shelly darf kein Verbraucher hängen, der schon einzeln gemessen wird. Bleibt das Feld leer, ändert sich nichts.
+- Ubuntu 26.04: Der Webserver sperrt dort den Weg, über den die Weboberfläche Updates, Rechte-Reparatur, Modulinstallation und Dienststeuerung startet. Installation und Update erkennen die Sperre und geben nur das Nötige frei. Ist die Sperre auf einer bestehenden Anlage schon wirksam, dieses Update einmal über die Konsole ausführen; der Rettungsweg steht in der Update-Anleitung. Die Weboberfläche nennt jetzt den Grund, statt nur einen Fehlschlag zu melden. Andere Systeme bleiben unverändert.
+
+### Behoben
+
+- Rechteprüfung und Rückfall auf eine Sicherung: Ausgeschaltete Zusatzdienste wie die PV-Prognosediagnose werden nicht mehr gestartet. Bisher konnte ein solcher Startversuch als Fehler zählen und die Wiederherstellung abbrechen; der vorherige Stand blieb dabei in Betrieb.
+- Wärmepumpe bei niedrigem Akkustand: Fällt der Akku unter den Mindest-Ladestand für den manuellen Boost, endet der Auftrag, ein laufender Verdichter behält aber seine Mindestlaufzeit. Bei iDM, Dimplex, Stiebel-ISG und SG-Ready schaltete er bisher sofort ab, bei Luxtronik nicht. Auch nach „Aus“ verkürzt ein niedriger Akkustand den Restlauf nicht mehr. Der Akku gibt dadurch in diesem Fall etwas mehr Energie ab. Notstrombetrieb, Hausanschlussgrenze und Geräteschutz wirken weiterhin sofort.
+- openWB, Ladestand: Steckte nach einem Auto ein anderes an derselben openWB, konnte die Anzeige den Ladestand des vorigen Autos zeigen. Die Kennung der Wallbox gilt jetzt nicht mehr als Fahrzeug und lässt sich auch nicht mehr als Fahrzeug auswählen.
+- openWB Pro und E3DC-Wallbox: Meldet die Fahrzeug-Cloud beim Anstecken genau 0 %, fragt E3DC-Control den Ladestand einmal neu an und weckt damit das Auto. Bisher galt die 0 als echter Wert. Voraussetzung ist ein zugeordnetes Fahrzeug mit Cloud-Anbindung. Kommt die 0 bei gestecktem Auto erst nach einem echten Ladestand, rechnet E3DC-Control mit diesem weiter. Eine 0 bei mindestens 100 km gemeldeter Reichweite gilt als unbekannt. An E3DC-Wallboxen gilt der Cloud-Ladestand jetzt auch für Fahrzeugprofile, die das Cloud-Auto nur über die Zuordnung nennen.
+- E3DC-Wallbox mit dem älteren Eintrag „E3/DC“ als Modell: Sie lädt im günstigen Netzfenster, im Ladeplan und nach „Ladung sofort starten“ jetzt auch ohne Sonne aus dem Netz. Bisher bekam sie dafür den Sonnenmodus und wartete auf PV-Überschuss. Der Eintrag kann bleiben, er verhält sich jetzt wie „E3/DC automatisch“. Das gilt auch, wenn kein Modell eingetragen ist.
+- Startseite: Ein langer Fahrzeugtext, etwa bei älterem Ladestand, ragt nicht mehr über den Rand der Wallbox-Kachel hinaus.
+- E3DC-Wallbox, Ladeziel: Der Ladestand aus der Fahrzeug-Cloud rechnet beim Laden jetzt mit der geladenen Energie weiter, höchstens 20 Prozentpunkte über dem letzten Cloudwert. Bisher verfiel er nach dem Ladebeginn, wenn kein neuer Wert kam. Dann fehlte der Ladeplan, und die Ladung konnte über das Ziel hinauslaufen, zum Beispiel wenn das Auto erst nach dem Anstecken ausgewählt wurde. Voraussetzung ist eine eingetragene Akkukapazität. Meldet die Cloud länger nichts, gilt der Ladestand oberhalb der 20 Prozentpunkte wieder als unbekannt.
+- Ersteinrichtung vereinfacht: Der Installer fragt nicht mehr nach dem Port und nur dann nach einer vorhandenen `e3dc.config.txt`, wenn es eine gibt. Die einfache Ansicht des Config-Editors zeigt Adresse, Wallbox 2, Wärmepumpen-Schalter und EEG-Angaben erst, wenn das Gerät oder der Schalter gewählt ist. In der Installationszentrale stehen nicht genutzte Module zugeklappt unter „Weitere Module“ statt rot als „fehlt“. Bestehende Anlagen behalten ihre Einstellungen.
+- Config-Editor: Neun Felder ohne Wirkung sind ausgeblendet (vier Weckimpuls-Einstellungen der openWB Pro, Abrechnungsleistung und zwei Ausgleichskosten-Felder, Morgen-Ziel und „Auto/V2X Entladung“ der Direktvermarktung). Gespeicherte Werte bleiben erhalten, an der Regelung ändert sich nichts.
+- Klartext an der Wallbox: Startseite und Wallbox-Seite nennen jetzt in einem Satz, warum das Auto lädt oder nicht, zum Beispiel „Wartet auf Sonne: 0,9 kW frei, 1,4 kW nötig“ oder „Strom zu teuer: jetzt 28 ct, Grenze 20 ct“. Bei Bedarf steht darunter, was zu tun ist. Bisher standen dort kurze technische Meldungen; diese bleiben in der Diagnose. Am Laden selbst ändert sich nichts.
+- Config-Editor: Der Hilfetext zu „Nebenkosten (ct/kWh)“ sagt jetzt, dass der Wert einschließlich Mehrwertsteuer gilt und Netzentgelte, Umlagen, Stromsteuer und Aufschlag des Anbieters enthält. An der Berechnung ändert sich nichts.
+- Klima-Prognose: Der geschätzte Verbrauch der Klimaanlage richtet sich jetzt nach der gemessenen Leistung bei ähnlicher Außentemperatur, beim Heizen wie beim Kühlen. Zeiten, in denen die Anlage aus war, zählen mit; Messausfälle zählen nicht als 0 W. Bisher wurde nur bei Wärme ein Verbrauch geschätzt. Die Klima-Prognose bleibt ab Werk aus und braucht eine gemessene Außentemperatur.
+
+- Ladeplan der Wallbox: Bereits vergangene Viertelstunden werden nicht mehr eingeplant, und die Fertig-Uhrzeit gilt auf die Minute. Ein von Hand eingetragener Ladestand gilt beim Laden weiter.
+- Wallbox, Ladefenster: 00:00 bis 23:59 gilt jetzt wie „Kein Zeitfenster“. Bisher endete der Ladeplan um Mitternacht.
+- Wallbox, einfache Ansicht: Die Auswahl des Autos wird sofort gespeichert.
+- Ladeplan des Speichers: Ein eingetragenes Einspeiselimit gilt auch dann, wenn der E3DC ein größeres meldet.
+- Heizstab: Als Grund nennt die Anzeige jetzt auch Pre-Dump und negative Strompreise.
+- go-e-Wallbox: Ein Ladeziel in kWh stoppt die Ladung jetzt.
+- Standort: Ein Komma statt eines Punkts in den Koordinaten legt die PV-Prognose nicht mehr still.
+- Notstrom: Bei einem Netzausfall erscheint das rote Warnfeld, und die Nachricht „Netz ist zurück“ kommt zuverlässig.
+- Tagesstatistik: Der erste Stundenlauf des Folgetags ergänzt die letzten Minuten des Vortags. Von Hand geänderte Tage bleiben unverändert.
+- Update-Hinweis und automatisches Update laufen im Benachrichtigungsdienst und vergleichen die installierte Version mit dem veröffentlichten Release. Eine Wärmepumpe ist dafür nicht mehr nötig. Nach einem gescheiterten Versuch folgt der nächste am nächsten Tag.
+- Diagnosepaket: Auf Bare Metal enthält es die aktuellen Protokolle der Dienste, die ins Systemjournal schreiben. Zugangsdaten in Adressen, Telegram-Token und der Matter-Kopplungscode werden zusätzlich unkenntlich gemacht.
+- MQTT: Die Wallboxleistung kommt nach einem Neustart des Brokers wieder an, und „Wallbox lädt“ geht in Home Assistant nach dem Laden wieder aus.
+- Telegram: „System gestartet“ kommt nach jedem Neustart des Rechners genau einmal, auch wenn das Netz beim Start noch fehlt.
+
+### Neue Speicherregelung (experimentell, ab Werk aus)
+
+Diese Punkte gelten nur, wenn die neue Speicherregelung eingeschaltet ist.
+
+- Getrennt gemessene Wärmepumpe (Einstellung „Wärmepumpe getrennt gemessen“): Ihre Leistung zählt jetzt zum Verbrauch. Bisher bekam das Auto diese Leistung zusätzlich und lud dafür zeitweise aus Netz oder Akku. Fällt die Messung aus, gilt der letzte Wert bis zu 60 Sekunden weiter.
+- „Grundladung stabil“: Bei einer Wolke trägt der Akku die Ladung oberhalb der Akku-Untergrenze. Bisher kam der Strom dafür aus dem Netz.
+- Vorentladen (Pre-Dump): Wärmepumpe und Heizstab warten nicht mehr auf die Startzeit der Wallbox, und ihre Freigabe bleibt bis zum Ende des Vorentladens bestehen.
+- Akku neben dem ladenden Auto: Lädt das Auto günstig aus dem Netz, lädt der Akku aus übriger Sonne jetzt auch oberhalb der Akku-Untergrenze nach seiner Ladekurve. Bisher galt das nur darunter.
+- Auto nimmt weniger als angeboten: Nimmt ein angestecktes Auto länger als 30 Sekunden weniger Leistung, als die Wallbox anbietet, geht der Rest an den nächsten Verbraucher der Reihenfolge. Ein volles Auto belegt nichts mehr. Das Angebot der Wallbox bleibt bestehen, das Auto kann also jederzeit wieder mehr laden. Bisher blieb die volle Leistung für das Auto belegt, und Heizstab oder Wärmepumpe starteten später oder gar nicht.
+- Reihenfolge der Verbraucher im laufenden Betrieb: Ein laufender Heizstab weicht jetzt dem Auto oder der Wärmepumpe, wenn sie in der Reihenfolge vor ihm stehen, aber nur so weit sie wirklich Leistung nehmen. Ein stufenloser Heizstab regelt herunter, ein Shelly-Relais schaltet einmal aus. Als frei zählt nur sein Anteil aus PV-Strom. Bisher galt die Reihenfolge nur beim Start. In der Stellung „Voll“ und bei Pre-Dump weicht der Heizstab nicht.
+
+### Geändert
+
+- Wallbox, „Akku bis Abfahrt“: In dieser Betriebsart gibt es keinen Netz-Ladeplan mehr. Ein vorhandener Plan entfällt beim Umstellen, gespeicherte Planstunden bleiben für andere Betriebsarten erhalten. Bisher konnte ein Ladeplan das Auto trotz „Netzladen bleibt gesperrt“ aus dem Netz laden. Reichen Sonne und Akku nicht, ist das Auto zur Abfahrt weniger voll. Wer Netzstunden planen möchte, wählt „Sofort bis Preislimit“. Ausnahme bleibt der eigens eingeschaltete Negativpreis-Boost für die Wallbox.
+- Update-Hinweis: Er kommt jetzt auch auf Anlagen ohne Wärmepumpe und in Docker, sofern Benachrichtigungen eingerichtet sind. Abschalten lässt er sich wie bisher bei den Benachrichtigungen. Ein eingeschaltetes automatisches Update wirkt auf Bare Metal jetzt auch ohne Wärmepumpe.
+- Matter: Zum Koppeln zeigt die Matter-Seite wieder einen QR-Code. Er entsteht auf dem eigenen Gerät, der Kopplungscode geht nicht ins Internet.
+- Matter (experimentell): Statt der Steckdosen gibt es fünf Kontaktsensoren: „Überschuss vorhanden“, „Strom günstig“, „Hausakku voll“, „Auto lädt“ und „Sonne liefert“. „Offen“ heißt, das Signal ist an. Ein Signal wechselt erst, wenn der neue Zustand fünf Minuten anhält. Ohne aktuelle Werte zeigt die App den Sensor nach einer Minute als nicht erreichbar. Die Kopplung bleibt gültig.
+- Konfiguration: Uhrzeiten stehen jetzt als echte Uhrzeit statt als Dezimalzahl da, etwa 05:30 statt 5,5: Beginn und Ende von Warmwasser und Zirkulation, Morgen-Zeit der Ladekurve und die Zeiten der beiden Zwischenziele. Vorhandene Einstellungen bleiben unverändert.
+- Wärmepumpenseite: In den Einstellungen erscheinen die Erklärungen zu den Feldern jetzt wie im Config-Editor.
+- Negative Börsenpreise: Entfällt die Vergütung erst ab dem nächsten 1. Januar, nennt der Hinweis bei Warmwasser, Heizstab und Akkuplatz jetzt diesen Tag. Ab dann wirkt die Einstellung ohne weiteres Zutun.
+- Konfiguration: Beim Aufräumen entsteht nur noch dann eine Sicherung, wenn sich wirklich etwas ändert. Entfallene Einstellungen kommen aus einer alten Textkonfiguration nicht mehr zurück.
+
+### Entfallen
+
+- Matter: Die drei Steckdosen „E3DC Wallbox aktiv“, „E3DC PV produziert“ und „E3DC Einspeisung aktiv“. Automationen, die sie verwenden, mit „Auto lädt“, „Sonne liefert“ oder „Überschuss vorhanden“ neu anlegen.
+- Klimaanlage: die Betriebsarten „Manuell“ und „Zeitprofil“ sowie die Felder für Tag- und Nachttemperatur, Nachtzeiten, Eco, Leise, High Power und Abfrageintervall. Sie haben nie etwas geschaltet. Alte Werte wirken nicht mehr.
+- Wallbox: der experimentelle Zusatzschalter „10-Minuten-Fenster“ für den Wechsel auf drei Phasen. Er hatte keine Wirkung mehr; am Laden ändert sich nichts.
+- Wärmepumpe: alte eigene Pausen nach PV-Prognose und Strompreis, die seit Version 5 ab Werk gesperrt waren. Die Quell-Erholung läuft wie bisher als Auftrag des Speicherreglers.
+
+### Dokumentation
+
+- Anleitungen und Hilfeseite sind an das Programm angeglichen: Menünamen, Vorgabewerte und Abläufe stimmen wieder, Beschreibungen nicht vorhandener Funktionen sind entfernt.
+- Werte, die sich nicht dauerhaft einstellen ließen, stehen in den Anleitungen zu Ladekurve, Pre-Dump, Direktvermarktung und Speicher jetzt als feste Werte.
+- Neu beschrieben sind Klimasteuerung, Klima-Prognose, Matter-Signale, Ubuntu 26.04 und der Shelly an der OVUM-Wärmepumpe. Die Angaben zur Mindestlaufzeit der Wärmepumpe sind berichtigt.
+
 ## [5.6.7] – 2026-12-28
 
 Korrektur- und Aufräumupdate zu 5.6.6. Push-Benachrichtigungen verlieren ihre Schlüssel nicht mehr, und eine E3DC-Wallbox, die einen Stopp erst verspätet bestätigt, startet danach wieder. Die neue Speicherregelung (experimentell) lädt das Auto nach einer Wolke wieder mit der Sonne. Einstellungen ohne Wirkung und ungenutzte Programmteile sind entfernt.

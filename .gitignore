@@ -129,6 +129,8 @@
 !/Installer/change_venv.py
 !/Installer/climate_control.py
 !/Installer/climate_live.py
+!/Installer/climate_policy.py
+!/Installer/climate_sender.py
 !/Installer/config_manager.py
 !/Installer/config_secret_permissions.py
 !/Installer/config_validator.py
@@ -215,6 +217,7 @@
 !/Installer/market_value_solar.py
 !/Installer/matter/commissioning_credentials.js
 !/Installer/matter/matter_bridge.js
+!/Installer/matter/matter_signals.js
 !/Installer/matter/package-lock.json
 !/Installer/matter/package.json
 !/Installer/ml_predictor.py
@@ -407,6 +410,7 @@
 !/html/install_center.php
 !/html/install_wizard.php
 !/html/klima.php
+!/html/climate_switch.php
 !/html/langzeit.php
 !/html/logic.php
 !/html/manifest.json

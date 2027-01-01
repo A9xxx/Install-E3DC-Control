@@ -774,7 +774,7 @@ class GoECharger(WallboxDriver):
     """Treiber für go-eCharger über HTTP V2/V3 API."""
 
     def get_status(self):
-        url          = f"http://{self.ip}/api/status?filter=car,amp,pnp,pha,frc,nrg"
+        url          = f"http://{self.ip}/api/status?filter=car,amp,pnp,pha,frc,nrg,wh"
         url_fallback = f"http://{self.ip}/api/status"
         try:
             try:
@@ -853,6 +853,10 @@ class GoECharger(WallboxDriver):
                 'charging':    car_status == 2,
                 'real_power_w': real_power,
             }
+            # ``wh``: Energie seit dem Anstecken in Wh laut Herstellerschnittstelle; fehlt sie, bleibt sie unbekannt.
+            session_wh = _observation_number(data.get("wh"))
+            if session_wh is not None and session_wh >= 0:
+                status["session_kwh"] = round(session_wh / 1000.0, 3)
             raw_car = data.get("car")
             if isinstance(raw_car, list):
                 raw_car = raw_car[0] if raw_car else None
@@ -5964,7 +5968,8 @@ class E3DCMultiConnectCharger(E3DCCharger):
         self._last_abort = None
         self._last_abort_ts = 0.0
         self._keepalive_interval_s = 10.0
-        self._direct_index_checked = False
+        # Ältere Typnamen: Wallbox 1 und 2 bleiben fest auf Platz 0 und 1, wie bei bestehenden Anlagen eingerichtet.
+        self._direct_index_checked = self.config.get("_e3dc_configured_type") in ("native", "e3dc", "e3dc_legacy")
         self._detected_wb_index = self.wb_index
         self._transition_baseline = None
         self._transition_confirmed = {}
@@ -9579,14 +9584,12 @@ def create_charger(wb_type, ip, wb_id, config=None):
         return _bind_configured_driver_limits(OpenWBCharger(ip, wb_id, config), config, wb_id)
     if wb_type in ("openwb_pro", "openwb-pro", "openwbpro"):
         return _bind_configured_driver_limits(OpenWBProCharger(ip, wb_id, config), config, wb_id)
-    if wallbox_type_is_e3dc(wb_type) and wb_type not in ("native", "e3dc", "e3dc_legacy"):
+    if wallbox_type_is_e3dc(wb_type):
         return _bind_configured_driver_limits(
             E3DCMultiConnectCharger(ip, wb_id, config),
             config,
             wb_id,
         )
-    if wb_type in ("native", "e3dc", "e3dc_legacy"):
-        return _bind_configured_driver_limits(E3DCCharger(ip, wb_id, config), config, wb_id)
     if wb_type == "dummy":
         return _bind_configured_driver_limits(DummyCharger(ip, wb_id), config, wb_id)
     logger.warning(f"Unbekannter Wallbox-Typ: '{wb_type}'")

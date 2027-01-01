@@ -399,6 +399,55 @@ def _close_previous_climate_day(conn, today, now):
     return changed
 
 
+def _ensure_text_column(conn, column):
+    if column not in {row[1] for row in conn.execute('PRAGMA table_info(daily_stats)')}:
+        conn.execute('ALTER TABLE daily_stats ADD COLUMN ' + column + ' TEXT')
+
+
+def _archive_signature(values):
+    """Prüfwert der automatisch archivierten Bilanz; eine Änderung von Hand passt nicht mehr dazu."""
+    numbers = [None if values.get(key) is None else float(values[key]) + 0.0
+               for key in MAINTENANCE_COLUMNS if key != 'wallbox_history_quality']
+    return hashlib.sha256(json.dumps(numbers).encode('ascii')).hexdigest()
+
+
+def _close_previous_day(conn, today):
+    """Schließt den Vortag einmal aus seiner vollständigen Sicherung ab.
+
+    Nur eine Zeile mit passendem Prüfwert wird ersetzt; der Abschluss löscht ihn.
+    Fehlt noch ein Teil der Sicherung, prüft der nächste Stundenlauf erneut.
+    """
+    day = today - datetime.timedelta(days=1)
+    cursor = conn.execute('SELECT * FROM daily_stats WHERE date=?', (day.isoformat(),))
+    row = cursor.fetchone()
+    stored = dict(zip((column[0] for column in cursor.description), row)) if row else {}
+    if not stored.get('archive_signature'):
+        return 0
+    try:
+        if stored['archive_signature'] != _archive_signature(stored):
+            return 0
+        rows, reason = _read_complete_backup(day)
+        if reason:
+            return 0
+        data = calculate_history_stats(rows)
+        values = _daily_values(data)
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        # Der Vortag darf das laufende Tagesarchiv nicht aufhalten.
+        print('Archiv: Vortag bleibt unverändert: ' + str(exc))
+        return 0
+    if values['home_consumption'] is None:
+        values = {}
+    # Die Klima-Einzelaufteilung schließt _close_previous_climate_day ab.
+    values.pop('climate_meters', None)
+    if 'wallbox_history_quality' in values:
+        _ensure_text_column(conn, 'wallbox_history_quality')
+    changed = _upsert_changed(conn.cursor(), 'daily_stats', 'date', ('date', *values, 'archive_signature'),
+                              (day.isoformat(), *values.values(), None))
+    if values:
+        _store_measure_only_display(conn, day, data)
+    return int(changed)
+
+
 def archive_today(conn=None, now=None):
     """Archiviert die laufende Webbilanz und ergänzt die Einzelaufteilung offener Messtage."""
     current_now = time.time() if now is None else float(now)
@@ -433,16 +482,16 @@ def archive_today(conn=None, now=None):
         if owns_connection:
             db_conn.execute('BEGIN IMMEDIATE')
         previous_changed = _close_previous_climate_day(db_conn, today, current_now)
+        previous_changed += _close_previous_day(db_conn, today)
         current_changed = False
         entries = json.loads(values.pop('climate_meters')) if 'climate_meters' in values else []
         if values:
             # Die Zusatzqualität gehört nur zu tatsächlich markierten Tagen.
-            # Ohne neue Belege bleiben auch die Bytes und das Schema der
-            # bisherigen Statistik unverändert.
             if 'wallbox_history_quality' in values:
-                existing = {row[1] for row in db_conn.execute('PRAGMA table_info(daily_stats)')}
-                if 'wallbox_history_quality' not in existing:
-                    db_conn.execute('ALTER TABLE daily_stats ADD COLUMN wallbox_history_quality TEXT')
+                _ensure_text_column(db_conn, 'wallbox_history_quality')
+            # Der Prüfwert erlaubt den einmaligen Abschluss am Folgetag.
+            _ensure_text_column(db_conn, 'archive_signature')
+            values['archive_signature'] = _archive_signature(values)
             columns = ('date', *values)
             current_changed = _upsert_changed(db_conn.cursor(), 'daily_stats', 'date', columns,
                                               (today.isoformat(), *values.values()))

@@ -62,7 +62,7 @@ E3DC-Control rechnet die Adressen für Verdichter und Betriebsstunden wie die ü
 | `0` | Gelb / Normalbetrieb | Keine aktive Freigabe; bestätigter Normalwert bei WPM Touch M3.21 |
 | `10` | Gelb / Normalbetrieb | Optionaler/älterer Rohwert, wird nur noch als Livewert erkannt |
 | `11` | Grün / Smart Grid Anhebung | PV-/Preis-Boost und Standard-Warmwasser-Boost |
-| `12` | Rot / EVU-Sperrezwang | Preis-/PV-Pause |
+| `12` | Rot / EVU-Sperrezwang | Quell-Erholung |
 | `13` | Dunkelgrün / maximale Anhebung | Nur wenn `dimplex_allow_dark_green=1` gesetzt ist |
 
 `dimplex_allow_dark_green` ist standardmäßig aus. Laut Dimplex kann dunkelgrün neben der Wärmepumpe auch elektrische Wärmeerzeuger im verstärkten Betrieb anfordern.

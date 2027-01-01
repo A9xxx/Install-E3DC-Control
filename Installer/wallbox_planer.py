@@ -88,6 +88,8 @@ PRE_CONDITION_MAX_PRICE_PREMIUM_CT = 0.5
 # 0.005 ct pro Stunde Abstand zur Abfahrt = sehr sanft, Preis hat klar Vorrang.
 JIT_BONUS_CT_PER_H = 0.005
 
+# „Nur beobachten“ und „Akku bis Abfahrt“ laden nie nach Netz-Ladeplan (wallbox_transaction.php prüft dieselben).
+MODES_WITHOUT_GRID_PLAN = (0, 12)
 DISABLED_WALLBOX_TYPES = {
     "none", "disabled", "deaktiviert", "aus", "keine", "keine_wallbox",
     "no_wallbox", "off", "false", "no", "0", "-1",
@@ -491,10 +493,15 @@ def _manual_soc_rule_sample(
     *,
     wb_id=None,
     selected_id="",
+    profile_binding_required=True,
 ):
     """Bindet den Planer an den SoC-Anker statt an den Datei-Heartbeat."""
     if not isinstance(data, dict):
         return None
+    if not profile_binding_required:
+        # Nur die openWB Pro bindet Ladestände an ein Profil. An anderen Boxen
+        # genügt die Zuordnung zum gewählten Auto, die unten geprüft wird.
+        data = {key: value for key, value in data.items() if key != "soc_profile_bound"}
 
     if (
         ("soc_rule_confirmed" in data
@@ -970,9 +977,9 @@ def generate_native_charging_schedule(config, wb_id=None):
     wb_mode_raw = config.get(f"wb{wb_id}_mode", config.get("wb_mode", None))
     wb_mode_explicit = wb_mode_raw is not None and str(wb_mode_raw).strip() != ""
     wb_mode = _parse_int(wb_mode_raw, 0) if wb_mode_explicit else None
-    if wb_mode_explicit and wb_mode == 0:
+    if wb_mode_explicit and wb_mode in MODES_WITHOUT_GRID_PLAN:
         if os.path.exists(schedule_file):
-            _remove_schedule_file(schedule_file, wb_id, "Wallbox-Modus aus - alten Schedule gelöscht.")
+            _remove_schedule_file(schedule_file, wb_id, "Betriebsart ohne geplantes Netzladen - alten Schedule gelöscht.")
         return []
 
     NATIVE_TYPES = {'openwb', 'openwb_pro', 'go-e', 'e3dc', 'e3dc_auto', 'e3dc_efy', 'e3dc_easy_connect', 'e3dc_multi', 'e3dc_multi_connect', 'e3dc_multi_connect_ii', 'dummy'}
@@ -1053,6 +1060,7 @@ def generate_native_charging_schedule(config, wb_id=None):
                             config=config,
                             wb_id=wb_id,
                             selected_id=wb_car_id,
+                            profile_binding_required=wb_native_type == "openwb_pro",
                         )
                         if sample is not None:
                             current_soc = sample["soc"]
@@ -1279,6 +1287,10 @@ def generate_native_charging_schedule(config, wb_id=None):
         and not start_now
         and not no_time_limit
     )
+    # 00:00 bis 23:59 lässt den ganzen Tag offen und gilt wie „Kein Zeitfenster“: günstigste Stunden ohne feste
+    # Fertig-Uhrzeit. Nur mit täglicher Wiederholung bleibt es ein Fenster je Kalendertag.
+    if not start_now and not repeat_active and (von_h, von_m, bis_h, bis_m) == (0, 0, 23, 59):
+        no_time_limit = True
 
     # -----------------------------------------------------------------------
     # Tarif- und Eco-Daten laden.
@@ -1364,8 +1376,8 @@ def generate_native_charging_schedule(config, wb_id=None):
         von_dt = now.replace(hour=von_h, minute=von_m, second=0, microsecond=0)
         bis_dt = now.replace(hour=bis_h, minute=bis_m, second=0, microsecond=0)
 
-        if von_h > bis_h:
-            if now.hour < bis_h:
+        if (von_h, von_m) > (bis_h, bis_m):
+            if (now.hour, now.minute) < (bis_h, bis_m):
                 von_dt -= datetime.timedelta(days=1)
             else:
                 bis_dt += datetime.timedelta(days=1)
@@ -1533,6 +1545,10 @@ def generate_native_charging_schedule(config, wb_id=None):
     # -----------------------------------------------------------------------
     # Battery-Care: JIT-Score + Eco-Bonus berechnen
     # -----------------------------------------------------------------------
+    # Abgelaufene Viertel laden nichts mehr und zählen nicht zum Bedarf. Nur im Stundenplan
+    # gelten die des bisherigen Plans als schon geladene Zeit.
+    geladen = set() if use_smart_soc else {int(slot["ts"]) for slot in old_slots_for_continuity}
+    all_slots = [slot for slot in all_slots if slot["ts"] + 900 > now.timestamp() or slot["ts"] in geladen]
     all_slots = _score_slots_battery_care(all_slots, bis_dt)
 
     # Eco-Modifikation: Guter Eco-Score reduziert den ai_score (= wird bevorzugt)
@@ -1639,6 +1655,20 @@ def generate_native_charging_schedule(config, wb_id=None):
 # ---------------------------------------------------------------------------
 # Status: Ist aktuell ein Ladefenster aktiv?
 # ---------------------------------------------------------------------------
+def next_planned_window(wb_id, now_ts=None):
+    """Beginn des nächsten geplanten Slots und Ende des letzten; nur für die Anzeige."""
+    now_ts = time.time() if now_ts is None else float(now_ts)
+    path = os.path.join(RAMDISK_DIR, "native_wallbox_schedule_wb%d.json" % int(wb_id))
+    stamps = []
+    for slot in _read_schedule_file(path):
+        try:
+            if int(slot.get("wb_id", wb_id) or 0) == int(wb_id) and int(slot["ts"]) > now_ts:
+                stamps.append(int(slot["ts"]))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return {"start_ts": min(stamps), "end_ts": max(stamps) + 900} if stamps else None
+
+
 def get_planned_charging_status(wb_id=None, config=None):
     """
     Prueft ob der aktuelle Zeitstempel in einem geplanten Ladefenster liegt.
@@ -2011,7 +2041,7 @@ def _candidate_manual_plan_required(config, wb_id):
     if int(wb_id) == 2 and not _wb2_configured_or_discovered(config):
         return False
     mode_value = config.get(f"wb{wb_id}_mode")
-    if mode_value is not None and str(mode_value).strip() != "" and _candidate_int(mode_value, 0) == 0:
+    if mode_value is not None and str(mode_value).strip() != "" and _candidate_int(mode_value, 0) in MODES_WITHOUT_GRID_PLAN:
         return False
     legacy_hours = config.get("wbhour", config.get("Wbhour", 0)) if wb_id == 1 else 0
     hours = _candidate_int(

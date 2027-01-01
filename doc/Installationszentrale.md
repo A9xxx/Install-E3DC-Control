@@ -33,7 +33,8 @@ schreibt nichts.
   Web-PIN oder eine Warnung an einem Feld.
 - `✗ fehlt`: Die Funktion ist in der Konfiguration eingeschaltet, der Dienst ist
   aber nicht installiert oder läuft nicht. `Einrichten` springt zur Modulkarte;
-  dort läuft die Einrichtung wie gewohnt.
+  dort läuft die Einrichtung wie gewohnt. Wahlmodule, die weder eingeschaltet noch
+  installiert sind, stehen zugeklappt unter „Weitere Module (nicht eingerichtet)“.
 - `? unbekannt`: Eine Quelle fehlt, ist veraltet oder widerspricht einer anderen.
   Daraus entsteht weder ein Haken noch ein Fehler.
 - `–`: ausgeschaltet oder ohne eigene Prüfung, ohne Wertung.
@@ -144,6 +145,11 @@ seine systemd-Unit leitet `StandardOutput` und `StandardError` ins Journal. Das
 verhindert doppelte Logzeilen, weil Python-Logger und systemd nicht parallel in
 dieselbe Datei appendieren.
 
+Dienste ohne eigene Logdatei, etwa Benachrichtigungen, Heizstab, Klima,
+Bluelink oder Matter, schreiben nach einem Update auf Bare Metal ins Journal.
+Moduldiagnose und Diagnosepaket lesen ihr Protokoll dann von dort und nicht aus
+der alten Datei unter `/var/www/html/logs`.
+
 ## Zugriffsschutz
 
 Mit gesetzter Web-PIN sind die Installationszentrale und geschützte Steuerungsansichten nur nach Anmeldung erreichbar. Ohne Web-PIN kann jeder Rechner im Heimnetz Modulaktionen auslösen; die Zentrale zeigt dazu einen Hinweis am Seitenende. Nach fünf falschen PIN-Versuchen ist die Anmeldung für zehn Minuten gesperrt, auch mit der richtigen PIN. Schreibende Aktionen erfordern eine gültige Anmeldung und die Bestätigung über das jeweilige Formular.
@@ -194,6 +200,9 @@ Das Diagnosepaket wird lokal erzeugt und enthält nur technische Hilfsdaten:
 - Installer-Status, Moduldiagnose und Jobstatus,
 - ausgewählte Logs; das Paket „Forum kompakt“ enthält auch den bereinigten
   Auszug des PV-Prognose-Logs aus höchstens etwa 90 kB Quelldaten,
+- auf Bare Metal die letzten Journalzeilen der Dienste, die ins Journal
+  schreiben, bereinigt wie jede Logdatei; das Paket „Installation / Update“
+  enthält sie für alle diese Dienste,
 - ausgewählte Ramdisk-Dateien wie Live-Daten, Speicherplan und Modulstatus;
   „Forum kompakt“ enthält bei eingerichtetem Heizstab auch dessen Status
   (`heizstab_data.json`) mit den letzten 20 Schaltvorgängen (Zeit, Ausgang,

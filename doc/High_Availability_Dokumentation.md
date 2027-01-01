@@ -9,7 +9,7 @@ E3DC-Control hält auf einem zweiten Raspberry Pi eine Sicherung der Konfigurati
 Das Cluster-System basiert auf einer **Aktiv/Passiv (Master/Slave)** Architektur.
 
 *   **Der Master (Aktiv):** Steuert im Normalfall die Anlage (E3DC und Wärmepumpe). Er sichert fortlaufend im Hintergrund seine Konfiguration, seine Ramdisk-Daten und die E3DC-Historie über das Netzwerk (`rsync` via `ssh`) auf den Slave.
-*   **Der Slave (Standby):** Befindet sich im "Schlafmodus". Alle steuernden Dienste (wie `e3dc` oder `energy_manager`) sind gestoppt. Er prüft regelmäßig die Erreichbarkeit des Hauptrechners per Ping und SSH.
+*   **Der Slave (Standby):** Befindet sich im "Schlafmodus". Alle steuernden Dienste (wie `e3dc-storage-manager`, `e3dc-wallbox-manager` oder `energy_manager`) sind gestoppt. Er prüft regelmäßig die Erreichbarkeit des Hauptrechners per Ping und SSH.
 
 ---
 
@@ -33,7 +33,7 @@ Setze auf jedem System den zuvor geprüften absoluten Produktpfad als
 
 ### Schritt 2: Dashboard Kontrolle
 Nach der Installation erscheint in der Web-Oberfläche beider Systeme ganz oben ein Cluster-Status-Schild. 
-*   Auf dem Master sollte es grün leuchten: `[Master (Sync OK)]`
+*   Auf dem Master steht grün `Master`, solange der Slave auf Ping antwortet, sonst rot `Slave offline!`. Grün bestätigt nur die Erreichbarkeit, nicht die letzte Datensicherung; fehlgeschlagene Sicherungen meldet das Journal von `e3dc-ha`.
 *   E3DC-Control zeigt am Ersatzrechner bei bestätigtem Stillstand `[Standby]`. Das Dashboard kennzeichnet einen blockierten oder veralteten Status ausdrücklich.
 
 ---
@@ -86,7 +86,7 @@ Der Installerweg **„7) Expertenmenü“ → „49) High Availability (Cluster)
 Das nicht vorausgewählte Kästchen bestätigt den **anderen Knoten des früheren HA-Paars**, nicht das gerade ersetzte Altgerät. Ist dieser Knoten aktiv, vorübergehend ausgeschaltet oder nur unerreichbar, darfst du es nicht verwenden. Auch das ersetzte Gerät darf nicht weiterregeln. Die Bestätigung schaltet kein Gerät ab und repariert keinen Rollenanker.
 
 ### Smart Config-Sync (Schutz vor Split-Brain)
-Wenn du am Master im Config-Editor Einstellungen veränderst (z.B. ein neues Preislimit setzt), wird diese Änderung **automatisch** binnen 60 Sekunden auf den Slave übertragen.
+Änderungen am Master im Config-Editor (zum Beispiel ein neues Preislimit) überträgt E3DC-Control **automatisch** mit der nächsten Datensicherung auf den Slave. Den Abstand legt „Sync-Intervall (Min)“ fest; Standard sind 60 Minuten.
 *Die Intelligenz:* Das System überträgt nur generelle Einstellungen. Die Cluster-spezifischen Variablen (Rolle, IP-Adresse) des Slaves werden bei der Synchronisation geschützt, um ein Chaos (Split-Brain-Syndrom) zu verhindern.
 
 Konfigurations- und Matter-Geheimnisse bleiben lokal pro Knoten. Der Master

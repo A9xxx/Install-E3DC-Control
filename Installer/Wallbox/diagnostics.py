@@ -87,6 +87,212 @@ def core_status_sentence(status, box, *, now_ts, box_stopped=False):
     return " · ".join(parts) + tail
 
 
+def _plain_kw(value, up=False):
+    """Kilowatt mit einer Stelle; Bedarf wird auf-, Angebot abgerundet."""
+    tenth = (math.ceil(value / 100.0 - 1e-9) if up else math.floor(value / 100.0 + 1e-9)) / 10.0
+    return ("%.1f" % tenth).replace(".", ",") + " kW"
+
+
+def _plain_ct(value, digits):
+    text = "%.*f" % (digits, value)
+    return (text.rstrip("0").rstrip(".") if "." in text else text).replace(".", ",") + " ct"
+
+
+def _plain_clock(stamp, now_ts):
+    form = "%H:%M Uhr" if stamp - now_ts < 86400 else "%d.%m. %H:%M Uhr"
+    return time.strftime(form, time.localtime(stamp))
+
+
+def wallbox_free_power(budget):
+    """Leistung vor der Mindestschwelle je Quelle, nur für die Anzeige.
+
+    Unter der Mindestleistung teilt der Verbrauchervertrag der Wallbox 0 W zu. Dann zählt der Rest seines
+    Topfes samt dem, was nachrangige, noch nicht laufende Verbraucher daraus nehmen. Ohne Beleg fehlt der Wert.
+    """
+    budget = budget if isinstance(budget, dict) else {}
+    contract = budget.get("consumer_budget_contract")
+    contract = contract if isinstance(contract, dict) else {}
+    number = _finite_diagnostic_number
+    if contract.get("valid") is not True or number((contract.get("allocations") or {}).get("wallbox")) != 0:
+        free = dict(pv=number(budget.get("budget_pv_w")) if budget.get("budget_pv_valid") is True else None,
+                    battery=number(budget.get("budget_w")))
+        return {source: value for source, value in free.items() if value is not None}
+    order = list(contract.get("consumer_priority_effective_order") or ())
+    behind = [name for name in (order[order.index("wallbox") + 1:] if "wallbox" in order else [])
+              if (contract.get("active") or {}).get(name) is not True]
+    booked = contract.get("source_allocations") or {}
+    pools = {key: number(contract.get(key + "_remaining_w")) for key in ("pv", "battery")}
+    if None not in pools.values():
+        for name in behind:
+            for key in pools:
+                pools[key] += number((booked.get(name) or {}).get(key + "_w")) or 0
+        return dict(pv=pools["pv"], battery=pools["pv"] + pools["battery"])
+    total = number(contract.get("remaining_w"))
+    if total is None:
+        return {}
+    total += sum(number((contract.get("allocations") or {}).get(name)) or 0 for name in behind)
+    sun = number(budget.get("pv_wallbox_frame_w"))
+    return dict(battery=total) if sun is None else dict(pv=min(sun, total), battery=total)
+
+
+def _plain_waiting(detail, context, now_ts):
+    """Warum die freigegebene Wallbox noch nicht lädt: Plan, Preis oder Sonne."""
+    core = detail.get("simple_core_plain") or {}
+    data = detail.get("simple_core_data_diagnostics") or {}
+    box = str(detail.get("id"))
+    mode = data.get("mode")
+    grid_block = str(context.get("grid_charge_block_reason") or "")
+    plan = (context.get("wb_plan_next") or {}).get(box)
+    if plan and not grid_block:
+        return ("Lädt nach Plan ab %s, voraussichtlich bis %s" % (
+            _plain_clock(plan["start_ts"], now_ts), _plain_clock(plan["end_ts"], now_ts)),
+            "Sonne lädt auch vorher, sobald genug frei ist", "info")
+    if data.get("source") == "pv" and mode == 5 and not grid_block:
+        price = _finite_diagnostic_number(context.get("current_price_ct"))
+        limit = _finite_diagnostic_number(context.get("wallbox_price_limit_ct"))
+        if price is not None and limit is not None and price > limit:
+            digits = next((n for n in (0, 1, 2) if round(price, n) > round(limit, n)
+                           and (n or price == round(price) and limit == round(limit))), 2)
+            return ("Strom zu teuer: jetzt %s, Grenze %s" % (_plain_ct(price, digits), _plain_ct(limit, digits)),
+                    "Sonne lädt trotzdem, sobald genug frei ist", "info")
+    free = _finite_diagnostic_number(data.get("share_w")) or _finite_diagnostic_number(
+        (context.get("wb_free_power") or {}).get(data.get("source")))
+    need = _finite_diagnostic_number(core.get("need_w"))
+    head = "Wartet auf Sonne" if data.get("source") == "pv" else "Wartet auf genug Leistung"
+    text = head
+    if free is not None and need is not None and 100 <= free < need:
+        text += ": %s frei, %s nötig" % (_plain_kw(free), _plain_kw(need, up=True))
+    hint = ""
+    if grid_block:
+        hint = grid_block
+    elif detail.get("priority_waiting") is True:
+        hint = "Wallbox %s hat Vorrang" % detail.get("priority_mode")
+    elif mode == 4 and data.get("source") == "pv":
+        hint = "Der Hausakku hilft erst über seiner eingestellten Untergrenze mit"
+    return text, hint, "warning"
+
+
+def plain_status(detail, context, now_ts):
+    """Ein Satz und höchstens ein Hinweis je Ladepunkt, nur für die Anzeige.
+
+    Gelesen werden ausschließlich vorhandene Werte des Statuszyklus. Ein
+    unbekannter Wert ergibt keinen erfundenen Text, sondern den allgemeinen Satz.
+    """
+    core = detail.get("simple_core_plain") or {}
+    data = detail.get("simple_core_data_diagnostics") or {}
+    reason = str(core.get("reason") or "")
+    charging = detail.get("charging") is True
+    box = str(detail.get("id"))
+
+    def done(text, hint="", level="info", code=None):
+        return {"plain_text": text, "plain_hint": hint, "plain_level": level,
+                "plain_code": code or reason or None}
+
+    if context.get("emergency_stop_active") is True or reason == "emergency_stop":
+        return done("Not-Aus aktiv", level="danger", code="emergency_stop")
+    if detail.get("state") == "Gesperrt":
+        return done("Ladepunkt gesperrt", "Freigeben: Schalter mit dem Power-Symbol auf der Seite „Wallbox“",
+                    "warning", "locked")
+    if detail.get("manual_pause") is True or reason == "user_off":
+        return done("Pausiert", "Weiter laden: gelber Knopf mit dem Dreieck", "warning", "manual_pause")
+    faults = {
+        "native_disabled_charging": ("Wallbox lädt trotz Sperre", "Ladepunkt prüfen", "danger"),
+        "native_start_ineffective": ("Wallbox reagiert nicht auf die Freigabe", "Ladepunkt und Stecker prüfen", "danger"),
+        "native_stop_ineffective": ("Wallbox reagiert nicht auf den Stopp", "Ladepunkt prüfen", "danger"),
+    }
+    if reason in faults:
+        return done(*faults[reason])
+    if reason == "observe":
+        return done("Beobachten: Die Wallbox regelt selbst", level="secondary")
+    if reason in ("no_vehicle", "no_vehicle_connected"):
+        return done("Kein Auto angesteckt", level="secondary")
+    if reason in ("electrical_limit", "device_limit"):
+        cause = core.get("limit_cause")
+        if cause == "device_limit":
+            return done("Lädt mit der höchsten erlaubten Leistung", level="success", code="device_limit")
+        if core.get("action") != "set_current":
+            return done("Angehalten: Hausanschluss ausgelastet", "Lädt weiter, sobald wieder genug Leistung frei ist",
+                        "danger")
+        if cause != "house_connection":
+            return done("Lädt, die Leistung ist gerade begrenzt")
+        return done("Lädt, begrenzt durch den Hausanschluss",
+                    "Der Akku lädt mit Vorrang aus dem Netz" if core.get("battery_note") is True else "")
+    if (reason == "data_timeout" and data.get("budget_pv_source") == "source_parts_unknown"
+            and data.get("source") == "pv" and data.get("share_w") is None
+            and data.get("live_valid") is True and data.get("status_valid") is True
+            and data.get("budget_valid") is True and data.get("budget_stale") is False
+            and data.get("budget_timeout") is False
+            and (data.get("mode") != 4 or data.get("soc_valid") is True)):
+        return done("Wartet auf Sonne", "Nachts und in der Dämmerung fehlt die Aufteilung der PV-Leistung",
+                    code="pv_parts_unknown")
+    if core.get("phases_missing") is True and reason in ("data_stale", "data_hold", "data_timeout"):
+        return done("Keine Phasenwerte vom E3DC-Leistungsmesser",
+                    "Im Config-Editor die Zuordnung unter „Wurzelzähler / PM-Index“ prüfen", "warning")
+    if reason in ("data_timeout", "budget_timeout"):
+        return done("Angehalten: Messwerte fehlen", "Lädt von selbst weiter, sobald wieder Werte kommen", "danger")
+    if reason in ("data_stale", "data_hold"):
+        return done("Lädt vorsichtig weiter, Messwerte fehlen gerade" if charging
+                    else "Wartet auf aktuelle Messwerte", level="warning")
+    if reason == "soc_unknown":
+        return done("Angehalten: Ladestand des Hausakkus unbekannt", level="danger")
+    if reason == "limits_unknown":
+        return done("Grenzen der Wallbox nicht lesbar", "Verbindung zur Wallbox prüfen", "danger")
+    if not charging and detail.get("bev_full_blocked") is True:
+        return done("Das Auto hat die Ladung beendet", level="success", code="vehicle_done")
+    if reason.startswith("target_"):
+        return done("Ladeziel erreicht", level="success")
+    if reason == "departure_window":
+        start = _finite_diagnostic_number((context.get("wb_departure_start") or {}).get(box))
+        return done("Akku bis Abfahrt: lädt ab %s" % _plain_clock(start, now_ts) if start is not None and start > now_ts
+                    else "Akku bis Abfahrt: Abfahrtszeit erreicht")
+    if reason == "vehicle_wait" and not charging:
+        return done("Freigegeben, aber das Auto nimmt keinen Strom", "Im Auto Ladegrenze und Ladezeitplan prüfen",
+                    "warning")
+    if reason.startswith("phase_") and reason != "phase_hold":
+        return done("Wechselt die Phasen, lädt gleich weiter")
+    if charging:
+        reduced = {
+            "support_hold": "Lädt mit kleinster Leistung, der Hausakku hilft aus",
+            "support_ended": "Lädt mit kleinster Leistung, es ist gerade zu wenig Sonne da",
+            "phase_hold": "Lädt mit kleinster Leistung, es ist gerade zu wenig Sonne da",
+            "grid_correction": "Lädt mit weniger Leistung, um Netzstrom zu vermeiden",
+        }
+        if reason in reduced:
+            return done(reduced[reason], level="success")
+        hint = ""
+        if box in (context.get("wb_plan_soc_missing") or ()):
+            hint = "Ladestand des Autos fehlt, deshalb gilt das Preislimit statt des Ladeplans"
+        return done("Lädt, Netzstrom ist freigegeben" if data.get("source") == "grid" else "Lädt", hint, "success")
+    if reason in ("start_wait", "start_qualified", "budget", "primary_start_readback", "native_start_retry"):
+        return done("Startet in Kürze")
+    if reason in ("window_end", "grid_window_end") and data.get("source") != "pv" and not (
+            context.get("wb_plan_next") or {}).get(box):
+        return done("Ladefenster beendet")
+    if reason in ("start_budget", "simple_core_stop", "support_ended", "window_end", "grid_window_end"):
+        return done(*_plain_waiting(detail, context, now_ts))
+    if reason.startswith("native_") or reason == "offer_unknown":
+        return done("Wartet auf die Rückmeldung der Wallbox")
+    if detail.get("plug") is True:
+        return done("Auto angesteckt")
+    if detail.get("plug") is False:
+        return done("Kein Auto angesteckt", level="secondary")
+    return done(None)
+
+
+def attach_plain_status(payload, now_ts):
+    """Ergänzt jeden Ladepunkt des fertigen Statusobjekts um seinen Klartext."""
+    details = payload.get("wb_details")
+    if isinstance(details, list):
+        rows = []
+        for detail in details:
+            if isinstance(detail, dict):
+                detail = dict(detail, **plain_status(detail, payload, now_ts))
+                detail.pop("simple_core_plain", None)
+            rows.append(detail)
+        payload["wb_details"] = rows
+    return payload
+
+
 def _safe_float(value, default=0.0):
     try:
         return float(value)

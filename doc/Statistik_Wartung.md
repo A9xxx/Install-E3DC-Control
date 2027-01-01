@@ -5,7 +5,14 @@ Der Hausverbrauch ist PV + Netzbezug − Einspeisung + Batterieentladung − Bat
 abzüglich jedes einzeln gemessenen Verbrauchers genau einmal. Nicht einzeln gemessene
 Verbraucher bleiben im Hausverbrauch. Unbekannte Mengen und Kosten bleiben unbekannt.
 
-Vergangene Tage werden beim Stundenlauf und beim Start nicht automatisch geändert.
+Der letzte Stundenlauf eines Tages rechnet um 23:55 Uhr. Der erste Stundenlauf des
+Folgetags (um 00:55 Uhr) schließt den Vortag deshalb genau einmal aus der vollständigen
+Sicherung ab und ergänzt so die letzten Minuten. Ist die Sicherung unvollständig, bleibt
+die bisherige Tageszeile stehen; im Laufe des Folgetags versucht es jeder weitere
+Stundenlauf erneut. Von Hand geänderte oder gelöschte Tage bleiben unverändert, ebenso die
+Peak-Shaving-Einsparwerte (`saved_*`). Ältere Tage ändert E3DC-Control weder beim
+Stundenlauf noch beim Start.
+
 Die folgenden Wartungsbefehle betreffen höchstens die letzten 30 abgeschlossenen
 Kalendertage. Sie benötigen die Rechte des bestehenden Archivdienstes auf das
 Web-Datenverzeichnis sowie PHP CLI, das auch die bestehenden geplanten Webaufgaben nutzen.
@@ -107,7 +114,8 @@ Im Container wird derselbe Befehl mit dessen vorhandenem Dienstnutzer und innerh
 des persistent eingebundenen Webverzeichnisses ausgeführt, zum Beispiel:
 
 ```bash
-docker compose exec DIENST python3 -B /app/pi/Install/Installer/sqlite_archiver.py --nachberechnen --trockenlauf
+docker compose exec DIENST /opt/venv/bin/python3 -I -B /usr/local/bin/e3dc-docker-runtime -- \
+  /opt/venv/bin/python3 -B /app/pi/Install/Installer/sqlite_archiver.py --nachberechnen --trockenlauf
 ```
 
 `DIENST` und den Installationspfad aus der eigenen Compose-Konfiguration übernehmen.

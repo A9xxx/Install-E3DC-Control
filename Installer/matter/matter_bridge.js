@@ -1,160 +1,17 @@
 import "@project-chip/matter-node.js";
 import { MatterServer, CommissioningServer } from "@project-chip/matter.js";
-import { OnOffPluginUnitDevice } from "@project-chip/matter.js/device";
-import { BridgedDeviceBasicInformationCluster, ClusterServer } from "@project-chip/matter.js/cluster";
+import { Aggregator, Device, DeviceTypes } from "@project-chip/matter.js/device";
+import { BooleanStateCluster, BridgedDeviceBasicInformationCluster, ClusterServer, createDefaultIdentifyClusterServer } from "@project-chip/matter.js/cluster";
 import fs from "fs";
 import path from "path";
 import { spawn, execSync } from "child_process";
 import { StorageManager, StorageBackendDisk } from "@project-chip/matter-node.js/storage";
 import { loadOrCreateCommissioningCredentials } from "./commissioning_credentials.js";
+import { SIGNALS, createSignalEngine, readSignalValues } from "./matter_signals.js";
 
 const PAIRING_FILE = "/var/www/html/ramdisk/matter_pairing.json";
 const STATUS_FILE = "/var/www/html/ramdisk/matter_bridge_status.json";
 let lastStatusWriteMs = null;
-const LIVE_DATA_FILE = "/var/www/html/ramdisk/live_data_py.json";
-const WALLBOX_DATA_FILE = "/var/www/html/ramdisk/wallbox_native.json";
-const MAX_LIVE_BYTES = 4 * 1024 * 1024;
-
-function generation(stats) {
-    return [
-        stats.dev,
-        stats.ino,
-        stats.size,
-        stats.mtimeNs,
-        stats.ctimeNs,
-    ];
-}
-
-function sameGeneration(left, right) {
-    const leftGeneration = generation(left);
-    const rightGeneration = generation(right);
-    return leftGeneration.every((value, index) => value === rightGeneration[index]);
-}
-
-function freshEnough(stats, maxAgeMs) {
-    const nowNs = BigInt(Date.now()) * 1000000n;
-    const ageNs = nowNs > stats.mtimeNs ? nowNs - stats.mtimeNs : 0n;
-    return ageNs <= BigInt(maxAgeMs) * 1000000n;
-}
-
-function readBoundJsonObject(file, maxAgeMs, maxBytes = MAX_LIVE_BYTES) {
-    let descriptor;
-    try {
-        const initial = fs.lstatSync(file, { bigint: true });
-        if (
-            !initial.isFile()
-            || initial.nlink !== 1n
-            || initial.size <= 1n
-            || initial.size > BigInt(maxBytes)
-            || !freshEnough(initial, maxAgeMs)
-        ) {
-            return null;
-        }
-        descriptor = fs.openSync(
-            file,
-            fs.constants.O_RDONLY
-            | (fs.constants.O_CLOEXEC ?? 0)
-            | (fs.constants.O_NOFOLLOW ?? 0),
-        );
-        const before = fs.fstatSync(descriptor, { bigint: true });
-        if (
-            !before.isFile()
-            || before.nlink !== 1n
-            || before.size <= 1n
-            || before.size > BigInt(maxBytes)
-            || !freshEnough(before, maxAgeMs)
-            || !sameGeneration(initial, before)
-        ) {
-            return null;
-        }
-        const source = fs.readFileSync(descriptor);
-        const after = fs.fstatSync(descriptor, { bigint: true });
-        const current = fs.lstatSync(file, { bigint: true });
-        if (
-            BigInt(source.length) !== after.size
-            || !sameGeneration(before, after)
-            || !sameGeneration(after, current)
-            || !current.isFile()
-            || current.nlink !== 1n
-        ) {
-            return null;
-        }
-        const parsed = JSON.parse(source.toString("utf-8").replace(/^\uFEFF/, ""));
-        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-            ? parsed
-            : null;
-    } catch (_) {
-        return null;
-    } finally {
-        if (descriptor !== undefined) {
-            try { fs.closeSync(descriptor); } catch (_) {}
-        }
-    }
-}
-
-function finiteNumber(source, keys) {
-    for (const key of keys) {
-        if (!(key in source) || source[key] === null || source[key] === "") continue;
-        const value = Number(source[key]);
-        if (Number.isFinite(value)) return value;
-    }
-    return null;
-}
-
-function readMatterLiveSnapshot() {
-    const live = readBoundJsonObject(LIVE_DATA_FILE, 15000);
-    if (!live) return null;
-    const pv = finiteNumber(live, ["PV_Power", "pv"]);
-    const grid = finiteNumber(live, ["Grid_Power", "grid"]);
-    const battery = finiteNumber(live, ["Battery_Power", "bat"]);
-    const home = finiteNumber(live, ["Home_Power", "home_raw", "home"]);
-    const soc = finiteNumber(live, ["SOC", "soc"]);
-    if (
-        [pv, grid, battery, home, soc].some(value => value === null)
-        || live.RSCP_Sample_Valid !== true
-        || live.Grid_Power_Valid !== true
-    ) {
-        return null;
-    }
-
-    let wallbox = Math.max(
-        0,
-        finiteNumber(live, ["Wallbox_Power", "wb"]) ?? 0,
-    );
-    const companion = readBoundJsonObject(WALLBOX_DATA_FILE, 30000);
-    if (companion) {
-        const detailPower = new Map();
-        const details = Array.isArray(companion.wb_details)
-            ? companion.wb_details
-            : [];
-        for (const detail of details) {
-            if (!detail || typeof detail !== "object") continue;
-            const id = Number(detail.id);
-            if (id !== 1 && id !== 2) continue;
-            const power = finiteNumber(
-                detail,
-                ["charge_power_w", "power_w", "real_power_w"],
-            );
-            if (power !== null) {
-                detailPower.set(
-                    id,
-                    Math.max(detailPower.get(id) ?? 0, Math.max(0, power)),
-                );
-            }
-        }
-        const companionTotal = finiteNumber(
-            companion,
-            ["total_power_w", "power_w"],
-        );
-        const projectedTotal = [...detailPower.values()]
-            .reduce((sum, value) => sum + value, 0);
-        wallbox = Math.max(
-            wallbox,
-            Math.max(0, companionTotal ?? projectedTotal),
-        );
-    }
-    return { pv, grid, bat: battery, home_raw: home, soc, wb: wallbox };
-}
 
 function writeMatterStatus(isCommissioned) {
     const now = Date.now();
@@ -181,6 +38,20 @@ function writePairingData(data) {
     } catch (error) {
         try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (_) {}
         console.error("Matter-Kopplungsstatus konnte nicht lokal gespeichert werden.");
+    }
+}
+
+// QR-Code mit der installierten Matter-Bibliothek zeichnen, ohne Internet: 21 Zeilen aus 0 (hell) und 1 (dunkel).
+// Klappt das nicht, bleibt der manuelle Code.
+async function pairingQrRows(payload) {
+    try {
+        const { QrCode } = await import("@matter/types");
+        // Die Bibliothek liefert Halbblöcke mit hellem Rand; jedes Zeichen steht für zwei Zeilen.
+        const lines = QrCode.get(payload).split("\n").slice(1, 12).map((line) => [...line].slice(1, 22));
+        const rows = lines.flatMap((line) => ["█▀", "█▄"].map((light) => line.map((c) => (light.includes(c) ? "0" : "1")).join(""))).slice(0, 21);
+        return rows.length === 21 && rows.every((row) => row.length === 21) ? rows : null;
+    } catch (_) {
+        return null;
     }
 }
 
@@ -241,55 +112,54 @@ async function main() {
             productName: "E3DC Matter Bridge",
             productLabel: "E3DC Matter Bridge",
             serialNumber: "E3DC-BRIDGE-1",
+            // Neuer Stand der Gerätestruktur: Controller lesen eine bestehende Kopplung danach neu ein.
+            softwareVersion: 2,
+            softwareVersionString: "2.0",
         }
     });
 
-    // =====================================================================
-    // 3 LIVE-SCHALTER — Automations-Trigger für Google Home & Apple Home
-    // =====================================================================
+    // Echte Bridge: Apple Home und Google Home übernehmen Gerätenamen nur von Geräten hinter einem Aggregator.
+    const aggregator = new Aggregator([], { uniqueStorageKey: "signal-bridge" });
+    const nextStates = createSignalEngine();
+    const firstStates = new Map(nextStates(readSignalValues(), performance.now()).map(state => [state.key, state]));
+    const contacts = new Map();
+    for (const { key, name } of SIGNALS) {
+        const { active, reachable } = firstStates.get(key);
+        // Kontaktsensor statt Steckdose: Er löst Automationen aus und lässt sich nicht schalten.
+        // „Offen“ (stateValue false) heißt: Das Signal ist an.
+        const device = new Device(DeviceTypes.CONTACT_SENSOR, { uniqueStorageKey: `signal-${key}` });
+        device.addClusterServer(createDefaultIdentifyClusterServer({ identify: async () => {} }));
+        const contact = ClusterServer(BooleanStateCluster, { stateValue: !active }, {}, { stateChange: true });
+        device.addClusterServer(contact);
+        aggregator.addBridgedDevice(device, {
+            vendorName: "A9x",
+            vendorId: VENDOR_ID,
+            productName: name,
+            productLabel: name,
+            nodeLabel: name,
+            serialNumber: `E3DC-${key}`,
+            uniqueId: `e3dc-signal-${key}`,
+            reachable,
+            softwareVersion: 1,
+            softwareVersionString: "v1",
+            hardwareVersion: 1,
+            hardwareVersionString: "v1",
+        });
+        contacts.set(key, { contact, info: device.getClusterServer(BridgedDeviceBasicInformationCluster) });
+    }
+    commissioningServer.addDevice(aggregator);
 
-    // Schalter 1: Wallbox — An wenn E-Auto lädt (>50W)
-    function setBridgeDeviceInfo(device, label, serialSuffix) {
-        device.addClusterServer(ClusterServer(
-            BridgedDeviceBasicInformationCluster,
-            {
-                vendorName: "A9x",
-                vendorId: VENDOR_ID,
-                productName: label,
-                productLabel: label,
-                nodeLabel: label,
-                serialNumber: `E3DC-${serialSuffix}`,
-                uniqueId: `e3dc-${serialSuffix.toLowerCase()}`,
-                reachable: true,
-                softwareVersion: 1,
-                softwareVersionString: "v1",
-                hardwareVersion: 1,
-                hardwareVersionString: "v1",
-            },
-            {},
-            {
-                reachableChanged: true,
+    function updateSignals() {
+        for (const { key, active, reachable } of nextStates(readSignalValues(), performance.now())) {
+            const { contact, info } = contacts.get(key);
+            if (contact.getStateValueAttribute() !== !active) {
+                contact.setStateValueAttribute(!active);
+                contact.triggerStateChangeEvent({ stateValue: !active });
             }
-        ));
-        return device;
+            // Erst der Zustand, dann die Erreichbarkeit: „Aus“ kommt noch von einem erreichbaren Gerät.
+            if (info.getReachableAttribute() !== reachable) info.setReachableAttribute(reachable);
+        }
     }
-
-    function makeSwitch(label, serialSuffix) {
-        return setBridgeDeviceInfo(new OnOffPluginUnitDevice(undefined, {
-            uniqueStorageKey: serialSuffix.toLowerCase(),
-        }), label, serialSuffix);
-    }
-
-    const wallboxDevice = makeSwitch("E3DC Wallbox aktiv", "WALLBOX-AKTIV");
-    commissioningServer.addDevice(wallboxDevice);
-
-    // Schalter 2: PV-Produktion — An wenn Sonne >500W produziert
-    const pvDevice = makeSwitch("E3DC PV produziert", "PV-PRODUZIERT");
-    commissioningServer.addDevice(pvDevice);
-
-    // Schalter 3: Netz-Einspeisung — An wenn Strom-Überschuss ins Netz fließt (>500W)
-    const gridDevice = makeSwitch("E3DC Einspeisung aktiv", "EINSPEISUNG-AKTIV");
-    commissioningServer.addDevice(gridDevice);
 
     // Bridge und Endpunkte beim Matter-Server registrieren.
     matterServer.addCommissioningServer(commissioningServer);
@@ -304,6 +174,8 @@ async function main() {
             manual: pairingCode.manualPairingCode,
             isCommissioned: false
         };
+        const qr = await pairingQrRows(pairingCode.qrPairingCode);
+        if (qr) pairingData.qr = qr;
         writePairingData(pairingData);
 
         startAvahiProxy(commissioningCredentials.discriminator, VENDOR_ID, PRODUCT_ID);
@@ -319,28 +191,10 @@ async function main() {
         writePairingData({ isCommissioned: true });
     }
 
-    // =====================================================================
-    // LIVE POLLING — Alle 5 Sekunden E3DC Daten holen & Schalter updaten
-    // =====================================================================
+    // Alle 5 Sekunden Laufzeitdaten lesen und die Signale nachführen.
     setInterval(() => {
         writeMatterStatus(commissioningServer.isCommissioned());
-        if (!commissioningServer.isCommissioned()) return;
-        const data = readMatterLiveSnapshot();
-        if (!data) {
-            wallboxDevice.setOnOff(false);
-            pvDevice.setOnOff(false);
-            gridDevice.setOnOff(false);
-            return;
-        }
-
-        // Wallbox lädt wenn >50W
-        wallboxDevice.setOnOff(data.wb > 50);
-
-        // PV produziert wenn >500W
-        pvDevice.setOnOff(data.pv > 500);
-
-        // Einspeisung ins Netz wenn >500W Überschuss
-        gridDevice.setOnOff(data.grid < -500);
+        updateSignals();
     }, 5000);
 
     process.on('SIGINT', () => { stopAvahiProxy(); process.exit(0); });

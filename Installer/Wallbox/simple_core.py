@@ -120,6 +120,25 @@ def offer_idle(snapshot, state, now, active=None, budget=False):
                 and not (s.get("native") is True and s.get("abort_active") is not False))
 
 
+def below_offer_since(state, power_w, phases, now, connected=True, claim=True, charging=False):
+    """Seit wann das angesteckte Auto weniger nimmt als sein Angebot, sonst None (monotone Uhr).
+
+    Weniger heißt: Die Messung liegt mehr als 1 A je Phase unter dem anliegenden Strom; ein volles Auto ist derselbe
+    Fall mit 0 W. Die Uhr läuft ab der Minderabnahme und nicht ab dem letzten Strombefehl: Neue Befehle bei
+    wechselnder Sonne beginnen sie nicht neu. Eine Box, die auf ihren Start wartet, hat noch kein Angebot (None).
+    ``claim=False`` (pausiert, voll gemeldet, nur beobachtet) meldet keinen Startanspruch an; ein unbekannter Strom
+    zählt bei messbarer Ladung als Minderabnahme, gebucht wird dann die Messung."""
+    power, amp = number(power_w), number(state.get("output_amp"))
+    if power is None and connected:
+        return state.get("below_offer_ts")
+    offer = state.get("session_active") is True and not state.get("phase_resume_pending")
+    if not connected or not (offer or charging or not claim) or (
+            claim and amp and power >= (amp - 1.0) * 230.0 * phases):
+        state.pop("below_offer_ts", None)
+        return None
+    return state.setdefault("below_offer_ts", float(now))
+
+
 def support_authorized(snapshot):
     """Speicher-Veto vor Kurvenklasse; keine Freigabe aus fehlendem SoC."""
     if snapshot.get("battery_support_authorized") is False:
@@ -757,7 +776,8 @@ def decide(snapshot, state, now, previous_snapshot=None):
         if phases != target_phases:
             return result(reason="start_wait", sentence="Startqualifizierung und Phasenwahl laufen gemeinsam", status="start_wait")
         if share < need * start_factor or ceiling < minimum or (s.get("mode") == 4 and s.get("soc_valid") is not True):
-            return result(reason="start_budget", sentence="Budget reicht noch nicht zum Start")
+            return dict(result(reason="start_budget", sentence="Budget reicht noch nicht zum Start"),
+                        need_w=need * start_factor)
         if qualified < 60 and s.get("source") != "grid":
             return result(reason="start_wait", sentence="Start in %d s, Budget %.0f W ≥ %.0f W" % (math.ceil(60-qualified), share, need * start_factor), status="start_wait")
         return result("start", min(ceiling, max(minimum, _floor(share/watts_per_amp, step))),

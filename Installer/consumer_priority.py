@@ -551,14 +551,14 @@ def validate_consumer_budget_contract(contract):
     }
 
 
-COMMAND_LEVEL_CONSUMERS = ("heater", "heatpump")
+COMMAND_LEVEL_CONSUMERS = ("heater", "heatpump", "wallbox")
 
 
 def _command_levels(data, minimums, limits):
-    """Befehlspegel der Wärme (``command_level_w``): Der Befehl darf über der Buchung liegen, gebucht ist nur die
+    """Befehlspegel (``command_level_w``): Der Befehl darf über der Buchung liegen, gebucht ist nur die
     Messung. Heizstab: ohne Last auf der Startschwelle, stufenlos bis zum Sonnenanteil nach dem Ladeanspruch des
-    Akkus. Wärmepumpe: der für sie freie Rahmen. Der Pegel liegt zwischen Vertragsminimum und Gerätegrenze. Fehlt das
-    Feld, gilt kein Pegel; jeder andere Verbraucher oder Wert ist ungültig (None)."""
+    Akkus. Wärmepumpe und Wallbox: der für sie freie Rahmen. Der Pegel liegt zwischen Vertragsminimum und
+    Gerätegrenze. Fehlt das Feld, gilt kein Pegel; jeder andere Verbraucher oder Wert ist ungültig (None)."""
     raw = data.get("command_level_w", {})
     if (not isinstance(raw, dict) or any(key not in COMMAND_LEVEL_CONSUMERS for key in raw)
             or (raw and not isinstance(limits, dict))):
@@ -575,7 +575,7 @@ def _command_levels(data, minimums, limits):
 
 def validate_consumer_command_allocations(contract):
     """Bindet Aktorbudgets strikt an Eligibility, ohne Accounting zu lösen. Ein Befehlspegel
-    (``command_level_w``) hebt den Befehl von Heizstab oder Wärmepumpe über die Buchung; die Buchung bleibt die
+    (``command_level_w``) hebt den Befehl von Heizstab, Wärmepumpe oder Wallbox über die Buchung; die Buchung bleibt die
     Messung, eine Kappe gilt weiter."""
 
     validation = validate_consumer_budget_contract(contract)

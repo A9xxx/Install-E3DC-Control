@@ -11,16 +11,13 @@ Die kanonische Konfiguration ist:
 ```
 
 `e3dc.config.txt` ist nur noch ein Legacy-Import und Fallback für alte
-Installationen, Migrationen und einzelne Debug-Werkzeuge. Neue
-WebUI-Einstellungen, Dienste und Installer-Optionen sollen in `e3dc_v4.json`
-gespeichert werden.
+Installationen, Migrationen und einzelne Debug-Werkzeuge. WebUI,
+Dienste und Installer speichern ihre Einstellungen in `e3dc_v4.json`.
 
 Wichtige Folgen:
 
 - Der Config-Editor arbeitet direkt mit `e3dc_v4.json`.
 - Python-Dienste lesen zuerst `e3dc_v4.json`.
-- `e3dc.config.txt` darf nicht mehr als primäre Quelle für neue Features
-  verwendet werden.
 - `e3dc.wallbox.txt` und `e3dc.wallbox.out` bleiben nur für Legacy-Importe,
   alte Debug-Werkzeuge und historische Ladepläne relevant.
 
@@ -61,15 +58,17 @@ Anzeige) liest ebenfalls der Live-Dienst. Die Werte stehen allein im Block
 `ovum_heatpump` von `live_data_py.json`. Anzeige, Verlauf, Tageswerte und
 Verbrauchsprognose führen die Wärmepumpe getrennt vom Haus. Speicher- und
 Wallboxregelung verwenden den Block nicht: Die Wärmepumpe bleibt für sie Teil des
-gemessenen Hausverbrauchs und wird nicht noch einmal abgezogen.
+gemessenen Hausverbrauchs und wird nicht noch einmal abgezogen. Optional misst ein
+Shelly Pro 3EM ihren Gesamtverbrauch (`wp_power_meter_ip`, experimentell, ab Werk leer,
+nur gelesen); seine Summe steht im selben Block unter `meter` und gilt dann als
+Leistung der Wärmepumpe.
 Details: [Wärmepumpe](Luxtronik.md#ovum-mit-mira-regler-nur-anzeige-experimentell).
 
 ## Regelungsphilosophie (verbindlich)
 
 Dieser Abschnitt beschreibt die Grundsätze, nach denen E3DC-Control Speicher,
-Wallboxen und Wärmeerzeuger regelt. Er ist verbindlich: Jede Änderung an der
-Regelung, jede neue Schwelle und jeder neue Sonderpfad wird an diesen Regeln
-gemessen. Wo eine Regel im Code an einem Konfigurationsschlüssel oder Zustand
+Wallboxen und Wärmeerzeuger regelt. Alle Betriebsarten folgen
+diesen Regeln. Wo eine Regel im Code an einem Konfigurationsschlüssel oder Zustand
 hängt, ist er genannt; die Detailabläufe stehen in `doc/Native_Wallbox.md`,
 `doc/Speicher_Ladesteuerung_Ablauf.md` und `doc/Pre_Dump.md`.
 
@@ -434,7 +433,8 @@ Messlücke gibt dort keine Akkuentladung frei. Senkungen wirken sofort; Erhöhun
 gemessenen Defizitdeckels gedämpft und frühestens nach 30 Sekunden. Ein kleiner anhaltender
 Hausbedarfssprung wird nach 30 Sekunden ebenfalls übernommen.
 
-In `PV + Akku` und bei „Nur beobachten, Speicher oberhalb Hausreserve freigegeben“ ist die Entladung oberhalb der wirksamen
+In `PV + Akku bis Untergrenze` und bei der Auswahl „PV + Akku (Speicher oberhalb Hausreserve)“
+im Feld „Speicher bei Beobachten“ der Wallbox-Seite ist die Entladung oberhalb der wirksamen
 `wbminsoc`-Untergrenze mit Hysterese frei. Am Boden gilt der Haus-/WP-Deckel.
 Die Beobachtung hebt die Kurve auch dort nicht an: Das aktive Planziel führt
 die Ladekurve, einschließlich eines gültigen Rückfallziels bei `wbminsoc`.
@@ -633,8 +633,8 @@ Datenwächter behalten Vorrang.
 
   Für alle Wallboxen (geregelt und beobachtet) gilt dieselbe Zielwahl:
   In `PV + Akku bis Untergrenze` sowie in `Aus` mit der Auswahl
-  „Nur beobachten, Speicher oberhalb Hausreserve freigegeben“ prüft der
-  Planer Akku, Fahrzeug und Gesamtbedarf getrennt. Mit „Nur beobachten, Speicher folgt Ladekurve“ bleibt das normale Abendziel unverändert.
+  „PV + Akku (Speicher oberhalb Hausreserve)“ im Feld „Speicher bei Beobachten“ der Wallbox-Seite prüft der
+  Planer Akku, Fahrzeug und Gesamtbedarf getrennt. Mit „PV (Speicher folgt Ladekurve)“ bleibt das normale Abendziel unverändert.
 
   Der Akku-Anteil ist auf seine Ladeleistung begrenzt. Fahrzeugenergie zählt
   nur in Slots, deren Überschuss die Fahrzeug-Mindestleistung erreicht.
@@ -770,8 +770,8 @@ Datenwächter behalten Vorrang.
   gewöhnlicher Budget- oder Prioritätswechsel genügt nicht. Im Luxtronik-
   Messwertbetrieb schützt die Mindestlaufzeit auch beim Wh-Kontingentende
   und bei gesperrter Netz- oder Akkuunterstützung (0 W/0 Wh).
-  Inselbetrieb, Hausanschlussgrenze, Gerätefehler und die SoC-Sicherheitsabschaltung
-  wirken sofort. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen
+  Inselbetrieb, Hausanschlussgrenze und Gerätefehler wirken sofort; die
+  SoC-Sicherheitsabschaltung wartet die Mindestlaufzeit eines laufenden Verdichters ab. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen
   WP-Netzanteil über 2.500 W, begrenzt auf min(WP-Leistung, Netzbezug minus 200 W). Im Tariffenster gilt für Tarifaufträge und den Tarifstart stattdessen der eingetragene elektrische Profilwert, mindestens 2.500 W. Ohne frische WP-Einzelmessung (fehlend, ungültig oder älter als 45 Sekunden) zählt der gesamte Netzbezug abzüglich 200 W. Die Frist beträgt auch dann 30 Sekunden zusammenhängend mit frischen Netzwerten; ein Wechsel der Messgrundlage beginnt sie neu. Nutzer-Aus
   und Notstromreserve nehmen den PV-Auftrag zurück; ein laufender Verdichter
   beendet seine Mindestlaufzeit, für Heizung und Warmwasser gleich. An der
@@ -780,7 +780,8 @@ Datenwächter behalten Vorrang.
   mit aktivem Tarif-Halt behalten die Mindestlaufzeit. Der Speicherregler muss dazu
   im aktuellen Zyklus nachweislich die Entladung um die gemessene WP-Leistung
   begrenzen. Bei fehlendem oder veraltetem Beleg und bei Vorrang der
-  Lastspitzenkappung wirkt der SoC-Schutz sofort.
+  Lastspitzenkappung gilt der SoC-Schutz wie bei den übrigen Aufträgen: Ende
+  nach der Mindestlaufzeit.
   
   Nutzer-Aus beendet manuelle Aufträge, Preis-, Pre-Dump-, PV- und Tarif-Aufträge sofort. Bei allen gesteuerten WP-Ausgängen
   behält ein passend belegter laufender Verdichter für Warmwasser und Heizung seine allgemeine Mindestlaufzeit.
@@ -806,8 +807,7 @@ Datenwächter behalten Vorrang.
   zusätzlichen Wallbox-Befehl. Bestehende Quellen-, Kontingent- und
   Schutzgrenzen gelten weiter. Bei Vorrang der Wallbox bleibt die bisherige
   Bewertung bestehen.
-- `Sofort bis Preislimit`: Das Netzpreislimit (`wallbox_price_limit_ct`,
-  Rückfall `dvcarlimit`) gilt nur für diesen Modus. Die normale Ladeplanung wird
+- `Sofort bis Preislimit`: Das Netzpreislimit (`dvcarlimit`) gilt nur für diesen Modus. Die normale Ladeplanung wird
   nicht durch das globale Preislimit blockiert.
 
 ### Pre-Dump-Grundregeln
@@ -914,8 +914,9 @@ Pre-Dump den Speicher vorher bis zu diesem Platz.
 - Entladen wird nur, wenn der Börsenpreis im ganzen Entladefenster bekannt und
   nicht negativ ist.
 - Erlaubt eine Einstellung das Laden des Speichers aus dem Netz (Marktladen,
-  Preis-Boost, Unwetterschutz, Notstromvorhaltung, Lastspitzen), entfällt das
-  vorherige Entladen. Entladene Energie wird so nicht mit Netzstrom ersetzt.
+  Negativpreis-Boost für den Speicher, Netzladen des Unwetterschutzes,
+  Reserve-Netzladen der Notstrom-Vorhaltung, Nachladen der
+  Lastspitzenbegrenzung), entfällt das vorherige Entladen. Entladene Energie wird so nicht mit Netzstrom ersetzt.
 
 Jede zusätzliche Entladung lässt den Akku altern. Scheint die Sonne schwächer als
 vorhergesagt, fehlt die entladene Energie abends und wird aus dem Netz bezogen.
@@ -979,9 +980,9 @@ Hysterese. Die sichtbaren Nutzer-Modi sind bewusst klein gehalten:
 | `Grundladung stabil` | Wie PV-Kurve ruhig, aber mit stabiler 1p/3p-Grundladung, solange `wbminSoc` laut Planung erreichbar bleibt. |
 | `PV + Akku bis Untergrenze` | Das Auto darf PV plus Hausspeicher oberhalb der Hausakku-Untergrenze nutzen. In der Haltezone direkt über der Untergrenze folgt die Wallbox dem PV-Rahmen des Speichers; der Akku überbrückt bis zum normalen Unterdeckungsstopp ohne eigenes Energiekonto. Oberhalb der Haltezone ist die Entladestützung freigegeben; die Ladegrenze folgt weiter der Ladekurve, einschließlich nötiger Ladung zur Vermeidung von Abregelung. Unterhalb der Grenze lädt das Auto wie in `PV-Kurve ruhig` nur aus PV-Überschuss, der Speicher stützt nur Hausverbrauch und Wärmepumpe, Netz bleibt außen vor. |
 | `Sofort bis Preislimit` | E3DC-Control bietet bei ausreichender Leistung sofort PV und Hausspeicher bis zur Hausakku-Untergrenze an. Der aktuelle Preis begrenzt spontanen Netzstrom. Echte Ladepläne und bestätigte Marktfreigaben können Netzstrom unabhängig davon freigeben. Mit der neuen Speicherregelung (experimentell) lädt die Box außerhalb ihres Netzfensters beim Hausspeicher wie `PV-Kurve ruhig` (nur PV und Wolkenkontingent, kein Akkustart); im Netzfenster und mit der bestehenden Speicherregelung bleibt es wie beschrieben (Abschnitt „Akkustützung der Wallbox in `PV-Kurve ruhig` nach Korridorlage“, Punkt 9). |
-| `Akku bis Abfahrt` | Lädt im Freigabefenster vor der Abfahrtszeit aus PV und Hausspeicher bis zur Hausakku-Untergrenze `wbminsoc`; Netzladen bleibt gesperrt. Außerhalb des Fensters, zur Abfahrtszeit und bei erreichtem Fahrzeugziel wird gestoppt; an der Untergrenze kann mit ausreichendem PV-Anteil weitergeladen werden (`wb<n>_battery_departure_time`, `wb<n>_battery_departure_window_h`). |
+| `Akku bis Abfahrt` | Lädt im Freigabefenster vor der Abfahrtszeit aus PV und Hausspeicher bis zur Hausakku-Untergrenze `wbminsoc`; Netzladen bleibt gesperrt (Ausnahme: eigens eingeschalteter Negativpreis-Boost für die Wallbox), ein Netz-Ladeplan entfällt. Außerhalb des Fensters, zur Abfahrtszeit und bei erreichtem Fahrzeugziel wird gestoppt; an der Untergrenze kann mit ausreichendem PV-Anteil weitergeladen werden (`wb<n>_battery_departure_time`, `wb<n>_battery_departure_window_h`). |
 
-Geplantes Netzladen per Zeitfenster/Slot darf in allen aktiven Modi laden und
+Geplantes Netzladen per Zeitfenster/Slot darf in allen aktiven Modi außer `Akku bis Abfahrt` laden und
 ignoriert bewusst das globale Wallbox-Preislimit, weil die Preislogik bereits
 bei der Slot-Auswahl steckt.
 
@@ -1038,8 +1039,7 @@ Wichtige Schutzlogik:
   Fehlende PV- oder Hausmessung allein ist kein Auslöser dieses Ausgangs.
   Wechseln gültige und ungültige Proben im Zwei-Sekunden-Takt, können
   Freigabe und Wiederherstellung in jedem Zyklus einen flüchtigen
-  POWER_SETTINGS-Vertrag schreiben. In einer 120-Sekunden-Modellfolge
-  entstehen 61 Schreibvorgänge. Diese erklärte Ausnahme folgt aus der
+  POWER_SETTINGS-Vertrag schreiben. Diese erklärte Ausnahme folgt aus der
   sofortigen Rückgabe und Rückkehr; es gibt keine zusätzliche Entprellung.
   Zusammenhängende Ausfälle geben dagegen nur einmal frei. Wie häufig
   solche Wechsel im Feld auftreten, ist noch nicht gemessen.
@@ -1081,9 +1081,11 @@ Wichtige Schutzlogik:
   Wechselrichter-Spannung plus gemessener Wallbox-Strom; `off` = fest 20 A) und
   `grid_pcc_imbalance_max_a` (Schieflast-Wächter, 10–32 A, Standard 20 A ≙
   4,6 kVA) stehen im Config-Editor unter „Netz & Tarif › Hausanschluss“ (früher „Wallbox & Fahrzeug“)
-  → „Einphasiger Deckel openWB Pro (Messbasis)“. Voraussetzungen: eine einphasige Obergrenze über 20 A in `wb<n>_openwb_pro_1p_max_amp` (leer = 20 A), eine
+  → „Einphasiger Deckel openWB Pro (Messbasis)“. Voraussetzungen: eine einphasige Obergrenze über 20 A im Feld
+  „WB1 openWB Pro 1p Max. (A)“ bzw. „WB2 openWB Pro 1p Max. (A)“ (`wb<n>_openwb_pro_1p_max_amp`, leer = 20 A), eine
   gültige Hausabsicherung aus dem E3DC oder der Nutzereingabe und die Zuordnung
-  `wb<n>_grid_phase`; der 35-A-Ersatzrahmen für PV-Laden zählt nicht. Ein höherer
+  „WB1 lokale L1 liegt auf Netzphase“ bzw. „WB2 …“ (`wb<n>_grid_phase`). Beide Felder stehen bei der Wallbox im
+  Kapitel „Wallbox: Ströme, Phasen und Zeiten“; der 35-A-Ersatzrahmen für PV-Laden zählt nicht. Ein höherer
   Nutzerwert überschreibt den E3DC-Wert erst nach ausdrücklicher Bestätigung.
   Ohne beide Werte ist Netzladen nicht möglich; der
   automatische Software-Nachweis dieser Zuordnung beim Laden ist nur ein Hinweis (Dashboard:
@@ -1142,9 +1144,11 @@ Wichtige Schutzlogik:
 - openWB Software 2.x als `secondary` muss in openWB selbst auf
   `Steuerungsmodus: secondary` und `Steuerung über Modbus als secondary: An`
   stehen. Dann setzt E3DC-Control Sollstrom plus Heartbeat.
-- Direkte MQTT-Leistungstopics wie `evcc/loadpoints/1/chargePower` werden als
-  reale Wallboxleistung angenommen und aus dem reinen Hausverbrauch
-  herausgerechnet.
+- Eine reine Messwallbox lässt sich über ein MQTT-Leistungstopic wie
+  `evcc/loadpoints/1/chargePower` ohne gesteuerten Wallbox-Typ einbinden.
+  E3DC-Control zeigt ihre Leistung in Übersicht, Verlauf und Statistik als
+  Wallbox und steuert sie nicht; Prognose und Regelung verwenden weiter den
+  Hausverbrauch einschließlich dieser Wallbox.
 
 ## Wärmepumpen
 
@@ -1232,8 +1236,8 @@ Netzkontingent beendet bei weiterem WP-Netzbezug erst nach Mindestlaufzeit und
 der zehnminütigen Haltezeit des Sollwerts. Auch bei gesperrter Unterstützung
 (0 W/0 Wh) bleibt dieser Mindestlaufhalt im Messwertbetrieb bestehen. Der
 unabhängige Netzstopp bei mehr als 2.500 W WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) über 30 Sekunden kann früher eingreifen.
-Inselbetrieb, Hausanschlussgrenze, Gerätefehler und die SoC-Sicherheitsabschaltung
-wirken sofort. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen
+Inselbetrieb, Hausanschlussgrenze und Gerätefehler wirken sofort; die
+SoC-Sicherheitsabschaltung wartet die Mindestlaufzeit eines laufenden Verdichters ab. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen
 WP-Netzanteil über 2.500 W, begrenzt auf min(WP-Leistung, Netzbezug minus 200 W). Im Tariffenster gilt für Tarifaufträge und den Tarifstart stattdessen der eingetragene elektrische Profilwert, mindestens 2.500 W. Ohne frische WP-Einzelmessung (fehlend, ungültig oder älter als 45 Sekunden) zählt der gesamte Netzbezug abzüglich 200 W. Die Frist beträgt auch dann 30 Sekunden zusammenhängend mit frischen Netzwerten; ein Wechsel der Messgrundlage beginnt sie neu. Nutzer-Aus
 und Notstromreserve nehmen den PV-Auftrag zurück; ein laufender Verdichter
 beendet seine Mindestlaufzeit, für Heizung und Warmwasser gleich. An der
@@ -1242,7 +1246,8 @@ dem Netz. Die SoC-Sicherheitsabschaltung gilt auch bei Preis- und Negativpreis-B
 mit aktivem Tarif-Halt behalten die Mindestlaufzeit. Der Speicherregler muss dazu
 im aktuellen Zyklus nachweislich die Entladung um die gemessene WP-Leistung
 begrenzen. Bei fehlendem oder veraltetem Beleg und bei Vorrang der
-Lastspitzenkappung wirkt der SoC-Schutz sofort.
+Lastspitzenkappung gilt der SoC-Schutz wie bei den übrigen Aufträgen: Ende
+nach der Mindestlaufzeit.
 
 Nutzer-Aus beendet manuelle Aufträge, Preis-, Pre-Dump-, PV- und Tarif-Aufträge sofort. Bei allen gesteuerten WP-Ausgängen
 behält ein passend belegter laufender Verdichter für Warmwasser und Heizung seine allgemeine Mindestlaufzeit.
@@ -1483,8 +1488,10 @@ Aufträge wirken Nutzer-Aus, Hardware- und Quellenschutz sofort. Die unabhängig
 Sicherheitsabschaltung (Ladestand unter `min_soc` minus 5 Prozentpunkte oder
 30 Sekunden zusammenhängend frischer WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) über 2.500 W; im Tariffenster für Tarifaufträge und
 den Tarifstart über dem eingetragenen elektrischen Profilwert, mindestens 2.500 W) nimmt auch
-einen laufenden manuellen Boost zurück. Der SoC-Teil wirkt sofort; der Auftrag bleibt bestehen. Dasselbe gilt bei iDM,
-Dimplex und SG-Ready im Notstrom- oder Inselbetrieb.
+einen laufenden manuellen Boost zurück. Die Netzgrenze wirkt sofort, der SoC-Teil erst nach der Mindestlaufzeit eines
+laufenden Verdichters; der Auftrag bleibt bestehen. Im Notstrom- oder Inselbetrieb endet der Boost bei iDM, Dimplex und
+SG-Ready sofort. Fällt der Ladestand unter `manual_boost_min_soc`, ist der Auftrag beendet; auch dann behält ein
+laufender Verdichter bei jeder Wärmepumpe seine Mindestlaufzeit.
 
 An der Notstromreserve gibt der Speicher keine Akkuentladung für die Wärmepumpe
 frei. Nutzerbefehle wie „Warmwasser sofort“ und der manuelle Boost laufen dann
@@ -1605,19 +1612,8 @@ Unbekannte externe Dauerlasten werden nicht geraten. Wenn ein BEV, eine
 Wärmepumpe oder ein anderer großer Verbraucher regelrelevant sein soll, muss
 seine Leistung eingebunden oder geplant sein.
 
-## Dokumentationsregel
-
-Wenn eine Doku von Konfiguration spricht, ist damit diese zentrale Datei gemeint:
-
-```text
-data/e3dc_v4.json
-```
-
-Nur Migrations-, Rollback- und Legacy-Abschnitte sollen `e3dc.config.txt` als
-aktive Datei nennen.
-
 Die Außentemperaturgrenze betrifft ausschließlich HZ-Boost-Angebote.
-PV-, Preis- und Hochpreis-Pausen mit abgesenktem Sollwert bleiben davon unberührt.
+Die Quell-Erholung mit abgesenktem Sollwert bleibt davon unberührt.
 
 ### Zeitbezug der Speicherprognose und Anzeige „Jetzt“
 
@@ -1654,6 +1650,9 @@ Zähler 1 gebunden. Für einen EM Mini Gen4 wird immer `em1:0` gelesen; beim
 Shelly EM Gen1 Kanal 0, Kanal 1 oder Summe wählen. Bei derselben Adresse
 überlappende Messkanäle vermeiden; der Validator weist beratend darauf hin.
 
+Die Klima-Seite holt neue Werte alle 5 Sekunden von selbst; bei ungespeicherten
+Einstellungen wartet sie damit. Infozeichen erklären die einzelnen Angaben.
+
 Dashboard, mobile Ansicht und Klima-Seite zeigen die Gesamtleistung „Klima“
 und die Messwerte beider Anlagen mit ihren Namen. Leistung und Energie werden
 getrennt geprüft. Bei einem fehlenden oder veralteten Leistungswert ist die
@@ -1663,9 +1662,10 @@ steckt bereits im gemessenen Hausverbrauch und wird im Regelungsbudget nicht
 erneut abgezogen. Für die getrennte Anzeige wird die gültige Summe einmal aus
 dem Hauswert herausgelöst.
 
-Nur messen: Der zweite Zähler erhält keine Steuerfunktion. Der vorhandene
-Toshiba-Status verwendet weiterhin ausschließlich Zähler 1, auch beim Ausfall
-des zweiten Zählers. Elektrische Details und die Frequenz bleiben je Messpunkt;
+Nur messen: Der zweite Zähler erhält keine Steuerfunktion. Der
+Toshiba-Status zeigt als Leistung weiterhin ausschließlich Zähler 1, auch beim
+Ausfall des zweiten Zählers. Die Klimasteuerung braucht keinen Zähler.
+Elektrische Details und die Frequenz bleiben je Messpunkt;
 eine Frequenz-Ersatzquelle stammt weiterhin allein von Zähler 1.
 
 Tagesenergie pro Messpunkt aus dessen Dauerzähler ab dem ersten gültigen Stand
@@ -1708,6 +1708,262 @@ rekonstruiert. Historische Zeiträume ohne Einzelmessungen bleiben unbekannt,
 insbesondere die zweite Anlage vor ihrer Einrichtung. Die JSONL-Aufbewahrung
 bleibt auf 90 Tage begrenzt; dauerhafte Monate benötigen diese Dateien nicht.
 
+
+### Klimasteuerung mit Toshiba (experimentell)
+
+**Ab Werk aus. Geschaltet wird nur, wenn „Klimasteuerung“ auf „Steuern“ und das
+Innengerät auf „Automatik“ steht.** Mit „Nur anzeigen“ liest E3DC-Control den
+Toshiba-Status und zeigt je Innengerät, was die Automatik tun würde. Ein Update
+stellt nie auf „Steuern“ um. Über Standard oder Rückbau wird spätestens am
+31.12.2027 entschieden.
+
+**Regel:** Ist der Raum ein Grad zu kalt oder zu warm, bleibt nach der
+Hausversorgung eigener Strom übrig und versorgt sich das Haus gerade
+überwiegend selbst (oder ist, falls erlaubt, das günstige Fenster offen), läuft
+das Gerät; sonst ist es aus.
+
+**Einschalten:** Im Config-Editor unter „Peripherie › Verbraucher › Klimaanlage“ zuerst
+„Klimaanlage als gemessener Zusatzverbraucher“ auf „aktiv“ stellen; erst dann
+erscheinen die weiteren Felder. Danach den Schalter „Toshiba Status und Klimasteuerung (experimentell)“ einschalten, „Cloud“
+auf „Ein“ stellen und Toshiba Benutzer und Toshiba Passwort eintragen. Alle
+drei sind ab Werk aus; ohne sie liest und schaltet E3DC-Control nichts. Nach
+dem Speichern den Einrichtungsplan der Installationszentrale ausführen.
+
+**Raumtemperatur:** E3DC-Control verwendet den Fühler im Innengerät. Ein
+ausgeschaltetes Innengerät kann deutlich zu warme Werte melden, besonders wenn ein
+anderes Innengerät am selben Außengerät heizt. Die Automatik schaltet die Heizung
+dort dann später ein, als es der Raum bräuchte.
+
+Weitere Einstellungen an derselben Stelle:
+
+| Einstellung | Vorgabe | Schlüssel |
+|---|---|---|
+| Klimasteuerung: Aus / Nur anzeigen / Steuern | Aus | `climate_control_mode` (`off`, `preview`, `switch`) |
+| Stromquelle: Autark / Autark, im günstigen Fenster auch Netz | Autark | `climate_power_source` (`own`, `tariff`) |
+
+Einstellungen je Innengerät auf der Klima-Seite unter „Einstellungen“:
+
+| Einstellung | Vorgabe |
+|---|---|
+| Heizen bis | 21 °C, möglich 18 bis 25 °C |
+| Kühlen bis | 24 °C, möglich 18 bis 26 °C, unabhängig von „Heizen bis“ |
+| Ruhezeit von / bis | 22:00 / 06:00, jeden Tag gleich, auch über Mitternacht |
+| In der Ruhezeit: Aus / Leise und Eco / Wie am Tag | Leise und Eco |
+| Außengerät: keine Angabe / 1 / 2 / 3 | keine Angabe |
+
+Gespeicherte Werte gelten ab sofort. Eine am Gerät gewählte Temperatur ersetzen
+sie im laufenden Betrieb nur, wenn dabei „Heizen bis“ oder „Kühlen bis“ geändert
+wird. Speichern ist kein Klick auf „Automatik“. Die
+früheren hausweiten Felder für Temperaturen, Nacht und Außengeräte entfallen;
+ihre Werte wirken nicht mehr.
+
+„Automatik“ oder „Beobachten“ wird je Innengerät auf der Klima-Seite gewählt,
+Vorgabe ist „Beobachten“: E3DC-Control schaltet dort nichts von selbst, nur auf einen
+Klick im Bedienfenster. Eine Wahl aus der reinen Anzeige schaltet nach dem Umstellen
+auf „Steuern“ nichts; dafür ist ein neuer Klick auf „Automatik“ nötig. Die
+früheren Werte `schedule` und `control` gelten als „Nur anzeigen“.
+
+**Bedienung von Hand:** Steht die Klimasteuerung auf „Steuern“, öffnet ein Klick auf
+den Namen eines Innengeräts das Bedienfenster mit Ein und Aus, Temperatur von 18 bis
+26 °C, Heizen oder Kühlen, Lüfter, Laufzeit und bei Geräten mit dieser Funktion dem
+Zusatz Eco oder „Hohe Leistung“.
+
+- Läuft das Gerät, sendet E3DC-Control Änderungen rund drei Sekunden nach der letzten
+  Eingabe zusammen in einem Befehl; Schließen sendet sofort. Ist es aus, lässt sich in
+  Ruhe einstellen, gesendet wird erst mit „Einschalten“.
+- Jede Eingabe geht höchstens einmal hinaus. Das Fenster zeigt, ob sie gesendet und vom
+  Gerät bestätigt ist; die Bestätigung dauert meist ein bis zwei Minuten. Ist Toshiba
+  länger als elf Minuten nicht verbunden, verfällt die Eingabe.
+- Unter „Läuft“ schaltet E3DC-Control das Gerät nach 1, 2, 4 oder 8 Stunden aus. War
+  Toshiba zu dieser Zeit nicht verbunden, holt es das bis zu vier Stunden lang nach.
+- Bei „Automatik“ gelten Temperatur, Betriebsart und Lüfter bis zu ihrem nächsten
+  Einschalten. Eine Laufzeit gibt es dort für ein von Hand eingeschaltetes Gerät: Übernimmt
+  die Automatik es nicht vorher, schaltet E3DC-Control es danach aus. Die Automatik bleibt
+  gewählt und schaltet frühestens nach 60 Minuten wieder ein. Läuft das Gerät schon mit der
+  Automatik, gibt es keine Laufzeit. „Ausschalten“ beendet die Automatik.
+- Meldet der E3DC Notstrombetrieb, schaltet E3DC-Control auch von Hand nichts ein. Nach einem
+  abgewiesenen Schaltbefehl ist auch das Einschalten von Hand 24 Stunden gesperrt.
+
+**Registrierung im Toshiba-Konto:** Zum Schalten registriert sich E3DC-Control
+beim ersten Befehl als weiteres Gerät im Toshiba-Konto, mit einer eigenen
+zufälligen Kennung. Unter dem Namen „E3DC-Control“ und mit dieser Kennung meldet es
+sich auch zum Lesen an; ohne Kennung weist Toshiba die Anmeldung ab. Für die Registrierung gibt es genau einen Versuch. Der Geräteplatz bleibt
+belegt, und die Toshiba-App kann danach eine neue Anmeldung verlangen; deshalb
+dort nachsehen. Nach einem Dienstneustart gilt dieselbe Kennung weiter. Scheitert
+der Versuch, schaltet E3DC-Control nichts; ein neuer ist möglich, nachdem
+„Klimasteuerung“ zwei Minuten auf „Nur anzeigen“ stand. Die Kennung liegt in
+`/var/www/html/data/climate_device.json`, nur für den Dienst lesbar. Anmeldung
+und Zugangsschlüssel stehen nur im Arbeitsspeicher. Dasselbe Toshiba-Konto darf
+nur eine E3DC-Control-Installation auf „Steuern“ haben.
+
+**Senden:** Vor jedem Befehl außer „Aus“ liest E3DC-Control den Gerätezustand noch
+einmal. Hat sich Ein/Aus, Betriebsart oder Solltemperatur gerade geändert, reinigt
+sich das Gerät oder hält es 8 °C, geht nichts hinaus. Außerhalb von 18 bis 26 °C
+wird nichts gesendet, „Heizen“ nur an Geräte, die heizen können, und Eco nur an
+Modelle, die es kennen. Ein nicht gesendetes Einschalten wird frühestens nach 60
+Minuten neu entschieden. Fehlt das Programmpaket `paho-mqtt`, nennt die
+Klima-Seite das; es kommt mit dem Systemupdate.
+
+**Eigener Strom übrig** ist der niedrigste geplante Akkustand der nächsten
+24 Stunden, abzüglich der Notstromreserve. Wird der Akku laut Plan bis zum Morgen
+leer, startet abends also nichts aus dem Akku; im günstigen Fenster läuft die
+Klimaanlage mit der zweiten Stromquelle weiter. Steht die Notstrom-Vorhaltung auf „Halten“, zählt höchstens, was
+der Akku bis zu ihrem Boden gerade noch abgeben darf; ist diese Angabe unbekannt
+oder älter als 5 Minuten, beginnt nichts aus eigenem Strom. Der Speicherplan enthält Haus und Wärmepumpe. Die Klimaanlage
+steckt ohne eigenen Zähler im Hausverbrauch; mit Zähler steht sie nur bei
+eingeschalteter Klima-Prognose (`climate_forecast_enable`) im Plan, sonst zeigt
+sich ihr Verbrauch im gemessenen Akkustand und im nächsten Speicherplan. Die
+Klimaleistung wird nicht noch einmal abgezogen. Ein Start braucht mindestens 2 kWh,
+unter 0,5 kWh endet der Betrieb. Fehlt der Plan, hat er Lücken oder ist er älter
+als 30 Minuten, ist der Wert unbekannt und es beginnt nichts aus eigenem Strom.
+
+**Netzanteil des Hauses:** Haus, Wärmepumpe und Klimaanlage gelten als ein
+Verbraucher, das Auto zählt getrennt. E3DC-Control bildet je Minute zwei Werte
+und mittelt sie über 15 Minuten:
+
+- Netzrest = Netzbezug − Ladeleistung aller Wallboxen
+- Verbrauch ohne Auto = Netzbezug + PV gesamt − Akkuladung − Ladeleistung aller Wallboxen
+
+Ein Start braucht einen Netzrest von höchstens 25 % des Verbrauchs, über 50 %
+endet der Betrieb nach der Mindestlaufzeit. Warum der Akku gerade nicht liefert,
+spielt keine Rolle. Lädt das Auto aus dem Netz, während der Akku das Haus
+versorgt, läuft die Klimaanlage; hält der Akku und bezieht auch das Haus aus dem
+Netz, bleibt sie aus. Jede Wallbox wird genau einmal abgezogen, die
+E3DC-Wallbox wie eine externe. Die Klima-Seite zeigt den Wert als „Haus aus dem
+Netz, ohne Auto“ und höchstens 100 %; lädt zusätzlich der Akku mit Netzstrom, steht
+das darunter.
+
+Das Mittel braucht mindestens 10 Messungen, es steht also etwa 10 Minuten nach dem Start
+des Klimadienstes fest. Bis dahin beginnt nichts aus eigenem Strom, ein laufendes
+Gerät läuft weiter. Bleibt das Mittel 15 Minuten lang unbekannt, endet der
+Betrieb. Eine Messung zählt nur mit frischen, gültigen Werten für Netz, PV, Akku
+und E3DC-Wallbox. Fehlt die Ladeleistung einer externen Wallbox mit
+angestecktem Auto, zählt sie nicht; ohne Auto bleibt die Wallbox Teil des
+Verbrauchs.
+
+**Günstiges Fenster:** Im offenen Fenster zählt der Netzanteil nicht. Es gelten die Zeitfenster der Wärmepumpe
+(`heat_tariff_shift_windows`) und nur der Tarif Octopus Heat. Ein Start im
+Fenster braucht mindestens 60 Minuten Restzeit. Auch dort entscheidet der E3DC,
+ob der Strom aus PV, Akku oder Netz kommt. Sind Tarif, Preise oder Zeitfenster
+ungültig, gilt „Autark“.
+
+Je Innengerät gilt der oberste zutreffende Rang:
+
+| Rang | Lage | Auftrag |
+|---|---|---|
+| 1 | „Beobachten“, oder keine frische Meldung von Toshiba | keiner |
+| 2 | Notstrombetrieb | Aus, sofort |
+| 3 | letztes Ein- oder Ausschalten vor weniger als 60 Minuten | unverändert |
+| 4 | Ruhezeit „Aus“, kein Strom frei, Haus überwiegend aus dem Netz oder keine gültigen E3DC-Werte | Aus |
+| 5 | Raum ein Grad über „Heizen bis“ oder ein Grad unter „Kühlen bis“ | Aus |
+| 6 | Richtung Heizen, Raum mindestens ein Grad unter „Heizen bis“, Strom frei, noch 60 Minuten bis zu einer Ruhezeit „Aus“ | Heizen |
+| 7 | wie Rang 6, aber Richtung Kühlen, Raum mindestens ein Grad über „Kühlen bis“ und keine Heizzeit | Kühlen |
+| 8 | sonst | unverändert |
+
+- Die Automatik schaltet nur ab, was sie selbst eingeschaltet oder mit dem Klick
+  auf „Automatik“ übernommen hat.
+- Temperatur, Betriebsart und Lüfter lassen sich im laufenden Betrieb am Gerät oder
+  in der Toshiba-App ändern. Das gilt bis zum nächsten Einschalten durch die
+  Automatik, auch über einen Neustart; dann gelten wieder die Einstellungen der
+  Klima-Seite. Ein- und Ausschalten bleibt bei der Automatik.
+- Nach jedem Ausschalten von Hand steht das Innengerät auf
+  „Beobachten“, bis auf der Klima-Seite wieder „Automatik“ gewählt wird.
+- Schaltet jemand das Gerät ein, während die Automatik es auslässt, läuft es mit
+  den Werten vom Gerät, bis die Automatik selbst einschalten würde. Dann übernimmt
+  sie es ohne Aus und Ein mit ihren Einstellungen. Bis dahin schaltet sie es nicht
+  aus, auch nicht im Notstrombetrieb: Dort verbraucht es weiter Akku, die
+  Klima-Seite weist darauf hin. Eine Gegenrichtung, etwa Heizen von Hand und Kühlbedarf, löst
+  keine Übernahme aus.
+- Der Klick auf „Automatik“ übernimmt ein laufendes Gerät sofort: Es gelten die
+  Einstellungen der Klima-Seite, und die 60 Minuten zählen ab dem Klick. Läuft es
+  entgegen der Richtung, stellt der Klick es um. Steht die Richtung noch nicht fest
+  oder ist sie gerade gesperrt, läuft es wie von Hand eingeschaltet weiter. Neustart
+  oder Rückkehr der Toshiba-Meldungen allein übernehmen kein laufendes Gerät.
+- „Ausschalten“ auf der Klima-Seite schaltet ohne Mindestlaufzeit aus; danach gilt
+  „Beobachten“. Die Taste gibt es nur mit „Steuern“.
+- **Richtung:** Die mittlere Außentemperatur des Kalendertags entscheidet fürs ganze
+  Haus. Unter 15 °C heizt die Automatik nur, über 18 °C kühlt sie nur, von 15 bis
+  18 °C bleibt die letzte Richtung; sie übersteht einen Neustart. „Heizen bis“ und
+  „Kühlen bis“ dürfen deshalb gleich sein oder sich überschneiden, zum Beispiel
+  Heizen bis 25 und Kühlen bis 23 °C. Die Werte kommen aus der stündlichen
+  Wettervorhersage von Open-Meteo, die E3DC-Control schon für PV- und
+  Verbrauchsprognose abruft (`openmeteo`, ab Werk ein). Fehlt sie, ist sie älter als
+  24 Stunden oder für den Tag unvollständig, bleibt die letzte Richtung. Gibt es noch
+  keine, beginnt nichts, und die Klima-Seite nennt den Grund.
+- Ein Richtungswechsel beendet keinen Lauf: Das Gerät endet nach den Rängen 2 bis 5,
+  erst der nächste Start folgt der neuen Richtung. Von Hand ist jede Betriebsart
+  jederzeit möglich.
+- In der Heizzeit der Wärmepumpe beginnt kein Kühlen, auch nicht, wenn diese
+  Angabe fehlt oder älter als 15 Minuten ist. Ohne Wärmepumpe entfällt das.
+- Läuft am selben Außengerät die Gegenrichtung, beginnt nichts. Innengeräte ohne
+  Angabe zum Außengerät gelten als zusammengehörig.
+- „Leise und Eco“ stellt zu Beginn der Ruhezeit einmal leisen Lüfter und Eco ein,
+  an ihrem Ende gelten wieder die gemerkten Werte. Ist das Gerät aus, geht die
+  Einstellung mit dem nächsten Einschalten mit. Es zählt die Ortszeit.
+- Ein Wochenplan oder Timer der Toshiba-App wirkt wie eine Bedienung von Hand;
+  Zeitpläne dort ausschalten.
+- Nach jedem Befehl liest E3DC-Control den Zustand nach ein und bei Bedarf nach
+  zwei Minuten. Ein Aus wird höchstens zweimal wiederholt. Ein Einschalten wird
+  nicht wiederholt: Bleibt es zehn Minuten unbestätigt, gilt „Beobachten“, denn das
+  Gerät kann auch gleich danach von Hand ausgeschaltet worden sein. Es kann aber auch
+  laufen; die Klima-Seite bittet dann, am Gerät nachzusehen.
+
+**Abschalten der Klimasteuerung:** Steht „Klimasteuerung“ auf „Aus“ oder „Nur
+anzeigen“, ist „Cloud“ (in der Installationszentrale
+„Toshiba Cloud lesen“) aus oder der Klimadienst in der
+Konfiguration abgeschaltet, schaltet E3DC-Control ein selbst eingeschaltetes
+oder übernommenes Gerät aus und liest den Toshiba-Status bis zur Bestätigung
+weiter. Bleibt sie aus, steht der Hinweis auf der Klima-Seite. Von Hand
+eingeschaltete Geräte bleiben an. Wird der Dienst dagegen angehalten oder der
+Container beendet, bevor das Aus bestätigt ist, läuft das Gerät weiter.
+
+**Ausfall der Toshiba-Cloud:** Ein laufendes Gerät läuft mit seinem letzten
+Auftrag weiter, auch bei leerem Akku und im Notstrombetrieb. E3DC-Control kann es
+dann nicht ausschalten; das geht nur am Gerät oder in der Toshiba-App. Die
+Klima-Seite weist darauf hin. Sobald Toshiba wieder antwortet, folgt ein fälliges
+Aus, sofern das Gerät inzwischen nicht von Hand bedient wurde.
+
+E3DC-Control liest den Toshiba-Status alle fünf Minuten, nach einem Befehl und
+nach einem Klick auf „Automatik“ früher. Ohne Verbindung wartet ein Klick auf den
+nächsten regulären Abruf.
+
+**Sofortige Rückmeldung:** Steht die Klimasteuerung auf „Steuern“ und ist E3DC-Control
+im Toshiba-Konto registriert, hält der Klimadienst eine Verbindung zum Nachrichtendienst
+von Toshiba. Wird ein Innengerät mit der Fernbedienung oder in der Toshiba-App ein- oder
+ausgeschaltet oder werden Betriebsart, Temperatur oder Lüfter geändert, liest
+E3DC-Control den Status gleich statt erst beim nächsten Abruf. Die Meldung selbst
+schaltet nichts. Während ein eigener Befehl auf seine Bestätigung wartet, bleibt es beim
+Abruf je Minute. Fehlt die Verbindung, gilt weiter der Abruf alle fünf Minuten; ein neuer
+Verbindungsversuch folgt frühestens nach fünf Minuten, nach einer Abweisung oder ohne
+gültigen Zugang nach einer Stunde. Das Schalten sperrt eine solche Abweisung nicht.
+Solange Toshiba das Schalten gesperrt hat, baut E3DC-Control keine neue Verbindung auf.
+
+Schon einmal gelesene Innengeräte bleiben dann auf der
+Klima-Seite mit dem Hinweis „Zurzeit nicht verbunden“, auch nach einem Dienststart;
+Wahl und Einstellungen lassen sich speichern. Ist die letzte Meldung älter als elf
+Minuten, sind Raumtemperatur und Betrieb unbekannt. Geschaltet wird erst, wenn der
+Status wieder gelesen wurde. Ein einzelnes HTTP 403 beim
+Lesen gilt als gewöhnlicher Lesefehler: Der nächste Abruf nach fünf Minuten versucht es
+mit derselben Anmeldung noch einmal. Beim zweiten in Folge verwirft E3DC-Control die
+Anmeldung und meldet sich nach einer Stunde neu an. Bei HTTP 429 folgt der nächste
+Versuch erst nach einer Stunde, die Anmeldung bleibt erhalten. Nennt Toshiba eine
+längere Wartezeit, gilt diese. Sobald die Anmeldung
+gilt und der Status wieder gelesen wird, darf E3DC-Control wieder schalten. Lehnt
+Toshiba dagegen einen Schaltbefehl oder die Registrierung ab, schaltet es 24 Stunden
+lang nichts ein; ausschalten darf es, sobald der Status wieder gelesen wird. Lehnt Toshiba die Anmeldung ab
+(HTTP 401), folgt der nächste Versuch ebenfalls nach einer Stunde, mit geänderten
+Zugangsdaten oder nach einem Neustart des Klimadienstes sofort; die Klima-Seite nennt das.
+Die Anmeldung bleibt über einen Neustart des Klimadienstes erhalten. Sie liegt dafür ohne
+Passwort in `/run/e3dc-control/climate/`, also nur im Arbeitsspeicher und nur für den
+Dienst lesbar; ein Rechnerneustart, andere Zugangsdaten, das Abschalten oder ein zweites
+HTTP 403 in Folge löschen sie. In Docker meldet sich E3DC-Control nach einem Containerneustart neu an.
+Fehlertexte von Toshiba erscheinen weder dort noch im Diagnosepaket, nur die
+angefragte Adresse und der Zahlencode.
+Die Merker der Automatik liegen in `/var/www/html/data/climate_state.json`, die
+Auswahl und Einstellungen von der Klima-Seite in `/var/www/html/data/climate_choice.json`; beide
+werden nur bei einem Wechsel geschrieben.
+
+
 ### Ausfall einer externen Wallbox
 
 Fehlt die gültige Wallboxmessung (Frischegrenze 10 Sekunden ab der Messzeit), regelt der
@@ -1727,6 +1983,13 @@ E3DC-Ladepunkte an. Es bildet die native Einzelmessung aus den vollständigen
 Kanälen einer Antwort; fehlende Kanäle werden nicht als Null gemessen.
 Auch bei Not-Aus belegt nur eine Leistungsmessung die gemeldete Ladeleistung;
 ein aktueller Ladezustand reicht dafür nicht aus.
+
+Kachel, Dashboard-Kopf und Wallbox-Seite nennen je Ladepunkt in einem Satz, warum
+das Auto lädt oder nicht, zum Beispiel „Wartet auf Sonne: 0,9 kW frei, 1,4 kW
+nötig“ oder „Strom zu teuer: jetzt 28 ct, Grenze 20 ct“, und wenn nötig, was zu
+tun ist. Der Satz folgt dem Grund, nach dem die Regelung gerade entscheidet, und
+ändert an der Regelung nichts. Eine Uhrzeit erscheint nur, wenn sie im Ladeplan
+steht. Der technische Grund bleibt in der Diagnose.
 
 Dashboard-Badge und Wallbox-Kachel kennzeichnen die Wallboxmessung spätestens
 zehn Sekunden nach ihrer Originalzeit als unbekannt und warnen bis zur Rückkehr
@@ -1919,10 +2182,17 @@ Simulationen ersetzen keinen Feldnachweis der konkreten Geräte und Fahrzeuge.
 
 Der Kaltstart im freien AUTO-Betrieb nimmt Überschuss während der
 60-Sekunden-Startqualifizierung im Speicher auf. Im Kurvenladezustand bleibt
-die gewollte Kurven-Ladegrenze wirksam: Bei 5 kW Überschuss wurden bis zum
-Ladebeginn rund 89 Wh Export gemessen. Die Grenze von 20 Wh gilt für freien
-AUTO-Betrieb; sie ist für Kurvenladung keine Zusage.
+die gewollte Kurven-Ladegrenze wirksam: Bis zum Ladebeginn kann ein Teil
+des Überschusses deshalb ins Netz gehen.
 
+### Lastspitzenbegrenzung und Wallbox
+
+Bei eingeschalteter Lastspitzenbegrenzung begrenzt der Rest der laufenden
+Zähler-Viertelstunde auch die Wallboxen, ebenso beim Laden aus dem Netz. Eine
+laufende Ladung wird darauf gesenkt. Reicht der Rest nicht für den Mindeststrom,
+hält die Wallbox den Mindeststrom und beendet die Ladung nach drei Minuten,
+frühestens nach der Mindestladezeit. Sie startet wieder, sobald der Rest den
+Mindeststrom trägt.
 
 ### Speicherentladung während des Wallbox-Netzladens
 
@@ -1980,6 +2250,8 @@ Speicherregelung (Abschnitt „Speicher und Ladekurve“). Für den Heizstab wer
 die neue Speicherregelung die Messung bis 30 s nach der Messzeit: Der
 Heizstab-Dienst misst alle 15 s, und so zählt ein laufender Heizstab zwischen
 zwei Messungen nicht als fremde Hauslast. Danach ist auch sein Wert unbekannt.
+Fällt die Messung einer getrennt gemessenen Wärmepumpe aus, rechnet die neue
+Speicherregelung bis zu 60 s mit ihrem letzten gültigen Wert weiter.
 Eine frische Datei ersetzt keinen fehlenden oder alten Messzeitstempel. Die
 alten Fristparameter bleiben lesbar, haben aber keine Wirkung. Rücklesungen der
 Geräte, Budgetverträge und Watchdogs behalten ihre eigenen Fristen.
@@ -2005,7 +2277,8 @@ Liegen die Abrechnungspreise der Viertelstunden, in denen der Auftrag laden kann
 ### Rücknahme nach Nutzer-Aus
 
 Für alle gesteuerten Wärmepumpen gilt nach Nutzer-Aus derselbe Restlaufvertrag.
-Nur ein passender Laufbeleg erhält die allgemeine Mindestlaufzeit. Beim Pro3EM
+Nur ein passender Laufbeleg erhält die allgemeine Mindestlaufzeit. Ein niedriger
+Akkustand verkürzt diesen Restlauf nicht. Beim Pro3EM
 belegen nur gemeinsam gespeicherter eigener Besitz, Einschaltzeit und Boot-Kennung
 den Relaisstart, keinen gemessenen Verdichterstart. Ohne vollständigen eigenen
 Eintrag schaltet Nutzer-Aus ein eingeschaltetes Pro3EM-Relais sicherheitshalber aus,
@@ -2034,8 +2307,9 @@ Ein selbst eingeschaltetes Pro3EM-Relais behält seinen dauerhaft gesicherten St
 ### Neue Speicherregelung im Vergleichsbetrieb
 
 E3DC-Control berechnet auf jeder Anlage parallel zur bestehenden Speicherregelung
-einen Vorschlag mit denselben eingefrorenen Zykluseingängen. Die neue Regelung
-steuert keine Geräte. Die bestehende Regelung sendet weiterhin sämtliche Befehle
+einen Vorschlag mit denselben eingefrorenen Zykluseingängen. Solange der
+Schalter „Neue Speicherregelung führt den Speicher (experimentell)“ aus ist,
+steuert die neue Regelung keine Geräte. Die bestehende Regelung sendet weiterhin sämtliche Befehle
 und versorgt Wallbox und Wärme mit ihren bisherigen Budgets.
 
 Der Vergleich betrachtet Speichermodus, Lade- und Entladegrenze, Netzladesoll,
@@ -2186,7 +2460,10 @@ ist der Rückweg; je Zyklus gibt es einen Entscheider und einen Ausgang.
   nicht nur Kurvenladung und DV-PV-Speichern; Einzelheiten in
   `Speicher_Ladesteuerung_Ablauf.md`, Abschnitt 3.1.
 - **Auto lädt gewollt aus dem Netz:** Lädt eine Wallbox im freigegebenen
-  Netzfenster aus dem Netz, entlädt der Speicher nicht ins Auto. Liegt er dabei
+  Netzfenster aus dem Netz, entlädt der Speicher so lange nicht, weder ins Auto
+  noch ins Haus. Das gilt über und unter der Untergrenze der Wallbox
+  (`wbminSoC`); darüber geht ein Pre-Dump bis zum Ende seines Zeitfensters vor.
+  Liegt der Speicher dabei
   hinter seiner Ladekurve und liefert die PV mehr, als das Haus braucht, lädt die
   neue Regelung den Kurvenbedarf mit einem festen Ladebefehl weiter: höchstens
   die normale Ladegrenze der Kurve, höchstens die PV-Leistung nach dem

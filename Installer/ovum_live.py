@@ -7,6 +7,10 @@ sich nicht an und kennt keinen Login-Code; er liest nur, ob der Regler den Zugri
 Die Werte stehen allein im Block `ovum_heatpump` der Live-Daten. Regelung, Budget und Bilanz des
 Speichers verwenden diesen Block nicht, denn die Leistung steckt bereits im Hausverbrauch des E3DC.
 
+Optional misst ein Shelly Pro 3EM den Gesamtverbrauch der Wärmepumpe samt Heizstab (`wp_power_meter_ip`, nur
+gelesen, experimentell). Seine Summe steht mit eigener Gültigkeit und eigenem Alter unter `meter`. Ohne Eintrag
+fehlt dieser Teil.
+
 Ein eigener Thread fragt über eine Verbindung ab; der Live-Zyklus holt nur den letzten Stand.
 Fehlende, unmögliche oder zu alte Werte sind `None`, nie 0. Fehlergründe sind feste Kennungen ohne Adresse.
 
@@ -43,6 +47,7 @@ logger = logging.getLogger("ovum_live")
 SCHEMA_VERSION = "ovum_heatpump_v1"
 WP_TYPE = 8
 CONFIG_KEY = "ovum_ip"
+METER_KEY = "wp_power_meter_ip"
 CONFIG_PATH = "/var/www/html/data/e3dc_v4.json"
 PORT = 502
 READ_HOLDING_REGISTERS = 3
@@ -162,38 +167,73 @@ def read_heatpump(connection: Any, deadline: Optional[float] = None) -> Dict[str
     return sample
 
 
+def read_meter(address: str) -> int:
+    """Summe des Shelly in W. Ohne brauchbare Summe: OvumError."""
+    try:
+        from climate_live import parse_shelly_pro3em_status, read_shelly_status
+    except ImportError:
+        from Installer.climate_live import parse_shelly_pro3em_status, read_shelly_status
+    try:
+        # _climate_dual schaltet die strenge Prüfung ein: Ein fehlender Messwert bleibt unbekannt statt 0 W.
+        status = parse_shelly_pro3em_status(
+            read_shelly_status(address), {"climate_meter_phase": "total", "_climate_dual": True})
+    except (ValueError, AttributeError):
+        raise OvumError("no_sum")
+    if not status["power_valid"]:
+        raise OvumError("no_sum")
+    power_w = int(round(status["raw_power_w"]))
+    if power_w < 0:
+        raise OvumError("negative_power")
+    return power_w
+
+
+def _address(value: Any) -> str:
+    try:
+        address = ipaddress.IPv4Address(str(value or "").strip())
+    except ValueError:
+        return ""
+    return "" if address.is_unspecified else str(address)
+
+
 def configured_address(cfg: Optional[Dict[str, Any]]) -> Optional[str]:
     """Adresse der Wärmepumpe; None bei anderem Typ, leer bei fehlender oder ungültiger Adresse."""
     cfg = {str(key).lower(): value for key, value in (cfg or {}).items()}
     if str(cfg.get("wp_type", "")).strip() != str(WP_TYPE):
         return None
-    try:
-        address = ipaddress.IPv4Address(str(cfg.get(CONFIG_KEY) or "").strip())
-    except ValueError:
-        return ""
-    return "" if address.is_unspecified else str(address)
+    return _address(cfg.get(CONFIG_KEY))
+
+
+def configured_meter(cfg: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Adresse des Shelly; None ohne Eintrag oder bei anderem Typ, leer bei ungültigem Eintrag."""
+    cfg = {str(key).lower(): value for key, value in (cfg or {}).items()}
+    if configured_address(cfg) is None or str(cfg.get(METER_KEY) or "").strip() in ("", "0", "0.0.0.0"):
+        return None
+    return _address(cfg.get(METER_KEY))
 
 
 class OvumLive:
     """Leser im eigenen Thread. Eine geänderte Einstellung wirkt ohne Neustart des Live-Dienstes."""
 
     def __init__(self, cfg: Optional[Dict[str, Any]], *, connection_factory: Callable[[str], Any] = ModbusReader,
-                 clock: Callable[[], float] = time.time, poll_s: float = POLL_S) -> None:
+                 clock: Callable[[], float] = time.time, poll_s: float = POLL_S,
+                 meter_reader: Callable[[str], int] = read_meter) -> None:
         self._factory = connection_factory
+        self._meter_reader = meter_reader
         self._clock = clock
         self._poll_s = float(poll_s)
         self._config_mtime_ns: Optional[int] = None
         self._address: Optional[str] = None
+        self._meter: Optional[str] = None
         self._reader: Optional["_Reader"] = None
-        self._apply(configured_address(cfg))
+        self._apply(configured_address(cfg), configured_meter(cfg))
 
-    def _apply(self, address: Optional[str]) -> None:
-        if address == self._address:
+    def _apply(self, address: Optional[str], meter: Optional[str]) -> None:
+        if (address, meter) == (self._address, self._meter):
             return
         self.stop()
-        self._address = address
-        if address:
-            self._reader = _Reader(address, self._factory, self._clock, self._poll_s)
+        self._address, self._meter = address, meter
+        if address or meter:
+            self._reader = _Reader(address or "", self._factory, self._clock, self._poll_s, meter or "", self._meter_reader)
             self._reader.start()
 
     def reload_if_changed(self, config_path: str = CONFIG_PATH) -> None:
@@ -208,7 +248,7 @@ class OvumLive:
             return
         if isinstance(cfg, dict):
             self._config_mtime_ns = mtime_ns
-            self._apply(configured_address(cfg))
+            self._apply(configured_address(cfg), configured_meter(cfg))
 
     def live_fields(self, now: Optional[float] = None) -> Dict[str, Any]:
         """Block `ovum_heatpump` für die Live-Daten; bei jedem anderen Wärmepumpentyp leer."""
@@ -228,6 +268,16 @@ class OvumLive:
         }
         for field in VALUES:
             block[field] = sample[field] if valid else None
+        if self._meter is not None:
+            power_w, meter_ts, meter_error = self._reader.meter_state() if self._meter else (None, None, "no_address")
+            meter_valid = power_w is not None and meter_ts is not None and 0.0 <= now - meter_ts <= MAX_AGE_S
+            block["meter"] = {
+                "valid": meter_valid,
+                "ts": meter_ts,
+                "max_age_s": MAX_AGE_S,
+                "error": "" if meter_valid else (meter_error or "stale"),
+                "power_w": power_w if meter_valid else None,
+            }
         return {"ovum_heatpump": block}
 
     def stop(self) -> None:
@@ -238,8 +288,14 @@ class OvumLive:
 
 
 class _Reader:
-    def __init__(self, address: str, factory: Callable[[str], Any], clock: Callable[[], float], poll_s: float) -> None:
+    def __init__(self, address: str, factory: Callable[[str], Any], clock: Callable[[], float], poll_s: float,
+                 meter: str = "", meter_reader: Callable[[str], int] = read_meter) -> None:
         self._address = address
+        self._meter = meter
+        self._meter_reader = meter_reader
+        self._meter_w: Optional[int] = None
+        self._meter_ts: Optional[float] = None
+        self._meter_error = "no_sample_yet"
         self._factory = factory
         self._clock = clock
         self._poll_s = poll_s
@@ -248,12 +304,41 @@ class _Reader:
         self._lock = threading.Lock()
         self._sample: Optional[Dict[str, Any]] = None
         self._sample_ts: Optional[float] = None
-        self._error = "no_sample_yet"
+        self._error = "no_sample_yet" if address else "no_address"
         self._stop = threading.Event()
 
     def state(self):
         with self._lock:
             return self._sample, self._sample_ts, self._error
+
+    def meter_state(self):
+        with self._lock:
+            return self._meter_w, self._meter_ts, self._meter_error
+
+    def poll_meter(self) -> None:
+        """Eine Abfrage des Shelly. Eine Störung lässt den letzten Wert mit seinem Zeitpunkt stehen."""
+        started, power_w, error = self._clock(), None, ""
+        try:
+            power_w = self._meter_reader(self._meter)
+        except OvumError as exc:
+            error = str(exc)
+        except OSError as exc:
+            # HTTPError trägt den Statuscode; einen Zeitablauf beim Verbinden verpackt urllib in URLError.reason.
+            code = getattr(exc, "code", None)
+            if code is not None:
+                error = "auth_required" if code == 401 else "no_sum"
+            else:
+                error = "timeout" if isinstance(getattr(exc, "reason", exc), TimeoutError) else "unreachable"
+        except Exception:
+            error = "read_failed"
+        with self._lock:
+            changed, self._meter_error = error != self._meter_error, error
+            if not error:
+                self._meter_w, self._meter_ts = power_w, started
+        if changed and error:
+            logger.warning("Shelly der OVUM-Wärmepumpe: keine Leistung (%s)", error)
+        elif changed:
+            logger.info("Shelly der OVUM-Wärmepumpe: Leistung wird gelesen")
 
     def _close(self) -> None:
         connection, self._connection = self._connection, None
@@ -305,13 +390,20 @@ class _Reader:
 
     def _run(self) -> None:
         try:
+            due = 0.0
             while not self._stop.is_set():
                 started = time.monotonic()
-                self.poll_once()
-                pause_s = self.pause_s()
-                if not self._failures:
-                    pause_s = max(0.5, pause_s - (time.monotonic() - started))
-                if self._stop.wait(pause_s):
+                if self._meter:
+                    # Der Shelly behält seinen Takt, auch wenn die Wärmepumpe nach Störungen seltener gefragt wird.
+                    self.poll_meter()
+                if not self._address:
+                    due = math.inf
+                elif time.monotonic() >= due:
+                    polled = time.monotonic()
+                    self.poll_once()
+                    due = self.pause_s() + (time.monotonic() if self._failures else polled)
+                wake = min(due, started + self._poll_s) if self._meter else due
+                if self._stop.wait(max(0.5, wake - time.monotonic())):
                     break
         finally:
             self._close()

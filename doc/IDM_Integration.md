@@ -7,7 +7,7 @@ Dieses Modul ermöglicht die Anbindung von **iDM-Wärmepumpen** (z. B. AERO, TER
 ## 1. Funktionen
 
 *   **Live-Monitoring:** Anzeige von Außentemperatur (inkl. Mitteltemperatur), Verdichterfrequenz (Hz), Vorlauf, Rücklauf-Soll, Warmwasser (Soll/Ist), Heizleistung und aktuellem Betriebszustand im Dashboard.
-*   **Interaktive native Steuerung:** Volle native Unterstützung für **Modbus-Register 74 (PV-Überschuss)**. Der `energy_manager.py` teilt der Wärmepumpe vollautomatisch und ohne Umwege alle 10 Sekunden den stufenlosen PV-Überschuss des Hauskraftwerks mit, um die Eigenverbrauchsquote ohne Cloud/MQTT zu maximieren.
+*   **Interaktive native Steuerung:** Volle native Unterstützung für **Modbus-Register 74 (PV-Überschuss)**. E3DC-Control meldet der Wärmepumpe ohne Cloud und MQTT den Anteil des PV-Überschusses, den die Verbraucherverteilung ihr zuweist, begrenzt auf „Max kW“ (Standard 2 kW).
 *   **Intelligentes Kühlen (Sommer):** Der Software-Thermostat liest die Kältespeichertemperatur aus Register `1010` und steuert die externe Kühlanforderung über Register `1711` mit Hysterese. Der Smart-Grid-Status in Register `1006` wird ausschließlich gelesen.
 *   **COP-Berechnung:** Automatische Berechnung des aktuellen Wirkungsgrades (Arbeitszahl) basierend auf thermischer Leistung und elektrischer Aufnahme.
 *   **Historisierung:** Erfassung der Wärmepumpen-Daten in der SQLite-Datenbank für Langzeit-Statistiken inkl. präziser **Tages-Arbeitszahl**.
@@ -47,18 +47,22 @@ Die Einstellungen werden in `data/e3dc_v4.json` gespeichert und bequem über den
 | `idm_ip` | Die lokale IP-Adresse deiner iDM-Wärmepumpe. |
 | `khl` | Kühlung Soll in Grad C. Wird als Software-Grenze genutzt, nicht zyklisch als EEPROM-Temperatur geschrieben. |
 
+Die Überschussvorgabe an Register 74 steht im Block „iDM PV-Grundlast via Register 74“: „Reg. 74 aktiv“
+(Standard Ja), „Max kW“ (Standard 2,0), „Min kW“ (Standard 0,8; darunter meldet E3DC-Control 0 kW) und
+„Rampe kW/Zyklus“.
+
 ---
 
 ## 5. Technik & Datenfluss
 
 ### Der Live-Dienst (`idm_live.py`)
-Dieser Dienst fungiert als Modbus-Client und fragt die IDM alle **5 Sekunden** ab (optimiert in v3.8.7.7).
+Dieser Dienst fungiert als Modbus-Client und fragt die IDM etwa alle **15 Sekunden** ab.
 *   **Word-Swap:** Da iDM die Daten im Big-Endian-Format mit vertauschten Words (CD AB) sendet, führt das Skript automatisch ein Word-Swapping durch, um korrekte IEEE-754-Float-Werte zu erhalten.
 *   **Daten-Übergabe:** Die Werte werden in `/var/www/html/ramdisk/waermepumpe.json` geschrieben.
 
 ### Die native Überschusssteuerung (`energy_manager.py`)
 Ab Version 3.8.8.1 wurde die veraltete und unsichere "IDM MQTT Bridge" komplett beerdigt. Die Steuerung erfolgt jetzt nativ und blitzschnell direkt aus dem Kern des E3DC-Control Smart-Homes:
-*   **Register 74 (Überschuss):** Erkennt das Hauskraftwerk eine Einspeisung ins Netz (Überschuss), so übermittelt der `energy_manager.py` diesen Wert (z.B. `-2.5 kW`) sofort per ModbusTCP direkt an die Wärmepumpe. Die IDM regelt stufenlos hoch und schmiegt sich an den Überschuss an. Um den Modbus nicht zu fluten, ist ein 10-Sekunden-Ratenlimit implementiert.
+*   **Register 74 (Überschuss):** E3DC-Control schreibt die der Wärmepumpe zugewiesene Leistung als positiven Wert in kW (z. B. `1.5`). Unter „Min kW“ steht dort 0, nach oben gilt „Max kW“. Steigende Werte folgen der Rampe mit mindestens 10 Sekunden Abstand.
 *   **Kühlanforderung (Register 1711):** Im Sommerbetrieb bewertet der Software-Thermostat die aus Register `1010` gelesene Kältespeichertemperatur und schreibt die bestätigte externe Kühlanforderung als `0` oder `1` auf Register `1711`. Register `1006` wird nicht gesetzt.
 
 
@@ -113,14 +117,14 @@ Beispiel: www = 48 °C
 
 ### Sommer- vs. Winter-Modus
 
-Der Modus wird anhand der **10-Minuten-Mitteltemperatur** aus `waermepumpe.json` bestimmt und mit dem konfigurierten `heizgrenze_temp`-Wert verglichen:
+Der Modus wird anhand der **mittleren Außentemperatur der iDM** (Register 1002, Datei `waermepumpe.json`) bestimmt und mit dem konfigurierten `heizgrenze_temp`-Wert verglichen:
 
 | Bedingung | Modus | Aktive Register |
 | :--- | :--- | :--- |
-| Mitteltemp > Heizgrenze | **Sommer** | WW (`1712`) + optional Kühlung (`1711`) |
+| Mitteltemp > Heizgrenze | **Sommer** | WW (`1712`); Kühlung (`1711`) zusätzlich erst ab der „iDM Kühlgrenze“ (Standard 23 °C) |
 | Mitteltemp <= Heizgrenze | **Winter** | Heizung (`1710`) + WW (`1712`) |
 
-> **Sicherheits-Fallback:** Kann die Außentemperatur nicht aus `waermepumpe.json` gelesen werden, wird immer **Winter-Modus** angenommen (Default `0.0°C`). Damit wird eine versehentliche Kühlung im Winter bei nicht erreichbarer JSON-Datei verhindert.
+> **Ersatzwert:** Fehlt die mittlere Außentemperatur, verwendet E3DC-Control die aktuelle Außentemperatur; fehlt auch diese, rechnet es mit 20 °C. Bei der voreingestellten Heizgrenze gilt dann der Sommer-Modus ohne Heizanforderung; auch die Kühlung bleibt aus, weil die Standard-Kühlgrenze von 23 °C nicht erreicht ist.
 
 ---
 

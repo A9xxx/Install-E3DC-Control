@@ -175,6 +175,10 @@ def zustand_laden(daten, aggregate=None, *, jetzt, boot_id, stand=None):
         values.update(soll=k.Stellgroesse(**raw["soll"]) if raw.get("soll") else None,
             reserve_anteile=tuple(k.Reserveanteil(*row) for row in raw["reserve_anteile"]),
             reserve_ausloeser=tuple(raw["reserve_ausloeser"]), haltezone=raw.get("haltezone"))
+        # Der letzte Wert der getrennt gemessenen Wärmepumpe trägt seine Messzeit und gilt auch nach einem Neustart
+        # nur bis zum Ende der Überbrückung; eine andere Form wird verworfen.
+        wp = raw.get("wp_getrennt")
+        values["wp_getrennt"] = tuple(wp) if isinstance(wp, list) and len(wp) == 2 and all(map(zahl, wp)) else None
         projection = daten.get("projektionszustand")
         if projection:
             projection = p.Projektionszustand(**{key: projection[key] for key in PROJEKTION_FELDER},
@@ -981,7 +985,8 @@ def ramdisk_projektion(z, *, boot_id, stand=None):
         reserve_anteile=[[v.quelle, v.pct] for v in z.kern_zustand.reserve_anteile],
         reserve_ausloeser=list(z.kern_zustand.reserve_ausloeser),
         haltezone={key: z.kern_zustand.haltezone.get(key) for key in ("band_inside", "ts")}
-            if z.kern_zustand.haltezone is not None else None)
+            if z.kern_zustand.haltezone is not None else None,
+        wp_getrennt=list(z.kern_zustand.wp_getrennt) if z.kern_zustand.wp_getrennt else None)
     projection = {name: getattr(z.projektionszustand, name) for name in PROJEKTION_FELDER} if z.projektionszustand else None
     if projection is not None:
         projection["grenzen"] = {name: getattr(z.projektionszustand.grenzen, name) for name in GRENZEN_FELDER} if z.projektionszustand.grenzen else None

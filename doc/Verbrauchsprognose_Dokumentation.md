@@ -44,6 +44,31 @@ Modell und Verbrauchsprognose bestehen. Ein fehlendes oder verpasstes Training
 holt E3DC-Control zur nächsten vollen Stunde nach; nach einem Fehlschlag folgt
 der nächste Versuch frühestens nach sechs Stunden.
 
+## Klimaanlage
+
+Mit eingeschalteter Klima-Messung und Klima-Prognose („Prognose“ im Abschnitt Klima,
+`climate_forecast_enable`, ab Werk aus) schätzt E3DC-Control den Verbrauch der
+Klimaanlage für den Speicherplan, beim Heizen wie beim Kühlen. Der Klimaverlauf
+(Feld „History“ im Abschnitt Klima, ab Werk an) muss dafür eingeschaltet bleiben, sonst kann der geschätzte Verbrauch zu hoch sein:
+
+- Für jede Viertelstunde gilt der Mittelwert der gemessenen Leistung bei ähnlicher
+  Außentemperatur (bis 2 °C Abstand), zuerst aus derselben Tageszeit (bis eine Stunde
+  Abstand). Zeiten, in denen die Anlage aus war, zählen mit 0 W mit. Eine
+  Einschaltgrenze gibt es nicht.
+- Gelernt wird aus dem Klimaverlauf der letzten 45 Messtage. Die Außentemperatur dazu
+  stammt aus dem gespeicherten Tagesverlauf. Ohne gemessene Außentemperatur, etwa von
+  einer Wärmepumpe oder einem eigenen Außenfühler, entsteht keine Klima-Prognose.
+- Zeiten ohne Messung zählen nicht als 0 W, weder bei einer Störung des Zählers noch
+  vor dem Einrichten der Messung.
+- Kam eine ähnliche Außentemperatur noch nicht vor, gilt der Mittelwert derselben
+  Tageszeit über alle Temperaturen. Der Wert trägt dann in `ml_prediction.json` das
+  Kennzeichen `no_similar_temperature`. `temp_min_c` und `temp_max_c` unter
+  `climate_forecast` nennen den gelernten Bereich.
+
+Der Klimaverbrauch wird aus dem gelernten Hausverbrauch herausgehalten und kommt im
+Speicherplan genau einmal dazu. Ist nur die Messung eingeschaltet, die Prognose aber
+aus, fehlt er im Speicherplan.
+
 ## Prüfung und Reparatur
 
 Das Installationscenter zeigt, ob eine aktuelle Prognose und genügend lokale
@@ -62,7 +87,7 @@ und anschließend den portablen Installer verwenden:
 
 ```bash
 export E3DC_INSTALL_PATH="/absoluter/pfad/zur/installation"
-bash "$E3DC_INSTALL_PATH/e3dc-setup" --check
+bash "$E3DC_INSTALL_PATH/e3dc-setup"
 ```
 
 Unter Docker erfolgt die Wartung über den aktuellen Host-Updater und den

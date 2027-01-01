@@ -136,9 +136,9 @@ try:
 except Exception:  # pragma: no cover - direct script execution fallback
     from farm_devices import device_list as _farm_device_list  # type: ignore
 try:
-    from .ovum_live import configured_address as _ovum_configured_address
+    from .ovum_live import configured_address as _ovum_configured_address, configured_meter as _ovum_configured_meter
 except ImportError:  # pragma: no cover - Einzeldatei-Import
-    from ovum_live import configured_address as _ovum_configured_address  # type: ignore
+    from ovum_live import configured_address as _ovum_configured_address, configured_meter as _ovum_configured_meter  # type: ignore
 try:
     from .outdoor_sensor import configured as _outdoor_sensor_configured
 except ImportError:  # pragma: no cover - Einzeldatei-Import
@@ -976,6 +976,28 @@ def validate_heatpump_display_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str,
                      'Die Adresse der OVUM-Wärmepumpe fehlt oder ist keine IPv4-Adresse; es werden keine Werte angezeigt. '
                      'Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“ das Feld „OVUM IP-Adresse“ prüfen.'),
         )
+        meter = _ovum_configured_meter(cfg)
+        if meter is not None:
+            place = 'Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“ das Feld „Shelly für den Gesamtverbrauch“ prüfen.'
+            climate = _is_enabled(cfg, "climate_enable") and meter in {
+                str(cfg.get(key) or "").strip() for key in ("climate_meter_ip", "climate_meter2_ip")}
+            if not meter:
+                severity, message = "warning", (
+                    f"Die Adresse des Shelly ist keine IPv4-Adresse; die Leistung der Wärmepumpe bleibt unbekannt. {place}")
+            elif climate:
+                severity, message = "warning", (
+                    "Derselbe Shelly ist auch als Klimazähler eingetragen. Misst er dort dieselben Leitungen, zählt dieser "
+                    f"Verbrauch doppelt und der Hausverbrauch erscheint zu klein. {place}")
+            else:
+                severity, message = "info", (
+                    "Der Shelly misst den Gesamtverbrauch der Wärmepumpe und wird nur gelesen. Liefert er keinen Wert, bleibt "
+                    "die Leistung unbekannt und zählt zum Haus.")
+            entries["wp_power_meter_ip"] = _entry(
+                key="wp_power_meter_ip", label="Shelly für den Gesamtverbrauch", unit="",
+                configured="eingetragen", live_value=None, live_key=None,
+                effective="nur Anzeige" if meter else "", source="user" if meter else "invalid",
+                severity=severity, message=message,
+            )
     if str(cfg.get("wp_outdoor_sensor") or "none").strip().lower() not in {"none", "0"}:
         source, address = _outdoor_sensor_configured(cfg) or ("", "")
         place = 'Im Config-Editor unter „Peripherie › Verbraucher › Wärmepumpe › Anbindung“ '
@@ -1157,6 +1179,33 @@ def validate_climate_meter_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str, An
     )}
 
 
+def validate_climate_control_config(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Beratende Hinweise zur Klimasteuerung; keine Sperre."""
+    if not _is_enabled(cfg, "climate_control_enable"):
+        return {}
+    try:
+        from . import climate_policy
+    except ImportError:
+        import climate_policy
+    options = climate_policy.settings(cfg)
+    if options["mode"] == "off":
+        return {}
+    path = "Im Config-Editor unter „Peripherie › Verbraucher › Klimaanlage“"
+    entries: Dict[str, Dict[str, Any]] = {}
+
+    def hint(key: str, label: str, unit: str, effective: Any, message: str) -> None:
+        entries[key] = _entry(key=key, label=label, unit=unit, configured=cfg.get(key), live_value=None, live_key=None,
+                              effective=effective, source="user", severity="warning", message=message)
+
+    if options["tariff_allowed"]:
+        reason = climate_policy.tariff_state(cfg, time.time())
+        if not reason["usable"]:
+            hint("climate_power_source", "Stromquelle", "", "Autark",
+                 "Ein günstiges Fenster ist nur mit dem Tarif Octopus Heat, gültigen Preisen und eingetragenen "
+                 "Zeitfenstern bekannt; wirksam ist „Autark“. %s das Feld „Stromquelle“ prüfen." % path)
+    return entries
+
+
 try:
     from .Storage import backup_hold, negative_price_hold
     from .direct_marketing import _configured_pv_capacity_kwp
@@ -1234,6 +1283,7 @@ def validate_storage_config(
             message="Dieser Wert wird nicht mehr ausgewertet. Speicher, Wallbox, Wärmepumpe und Heizstab verwenden 10 Sekunden Messfrist auf dem Messzeitstempel _ts.")
     consumer: Dict[str, Dict[str, Any]] = {}
     consumer.update(validate_climate_meter_config(cfg))
+    consumer.update(validate_climate_control_config(cfg))
     consumer.update(validate_heatpump_pv_config(cfg))
     consumer.update(validate_heatpump_display_config(cfg))
     consumer.update(validate_stiebel_sg_ready_config(cfg))
@@ -1998,8 +2048,7 @@ def validate_storage_config(
             message=(f'Die Modellauswahl ist unbekannt; es gelten die geräteabhängigen Ersatzmodelle. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Geräte und Betriebsart“ das Nachfolgefeld „Modell“ am jeweiligen Ladepunkt prüfen.') if _family_severity == 'warning' else (' '.join(_family_rows)),
         )
 
-    # Startfenster der openWB Pro – Startfenster, Wiederholzyklus,
-    # CP-Karenz (Untergrenze 60 s) und Deckel der Weckimpulse je Stecksession.
+    # Startfenster der openWB Pro; Weckimpuls-Einstellungen wirken nicht und werden nicht geprüft.
     def _openwb_pro_start_window_entry(key, label, default, low, high, ok_message, unit="s"):
         user = _has_user_value(cfg, key)
         candidate = safe_float(cfg.get(key), float("nan")) if user else None
@@ -2034,74 +2083,6 @@ def validate_storage_config(
         600.0,
         'Das von der Box bestätigte Stromangebot bleibt bis zur Leistungsaufnahme während des Startfensters bestehen; es wird nicht erhöht oder auf 0 A gesetzt, eine Absenkung bis 6 A erfolgt sofort. Dieselbe Zeit gilt als Abschaltverzögerung bei fehlender PV-Leistung.',
     )
-    _openwb_pro_start_window_entry(
-        "openwb_pro_start_retry_cycle_s",
-        'Pro Start-Wiederholzyklus (s)',
-        300.0,
-        180.0,
-        1200.0,
-        'Ohne Leistungsaufnahme beginnt nach dieser Zeit ein neuer Startversuch mit höchstens einem Weckimpuls. Nach höchstens drei Versuchen je Anstecken bleibt das Stromangebot mit einem Hinweis bestehen.',
-    )
-
-    grace_user = _has_user_value(cfg, "openwb_pro_start_cp_grace_s")
-    grace_candidate = safe_float(cfg.get("openwb_pro_start_cp_grace_s"), float("nan")) if grace_user else None
-    grace_numeric = bool(grace_candidate is not None and math.isfinite(grace_candidate))
-    if grace_numeric:
-        grace_effective = max(60.0, min(600.0, grace_candidate))
-    else:
-        grace_effective = 60.0
-    if grace_user and not grace_numeric:
-        grace_severity = "warning"
-        grace_message = f'Die Wartezeit vor dem ersten Weckimpuls ist unlesbar; verwendet werden 60 s. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „Pro Start-CP-Karenz (s)“ prüfen.'
-    elif grace_numeric and grace_candidate < 60.0:
-        grace_severity = "warning"
-        grace_message = (
-            f'Die Wartezeit vor dem ersten Weckimpuls liegt unter 60 s und wird auf 60 s angehoben, damit ein normal startendes Auto nicht unterbrochen wird. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „Pro Start-CP-Karenz (s)“ prüfen.'
-        )
-    elif grace_numeric and grace_candidate > 600.0:
-        grace_severity = "warning"
-        grace_message = f'Die Wartezeit vor dem ersten Weckimpuls liegt über 600 s und wird auf 600 s begrenzt. Im Config-Editor unter „Peripherie › Verbraucher › Wallbox › Ströme, Phasen und Zeiten“ das Feld „Pro Start-CP-Karenz (s)“ prüfen.'
-    else:
-        grace_severity = "ok"
-        grace_message = (
-            f"Nach einem von der openWB Pro bestätigten Stromangebot ab 6 A wartet die Regelung {grace_effective:g} s vor dem ersten Weckimpuls. Ein nur angenommenes Stromangebot löst keinen Impuls aus."
-        )
-    wallbox["openwb_pro_start_cp_grace_s"] = _entry(
-        key="openwb_pro_start_cp_grace_s",
-        label='Pro Start-CP-Karenz (s)',
-        unit="s",
-        configured=grace_candidate if grace_numeric else (cfg.get("openwb_pro_start_cp_grace_s") if grace_user else None),
-        live_value=None,
-        live_key=None,
-        effective=grace_effective,
-        source="user" if grace_numeric else ("invalid" if grace_user else "default"),
-        severity=grace_severity,
-        message=grace_message,
-    )
-
-    cp_user = _has_user_value(cfg, "wb_openwb_start_cp_retries")
-    cp_candidate = safe_float(cfg.get("wb_openwb_start_cp_retries"), float("nan")) if cp_user else None
-    cp_valid = bool(
-        cp_candidate is not None
-        and math.isfinite(cp_candidate)
-        and float(cp_candidate).is_integer()
-        and 1 <= int(cp_candidate) <= 3
-    )
-    wallbox["wb_openwb_start_cp_retries"] = _entry(
-        key="wb_openwb_start_cp_retries",
-        label="Pro Weckimpulse je Stecken",
-        unit="",
-        configured=int(cp_candidate) if cp_valid else (cfg.get("wb_openwb_start_cp_retries") if cp_user else None),
-        live_value=None,
-        live_key=None,
-        effective=int(cp_candidate) if cp_valid else 3,
-        source="user" if cp_valid else ("invalid" if cp_user else "default"),
-        severity="info" if cp_valid else ("warning" if cp_user else "ok"),
-        message=(
-            'Die eingestellte Anzahl begrenzt die Weckimpulse auf ein bis drei je Anstecken, auch bei wiederholten Startversuchen.' if cp_valid or not cp_user else 'Die Anzahl der Weckimpulse liegt außerhalb 1 bis 3; verwendet werden 3 je Anstecken. Kein eigenes Feld im Config-Editor; die Konfiguration durch den Fachbetrieb prüfen lassen.'
-        ),
-    )
-
     for charger_id in (1, 2):
         phase_key = f"wb{charger_id}_grid_phase"
         limit_key = f"wb{charger_id}_openwb_pro_1p_max_amp"
@@ -2417,9 +2398,16 @@ def validate_storage_config(
             severity='info' if backup['valid'] else 'warning',
             message=('Halten; nachts mehr Netzbezug möglich. Reserve-Netzladen kostet den Bezugspreis.' if backup['mode'] == 2 else 'Nur Beobachtung; Verluste und Notstromfähigkeit der Anlage prüft E3DC-Control nicht.') if backup['valid'] else f'Die Notstrom-Vorhaltung kann nicht verwendet werden: {backup_hold.reason_text(";".join(backup["reasons"]))}. Im Config-Editor unter „E3DC-Heimspeicher › Experimentelle Speicherregelung“ das Feld „{label}“ und die übrigen Angaben zur Notstrom-Vorhaltung prüfen.')
 
+    def share_from_new_year(share):
+        # Unter 100 kWp entfällt die Vergütung erst ab dem 1. Januar nach Einbau des Messsystems.
+        year = time.localtime(now).tm_year
+        return ("Bis 31.12.%d wird die Einspeisung auch bei negativem Börsenpreis vergütet. Ab 01.01.%d entfällt das nach den Angaben zur Einspeisevergütung, dann wirkt die Einstellung von selbst." % (year, year + 1)
+                if share == 0 and negative_price_hold.affected_share(cfg, "%04d-01-01" % (year + 1), _configured_pv_capacity_kwp(cfg)) else "")
+
     hold_on, hold_dv = _is_enabled(cfg, negative_price_hold.ENABLE_KEY), _is_enabled(cfg, "direct_marketing_enable")
     hold_share = negative_price_hold.affected_share(
         cfg, time.strftime("%Y-%m-%d", time.localtime(now)), _configured_pv_capacity_kwp(cfg)) if hold_on else None
+    hold_later = share_from_new_year(hold_share)
     storage[negative_price_hold.ENABLE_KEY] = _entry(
         key=negative_price_hold.ENABLE_KEY,
         label="Akkuplatz vor negativen Börsenpreisen freihalten (experimentell)", unit="-",
@@ -2430,6 +2418,7 @@ def validate_storage_config(
         message=("Aus (Standard): Negative Börsenpreise ändern die Ladekurve nicht." if not hold_on
                  else "Ohne Wirkung: Bei eingeschalteter Direktvermarktung plant diese den Akkuplatz selbst." if hold_dv
                  else "Ohne Wirkung: Die Angaben zur Einspeisevergütung fehlen oder sind unvollständig. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Inbetriebnahme“ und die Vergütung prüfen, bei zwei Anlagenteilen auch, ob die Leistung des zweiten Teils zu den eingetragenen PV-Flächen passt." if hold_share is None
+                 else "Noch ohne Wirkung: " + hold_later if hold_later
                  else "Ohne Wirkung: Nach den Angaben zur Einspeisevergütung wird die Einspeisung auch bei negativem Börsenpreis vergütet. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Einbau des intelligenten Messsystems“ prüfen." if not hold_share
                  else "Die Ladekurve hält vor negativen Börsenpreisen Akkuplatz frei. Bei schwächerer Sonne als vorhergesagt kann abends etwas Ladung fehlen."),
     )
@@ -2437,11 +2426,13 @@ def validate_storage_config(
     if str(cfg.get("hs_auto_mode", "")).strip() == "2":
         heater_share = negative_price_hold.affected_share(
             cfg, time.strftime("%Y-%m-%d", time.localtime(now)), _configured_pv_capacity_kwp(cfg))
+        heater_later = share_from_new_year(heater_share)
         storage["hs_auto_mode"] = _entry(
             key="hs_auto_mode", label="Heizstab nur bei negativem Börsenpreis (experimentell)", unit="-",
             configured=cfg.get("hs_auto_mode"), live_value=None, live_key=None, effective=bool(heater_share),
             source="user", severity="info" if heater_share else "warning",
             message=("Der Heizstab bleibt aus: Die Angaben zur Einspeisevergütung fehlen oder sind unvollständig. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Inbetriebnahme“ und die Vergütung prüfen." if heater_share is None
+                     else "Der Heizstab bleibt noch aus: " + heater_later if heater_later
                      else "Der Heizstab bleibt aus: Nach den Angaben zur Einspeisevergütung wird die Einspeisung auch bei negativem Börsenpreis vergütet. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Einbau des intelligenten Messsystems“ prüfen." if not heater_share
                      else "Der Heizstab nutzt überschüssigen Solarstrom nur bei negativem Börsenpreis." if heater_share >= 1
                      else "Der Heizstab nutzt überschüssigen Solarstrom nur bei negativem Börsenpreis. Weil nur ein Teil der Anlage betroffen ist, entgeht für den anderen Teil weiter Vergütung."),
@@ -2469,9 +2460,11 @@ def validate_storage_config(
     ww_on = ww_mode in ("1", "2")
     ww_share = negative_price_hold.affected_share(
         cfg, time.strftime("%Y-%m-%d", time.localtime(now)), _configured_pv_capacity_kwp(cfg)) if ww_on else None
+    ww_later = share_from_new_year(ww_share)
     ww_blocked = ("" if not ww_on
                   else "Der Software-Timer für Warmwasser ist ausgeschaltet." if not _is_enabled(cfg, "ww_timer_enable")
                   else "Die Angaben zur Einspeisevergütung fehlen oder sind unvollständig. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Inbetriebnahme“ und die Vergütung prüfen." if ww_share is None
+                  else ww_later if ww_later
                   else "Nach den Angaben zur Einspeisevergütung wird die Einspeisung auch bei negativem Börsenpreis vergütet. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Einbau des intelligenten Messsystems“ prüfen." if not ww_share
                   else "")
     # Auswahl 2 ohne passende Wärmepumpe oder ohne Leistung wirkt wie Auswahl 1.
@@ -2488,7 +2481,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, ww_key) else "default",
         severity="warning" if ww_blocked or ww_heater_blocked or ww_heater_small else "info",
         message=("Wie gewohnt (Standard): Negative Börsenpreise ändern die Warmwasserzeit nicht." if not ww_on
-                 else "Ohne Wirkung: " + ww_blocked if ww_blocked
+                 else ("Noch ohne Wirkung: " if ww_blocked == ww_later else "Ohne Wirkung: ") + ww_blocked if ww_blocked
                  else ww_heater_blocked + " Bis dahin wartet die Wärmepumpe auf das Preisfenster." if ww_heater_blocked
                  else "„Leistung des Heizstabs (W)“ ist ungewöhnlich klein. Den Wert in Watt eintragen, zum Beispiel 6000 für 6 kW; sonst startet der Heizstab ohne genug eigenen Überschuss." if ww_heater_small
                  else "Im Preisfenster heizt der Heizstab der Wärmepumpe das Warmwasser, sobald der eigene Überschuss reicht."
@@ -3864,7 +3857,7 @@ def validate_storage_config(
         source="user" if _has_user_value(cfg, "direct_marketing_eeg_rate_source") else "default",
         severity="warning" if dm_eeg_enabled and (eeg_source_invalid or eeg_auto_date_outside or eeg_archive_date_missing or eeg_archive_date_outside) else "ok",
         message=(
-            'Die Vergütungsquelle ist unbekannt; die EEG-Vergütung kann nicht zuverlässig bestimmt werden. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_source_invalid else 'Das Inbetriebnahmedatum liegt außerhalb der aktuellen Vergütungstabelle vom 1. Februar bis 31. Juli 2026; diese Tabelle passt nicht zur Anlage. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_auto_date_outside else 'Für die automatische Vergütung aus dem Archiv fehlt das Inbetriebnahmedatum; der passende Satz kann nicht bestimmt werden. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_archive_date_missing else 'Das Inbetriebnahmedatum liegt außerhalb des eingebauten Archivs vom 1. Januar 2018 bis 31. Juli 2026; ein passender Vergütungssatz fehlt. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_archive_date_outside else 'Die gewählte Vergütungsquelle ist für die EEG-Berechnung verwendbar.'
+            'Die Vergütungsquelle ist unbekannt; die EEG-Vergütung kann nicht zuverlässig bestimmt werden. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_source_invalid else 'Das Inbetriebnahmedatum liegt außerhalb der aktuellen Vergütungstabelle vom 1. Februar bis 31. Juli 2026; diese Tabelle passt nicht zur Anlage. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_auto_date_outside else 'Für die automatische Vergütung aus dem Archiv fehlt das Inbetriebnahmedatum; der passende Satz kann nicht bestimmt werden. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_archive_date_missing else 'Das Inbetriebnahmedatum liegt außerhalb des eingebauten Archivs vom 1. Januar 2018 bis 31. Dezember 2026; ein passender Vergütungssatz fehlt. Im Config-Editor unter „Netz & Tarif › Einspeisevergütung (EEG)“ das Feld „Vergütungsquelle“ und das Inbetriebnahmedatum prüfen.' if eeg_archive_date_outside else 'Die gewählte Vergütungsquelle ist für die EEG-Berechnung verwendbar.'
         ),
     )
     price["direct_marketing_eeg_system_type"] = _entry(

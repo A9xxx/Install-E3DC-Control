@@ -109,6 +109,7 @@ RUN find -P /app/pi/Install -xdev -type d -exec chmod 0755 -- {} + && \
         /app/pi/Install/Installer/web_update_launcher.sh && \
     find -P /app/pi/Install/Installer -xdev -type f -name "*.py" -exec chmod 0755 -- {} + && \
     test -f /app/pi/Install/Installer/matter/package-lock.json && \
+    test -f /app/pi/Install/Installer/matter/matter_signals.js && \
     test -f /app/pi/Install/Installer/Storage/backup_hold.py && \
     test -f /app/pi/Install/Installer/Storage/power_limits.py && \
     test -f /app/pi/Install/Installer/Storage/befehl_werte.py && \
@@ -165,6 +166,9 @@ RUN find -P /app/pi/Install -xdev -type d -exec chmod 0755 -- {} + && \
     test -f /app/pi/Install/html/heatpump_season.php && \
     test -f /app/pi/Install/html/pv_entity_projection.php && \
     test -f /app/pi/Install/html/pv_snow_switch.php && \
+    test -f /app/pi/Install/html/climate_switch.php && \
+    test -f /app/pi/Install/Installer/climate_policy.py && \
+    test -f /app/pi/Install/Installer/climate_sender.py && \
     test -f /app/pi/Install/Installer/Forecast/pv_entity_archive.py && \
     test -f /app/pi/Install/Installer/Forecast/pv_forecast_method.py && \
     test -f /app/pi/Install/Installer/Forecast/pv_snow_switch.py && \

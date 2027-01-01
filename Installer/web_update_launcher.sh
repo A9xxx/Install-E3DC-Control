@@ -372,10 +372,13 @@ validate_launcher_contract() {
             || fail "Launcher-Elternpfad ist nicht prüfbar: ${parent}" 126
         [[ "$metadata" =~ ^[0-9]+\ [0-9]+\ [0-7]+\ directory$ ]] \
             || fail "Launcher-Elternpfad ist kein echtes Verzeichnis: ${parent}" 126
-        /usr/bin/chown root:root -- "$parent" \
-            || fail "Launcher-Elternpfad konnte nicht root übergeben werden: ${parent}" 126
-        /usr/bin/chmod 0755 -- "$parent" \
-            || fail "Launcher-Elternpfad konnte nicht sicher gesetzt werden: ${parent}" 126
+        # Nur bei Abweichung: Der Webserver kann /usr schreibgeschützt sehen.
+        if [[ "$metadata" != "0 0 755 directory" ]]; then
+            /usr/bin/chown root:root -- "$parent" \
+                || fail "Launcher-Elternpfad konnte nicht root übergeben werden: ${parent}" 126
+            /usr/bin/chmod 0755 -- "$parent" \
+                || fail "Launcher-Elternpfad konnte nicht sicher gesetzt werden: ${parent}" 126
+        fi
         metadata="$(/usr/bin/stat -c '%u %g %a %F' -- "$parent")" \
             || fail "Reparierter Launcher-Elternpfad ist nicht prüfbar: ${parent}" 126
         [[ "$metadata" == "0 0 755 directory" ]] \
@@ -394,10 +397,12 @@ validate_launcher_contract() {
     [[ "$launcher_links" == "1" \
         && ( "$launcher_kind" == "regular file" || "$launcher_kind" == "regular empty file" ) ]] \
         || fail "Installierter Update-Dispatcher ist nicht regulär/nlink=1" 126
-    /usr/bin/chown root:root -- "$LAUNCHER" \
-        || fail "Installierter Update-Dispatcher konnte nicht root übergeben werden" 126
-    /usr/bin/chmod 0755 -- "$LAUNCHER" \
-        || fail "Installierter Update-Dispatcher konnte nicht sicher gesetzt werden" 126
+    if [[ "$(/usr/bin/stat -c '%u %g %a' -- "$LAUNCHER")" != "0 0 755" ]]; then
+        /usr/bin/chown root:root -- "$LAUNCHER" \
+            || fail "Installierter Update-Dispatcher konnte nicht root übergeben werden" 126
+        /usr/bin/chmod 0755 -- "$LAUNCHER" \
+            || fail "Installierter Update-Dispatcher konnte nicht sicher gesetzt werden" 126
+    fi
     launcher_owner="$(/usr/bin/stat -c '%u' -- "$LAUNCHER")"
     launcher_mode="$(/usr/bin/stat -c '%a' -- "$LAUNCHER")"
     [[ "$launcher_owner" == "0" ]] \

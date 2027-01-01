@@ -2,8 +2,8 @@
 
 Veröffentlichte Images entstehen ausschließlich aus einem versionierten stabilen Release-Tag. `latest` verweist damit auf die zuletzt veröffentlichte stabile Version.
 
-Der aktuelle Stable-Stand ist `v5.6.7`. Die Tags `latest`, `v5.6.7` und
-`5.6.7` bezeichnen denselben Stable-Stand.
+Der aktuelle Stable-Stand ist `v5.6.8`. Die Tags `latest`, `v5.6.8` und
+`5.6.8` bezeichnen denselben Stable-Stand.
 
 **Updates im Überblick:** Der Knopf **System Update** in der Weboberfläche und
 das **Auto-Update** im Config-Editor geben dem optionalen Watchtower-Dienst das
@@ -15,7 +15,7 @@ Rückfall. Einzelheiten stehen unter
 [3. Updates: Weboberfläche, Host und Watchtower](#3-updates-weboberfläche-host-und-watchtower).
 
 Der Knopf **System Update** steht ab 5.5.0 zur Verfügung. Das Update von 5.4.x auf 5.5.0 erfolgt
-noch über den Host-Weg; ab dem nächsten Release genügt der Knopf. Die Schritte
+über den Host-Weg; ab 5.5.0 genügt der Knopf. Die Schritte
 stehen im Abschnitt 3 unter „Übergang von 5.4.x auf 5.5.0“.
 
 Weiterhin enthalten sind die gemessene Phasenzahl fester E3DC-Wallboxen,
@@ -131,14 +131,14 @@ installieren, anschließend das Ziel ausdrücklich wählen:
 
 ```bash
 curl -q -fsS --proto '=https' --tlsv1.2 \
-  -o ./docker_compose_update-5.6.7.py \
-  https://raw.githubusercontent.com/A9xxx/Install-E3DC-Control/v5.6.7/Installer/docker_compose_update.py
+  -o ./docker_compose_update-5.6.8.py \
+  https://raw.githubusercontent.com/A9xxx/Install-E3DC-Control/v5.6.8/Installer/docker_compose_update.py
 if [ ! -d ./Installer ]; then
   sudo install -d -m 0755 ./Installer
 fi
-sudo install -m 0644 ./docker_compose_update-5.6.7.py ./Installer/docker_compose_update.py
+sudo install -m 0644 ./docker_compose_update-5.6.8.py ./Installer/docker_compose_update.py
 sudo python3 ./Installer/docker_compose_update.py \
-  --compose-dir . --sudo --image-tag v5.6.7
+  --compose-dir . --sudo --image-tag v5.6.8
 ```
 
 Der aktuelle Helfer akzeptiert die gebundene gestoppte Altinstanz, ergänzt bei
@@ -693,7 +693,7 @@ Ohne ausdrücklichen Tag verwendet der Helfer das Image des ausgewählten Dienst
 Die mitgelieferte variable Zeile folgt ohne `E3DC_IMAGE_TAG` dem geprüften Stable-Tag
 `latest`. Ein vorhandener fester Tag bleibt absichtlich bestehen.
 
-`--image-tag v5.6.7` funktioniert auch bei einer fest eingetragenen OMV-Imagezeile.
+`--image-tag v5.6.8` funktioniert auch bei einer fest eingetragenen OMV-Imagezeile.
 Der Helfer schreibt diese Auswahl dauerhaft nur in das `image:`-Feld des
 Zieldienstes. Die `.env` und das Image anderer E3DC-Dienste bleiben unverändert.
 Bei einem gescheiterten Update wird die vorherige Zeile im Rahmen des verifizierten
@@ -715,7 +715,7 @@ sudo docker compose config --images e3dc-control
 
 Gezielte Rückfallversion:
 
-Den Stable-Container `v5.6.7` auf den veröffentlichten Rollback-Root
+Den Stable-Container `v5.6.8` auf den veröffentlichten Rollback-Root
 `v5.3.2b` zurücksetzen:
 
 ```bash
@@ -1000,7 +1000,7 @@ Port, etwa `E3DC_PUBLISH_BIND=192.0.2.20` und `E3DC_PUBLISH_PORT=8085`.
 Verwende denselben Compose-Ordner und Projektnamen. Sichere vorher die
 funktionierende `docker-compose.yml` als `docker-compose.host.bak`, die
 vorhandene `.env` und die persistenten Daten. Halte den aktuell eingesetzten
-versionierten Runtime-Image-Tag für den Rückweg fest, beispielsweise `v5.6.7`.
+versionierten Runtime-Image-Tag für den Rückweg fest, beispielsweise `v5.6.8`.
 Ein älterer Root-Tag eignet sich nicht für diesen ersten Netzwerk-Rückweg.
 Prüfe eine administrativ zugängliche Kopie der aktuellen
 Konfiguration, ohne ihren Inhalt auszugeben:
@@ -1203,11 +1203,11 @@ Folgende Python-Dienste startet die `entrypoint.sh`. Persistente Dienstlogs lieg
 | `climate_control.py` | `climate_control_enable` explizit aktiviert | `climate_control.log` |
 | `heizstab_manager.py` | Heizstab/Shelly als Wärmequelle konfiguriert | `heizstab_manager.log` |
 | `wallbox_manager.py` | Native Wallbox aktiviert, Legacy-Wallbox aus und `wbmode=0` | Docker-Engine-Log |
-| `e3dc_mqtt_hub.py` | Externer MQTT-Broker oder mindestens ein MQTT-Eingangstopic konfiguriert | Docker-Engine-Log |
+| `e3dc_mqtt_hub.py` | Externer MQTT-Broker oder mindestens ein MQTT-Eingangstopic konfiguriert | `e3dc_mqtt_hub.log` |
 | `bluelink_client.py` | Bluelink-Benutzer (`bluelink_user`) und Bluelink-Passwort (`bluelink_password`) konfiguriert | `bluelink_client.log` |
 | `matter/matter_bridge.js` | Matter Bridge explizit aktiviert und Paket-/Lockdatei vorhanden | `matter_bridge.log` |
 | `epex_manager.py` | Immer | Docker-Engine-Log |
-| `Forecast/pv_forecast_service.py` | Immer | Docker-Engine-Log |
+| `Forecast/pv_forecast_service.py` | Immer | `pv_forecast.log` |
 | `forecast_evidence_sidecar.py` | `forecast_diagnostics_enable` explizit aktiviert | Docker-Engine-Log |
 | `storage_simulator.py` | Immer | Docker-Engine-Log |
 | `storage_manager.py` | Immer | Docker-Engine-Log |
@@ -1362,7 +1362,7 @@ auf die neue Vorlage gebracht oder mit
 ### Übergang von 5.4.x auf 5.5.0
 
 Der Knopf **System Update** steht ab 5.5.0 zur Verfügung. Das Update von 5.4.x auf 5.5.0 erfolgt
-noch über den Host-Weg; ab dem nächsten Release genügt der Knopf. Eine
+über den Host-Weg; ab 5.5.0 genügt der Knopf. Eine
 Docker-Installation mit 5.4.x zeigt grundsätzlich keinen Versionshinweis;
 ihre Weboberfläche nennt höchstens die Host-Befehle.
 
@@ -1371,7 +1371,7 @@ ihre Weboberfläche nennt höchstens die Host-Befehle.
    beschrieben: die unveränderte mitgelieferte Datei ersetzen; eine vom
    Installer erzeugte Datei mit `./data`- und `./logs`-Ordnern sowie OMV- und
    eigene Dateien nicht ersetzen, sondern die Änderungen übertragen.
-2. Einen festen Pin in `.env` gegebenenfalls bewusst auf `v5.6.7` ändern.
+2. Einen festen Pin in `.env` gegebenenfalls bewusst auf `v5.6.8` ändern.
    Wer noch kein Watchtower-Token hat (`grep -c '^E3DC_WATCHTOWER_API_TOKEN=.' .env`
    zählt nicht leere Einträge, ohne das Token auszugeben; `0` bedeutet kein Eintrag), trägt es jetzt mit dem zweiten Befehl aus
    „Watchtower einmalig freischalten“ in `.env` ein. Dann erstellt der

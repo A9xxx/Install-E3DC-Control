@@ -65,22 +65,23 @@ einrichten (Abschnitt oben).
 Für steuerbare Wallboxen werden Typ, IP, optionaler Ladepunkt und maximale
 Ampere pro Wallbox gesetzt. Die sichtbaren Modi sind:
 
-* `Aus`
+* `Nur beobachten, E3DC regelt` bzw. `Nur beobachten, Wallbox regelt`
 * `PV-Kurve ruhig`
 * `Grundladung stabil`
 * `PV + Akku bis Untergrenze`
 * `Sofort bis Preislimit`
+* `Akku bis Abfahrt`
 
-Geplantes Netzladen per Slot funktioniert in allen aktiven Modi. Die
+Geplantes Netzladen per Slot funktioniert in allen aktiven Modi außer „Akku bis Abfahrt“. Die
 Netzfreigabe gilt für den Ladepunkt mit dem aktiven Netzauftrag. Eine zweite
 Wallbox in „PV-Kurve ruhig“ folgt weiter ihrem PV-Anteil und der vorhandenen
 Wolkenstützung. Nach einem beendeten Netzauftrag kann dieselbe Box mit
 angestecktem Fahrzeug wieder nach den PV-Regeln laden.
 
-`Aus` bleibt
-wirklich aus: Der Manager beobachtet nur und sendet keine laufenden Befehle. Die
-Wallbox-Grundeinstellung wird nur einmalig nach bewusstem Wechsel auf `Aus` in
-der WebUI freigegeben.
+In `Nur beobachten` sendet der Manager keine laufenden Befehle; die Box bzw. der
+E3DC regelt selbst und kann weiter laden. Die Wallbox-Grundeinstellung wird nur
+einmalig nach bewusstem Wechsel in diesen Modus freigegeben. Zum Stoppen dienen
+Pause, Not-Aus und Ladepunktsperre.
 
 Die Ladepriorität `WB1 / Beide / WB2` wird nur eingeblendet, wenn auch zwei
 Wallboxen konfiguriert sind. Bei einer einzelnen Wallbox gibt es nichts zu
@@ -151,7 +152,7 @@ werden.
 ## Fahrzeugzuordnung
 
 Auf der Wallbox-Seite wird pro Wallbox das Fahrzeug ausgewählt. Die Auswahl wird
-automatisch gespeichert. Der Button **SoC setzen** schreibt nur den manuellen
+automatisch gespeichert. Die Schaltfläche **Setzen** neben **Start-SoC** schreibt nur den manuellen
 Start-SoC für das aktuell gewählte Fahrzeug.
 
 Läuft beim Speichern gerade ein anderer Speichervorgang, etwa die Planung des

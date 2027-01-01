@@ -17,14 +17,16 @@ Damit wird verhindert, dass eine externe Wallbox den Hausspeicher leerzieht, ohn
 - Die Last muss explizit als Zeitfenster konfiguriert sein.
 - Die Leistung muss statisch genug sein und mindestens 2 kW erreichen.
 - Die Dauer muss mindestens 45 Minuten erreichen.
-- Die Start-Toleranz beträgt 15 Minuten, der Nachlauf 30 Minuten, ein Vorlauf ist nicht vorgesehen.
+- Erkannt wird die Last jederzeit, solange das Fenster samt Nachlauf läuft. Der Nachlauf beträgt 30 Minuten, ein Vorlauf ist nicht vorgesehen.
 - Eine aktive Entlade-Sperre entsteht erst nach Plausibilitätsprüfung: aktuelle Hauslast minus prognostizierte Grundlast muss zur Fensterleistung passen.
 - Der Manager setzt dafür E3DC-`AUTO` mit `MAX_DISCHARGE_POWER = 0 W`; Laden und PV-Aufnahme bleiben frei.
 - Nicht erkannte oder zu kleine Lasten werden ignoriert und nur in der Plan-Metainfo als verworfen aufgeführt.
 
 ## Konfiguration
 
-Die Fenster werden im Config-Editor im Block **Geplante Lastfenster** gepflegt. Nutzer setzen dort nur Aktivierung, Name, Art, Start, Ende, Leistung und Wochentage. Mindestleistung, Mindestdauer und Toleranzen sind feste Schutzwerte von E3DC-Control und werden nicht als normale Eingabefelder angeboten.
+Die Fenster werden im Config-Editor im Block **Geplante Lastfenster** gepflegt. Nutzer setzen dort nur Aktivierung, Name, Art, Modus, Start, Ende, Leistung und Wochentage. Mindestleistung, Mindestdauer und Toleranzen sind feste Schutzwerte von E3DC-Control und werden nicht als normale Eingabefelder angeboten.
+
+Modus **Speicherschutz** sperrt die Entladung, solange die Last erkannt ist. Modus **Preisgeführt stützen** lässt eine begrenzte Entladung zu, wenn der Strompreis mindestens das Sperr-Limit erreicht, der Ladestand über den Reserven liegt (mindestens 35 %) und die PV-Prognose das Nachladen erwarten lässt. Die Entladeleistung wird so begrenzt, dass 2 kWh auf die restliche Fensterzeit verteilt werden; eine feste Obergrenze für die Energie je Fenster ist das nicht.
 
 Intern liegen die Fenster in `data/e3dc_v4.json` unter `planned_load_windows`:
 

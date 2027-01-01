@@ -1,11 +1,15 @@
 <?php
 
 /** Anzeige aus der veröffentlichten Prognose; lädt weder Modell noch Trainingsdaten. */
-function e3dcConsumptionForecastStatus($path = '/var/www/html/ramdisk/ml_prediction.json', $now = null) {
+function e3dcConsumptionForecastStatus($path = '/var/www/html/ramdisk/ml_prediction.json', $now = null, $wpType = 0) {
     // Zwei 90-Minuten-Intervalle lassen einen verspäteten Prognoselauf zu.
     $unknown = ['status' => 'unknown', 'message' => 'Verbrauchsprognose: unbekannt.', 'integrity' => null];
     if (!file_exists($path) && !is_link($path)) {
-        return ['status' => 'missing', 'message' => 'Prognose fehlt. Ohne nutzbare Verbrauchsprognose gelten feste Ersatzwerte (500 W Haus; 300 W Wärmepumpe, außer bei WP-Typ 0 oder 7).', 'integrity' => null];
+        // Gleiche Regel wie der Speicherplaner: 300 W nur mit eingetragener Wärmepumpe, deren Verbrauch er selbst schätzt.
+        $wp = is_numeric($wpType) && (int)$wpType > 0 && (int)$wpType !== 7;
+        return ['status' => 'missing', 'message' => $wp
+            ? 'Prognose fehlt. Ohne nutzbare Verbrauchsprognose rechnet der Plan mit festen Ersatzwerten (500 W Haus, 300 W Wärmepumpe).'
+            : 'Prognose fehlt. Ohne nutzbare Verbrauchsprognose rechnet der Plan mit einem festen Ersatzwert (500 W Haus).', 'integrity' => null];
     }
     $raw = e3dcReadRegularFileBound($path, 4194304);
     $data = is_string($raw) ? json_decode($raw, true) : null;
@@ -437,11 +441,10 @@ function e3dcVehicleSocSourceContract($source) {
         'base_source' => $baseSource,
         'kind' => $kind,
         'derived' => $derived,
-        'max_age_class' => $derived
-            ? 'machine'
-            : (in_array($baseSource, $manual, true)
-                ? 'manual'
-                : (in_array($baseSource, $cloud, true) ? 'cloud' : 'machine')),
+        // Die Fortschreibung einer Handeingabe gilt so lange wie die Eingabe selbst.
+        'max_age_class' => in_array($baseSource, $manual, true)
+            ? 'manual'
+            : (!$derived && in_array($baseSource, $cloud, true) ? 'cloud' : 'machine'),
     ];
 }
 
@@ -3079,6 +3082,18 @@ function e3dcGetTrustedPythonInterpreter() {
 }
 
 /**
+ * Nennt die Ursache, wenn die Apache-Unit die sudoers-Dateien ausblendet.
+ * systemd ersetzt gesperrte Pfade durch Einträge ganz ohne Zugriffsrechte.
+ */
+function e3dcApacheSudoBlockMessage($path = '/etc/sudoers.d') {
+    $mode = @fileperms($path);
+    if (!is_int($mode) || ($mode & 0777) !== 0) return '';
+    return 'Das Betriebssystem sperrt dem Webserver Apache den Zugriff auf sudo (zum Beispiel Ubuntu 26.04). '
+        . 'Die Freigaben von E3DC-Control sind nicht die Ursache. '
+        . 'Das Update einmal über die Konsole ausführen; es passt die Apache-Einstellung an.';
+}
+
+/**
  * Startet ein festes argv ohne Shell und liefert Exitcode, Timeout und Signal
  * getrennt zurück. stdout/stderr werden begrenzt, damit ein fehlerhafter
  * Prozess den PHP-Worker nicht unbegrenzt belegen kann.
@@ -3238,6 +3253,9 @@ function e3dcRunArgvProcess(array $argv, $timeoutSeconds = 20.0, array $options 
         $result['error'] = 'Prozess meldete einen Fehler.';
     }
     $result['success'] = !$result['timed_out'] && $result['signal'] === 0 && $result['exit_code'] === 0;
+    if (!$result['success'] && $executable === '/usr/bin/sudo') {
+        $result['stderr'] = e3dcApacheSudoBlockMessage() ?: $result['stderr'];
+    }
     return $result;
 }
 
@@ -5654,6 +5672,7 @@ function e3dcNormalizeMatterPairingPayload($raw) {
     $fallback = [
         'isCommissioned' => false,
         'manual' => '',
+        'qr' => [],
         'diagnostic' => 'PAIRING_STATUS_UNAVAILABLE',
     ];
     if (!is_string($raw) || strlen($raw) > 16384) {
@@ -5692,9 +5711,17 @@ function e3dcNormalizeMatterPairingPayload($raw) {
         }
     }
 
+    // Der QR-Code ist nur eine Zugabe: Passt er nicht, bleibt der manuelle Code.
+    $qr = $decoded->qr ?? null;
+    if ($commissioned || !is_array($qr) || count($qr) !== 21
+        || count(array_filter($qr, fn($row): bool => is_string($row) && preg_match('/\A[01]{21}\z/', $row) === 1)) !== 21) {
+        $qr = [];
+    }
+
     return [
         'isCommissioned' => $commissioned,
         'manual' => $manual,
+        'qr' => $qr,
         'diagnostic' => '',
     ];
 }
@@ -6747,6 +6774,9 @@ function e3dcMqttHeatpumpFields(array $cfg, string $file = '/var/www/html/ramdis
 /**
  * Anzeigevertrag der OVUM-Wärmepumpe mit MIRA-Regler (wp_type=8) aus dem Block `ovum_heatpump` der Live-Daten.
  * Aufbau wie e3dcMqttHeatpumpFields. Fehlende oder zu alte Werte sind null mit Grund, nie 0.
+ * Mit eingetragenem Shelly ist dessen Summe die Leistung der Wärmepumpe (`power`), sonst die des Verdichters. Ohne
+ * gültigen Shelly-Wert ist die Leistung unbekannt; die Verdichterleistung ersetzt sie nicht. Die Leistungszahl
+ * rechnet immer mit der Verdichterleistung, denn auch die Wärmeleistung gilt ohne Heizstab.
  */
 function e3dcOvumHeatpumpFields(string $file = '/var/www/html/ramdisk/live_data_py.json', ?int $now = null): array {
     $now = $now ?? time();
@@ -6758,7 +6788,8 @@ function e3dcOvumHeatpumpFields(string $file = '/var/www/html/ramdisk/live_data_
     $number = static fn($value) => (is_int($value) || is_float($value)) && is_finite((float)$value) ? (float)$value : null;
     $ts = $number($block['ts'] ?? null);
     // Der Zeitstempel trägt Sekundenbruchteile, $now nicht: weniger als eine Sekunde voraus gilt als eben gemessen.
-    $age = $ts === null ? null : ($now - $ts > -1 ? max(0.0, $now - $ts) : $now - $ts);
+    $ageOf = static fn($ts) => $ts === null ? null : ($now - $ts > -1 ? max(0.0, $now - $ts) : $now - $ts);
+    $age = $ageOf($ts);
     $loginHint = 'am Display des MIRA-Reglers den Modbus-Login-Code ausschalten';
     $blockReason = !$block ? 'Der Live-Dienst liefert noch keine Daten der OVUM-Wärmepumpe' : null;
     if ($blockReason === null && ($block['valid'] ?? null) !== true) {
@@ -6813,6 +6844,30 @@ function e3dcOvumHeatpumpFields(string $file = '/var/www/html/ramdisk/live_data_
     $fields['cop'] = ['value' => $cop, 'valid' => $cop !== null,
         'reason' => $cop !== null ? null : 'Wärmeleistung und Leistung über 0 erforderlich',
         'label' => 'Leistungszahl ohne Heizstab (berechnet, nicht geeicht)', 'unit' => ''] + $power;
+    if (is_array($block['meter'] ?? null)) {
+        $meter = $block['meter'];
+        $meterTs = $number($meter['ts'] ?? null);
+        $meterAge = $ageOf($meterTs);
+        $value = $number($meter['power_w'] ?? null);
+        $reason = null;
+        if (($meter['valid'] ?? null) !== true || $value === null) {
+            $reason = [
+                'no_address' => 'IP-Adresse des Shelly ist ungültig',
+                'unreachable' => 'Shelly nicht erreichbar',
+                'timeout' => 'Keine Antwort des Shelly',
+                'auth_required' => 'Der Shelly verlangt ein Passwort und wird nicht gelesen',
+                'no_sum' => 'Der Shelly liefert keine Summe: nötig ist ein Shelly Pro 3EM im dreiphasigen Profil',
+                'negative_power' => 'Negative Leistung: Einbaurichtung der Stromwandler prüfen',
+                'no_sample_yet' => 'Noch keine Messung',
+            ][(string)($meter['error'] ?? '')] ?? 'Lesen des Shelly gescheitert';
+        } elseif ($meterAge === null || $meterAge < 0 || $meterAge > ($number($meter['max_age_s'] ?? null) ?? 0)) {
+            $reason = 'Messwerte veraltet';
+        }
+        $power = ['value' => $reason === null ? $value : null, 'valid' => $reason === null, 'reason' => $reason, 'ts' => $meterTs,
+            'age_s' => $meterAge, 'file_age_s' => $fileAge, 'source' => 'ovum_shelly', 'topic' => 'Shelly (nur gelesen)',
+            'label' => 'Leistung der Wärmepumpe', 'unit' => ' W'];
+        $fields = ['total_w' => $power] + $fields;
+    }
     return ['type' => 8, 'fields' => $fields, 'power' => $power];
 }
 
@@ -6833,7 +6888,9 @@ function e3dcRenderMqttHeatpump(array $contract): string {
     $note = 'Steuerung weiter über SG-Ready/Shelly bzw. extern.';
     if ($contract['type'] === 8) {
         $labels = array_map(static fn($field) => [$field['label'], $field['unit']], $contract['fields']);
-        $note = 'E3DC-Control liest diese Wärmepumpe nur und steuert sie nicht. Der Heizstab ist in der Leistung nicht enthalten; er zählt zum Hausverbrauch.';
+        $note = 'E3DC-Control liest diese Wärmepumpe nur und steuert sie nicht. ' . (isset($contract['fields']['total_w'])
+            ? 'Ihre Leistung misst der eingetragene Shelly, samt Heizstab, wenn er dahinter angeschlossen ist.'
+            : 'Der Heizstab ist in der Leistung nicht enthalten; er zählt zum Hausverbrauch.');
     }
     $html = '<section class="card mqtt-heatpump"><div class="card-body"><h2>' . $h(e3dcHeatpumpDisplayTitle($contract['type'])) . ' (nur Anzeige)</h2>'
         . '<p>' . $h($note) . '</p><div class="table-responsive"><table class="table"><thead><tr><th>Wert</th><th>Messung</th><th>Alter</th><th>Herkunft / Hinweis</th></tr></thead><tbody>';
@@ -8376,7 +8433,8 @@ function e3dcCheckCanonicalWebUpdateDrift() {
         return [
             'success' => false,
             'message' => 'Lokale Inhalte konnten nicht rein lesend geprüft werden'
-                . ($detail !== '' ? ': ' . $detail : '.'),
+                . ($detail !== '' ? ': ' . $detail : '.')
+                . (e3dcApacheSudoBlockMessage() !== '' ? "\n\n" . e3dcCommunityBootstrapCommand() : ''),
         ];
     }
     return $decoded;

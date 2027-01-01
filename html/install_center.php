@@ -248,7 +248,7 @@ function runRuntimePermissionsRepair($checkOnly = false, $confirmationToken = ''
         return [
             'success' => false,
             'error_code' => 'launcher_response_invalid',
-            'message' => 'Der Rechte-Launcher lieferte keine gültige Abschlussbestätigung.',
+            'message' => e3dcApacheSudoBlockMessage() ?: 'Der Rechte-Launcher lieferte keine gültige Abschlussbestätigung.',
             'exit_code' => $exitCode,
             'process_error' => trim((string)($process['error'] ?? '')),
         ];
@@ -290,7 +290,7 @@ function installCenterModuleConfigFields($moduleKey) {
         ['value' => 'e3dc_efy', 'label' => 'E3DC Wallbox efy'],
         ['value' => 'e3dc_easy_connect', 'label' => 'E3DC Easy Connect'],
         ['value' => 'e3dc_multi', 'label' => 'E3DC Multi Connect'],
-        ['value' => 'e3dc', 'label' => 'E3DC-Altmodus / WBchar6'],
+        ['value' => 'e3dc', 'label' => 'E3DC, älterer Eintrag (lädt wie „automatisch“)'],
         ['value' => 'dummy', 'label' => 'Dummy/Test']
     ];
     $wpTypes = [
@@ -374,6 +374,7 @@ function installCenterModuleConfigFields($moduleKey) {
             installCenterConfigField('dimplex_wpm_software', 'Dimplex WPM Software', 'text', [], '', false, 'auto / M3.21'),
             installCenterConfigField('dimplex_sg_register', 'Dimplex SG Register', 'number', [], '', false, '5167'),
             installCenterConfigField('ovum_ip', 'OVUM IP-Adresse', 'text', [], '', false, '192.0.2.90'),
+            installCenterConfigField('wp_power_meter_ip', 'OVUM: Shelly für den Gesamtverbrauch', 'text', [], 'Optional: Shelly Pro 3EM vor der ganzen Wärmepumpe, nur gelesen.', false, '192.0.2.91'),
         ]),
         'lux_live' => [
             installCenterConfigField('luxtronik', 'WP-/Verbrauchslogging', 'select', $bool),
@@ -492,27 +493,24 @@ function installCenterModuleConfigFields($moduleKey) {
             installCenterConfigField('climate_forecast_enable', 'Klima-Prognose', 'select', $bool, 'Aus gemessener Klima-Historie und Wetter-/Außentemperatur; keine Schaltbefehle.'),
         ],
         'climate_control' => [
-            installCenterConfigField('climate_control_enable', 'Klima-Status aktiv', 'select', $bool, 'Liest Toshiba read-only und schreibt den Status; keine aktiven Toshiba-Kommandos.'),
-            installCenterConfigField('climate_control_provider', 'Provider', 'select', [
-                ['value' => 'toshiba_cloud', 'label' => 'Toshiba Cloud read-only'],
+            installCenterConfigField('climate_control_enable', 'Klima-Status aktiv', 'select', $bool, 'Liest den Toshiba-Status. Geschaltet wird nur mit „Klimasteuerung“ auf „Steuern“.'),
+            installCenterConfigField('climate_control_provider', 'Verbindung', 'select', [
+                ['value' => 'toshiba_cloud', 'label' => 'Toshiba Cloud'],
                 ['value' => 'local_only', 'label' => 'Lokal vorbereitet'],
             ]),
-            installCenterConfigField('climate_control_mode', 'Modus', 'select', [
+            installCenterConfigField('climate_control_mode', 'Klimasteuerung (experimentell)', 'select', [
                 ['value' => 'off', 'label' => 'Aus'],
-                ['value' => 'manual', 'label' => 'Manuell'],
-                ['value' => 'schedule', 'label' => 'Zeitprofil'],
-            ]),
-            installCenterConfigField('climate_toshiba_cloud_enable', 'Toshiba Cloud lesen', 'select', $bool, 'Read-only-Lesepfad für Temperaturen, Sollwert und Modus. Steuerbefehle bleiben gesperrt.'),
+                ['value' => 'preview', 'label' => 'Nur anzeigen'],
+                ['value' => 'switch', 'label' => 'Steuern'],
+            ], 'Steuern: E3DC-Control schaltet Innengeräte, die auf der Klima-Seite auf „Automatik“ stehen, wirklich ein und aus. Beim ersten Schaltbefehl registriert es sich als weiteres Gerät im Toshiba-Konto, genau ein Versuch; die Toshiba-App kann danach eine neue Anmeldung verlangen.'),
+            installCenterConfigField('climate_toshiba_cloud_enable', 'Toshiba Cloud lesen', 'select', $bool, 'Liest Temperaturen, Sollwert und Betriebsart.'),
             installCenterConfigField('climate_toshiba_username', 'Toshiba Benutzer', 'password', [], 'Leer lassen = unverändert.', true),
             installCenterConfigField('climate_toshiba_password', 'Toshiba Passwort', 'password', [], 'Leer lassen = unverändert.', true),
             installCenterConfigField('climate_toshiba_device_ids', 'Toshiba Geräteauswahl', 'text', [], '', false, 'Oben, Unten'),
-            installCenterConfigField('climate_day_temp_c', 'Tag-Temperatur °C', 'number', [], '', false, '24.0'),
-            installCenterConfigField('climate_night_temp_c', 'Nacht-Temperatur °C', 'number', [], '', false, '26.0'),
-            installCenterConfigField('climate_night_start', 'Nacht ab', 'text', [], '', false, '22:00'),
-            installCenterConfigField('climate_night_end', 'Nacht bis', 'text', [], '', false, '06:00'),
-            installCenterConfigField('climate_night_eco_enable', 'Nacht Eco', 'select', $bool),
-            installCenterConfigField('climate_night_quiet_enable', 'Nacht Leise', 'select', $bool),
-            installCenterConfigField('climate_high_power_enable', 'High Power tagsüber', 'select', $bool),
+            installCenterConfigField('climate_power_source', 'Stromquelle', 'select', [
+                ['value' => 'own', 'label' => 'Autark'],
+                ['value' => 'tariff', 'label' => 'Autark, im günstigen Fenster auch Netz'],
+            ]),
         ],
         'ha' => [
             array_merge(installCenterConfigField('ha_mode', 'Cluster-Rolle', 'select', $haModes, 'Rolle über Konsole 49 wechseln. Ersatzrechner im Warm Standby halten und bei Kontaktverlust warnen.'), ['disabled' => true]),
@@ -709,6 +707,10 @@ function installCenterBuildModuleConfigPayload($moduleKey) {
         $hasValue = array_key_exists($key, $config) && (string)$config[$key] !== '';
         $field['has_value'] = $hasValue;
         $field['value'] = !empty($field['secret']) ? '' : (string)($config[$key] ?? '');
+        if ($key === 'climate_control_mode' && in_array($field['value'], ['schedule', 'control'], true)) {
+            // Frühere Werte (schedule, control) zeigen nur an; geschaltet wird allein mit switch.
+            $field['value'] = 'preview';
+        }
         $storedValue = $field['value'];
         $allowedValues = array_map(fn($opt) => (string)($opt['value'] ?? ''), $field['options'] ?? []);
         if (($field['type'] ?? '') === 'select' && $hasValue && !in_array($storedValue, $allowedValues, true)) {
@@ -898,6 +900,10 @@ function installCenterSaveModuleConfig($moduleKey, $postedValues) {
 
 function installCenterRedactText($text) {
     $text = (string)$text;
+    // Geheimnisse ohne Schlüsselname: Telegram-Bot-Adresse, Anmeldung in Adressen, Matter-Kopplungscode.
+    $text = preg_replace('~\bbot\d{5,}:[A-Za-z0-9_-]{16,}~', 'bot[redacted]', $text);
+    $text = preg_replace('~(://)[^/\s:@"\']+:[^/\s@"\']+@~', '$1[redacted]@', $text);
+    $text = preg_replace('~\bMT:[0-9A-Z.\-]{10,}|((?:pairing[ _-]?code|passcode)["\']?\W{1,4})\d[\d-]{6,}~i', '$1[redacted]', $text);
     // Auch teilmaskierte Kontonamen wie „t***@<Domain>“ (bluelink_client).
     $text = preg_replace('/[A-Z0-9._%+\-*]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', '[redacted-email]', $text);
     $locationKeys = 'odometer|mileage|kilometerstand|lat|lon|lng|long|latitude|longitude|breitengrad|laenge|länge|laengengrad|längengrad|height|hoehe|höhe|elevation|altitude';
@@ -1615,7 +1621,7 @@ function installCenterMlDockerStatus() {
     $trainingRows = installCenterSqliteCount($dbPath, 'ml_training_data');
     $dailyRows = installCenterSqliteCount($dbPath, 'daily_stats');
 
-    $forecastStatus = e3dcConsumptionForecastStatus($predictionPath);
+    $forecastStatus = e3dcConsumptionForecastStatus($predictionPath, null, loadE3dcConfig()['config']['wp_type'] ?? 0);
 
     return [
         'created_at' => date('c'),
@@ -3116,6 +3122,17 @@ function installCenterVersionMetadata() {
     ];
 }
 
+// Protokolldatei -> systemd-Unit für Dienste, die ins Journal statt in ihre Datei
+// schreiben. Quelle ist der Dienstkatalog mit dem Zustand von systemd; Docker: leer.
+function installCenterJournalLogUnits() {
+    static $units = null;
+    if ($units === null) {
+        $answer = e3dcIsDockerEnvironment() ? [] : runInstallerAction('journal_logs');
+        $units = is_array($answer['units'] ?? null) ? $answer['units'] : [];
+    }
+    return $units;
+}
+
 function installCenterDiagnosticCandidates() {
     $defaultLogs = [
         'storage_manager.log',
@@ -3210,9 +3227,23 @@ function installCenterDiagnosticCandidates() {
             'privacy' => 'Kompakter DV-Status mit Fenstern, Blockern, Wirtschaftlichkeit und Live-Kontext; sensible Konfigwerte werden maskiert.'
         ],
     ];
+    $journalUnits = installCenterJournalLogUnits();
+    foreach ($journalUnits as $base => $unit) {
+        $items[] = [
+            'id' => 'log:' . $base,
+            'label' => 'Log: ' . $base . ' (Journal)',
+            'kind' => 'log',
+            'path' => 'journalctl -u ' . $unit,
+            'journal_unit' => $unit,
+            'bundle_size' => $compactLogBytes,
+            'default' => in_array($base, $defaultLogs, true),
+            'privacy' => 'Aktuelle Journalzeilen des Dienstes; Text wird bereinigt, höchstens die letzten ca. 90 KB.'
+        ];
+    }
     foreach (glob('/var/www/html/logs/*') ?: [] as $path) {
         if (!is_file($path)) continue;
         $base = basename($path);
+        if (isset($journalUnits[$base])) continue;
         if (!preg_match('/\.(log|txt|json|jsonl|jsonl\.gz)$/i', $base)) continue;
         $isMachineLog = installCenterDiagnosticIsKnownMachineJsonlName($base);
         $size = @filesize($path) ?: 0;
@@ -3627,7 +3658,7 @@ function installCenterDiagnosticPresets($items) {
             'Installation / Update',
             'fa-screwdriver-wrench',
             'Installer, Dienste, Rechte, Web-Update und letzter Installationsjob.',
-            array_merge($defaults, [
+            array_merge($defaults, array_column(array_filter($items, fn($item) => isset($item['journal_unit'])), 'id'), [
                 'status:job',
                 'log:update.log',
                 'log:self_update_php.log',
@@ -4060,6 +4091,46 @@ function installCenterReadDiagnosticFile($path, $archiveName, $maxBytes = 90000)
     ];
 }
 
+// Letzte Journalzeilen eines Dienstes, begrenzt und bereinigt wie eine Logdatei.
+function installCenterReadDiagnosticJournal($unit, $archiveName, $maxBytes = 90000) {
+    $process = e3dcRunArgvProcess(
+        ['/usr/bin/journalctl', '-q', '-u', $unit, '-n', '2000', '--no-pager', '-o', 'short-iso'],
+        15.0,
+        ['max_output_bytes' => 4 * 1024 * 1024]
+    );
+    $text = (string)$process['stdout'];
+    $readable = trim($text) !== '';
+    $truncated = strlen($text) > $maxBytes;
+    if ($truncated) {
+        // Angeschnittene erste Zeile verwerfen, wie beim Lesen einer Logdatei.
+        $text = substr($text, -$maxBytes);
+        $newline = strpos($text, "\n");
+        $text = $newline === false ? '' : substr($text, $newline + 1);
+    }
+    if (!$readable) {
+        $reason = trim($process['stderr'] . ' ' . $process['error']);
+        $text = 'Keine lesbaren Journalzeilen: ' . $unit . ($reason !== '' ? "\n" . $reason : '') . "\n";
+    }
+    $data = installCenterRedactText($text);
+    $name = installCenterDiagnosticMachineArchiveName($archiveName, 'text', $truncated);
+    return [
+        'name' => $name,
+        'data' => $data,
+        'meta' => [
+            'archive_name' => $name,
+            'source_archive_name' => $archiveName,
+            'source_journal_unit' => $unit,
+            'source_format' => 'text',
+            'content_format' => 'text',
+            'truncated' => $truncated,
+            'max_bytes' => (int)$maxBytes,
+            'included_bytes' => strlen($data),
+            'redacted' => true,
+            'readable' => $readable,
+        ] + ($readable ? [] : ['error' => 'journal_empty_or_not_readable']),
+    ];
+}
+
 function installCenterDiagnosticReadLimit($id) {
     if ($id === 'ramdisk:storage_plan.json') return 150000;
     if (str_starts_with($id, 'log:')) return 90000;
@@ -4310,7 +4381,11 @@ function installCenterDiagnosticItemPayloadRaw($id, $context = []) {
         );
     }
     if (str_starts_with($id, 'log:')) {
-        $payload = installCenterReadDiagnosticFile('/var/www/html/logs/' . basename(substr($id, 4)), $archiveName, installCenterDiagnosticReadLimit($id));
+        $base = basename(substr($id, 4));
+        $unit = installCenterJournalLogUnits()[$base] ?? null;
+        $payload = $unit !== null
+            ? installCenterReadDiagnosticJournal($unit, $archiveName, installCenterDiagnosticReadLimit($id))
+            : installCenterReadDiagnosticFile('/var/www/html/logs/' . $base, $archiveName, installCenterDiagnosticReadLimit($id));
         $payload['meta']['id'] = $id;
         return $payload;
     }
@@ -4957,6 +5032,8 @@ if (isset($_GET['action']) && $_GET['action'] === 'check_runtime_permissions_rep
         }
         .module-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; }
         .module-card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 15px; min-height: 228px; }
+        #spareModules > summary { cursor: pointer; }
+        #spareModules[open] > summary i { transform: rotate(180deg); }
         .module-card.core { border-left: 4px solid #0d6efd; }
         .module-card.consumers { border-left: 4px solid var(--green); }
         .module-card.integrations { border-left: 4px solid #9b7cff; }
@@ -5189,7 +5266,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'check_runtime_permissions_rep
         <div class="text-secondary">Lade Installer-Status...</div>
     </div>
 
-    <?php $consumptionForecastStatus = e3dcConsumptionForecastStatus(); ?>
+    <?php $consumptionForecastStatus = e3dcConsumptionForecastStatus('/var/www/html/ramdisk/ml_prediction.json', null, loadE3dcConfig()['config']['wp_type'] ?? 0); ?>
     <div id="consumptionForecastStatus" class="installer-status mb-3" role="status">
         <strong>Verbrauchsprognose:</strong>
         <?= htmlspecialchars($consumptionForecastStatus['message'], ENT_QUOTES, 'UTF-8') ?>
@@ -5973,7 +6050,18 @@ function renderModuleQuickServiceAction(unit, state, isCore, canService, isDocke
     return '';
 }
 
-function renderModule(module, serviceInfo, diagnosis, installBlock = null) {
+// Wahlmodul, das weder installiert noch in der Konfiguration eingeschaltet ist; ohne lesbare Konfiguration bleibt es sichtbar.
+function moduleIsSpare(module, serviceInfo, diagnosis, overview) {
+    const config = (overview || {}).config || {};
+    if (!module || module.optional !== true || config.readable !== true) return false;
+    const state = statusText(module, serviceInfo, diagnosis);
+    if (state.installed || state.active) return false;
+    if (['ha', 'shadow'].includes(module.key) && config.role !== 'single') return false;
+    if (module.key === 'wallbox' && (config.wallboxes || []).some(Boolean)) return false;
+    return !(config.configured_services || []).includes(String(module.service || '').replace(/\.service$/, ''));
+}
+
+function renderModule(module, serviceInfo, diagnosis, installBlock = null, spare = false) {
     const state = statusText(module, serviceInfo, diagnosis);
     const config = diagnosis && diagnosis.config ? diagnosis.config : {};
     const unit = serviceKey(module.service_unit);
@@ -6028,17 +6116,17 @@ function renderModule(module, serviceInfo, diagnosis, installBlock = null) {
             <div class="status-row">
                 <div class="status-pill">
                     Dienst
-                    <strong class="${statusClass(state.active, state.installed)}">${state.active ? 'aktiv' : (state.installed ? 'inaktiv' : 'fehlt')}</strong>
+                    <strong class="${spare ? 'text-secondary' : statusClass(state.active, state.installed)}">${state.active ? 'aktiv' : (state.installed ? 'inaktiv' : (spare ? 'nicht eingerichtet' : 'fehlt'))}</strong>
                     <span class="text-secondary">${esc(state.raw)}</span>
                 </div>
                 <div class="status-pill">
                     Daten
-                    <strong class="${statusClass(state.fresh, state.age !== null && state.age !== undefined)}">${state.fresh ? 'frisch' : (state.age !== null && state.age !== undefined ? 'alt' : 'kein Signal')}</strong>
+                    <strong class="${spare ? 'text-secondary' : statusClass(state.fresh, state.age !== null && state.age !== undefined)}">${state.fresh ? 'frisch' : (state.age !== null && state.age !== undefined ? 'alt' : 'kein Signal')}</strong>
                     <span class="text-secondary">${state.age !== null && state.age !== undefined ? `${state.age}s` : 'keine Datei'}</span>
                 </div>
                 <div class="status-pill">
                     Konfig
-                    <strong class="${statusClass(state.cfgOk, true)}">${state.cfgOk ? 'OK' : 'offen'}</strong>
+                    <strong class="${spare ? 'text-secondary' : statusClass(state.cfgOk, true)}">${state.cfgOk ? 'OK' : 'offen'}</strong>
                     <span class="text-secondary">${configKeyText.length ? esc(configKeyText.join(', ')) : 'keine Pflichtfelder'}</span>
                 </div>
             </div>
@@ -8263,6 +8351,8 @@ function showSetupOverview(data) {
 function openModuleCard(moduleKey) {
     const card = Array.from(document.querySelectorAll('.module-card')).find(item => item.dataset.module === moduleKey);
     if (!card) return;
+    const spare = card.closest('#spareModules');
+    if (spare) spare.open = true;
     card.scrollIntoView({behavior: 'smooth', block: 'center'});
     card.classList.add('setup-focus');
     window.setTimeout(() => card.classList.remove('setup-focus'), 2600);
@@ -8275,17 +8365,19 @@ async function loadInstallCenter() {
     const setupOverview = loadJson('install_center.php?action=setup_overview')
         .then(result => result && result.success === true ? result : null).catch(() => null);
     if (setupBox) setupBox.textContent = 'Lade Einrichtungsstand...';
+    const spareOpen = document.getElementById('spareModules')?.open === true;
     root.classList.add('skeleton');
     installerBox.classList.add('skeleton');
     installerBox.innerHTML = '<div class="text-secondary">Lade Installer-Status...</div>';
     root.innerHTML = '<div class="module-grid"><div class="module-card"><div class="text-secondary">Lade Modulkatalog...</div></div></div>';
     try {
-        const [status, catalog, diagnosis, services, readiness] = await Promise.all([
+        const [status, catalog, diagnosis, services, readiness, overview] = await Promise.all([
             loadJson('install_center.php?action=installer_status'),
             loadJson('install_center.php?action=catalog'),
             loadJson('install_center.php?action=diagnosis'),
             loadJson('service_control.php?action=status_all'),
-            loadJson('install_center.php?action=install_module_dry_run').catch(() => ({install_dry_run: {}}))
+            loadJson('install_center.php?action=install_module_dry_run').catch(() => ({install_dry_run: {}})),
+            setupOverview
         ]);
         installerBox.innerHTML = renderInstallerStatus(status);
         applyRuleCalmDockerDefault(status);
@@ -8297,7 +8389,13 @@ async function loadInstallCenter() {
         installCenterDiagnosis = diag;
         installCenterReadiness = readinessMap;
         const grouped = {};
+        const spareCards = [];
         Object.values(modules).forEach(module => {
+            const service = serviceMap[serviceKey(module.service_unit)];
+            if (moduleIsSpare(module, service, diag[module.key], overview)) {
+                spareCards.push(renderModule(module, service, diag[module.key], readinessMap[module.key], true));
+                return;
+            }
             const group = module.group || 'system';
             if (!grouped[group]) grouped[group] = [];
             grouped[group].push(module);
@@ -8312,8 +8410,11 @@ async function loadInstallCenter() {
             });
             html += '</div>';
         }
+        if (spareCards.length) {
+            html += `<details id="spareModules" class="mt-4"${spareOpen ? ' open' : ''}><summary class="group-heading"><i class="fas fa-chevron-down"></i>Weitere Module (nicht eingerichtet): ${spareCards.length}</summary><div class="module-grid">${spareCards.join('')}</div></details>`;
+        }
         root.innerHTML = html || '<div class="module-card">Keine Module gefunden.</div>';
-        setupOverview.then(overview => showSetupOverview({overview, modules, diagnosis: diag, services: serviceMap, readiness: readinessMap, launcherReady: status.write_actions_enabled === true}));
+        showSetupOverview({overview, modules, diagnosis: diag, services: serviceMap, readiness: readinessMap, launcherReady: status.write_actions_enabled === true});
     } catch (err) {
         root.innerHTML = `<div class="alert alert-danger">Installationszentrale konnte nicht geladen werden: ${esc(err.message)}</div>`;
         installerBox.innerHTML = `<div class="bad"><i class="fas fa-triangle-exclamation me-1"></i>Installer-Status konnte nicht geladen werden: ${esc(err.message)}</div>`;

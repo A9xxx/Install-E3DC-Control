@@ -408,11 +408,11 @@ nicht zu einer belegten P50-Prognose.
 
 ## Konfiguration prüfen
 
-1. Im Konfigurationseditor den Bereich **PV und Prognose** öffnen.
+1. Im Config-Editor unter „Peripherie › Erzeuger“ die Seiten „PV-Anlage: Dachflächen“ und
+   „PV-Anlage: Wechselrichter, Strings und Solcast“ öffnen.
 2. Anlagenleistung, Flächen und Datenquelle prüfen.
-3. Den angebotenen Verbindungstest ausführen.
-4. Im Dashboard Zeitstempel und Datenquelle kontrollieren.
-5. Nach einer Änderung mindestens einen vollständigen Aktualisierungszyklus
+3. Im Dashboard Zeitstempel und Datenquelle kontrollieren.
+4. Nach einer Änderung mindestens einen vollständigen Aktualisierungszyklus
    abwarten.
 
 ## Datenschutzgerechte Diagnose

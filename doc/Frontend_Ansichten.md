@@ -170,10 +170,9 @@ Beide Ansichten verwenden beim Beobachten dieselben Namen: „PV (Speicher folgt
 
 Jeder konfigurierte, nicht deaktivierte Ladepunkt verwendet denselben
 Regelkern. Seine Betriebsart bleibt je Ladepunkt wählbar. Die Seite
-„Wallbox“ zeigt auch in der mobilen Ansicht eine kurze Meldung je Ladepunkt,
-wenn dessen Status einen Fehler, eine elektrische Grenze oder ein nicht
-angenommenes Ladeangebot meldet. Fehlt allein die PV-Aufteilung, zeigt die
-Seite „Wartet auf PV-Aufteilung“. Beide Ansichten zeigen eine gespeicherte
+„Wallbox“ und die Wallbox-Kachel der Startseite nennen auch in der mobilen
+Ansicht je Ladepunkt in einem Satz, warum das Auto lädt oder nicht. Fehlt allein
+die PV-Aufteilung, heißt es „Wartet auf Sonne“ mit einem Hinweis darauf. Beide Ansichten zeigen eine gespeicherte
 Pause und die Ladepunktsperre bereits beim Öffnen. Die Speicherkarte zeigt
 den Hinweis auf die Notstromreserve.
 Die Ladekurvenkarte nennt den „WB-Entladungsschutz“ sowohl bei gesetzter

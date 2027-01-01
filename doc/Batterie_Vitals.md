@@ -56,11 +56,8 @@ Wenn keine Daten erscheinen:
 <VENV_PATH>/bin/python3 <INSTALL_PATH>/Installer/vital_stats.py --once
 ```
 
-Logs liegen unter:
-
-```text
-/var/www/html/logs/
-```
+Eine Fehlermeldung des Abrufs zeigt die Seite der Batterie-Vitalwerte selbst; der Konsolentest gibt
+sie ebenfalls aus.
 
 ## SOH-Quelle und Näherung
 

@@ -1,6 +1,8 @@
 # Smart Home Matter Bridge
 
-Die Matter-Bridge bringt Live-Werte und einfache Schaltzustände von E3DC-Control lokal in Apple Home, Google Home und andere Matter-fähige Smart-Home-Systeme. Sie ist eine lokale, nicht zertifizierte read-only Statusintegration und arbeitet ohne Cloud.
+Die Matter-Bridge meldet fünf einfache Ein/Aus-Signale von E3DC-Control lokal an Apple Home, Google Home und andere Matter-fähige Smart-Home-Systeme. Sie ist eine lokale, nicht zertifizierte read-only Statusintegration und arbeitet ohne Cloud. Die Funktion ist experimentell und ab Werk ausgeschaltet.
+
+Für Zahlenwerte wie Leistung, Ladestand oder Preis ist Home Assistant über MQTT der Hauptweg, siehe [Smart Home, MQTT und WebSockets](Smart_Home_Mqtt_Websockets.md).
 
 ## Datenfluss
 
@@ -12,7 +14,9 @@ Die Bridge nutzt die bestehenden Live-Daten aus der V4-Architektur. Sie liest ke
 
 ## Aktivierung
 
-Aktiviere Matter im Config-Editor. Gespeichert wird in:
+Im Config-Editor „Matter Bridge aktivieren“ einschalten und speichern. Danach den Dienst über den Einrichtungsplan der
+Installationszentrale einrichten, ersatzweise im Installer unter **7) Expertenmenü → 45) Smart Home Matter Bridge**. Die
+Matter-Seite mit dem Kopplungscode öffnet sich anschließend über das Matter-Symbol im Dashboard. Gespeichert wird in:
 
 ```text
 /var/www/html/data/e3dc_v4.json
@@ -41,8 +45,25 @@ optionale Matter-Modul auf einem älteren System gestartet wird.
 
 ## Bestehende Kopplungen bei Aktualisierungen
 
-Die Aktualisierung auf Matter.js `0.12.6` bleibt bewusst auf der kompatiblen
-Matter.js-Geräte-API und verwendet den vorhandenen Storage weiter. Sie löscht
+Die Bridge verwendet den vorhandenen Matter-Speicher weiter. Bestehende
+Kopplungen bleiben gültig; eine neue Kopplung ist nicht nötig.
+
+Bis Version 5.6.7 erschienen drei Steckdosen („E3DC Wallbox aktiv“, „E3DC PV
+produziert“, „E3DC Einspeisung aktiv“). Sie entfallen. An ihre Stelle treten
+fünf Kontaktsensoren mit eigenem Namen. Automationen, die eine der alten
+Steckdosen verwenden, bitte mit dem passenden Sensor neu anlegen:
+
+| Bisher | Jetzt |
+| --- | --- |
+| E3DC Wallbox aktiv | Auto lädt |
+| E3DC PV produziert | Sonne liefert |
+| E3DC Einspeisung aktiv | Überschuss vorhanden |
+
+Zeigt eine App die Sensoren nach dem Update nicht an, zuerst die App und die
+Steuerzentrale (etwa HomePod, Nest Hub oder Echo) neu starten. Erst wenn das
+nicht hilft, die Bridge in der App entfernen und neu koppeln.
+
+Die Geräte-API von Matter.js `0.12.6` bleibt unverändert. Eine Aktualisierung löscht
 keine Kopplungen und verlangt keinen Werksreset. Für einen bewusst gewünschten
 Neustart der Kopplung verwende ausschließlich **Auf Kopplung zurücksetzen** auf
 der Matter-Seite; lösche `matter-storage` oder die Pairingdatei nicht manuell.
@@ -111,6 +132,10 @@ sudo mv --no-clobber -- "<gemeldeter-pfad>" "<gemeldeter-pfad>.admin-YYYYMMDD-HH
 Lösche den Bestand nicht und ändere Eigentümer oder Modi nicht auf Verdacht.
 Löse nach der Umbenennung den bestätigten Reset erneut aus.
 
+Solange die Bridge nicht gekoppelt ist, zeigt die Matter-Seite einen QR-Code und
+den manuellen Code. Den QR-Code zeichnet die Bridge selbst; der Kopplungscode
+wird nicht ins Internet übertragen. Fehlt der QR-Code, genügt der manuelle Code.
+
 Die Matter-Seite liest den sichtbaren Kopplungsstatus begrenzt und ohne
 Symlink-Folge. Eine fehlende, zu große oder schematisch ungültige Pairingdatei
 wird nicht als gültige Kopplung dargestellt und blockiert die Seite nicht.
@@ -166,22 +191,54 @@ docker restart e3dc-control
 docker exec e3dc-control tail -f /var/www/html/logs/matter_bridge.log
 ```
 
-## Verfügbare Entitäten
+## Signale
 
-Die Bridge stellt aktuell genau drei virtuelle, ausschließlich lesende
-Statusschalter bereit:
+Jedes Signal ist ein eigener Kontaktsensor hinter der Bridge. **Offen** heißt:
+Das Signal ist an. **Geschlossen** heißt: Das Signal ist aus. Kontaktsensoren
+lassen sich nicht schalten und erzeugen keinen Befehl an die Anlage.
 
-- `E3DC Wallbox aktiv`: EIN bei gemessener Wallboxleistung über 50 W.
-- `E3DC PV produziert`: EIN bei gemessener PV-Leistung über 500 W.
-- `E3DC Einspeisung aktiv`: EIN bei gemessener Netzeinspeisung über 500 W.
+| Signal | Bedeutung | An ab | Aus bis |
+| --- | --- | --- | --- |
+| Überschuss vorhanden | Sonnenstrom ist übrig, nachdem Haus und Hausakku laut Ladeplan versorgt sind. | 500 W | 200 W |
+| Strom günstig | Der Strompreis ist im Vergleich zu den bekannten Stunden niedrig. | günstige Stunde beginnt | günstige Stunde endet |
+| Hausakku voll | Der Hausakku ist fast ganz geladen. | 98 % | 95 % |
+| Auto lädt | An der Wallbox wird geladen. | 500 W | 100 W |
+| Sonne liefert | Die PV-Anlage erzeugt Strom. | 500 W | 300 W |
 
-Die Schalter zeigen Zustände an. Eine Betätigung in Apple Home, Google Home
-oder einem anderen Matter-System erzeugt keinen Wallbox-, PV- oder
-Netzsteuerbefehl. Weitere Entitäten wie Hausverbrauch, Batterie-SoC,
-Wärmepumpe oder Notstrom werden in dieser Version nicht bereitgestellt.
+- **Ruhiges Schalten:** Ein Signal wechselt erst, wenn der neue Zustand fünf
+  Minuten ohne Unterbrechung anhält. Eine kurze Wolke schaltet also nichts um.
+  Nur direkt nach dem Start der Bridge gilt der erste Messwert sofort.
+- **Fehlende Werte:** Ohne aktuelle Werte behält ein Signal seinen Zustand eine
+  Minute lang. Danach steht es auf „geschlossen“, und die App zeigt den Sensor
+  als nicht erreichbar.
+- **Überschuss vorhanden** ist für kleine Verbraucher bis etwa 300 W gedacht.
+  Größere brauchen den Überschuss selbst auf und schalten dann häufig. Das
+  Signal verwendet die Werte, die der MQTT-Hub als „Freigabe Verbraucher“ und
+  „Verfügbarer Überschuss“ an Home Assistant meldet; der kleinere von beiden
+  zählt. Der MQTT-Hub muss dafür nicht eingeschaltet sein.
+- **Strom günstig** ist an, wenn der aktuelle Preis zum günstigsten Viertel der
+  bekannten Stunden gehört oder nahe am Tagestief liegt. Bei Tarifen mit festen
+  Stufen gilt die günstige Stufe. Der Vergleich ist relativ: Auch an einem
+  teuren Tag gibt es günstige Stunden. Bei Festpreis und bei nur einer
+  Tarifstufe bleibt das Signal aus. Es unterscheidet sich von „Preisfenster
+  aktiv“ in Home Assistant, das nur den Negativpreis-Boost meldet.
+
+Leistung, Ladestand und Preise überträgt die Bridge nicht. Dafür ist Home
+Assistant über MQTT vorgesehen.
+
+### Beispiel: Lüfter bei Überschuss
+
+Voraussetzung ist eine Steuerzentrale der jeweiligen Plattform, etwa ein
+HomePod, Nest Hub oder Echo. In der Smart-Home-App zwei Automationen anlegen:
+
+1. Wenn der Sensor „Überschuss vorhanden“ **öffnet**, den Lüfter einschalten.
+2. Wenn der Sensor „Überschuss vorhanden“ **schließt**, den Lüfter ausschalten.
+
+Nicht jede Plattform bietet Kontaktsensoren in
+jeder App-Version als Auslöser an.
 
 ## Hinweise
 
 - Matter ist lokal und reagiert empfindlich auf mDNS/IPv6/Firewall-Probleme.
 - Wenn ein Gerät nicht auftaucht, zuerst `avahi-daemon` und den Matter-Dienst prüfen.
-- Die stabile MQTT-Integration bleibt für Home Assistant weiterhin die robustere Option.
+- Für Home Assistant ist die MQTT-Integration der Hauptweg.

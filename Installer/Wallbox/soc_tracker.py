@@ -49,10 +49,10 @@ SESSION_ESTIMATE_RISE_LIMIT_PP = 20.0
 # Verbraucher nutzen eine Sitzungsschätzung nur, solange der laufende Tracker sie
 # bestätigt; ein angehaltener Tracker entwertet sie nach dieser Frist.
 SESSION_ESTIMATE_CONFIRM_MAX_AGE_S = 300
-# Steckt das Auto und lädt nicht, gilt der letzte gültige Cloudwert dieser
-# Stecksession weiter, auch nach Ablauf seiner Frist: Es ist keine Energie
-# geflossen, der Stand kann sich nicht geändert haben. Bis zu dieser Energie
-# seit dem Anker (Wh, gleiche Grenze wie „interpoliert“) gilt „keine Ladung“.
+# Steckt das Auto, gilt der letzte gültige Cloudwert dieser Stecksession weiter,
+# auch nach Ablauf seiner Frist; geladene Energie wird aufgerechnet, regelwirksam
+# bis SESSION_ESTIMATE_RISE_LIMIT_PP. Bis zu dieser Energie seit dem Anker (Wh,
+# gleiche Grenze wie „interpoliert“) gilt „keine Ladung“.
 IDLE_HOLD_MAX_WH = 20.0
 SOC_ESTIMATE_RISE_LIMIT_REASON = "soc_estimate_rise_limit"
 SOC_ANCHOR_HISTORY_INCOMPLETE_REASON = "soc_anchor_history_incomplete"
@@ -207,7 +207,8 @@ def vehicle_soc_source_contract(source):
 
     if derived:
         kind = "estimated"
-        max_age_class = "machine"
+        # Die Fortschreibung einer Handeingabe gilt so lange wie die Eingabe selbst.
+        max_age_class = "manual" if base_source in CONFIRMED_MANUAL_SOC_SOURCES else "machine"
     elif base_source in CONFIRMED_MANUAL_SOC_SOURCES:
         kind = "manual"
         max_age_class = "manual"
@@ -606,7 +607,7 @@ def _tracker_anchor_state_valid(
     vehicle_key=None,
     meter_estimation=False,
     session_continuation=False,
-    idle_hold=False,
+    cloud_hold=False,
 ):
     """Prüft einen gespeicherten Trackeranker ohne Zeit-/Wertimputation.
 
@@ -615,9 +616,8 @@ def _tracker_anchor_state_valid(
     bestätigte Stecksession, die Zählerkontinuität und die Profilbindung
     bereits geprüft; die Regelwirkung begrenzt dann der Anstieg seit dem Anker.
 
-    ``idle_hold`` hebt die Altersgrenze eines Cloud-Ankers auf, solange das
-    Auto steckt und seit dem Anker keine Ladung stattfand
-    (``_cloud_anchor_idle_hold``). Alle übrigen Prüfungen bleiben.
+    ``cloud_hold`` hebt die Altersgrenze eines Cloud-Ankers auf, solange das
+    Auto steckt (``_cloud_anchor_session_hold``). Alle übrigen Prüfungen bleiben.
     """
 
     if not isinstance(state, dict):
@@ -668,7 +668,7 @@ def _tracker_anchor_state_valid(
                 and meter_estimation
                 and source_text in VEHICLE_CLOUD_SOC_SOURCES
             )
-            or (idle_hold and source_text in VEHICLE_CLOUD_SOC_SOURCES)
+            or (cloud_hold and source_text in VEHICLE_CLOUD_SOC_SOURCES)
         )
         and (
             state.get("soc_rule_confirmed") is True
@@ -695,19 +695,17 @@ def _cloud_anchor_energy_wh(state, meter_wh):
     return delivered
 
 
-def _cloud_anchor_idle_hold(state, now, config, meter_wh, charging):
-    """True, wenn ein abgelaufener Cloud-Anker wegen fehlender Ladung weitergilt.
+def _cloud_anchor_session_hold(state, now, config, meter_wh, charging, capacity_kwh):
+    """True, wenn ein abgelaufener Cloud-Anker in dieser Stecksession weitergilt.
 
     Der Anker gehört zu dieser Stecksession (Anker und Fahrzeug stammen aus
-    einer offenen Session, Abstecken schließt sie und entfernt den Anker). Er
-    bleibt gültig, solange er abgelaufen ist, das Auto nicht lädt, seit dem
-    Anker keine Energie floss und keine Ladung vermerkt ist. Ein neuer
+    einer offenen Session, Abstecken schließt sie und entfernt den Anker).
+    Geladene Energie wird aufgerechnet; dafür braucht es die Akkukapazität.
+    Ohne Kapazität gilt der Anker nur, solange keine Energie floss. Ein neuer
     Cloudwert ersetzt den Anker ohnehin; ohne Anker gibt es nichts zu halten.
     """
 
-    if not isinstance(state, dict):
-        return False
-    if state.get("session_closed") is True or state.get("charged_since_anchor") is True:
+    if not isinstance(state, dict) or state.get("session_closed") is True:
         return False
     source = str(state.get("anchor_source") or "").strip().lower()
     if source not in VEHICLE_CLOUD_SOC_SOURCES:
@@ -718,6 +716,10 @@ def _cloud_anchor_idle_hold(state, now, config, meter_wh, charging):
         or now - anchor_ts <= vehicle_soc_max_age_s(source, config)
     ):
         return False
+    if state.get("charged_since_anchor") is True:
+        return False
+    if capacity_kwh > 0.0:
+        return True
     return not charging and _cloud_anchor_energy_wh(state, meter_wh) <= IDLE_HOLD_MAX_WH
 
 
@@ -1471,6 +1473,12 @@ def _openwb_pro_status_anchor_sample(status, profile_aliases, config, now):
     )
 
 
+def _cloud_zero_contradicts_session(soc, source, anchor_soc):
+    """Gesteckt fällt ein echter Ladestand nicht auf genau 0 %: bekannter Fehler der Hersteller-Cloud."""
+    return (soc == 0 and str(source or "").strip().lower() in VEHICLE_CLOUD_SOC_SOURCES
+            and _safe_float(anchor_soc, 0.0) > 0.0)
+
+
 def _session_correction_soc_bounds(anchor, meter_wh):
     """Physikalisch mögliche SoC-Spanne einer Korrektur in derselben Stecksession.
 
@@ -1601,6 +1609,10 @@ def _openwb_pro_live_soc_candidates(config, wb_id, selected_id, profile_aliases,
                 # Ohne Messzeitpunkt im Fahrzeug lässt sich die seither geladene
                 # Energie nicht bestimmen: keine Fortschreibung aus diesem Wert.
                 diagnostics["cloud_sample_time_unknown"] = True
+            continue
+        if session_correction and _cloud_zero_contradicts_session(
+            truth_sample["soc"], truth_sample["source"], session_anchor.get("soc"),
+        ):
             continue
         if cloud_unplugged and (
             str(truth_sample["source"]).strip().lower() not in VEHICLE_CLOUD_SOC_SOURCES
@@ -1733,6 +1745,8 @@ def _openwb_pro_profile_binding(config, wb_id, status, selected_id, now=None,
         session_meter_wh=meter_wh,
         session_diagnostics=session_diagnostics,
     )
+    current_soc = (status_sample or fallback_sample or {}).get("soc")
+    candidates = [c for c in candidates if not _cloud_zero_contradicts_session(c[1], c[2], current_soc)]
     if session_diagnostics.get("soc_contradiction"):
         # Fail-closed wie eine widersprüchliche Fahrzeugzuordnung: weder die
         # Korrektur noch die bisherige Fortschreibung dieser Session gelten.
@@ -2398,9 +2412,19 @@ class VehicleSocTracker:
         if not selected_id or selected_id.lower() in NO_VEHICLE_IDS:
             return None
         now = time.time()
+        # Ein Profil mit eigener Kennung findet sein Auto über die Cloud-Zuordnung.
+        profile = _unique_saved_profile(selected_id) or {}
+        cloud_id = _compact_id(profile.get("cloud_vehicle_id"))
+        if sum(cloud_id in _compact_aliases(car) for car in _load_saved_cars()) != 1:
+            cloud_id = ""
         for vehicle in _load_live_vehicles():
+            linked = bool(
+                cloud_id
+                and cloud_id in _compact_aliases(vehicle)
+                and not _matches_vehicle(vehicle, selected_id)
+            )
             legacy_slot_binding = bool(
-                _record_matches_selected_vehicle(vehicle, selected_id)
+                (linked or _record_matches_selected_vehicle(vehicle, selected_id))
                 and _configured_vehicle_binding_unique(
                     config,
                     wb_id,
@@ -2409,7 +2433,7 @@ class VehicleSocTracker:
             )
             if (
                 not isinstance(vehicle, dict)
-                or not _matches_vehicle(vehicle, selected_id)
+                or not (linked or _matches_vehicle(vehicle, selected_id))
                 or not _record_wallbox_binding_valid(
                     vehicle,
                     wb_id,
@@ -2430,7 +2454,7 @@ class VehicleSocTracker:
                 "ts": sample["source_ts"],
                 "source": sample["source"],
                 "soc_rule_confirmed": True,
-                "car_id": str(vehicle.get("id") or selected_id).strip(),
+                "car_id": str((profile if linked else vehicle).get("id") or selected_id).strip(),
                 "vehicle_id": str(vehicle.get("vehicle_id") or vehicle.get("cloud_vehicle_id") or "").strip(),
                 "name": str(vehicle.get("name") or "").strip(),
                 "capacity_kwh": _safe_float(vehicle.get("capacity_kwh", vehicle.get("capacity")), 0.0),
@@ -2634,6 +2658,14 @@ class VehicleSocTracker:
         )
         connected = _status_connected(status)
         charging = _status_power_w(status) > 500.0
+        if (
+            not is_openwb_pro and connected and sample
+            and state.get("session_closed") is not True
+            and state.get("soc_rule_confirmed") is True
+            and state.get("vehicle_key") == _compact_id(sample.get("car_id") or sample.get("vehicle_id"))
+            and _cloud_zero_contradicts_session(sample.get("soc"), sample.get("source"), state.get("anchor_soc"))
+        ):
+            sample = None
         if profile_binding:
             meter_wh = profile_binding.get("meter_wh")
             meter_source = str(profile_binding.get("meter_source") or "")
@@ -2675,15 +2707,15 @@ class VehicleSocTracker:
         source_newer = False
         if sample:
             source_newer = _timestamp(sample.get("ts"), 0.0) > _timestamp(state.get("anchor_sample_ts"), 0.0) + 1.0
-        # Das Auto steckt und lädt nicht, der Cloudwert ist abgelaufen und kein
-        # neuer da: der letzte Stand dieser Stecksession gilt weiter.
-        idle_hold = bool(
+        # Das Auto steckt, der Cloudwert ist abgelaufen und kein neuer da: der
+        # letzte Stand dieser Stecksession gilt weiter, plus geladene Energie.
+        cloud_hold = bool(
             not is_openwb_pro
             and connected
             and sample is None
             and not meter_reset
             and not car_changed
-            and _cloud_anchor_idle_hold(state, now, config, meter_wh, charging)
+            and _cloud_anchor_session_hold(state, now, config, meter_wh, charging, capacity)
         )
         state_anchor_valid = _tracker_anchor_state_valid(
             state,
@@ -2693,7 +2725,7 @@ class VehicleSocTracker:
             vehicle_key=vehicle_key,
             meter_estimation=is_openwb_pro and profile_binding is not None,
             session_continuation=session_continuation,
-            idle_hold=idle_hold,
+            cloud_hold=cloud_hold,
         )
         if state_anchor_valid and connected and not is_openwb_pro:
             _repair_confirmed_manual_profile_binding(state, selected_id, wb_id)
@@ -2775,10 +2807,10 @@ class VehicleSocTracker:
                 in VEHICLE_CLOUD_SOC_SOURCES
                 and (charging or _cloud_anchor_energy_wh(state, meter_wh) > IDLE_HOLD_MAX_WH)
             ):
-                # Ladung seit dem Anker: der abgelaufene Cloudwert gilt auch
-                # nach Ladeende nicht mehr weiter (nur ein neuer Cloudwert).
+                # Ladung seit dem Anker ohne bekannte Akkukapazität: Der Stand
+                # lässt sich nicht fortschreiben, nur ein neuer Cloudwert gilt.
                 state["charged_since_anchor"] = True
-                if state.pop("idle_hold_since", None) is not None:
+                if state.pop("cloud_hold_since", None) is not None:
                     self._end_idle_hold(wb_id, now)
                 self._save_state(wb_id, state)
             self._mark_tracker_not_current(
@@ -2796,7 +2828,7 @@ class VehicleSocTracker:
             vehicle_key=vehicle_key,
             meter_estimation=is_openwb_pro and profile_binding is not None,
             session_continuation=session_continuation,
-            idle_hold=idle_hold,
+            cloud_hold=cloud_hold,
         ):
             return None
 
@@ -2839,7 +2871,14 @@ class VehicleSocTracker:
             state["anchor_meter_wh"] = 0.0 if anchor_at_start else meter_wh
             state["anchor_meter_basis"] = "native_session_first_valid"
         last_update = _timestamp(state.get("last_update_ts"), now)
-        if not native_session_energy and not raw_cloud_only and charging and now > last_update:
+        # Native Box: Es zählt die Sitzungsenergie; nur solange sie beim Laden
+        # fehlt, überbrückt die gemessene Leistung.
+        if (
+            (not native_session_energy or meter_wh is None)
+            and not raw_cloud_only
+            and charging
+            and now > last_update
+        ):
             dt_s = min(max(0.0, now - last_update), 300.0)
             power_w = _status_power_w(status)
             if power_w > 50.0 and dt_s > 0.0:
@@ -2851,24 +2890,15 @@ class VehicleSocTracker:
             meter_delta_wh = max(0.0, meter_wh - _safe_float(anchor_meter, 0.0))
             state["last_meter_wh"] = meter_wh
             state["meter_source"] = meter_source
-        delivered_wh = (meter_delta_wh if native_session_energy else
-            0.0 if raw_cloud_only else max(
-                meter_delta_wh, _safe_float(state.get("power_integrated_wh"), 0.0),
-            ))
+        delivered_wh = 0.0 if raw_cloud_only else max(
+            meter_delta_wh, _safe_float(state.get("power_integrated_wh"), 0.0),
+        )
         if native_session_energy:
-            state["power_integrated_wh"] = meter_delta_wh
+            state["power_integrated_wh"] = delivered_wh
 
         state["wb"] = wb_id
         state["connected"] = connected
         state["charging"] = charging
-        if (
-            charging
-            and not is_openwb_pro
-            and str(state.get("anchor_source") or "").strip().lower() in VEHICLE_CLOUD_SOC_SOURCES
-        ):
-            # Ladung seit dem Cloud-Anker, auch wenn die Energie nicht sichtbar wird
-            # (ungültige Sitzungsenergie): kein Halten nach Ablauf der Frist.
-            state["charged_since_anchor"] = True
         state["last_update_ts"] = now
         state["capacity_kwh"] = None if raw_cloud_only else capacity
         if is_openwb_pro:
@@ -2892,7 +2922,7 @@ class VehicleSocTracker:
                 _safe_float(state.get("anchor_soc"), 0.0)
                 + (delivered_wh / 1000.0) * efficiency / capacity * 100.0
             )
-        elif idle_hold:
+        elif cloud_hold:
             # Ohne Profilkapazität gibt es keine Fortschreibung; ohne Ladung
             # braucht der gehaltene Cloudwert auch keine.
             estimated_soc = _clamp_percent(state.get("anchor_soc"))
@@ -2905,7 +2935,7 @@ class VehicleSocTracker:
         # Ohne Cloudkorrektur ist die Fortschreibung nur bis zur Anstiegsgrenze
         # regelwirksam; darüber bleibt sie Anzeige („geschätzt, unbestätigt“).
         rise_limited = bool(
-            session_continuation
+            (session_continuation or cloud_hold)
             and not raw_cloud_only
             and estimated_soc is not None
             and rise_pp > SESSION_ESTIMATE_RISE_LIMIT_PP
@@ -2918,22 +2948,22 @@ class VehicleSocTracker:
             and float(now) - _timestamp(state.get("anchor_sample_ts"), 0.0)
             <= vehicle_soc_max_age_s(state.get("anchor_source"), config)
         )
-        if idle_hold:
+        if cloud_hold:
             # Ohne Ladung seit dem Anker bleibt der Cloudwert ein Rohwert, auch
             # wenn der Zählerverlauf zu Beginn unvollständig war.
-            fresh_cloud_raw = True
-            if state.get("idle_hold_since") is None:
-                state["idle_hold_since"] = now
+            fresh_cloud_raw = fresh_cloud_raw or delivered_wh <= IDLE_HOLD_MAX_WH
+            if state.get("cloud_hold_since") is None:
+                state["cloud_hold_since"] = now
                 logger.info(
-                    "[WB%d] Fahrzeug-SoC-Tracker: Das Auto steckt und lädt nicht; der letzte "
-                    "Fahrzeugwert (%.0f %% von %s) gilt weiter, bis es lädt, abgesteckt wird "
+                    "[WB%d] Fahrzeug-SoC-Tracker: Kein neuer Fahrzeugwert; der letzte "
+                    "(%.0f %% von %s) gilt weiter, plus geladene Energie, bis abgesteckt wird "
                     "oder ein neuer Wert kommt.",
                     wb_id,
                     _safe_float(state.get("anchor_soc"), 0.0),
                     time.strftime("%H:%M", time.localtime(_timestamp(state.get("anchor_sample_ts"), now))),
                 )
         else:
-            state.pop("idle_hold_since", None)
+            state.pop("cloud_hold_since", None)
         history_incomplete = history_incomplete and not fresh_cloud_raw
         display_only = rise_limited or history_incomplete
         display_only_reason = (
@@ -2978,7 +3008,7 @@ class VehicleSocTracker:
         derived_source = bool(
             delivered_wh > 20.0
             or (session_continuation and not raw_cloud_only and raw_age_expired)
-            or (idle_hold and raw_age_expired)
+            or (cloud_hold and raw_age_expired)
         )
         source = f"{ESTIMATED_PREFIX}_from_{raw_source}" if derived_source else raw_source
         age_contract = vehicle_soc_age_contract(source, config)
@@ -3038,13 +3068,13 @@ class VehicleSocTracker:
         }
         if is_openwb_pro:
             result["capacity_reason"] = profile.get("capacity_reason")
-        if idle_hold and result.get("soc_profile_bound") is not True:
-            # Der gehaltene Rohwert nutzt kein Profil (keine Energie, keine
-            # Fortschreibung); er behauptet deshalb keine Profilbindung. Der Planer
+        if cloud_hold and result.get("soc_profile_bound") is not True:
+            # Der gehaltene Cloudwert gehört zum gesteckten Auto, nicht zu einem
+            # Profil; er behauptet deshalb keine Profilbindung. Der Planer
             # verwirft jeden Datensatz mit „soc_profile_bound: false“ und fiele sonst
             # auf 0 % zurück (die ursprüngliche Ursache; Feldfalltest rot ohne diese Zeile).
             result.pop("soc_profile_bound", None)
-        if (session_continuation or idle_hold) and derived_source:
+        if (session_continuation or cloud_hold) and derived_source:
             # Sitzungsvertrag: Verbraucher werten statt des Ankeralters die
             # laufende Bestätigung dieser Stecksession durch den Tracker aus.
             result.update({
@@ -3102,7 +3132,7 @@ class VehicleSocTracker:
         _write_json_atomic(path, payload)
 
     def _end_idle_hold(self, wb_id, now):
-        """Entwertet den gehaltenen Cloudwert sofort, wenn das Auto zu laden beginnt."""
+        """Entwertet den gehaltenen Cloudwert, wenn das Auto ohne bekannte Kapazität lädt."""
 
         data = _read_manual_soc(wb_id, None)
         if not isinstance(data, dict) or not str(data.get("source") or "").startswith(ESTIMATED_PREFIX):

@@ -13,6 +13,7 @@ from .apache_security import (
     CONF_ENABLED,
     CONF_NAME,
     remove_apache_live_access_log_filter,
+    remove_apache_sudo_access,
 )
 from .core import register_command
 from .utils import (
@@ -759,6 +760,8 @@ def uninstall_diagramm():
             os.unlink(module_code_root)
         else:
             shutil.rmtree(module_code_root)
+    for warning in remove_apache_sudo_access():
+        log_warning("uninstall", warning)
     apache_security_cleanup = remove_apache_runtime_path_protection()
 
     # Python Skripte im Install-Ordner
@@ -798,7 +801,7 @@ def uninstall_service(*, check_only=False):
         "e3dc-live",       # RSCP Python-Dienst
         "e3dc-heizstab",   # Heizstab/Shelly Manager (wp_type=2/3)
         "e3dc-climate-live", # Klimaanlage read-only Messdienst
-        "e3dc-climate-control", # Klimaanlage Regel-Vorbereitung ohne aktive Kommandos
+        "e3dc-climate-control", # Klimaanlage Status und Automatik (Anzeige)
         "e3dc-idm-live",   # IDM Modbus Daemon (Legacy)
         "e3dc-stiebel-live", # Stiebel ISG Live Daemon
         "e3dc-dimplex-live", # Dimplex WPM Live Daemon

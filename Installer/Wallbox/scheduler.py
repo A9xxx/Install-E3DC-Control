@@ -88,6 +88,15 @@ class ScheduleService:
             config=self._runtime_config,
         )
 
+    def next_windows(self, charger_ids, now_ts=None):
+        """Nächstes geplantes Fenster je Ladepunkt; Auskunft ohne Freigabe."""
+        windows = {}
+        for charger_id in charger_ids:
+            window = self._planer.next_planned_window(charger_id, now_ts=now_ts)
+            if window:
+                windows[str(charger_id)] = window
+        return windows
+
     def active_charger_ids(self, charger_ids, now_ts=None):
         """Liefere die IDs mit aktuell aktivem kanonischem Ladeplan."""
         active_ids = set()

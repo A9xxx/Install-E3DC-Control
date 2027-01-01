@@ -1335,6 +1335,7 @@ def install_all_main(headless=False, *, bind_first_install_role=False):
                 headless=headless,
                 install_path=authority["install_path"],
                 install_user=authority["install_user"],
+                datei_schon_angeboten=bool(possible_config),
             ) is False:
                 return False
             

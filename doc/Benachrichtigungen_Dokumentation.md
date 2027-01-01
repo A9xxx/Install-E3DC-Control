@@ -37,6 +37,18 @@ Der Daemon läuft in einer Endlosschleife und prüft regelmäßig:
    ressourcenschonend in `e3dc_stats.db`.
 7. **Live-Historie:** Speichert minütlich den aktuellen Anlagenstatus für die
    flüssige Darstellung der Diagramme.
+8. **Update-Prüfung:** Vergleicht täglich zur Auto-Update-Uhrzeit
+   (`auto_update_time`, Standard 23:00) die installierte Version mit dem
+   veröffentlichten Release.
+   * **Auto-Update an, Bare Metal:** Der Dienst startet bei einer neueren
+     Version denselben Hintergrundauftrag wie **System Update** in der
+     Weboberfläche, höchstens einmal am Tag. In Docker übernimmt das
+     Watchtower.
+   * **Auto-Update aus, Push-Meldung „Updates“ an (Standard):** Der Dienst
+     meldet jede neue Version einmal an die registrierten Geräte.
+   * Ist der Release nicht erreichbar oder die installierte Version nicht
+     lesbar, gibt es weder Meldung noch Update. Die nächste Prüfung folgt am
+     nächsten Tag.
 
 ## 3. Einrichtung und Konfiguration
 
@@ -63,5 +75,5 @@ Die Einrichtung erfolgt danach im **Config Editor**:
 
 Der Dienst erkennt neue Einstellungen beim nächsten Durchlauf automatisch.
 
-Tipp: Wenn du das Senden von Nachrichten temporär komplett stoppen möchtest,
-kannst du den Bot-Token aus der Konfiguration löschen.
+Zum vollständigen Abschalten am Feld „Bot Token“ „Wert löschen“ wählen und speichern.
+Ein nur geleertes Feld behält den gespeicherten Token.

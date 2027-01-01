@@ -30,8 +30,8 @@ Der Shadow-Sync greift nicht direkt auf `ramdisk/` oder `data/` zu. Diese Webpfa
 
 Im Konfigurationseditor:
 
-1. Bereich `High Availability / Shadow` öffnen.
-2. `Cluster-Rolle` auf `Shadow (Simulation / Read-only)` stellen.
+1. Bereich `System › Zweitsystem (Master/Slave, Shadow)` öffnen.
+2. Im Kasten `Cluster-Rolle` die angezeigte Rolle prüfen. Das Feld ist schreibgeschützt; für den Wechsel auf `Shadow (Simulation / Read-only)` gibt es derzeit keinen geführten Weg. Die folgenden Schritte gelten für eine Instanz, die diese Rolle bereits hat.
 3. Dasselbe 64-stellige `Shadow Snapshot Token` auf Master und Shadow hinterlegen.
 4. `Shadow Master URL` auf die eigene aktive Instanz setzen. Für HTTP ist ausschließlich eine literale Loopback-, RFC1918-, CGNAT-/Tailscale- oder private IPv6-ULA-Adresse zulässig, zum Beispiel `http://192.168.1.10`. DNS-Namen und öffentliche Ziele erfordern HTTPS.
 5. Bei HTTPS ein Zertifikat verwenden, das die normale System-Zertifikatsprüfung besteht. Benutzername oder Passwort in der URL, Pfade, Query-Parameter und Fragmente sind unzulässig.

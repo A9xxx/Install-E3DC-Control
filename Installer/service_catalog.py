@@ -54,7 +54,11 @@ class ServiceModule:
     script: str | None = None
     runner: str = "python"
     working_directory: str | None = None
+    # Flüchtiges Verzeichnis unter /run, nur für den Dienstnutzer; bleibt über Stopp und Start bis zum Rechnerneustart.
+    runtime_directory: str | None = None
     log_file: str | None = None
+    # Der Dienst schreibt log_file selbst und rotiert sie. Alle anderen Dienste schreiben nur auf die Standardausgabe.
+    owns_rotating_log: bool = False
     alive_file: str | None = None
     alive_max_age_s: int = 120
     config_keys: tuple[str, ...] = ()
@@ -73,6 +77,12 @@ class ServiceModule:
         if not self.service:
             return None
         return self.service if self.service.endswith(".service") else f"{self.service}.service"
+
+    @property
+    def runtime_directory_lines(self) -> tuple[str, ...]:
+        if not self.runtime_directory:
+            return ()
+        return (f"RuntimeDirectory={self.runtime_directory}", "RuntimeDirectoryMode=0700", "RuntimeDirectoryPreserve=yes")
 
     def public_dict(self) -> dict:
         data = asdict(self)
@@ -102,6 +112,7 @@ MODULES: dict[str, ServiceModule] = {
         service="e3dc-live",
         script="e3dc_live.py",
         log_file="/var/www/html/logs/e3dc_live.log",
+        owns_rotating_log=True,
         alive_file="/var/www/html/ramdisk/live_data_py.json",
         alive_max_age_s=30,
         config_keys=("server_ip", "server_port", "e3dc_user", "e3dc_password"),
@@ -116,6 +127,7 @@ MODULES: dict[str, ServiceModule] = {
         service="e3dc-epex-manager",
         script="epex_manager.py",
         log_file="/var/www/html/logs/epex_manager.log",
+        owns_rotating_log=True,
         alive_file="/var/www/html/ramdisk/epex_daten.json",
         alive_max_age_s=3700,
         optional=False,
@@ -129,6 +141,7 @@ MODULES: dict[str, ServiceModule] = {
         service="e3dc-weather-manager",
         script="Forecast/pv_forecast_service.py",
         log_file="/var/www/html/logs/pv_forecast.log",
+        owns_rotating_log=True,
         alive_file="/var/www/html/ramdisk/pv_forecast.json",
         alive_max_age_s=9000,
         config_keys=("forecast1",),
@@ -166,6 +179,7 @@ MODULES: dict[str, ServiceModule] = {
         service="e3dc-storage-simulator",
         script="storage_simulator.py",
         log_file="/var/www/html/logs/storage_simulator.log",
+        owns_rotating_log=True,
         alive_file="/var/www/html/ramdisk/storage_plan.json",
         alive_max_age_s=1200,
         dependencies=("live", "weather", "epex"),
@@ -180,6 +194,7 @@ MODULES: dict[str, ServiceModule] = {
         service="e3dc-storage-manager",
         script="storage_manager.py",
         log_file="/var/www/html/logs/storage_manager.log",
+        owns_rotating_log=True,
         alive_file="/var/www/html/ramdisk/storage_manager_state.json",
         alive_max_age_s=300,
         dependencies=("live", "storage_simulator"),
@@ -194,6 +209,7 @@ MODULES: dict[str, ServiceModule] = {
         service="e3dc-wallbox-manager",
         script="wallbox_manager.py",
         log_file="/var/www/html/logs/wallbox_manager.log",
+        owns_rotating_log=True,
         alive_file="/var/www/html/ramdisk/wallbox_native.json",
         alive_max_age_s=120,
         config_keys=("wb_native_enable",),
@@ -217,6 +233,7 @@ MODULES: dict[str, ServiceModule] = {
         service="energy_manager",
         script="luxtronik/energy_manager.py",
         log_file="/var/www/html/logs/energy_manager.log",
+        owns_rotating_log=True,
         alive_file="/var/www/html/ramdisk/luxtronik.json",
         alive_max_age_s=120,
         config_keys=("luxtronik", "wp_type", "luxtronik_ip", "idm_ip", "stiebel_isg_ip", "dimplex_ip", "shelly_sg_ip", "shelly_pause_ip", "auto_mode"),
@@ -257,6 +274,7 @@ MODULES: dict[str, ServiceModule] = {
         service="e3dc-idm-live",
         script="idm/idm_live.py",
         log_file="/var/www/html/logs/idm_live.log",
+        owns_rotating_log=True,
         alive_file="/var/www/html/ramdisk/waermepumpe.json",
         alive_max_age_s=120,
         config_keys=("luxtronik", "wp_type", "idm_ip"),
@@ -287,6 +305,7 @@ MODULES: dict[str, ServiceModule] = {
         service="e3dc-dimplex-live",
         script="dimplex/dimplex_live.py",
         log_file="/var/www/html/logs/dimplex_live.log",
+        owns_rotating_log=True,
         alive_file="/var/www/html/ramdisk/dimplex_wpm.json",
         alive_max_age_s=120,
         config_keys=(
@@ -350,9 +369,10 @@ MODULES: dict[str, ServiceModule] = {
         key="climate_control",
         display_name="Klimaanlage Status",
         group=CONSUMERS,
-        description="Liest Toshiba-Status read-only, bereitet Zeitprofile vor und sendet keine Klimaanlagen-Kommandos.",
+        description="Liest den Toshiba-Status und zeigt je Innengerät, was die Automatik tun würde (experimentell). Schaltet nur, wenn „Klimasteuerung“ auf „Steuern“ steht.",
         service="e3dc-climate-control",
         script="climate_control.py",
+        runtime_directory="e3dc-control/climate",
         log_file="/var/www/html/logs/climate_control.log",
         alive_file="/var/www/html/ramdisk/climate_control.json",
         alive_max_age_s=180,
@@ -360,19 +380,16 @@ MODULES: dict[str, ServiceModule] = {
             "climate_control_enable", "climate_control_provider", "climate_control_mode",
             "climate_toshiba_cloud_enable", "climate_toshiba_username",
             "climate_toshiba_password", "climate_toshiba_device_ids",
-            "climate_day_temp_c", "climate_night_temp_c",
-            "climate_night_start", "climate_night_end",
-            "climate_night_eco_enable", "climate_night_quiet_enable",
-            "climate_high_power_enable",
+            "climate_power_source",
         ),
         required_config_keys=(),
         dependencies=("climate_live",),
         install_warning=(
-            "Vorbereitungsmodul ohne aktive Kommandos. Toshiba-Cloud-Zugangsdaten erst setzen, "
-            "wenn ein echter Adapter bewusst aktiviert wird."
+            "Experimentell und ab Werk aus. Die Klimaanlage wird nur mit „Klimasteuerung“ auf „Steuern“ geschaltet; "
+            "Toshiba-Zugangsdaten nur eintragen, wenn der Status gelesen werden soll."
         ),
         install_notes=(
-            "Aktuell liest der Dienst Toshiba read-only und schreibt climate_control.json.",
+            "Der Dienst liest den Toshiba-Status alle fünf Minuten und schreibt climate_control.json.",
             "Leistung und Bilanz kommen weiterhin aus Klimaanlage Live/Shelly.",
         ),
         optional=True,
@@ -470,6 +487,7 @@ MODULES: dict[str, ServiceModule] = {
         alive_file="/var/www/html/ramdisk/mqtt_hub_status.json",
         alive_max_age_s=120,
         log_file="/var/www/html/logs/e3dc_mqtt_hub.log",
+        owns_rotating_log=True,
         config_keys=("mqtt_hub_ip", "mqtt_hub_port", "mqtt_hub_topic", "mqtt_hub_repeat_interval_s", "wp_power_topic"),
         required_config_keys=(),
         install_notes=("Installiert paho-mqtt bei Bedarf im gebundenen Python-venv, damit der Dienst direkt starten kann.",),

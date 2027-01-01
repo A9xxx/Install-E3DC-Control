@@ -368,7 +368,7 @@ Wirksame Schlüssel:
 | `market_target_hysteresis_pct` | Zielhysterese, mindestens 1 SoC-Punkt |
 | `market_late_fill_safety_min` | E3DC-Control kürzt für neue Aufträge und die Anrechnung späterer Nachladungen die verfügbare Zeit vor Fensterende (Standard 15 min, mindestens 0); das begrenzt die lieferbare Energie. Bei einem bereits laufenden Auftrag im selben Fenster entfällt dieser Abzug. Der Wert stellt weder den Zielzeitpuffer von bis zu 30 min noch die zehn Minuten Hochlaufreserve ein. |
 | `market_late_fill_buffer_pct` | E3DC-Control berücksichtigt einen zusätzlichen Sollbestandspuffer in Prozent der Speicherkapazität (Standard 3 %, begrenzt auf 0–20 %), zusammen mit `market_autarky_horizon_buffer_wh`. Dieser Puffer zählt im Sollbestand und wird nicht nochmals auf den Auftrag aufgeschlagen. Der Wert stellt nicht den anfänglichen Drittel-Puffer ein. Im Komfortprofil verwendet E3DC-Control stattdessen den freien Raum bis zum Komfortziel als Auftrag. |
-| `maximumladeleistung` / `market_battery_max_w` | Obergrenze für den Ladebefehl; die Planung berücksichtigt die gelernte Ladefähigkeit je Ladezustand und holt bei Bedarf bis zur Grenze auf |
+| `maximumladeleistung` / `cheap_grid_battery_max_w` | Obergrenze für den Ladebefehl; die Planung berücksichtigt die gelernte Ladefähigkeit je Ladezustand und holt bei Bedarf bis zur Grenze auf |
 
 Netzladen wird also nicht durch den Morgenpuffer allein ausgelöst. Der
 Morgenpuffer ist eine PV-/Autonomiegröße. Netzladen bleibt ein eigener

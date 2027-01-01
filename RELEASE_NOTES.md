@@ -1,3 +1,74 @@
+# E3DC-Control v5.6.8
+
+E3DC-Control 5.6.8 ist ein Funktions- und Korrekturupdate zu 5.6.7. Schwerpunkte sind eine experimentelle Automatik für Toshiba-Klimaanlagen, neue Matter-Signale, Ubuntu 26.04 und das Zusammenspiel von Auto, Wärmepumpe und Heizstab.
+
+## Vor dem Update und geändertes Verhalten
+
+- **Während des Updates kein Fahrzeug anstecken.** Solange die Dienste neu starten, regelt E3DC-Control keine Wallbox.
+- **Ubuntu 26.04:** Scheitern Update oder Dienststeuerung über die Weboberfläche, dieses Update einmal über die Konsole ausführen (Rettungsweg in der [Update-Anleitung](doc/Update.md)). Danach funktioniert die Weboberfläche wieder. Die Regelung läuft auch vorher.
+- **Matter: Automationen neu anlegen.** Die drei bisherigen Steckdosen entfallen, an ihre Stelle treten fünf Kontaktsensoren. Eine neue Kopplung ist nicht nötig. Fehlen die Sensoren in der App, zuerst App und Steuerzentrale neu starten.
+- **Wärmepumpe:** Bei niedrigem Akkustand endet ein manueller Boost, ein laufender Verdichter behält aber bei jeder Wärmepumpe seine Mindestlaufzeit. Der Akku gibt dadurch in diesem Fall etwas mehr Energie ab.
+- **Wallbox, „Akku bis Abfahrt“:** In dieser Betriebsart gibt es keinen Netz-Ladeplan mehr. Wer Netzstunden planen möchte, wählt „Sofort bis Preislimit“.
+- **Automatisches Update:** Ist es auf Bare Metal eingeschaltet, wirkt es jetzt auch ohne Wärmepumpe. Der Hinweis auf neue Versionen kommt auch in Docker und ohne Wärmepumpe.
+- **Strompreis prüfen:** Die Stromsteuer sinkt ab 1. Januar 2027 um 1,95 ct/kWh, mit Mehrwertsteuer um 2,32 ct/kWh, vorerst bis Ende 2027. Eigene Festpreise, Zeitstufen und die Nebenkosten zum Börsenpreis im Config-Editor an das neue Preisblatt des Anbieters anpassen. Bei Tibber kommt der Endpreis automatisch.
+- **Klimaanlage:** Die alten Felder für Zeitprofil und Temperaturen im Config-Editor entfallen; sie haben nie etwas geschaltet. Ein Update schaltet die neue Klimasteuerung nicht ein.
+
+## Neu
+
+- **Klimasteuerung für Toshiba (experimentell, ab Werk aus):** Heizt oder kühlt mit eigenem Strom, auf Wunsch auch im günstigen Fenster von Octopus Heat. Mit „Nur anzeigen“ lässt sich vorab ansehen, was die Automatik tun würde. Geschaltet wird nur mit „Steuern“ und nur bei Innengeräten, die auf der Klima-Seite auf „Automatik“ stehen.
+- **Matter:** Fünf Signale für Automationen: „Überschuss vorhanden“, „Strom günstig“, „Hausakku voll“, „Auto lädt“ und „Sonne liefert“. Sie wechseln erst, wenn der neue Zustand fünf Minuten anhält. Zum Koppeln gibt es wieder einen QR-Code, erzeugt auf dem eigenen Gerät.
+- **OVUM-Wärmepumpe (experimentell):** Ein Shelly Pro 3EM kann den Gesamtverbrauch samt Heizstab messen.
+- **Klimaanlage von Hand bedienen:** Ein Klick auf den Namen eines Innengeräts öffnet Ein und Aus, Temperatur, Heizen oder Kühlen, Lüfter und Laufzeit.
+- **Einfachere Einrichtung:** Weniger Fragen bei der Installation, und Felder erscheinen erst, wenn das Gerät dazu gewählt ist. Neun Einstellungen ohne Wirkung sind aus dem Config-Editor verschwunden; gespeicherte Werte bleiben erhalten.
+- **Klartext an der Wallbox:** Startseite und Wallbox-Seite sagen in einem Satz, warum das Auto lädt oder nicht, und wenn nötig, was zu tun ist.
+- **Uhrzeiten im Config-Editor:** Warmwasser, Zirkulation und Ladekurve zeigen Uhrzeiten jetzt als 05:30 statt 5,5. Vorhandene Einstellungen bleiben unverändert.
+- **Negative Börsenpreise:** Entfällt die Vergütung erst ab dem nächsten 1. Januar, nennt der Hinweis bei der Einstellung jetzt diesen Tag.
+
+## Korrekturen
+
+- **openWB, Ladestand:** Nach einem Fahrzeugwechsel zeigt die Anzeige nicht mehr den Ladestand des vorigen Autos.
+- **openWB Pro und E3DC-Wallbox:** Meldet die Fahrzeug-Cloud beim Anstecken genau 0 %, wird der Ladestand einmal neu abgefragt und das Auto damit geweckt. Eine falsche 0 % während des Ladens wirft das Ladeziel nicht mehr um.
+- **E3DC-Wallbox, älterer Eintrag „E3/DC“:** Lädt im günstigen Netzfenster und im Ladeplan jetzt auch ohne Sonne aus dem Netz. Umstellen ist nicht nötig.
+- **E3DC-Wallbox, Ladeziel:** Der Ladestand aus der Fahrzeug-Cloud rechnet beim Laden mit der geladenen Energie weiter, höchstens 20 Prozentpunkte. Das Ziel gilt damit auch, wenn das Auto erst nach dem Anstecken ausgewählt wird.
+- **Klima-Prognose:** Der geschätzte Verbrauch folgt der gemessenen Leistung bei ähnlicher Außentemperatur, jetzt auch beim Heizen.
+- **Wallbox:** Das Ladefenster 00:00 bis 23:59 gilt wie „Kein Zeitfenster“, die Autoauswahl der einfachen Ansicht wird sofort gespeichert, und die go-e stoppt beim Ladeziel in kWh.
+- **Benachrichtigungen:** „System gestartet“ und „Netz ist zurück“ kommen zuverlässig.
+- **MQTT und Home Assistant:** Die Wallboxleistung kommt nach einem Neustart des Brokers wieder an, und „Wallbox lädt“ geht wieder aus.
+- **Diagnosepaket:** Es enthält auf Bare Metal die aktuellen Protokolle aller Dienste.
+- **Rückfall auf eine Sicherung:** Er scheitert nicht mehr an ausgeschalteten Zusatzdiensten.
+- **Weboberfläche unter Ubuntu 26.04:** Update, Rechte-Reparatur, Modulinstallation und Dienststeuerung sind möglich. Andere Systeme bleiben unverändert.
+
+## Neue Speicherregelung (experimentell, ab Werk aus)
+
+- Lädt das Auto günstig aus dem Netz, lädt der Akku aus übriger Sonne auch oberhalb der Akku-Untergrenze.
+- Eine getrennt gemessene Wärmepumpe zählt zum Verbrauch, und „Grundladung stabil“ nutzt bei einer Wolke den Akku statt des Netzes.
+- Beim Vorentladen warten Wärmepumpe und Heizstab nicht mehr auf die Wallbox.
+- Was ein Auto von seinem Angebot nicht nimmt, steht nach 30 Sekunden dem nächsten Verbraucher zu. Ein volles Auto belegt nichts mehr.
+- Ein laufender Heizstab weicht dem Auto oder der Wärmepumpe, wenn sie in der Reihenfolge vor ihm stehen und wirklich Leistung nehmen. Bisher galt die Reihenfolge nur beim Start.
+
+Die vollständige Liste steht im [Changelog](CHANGELOG.md).
+
+## Bekannte Grenzen
+
+- Klimasteuerung: Toshiba weist Anmeldungen und Abfragen zeitweise ab. E3DC-Control versucht es dann meist erst nach einer Stunde wieder; nach einem abgewiesenen Schaltbefehl schaltet es 24 Stunden nichts ein. Ein laufendes Gerät läuft in dieser Zeit weiter, auch bei leerem Akku und im Notstrombetrieb; ausschalten lässt es sich dann nur am Gerät oder in der Toshiba-App.
+- Klimasteuerung: Beim ersten Schaltbefehl belegt E3DC-Control einen Geräteplatz im Toshiba-Konto, und die Toshiba-App kann eine neue Anmeldung verlangen. Nur eine Installation je Toshiba-Konto darf auf „Steuern“ stehen. Zeitpläne in der Toshiba-App ausschalten.
+- Matter: „Überschuss vorhanden“ ist für kleine Verbraucher bis etwa 300 W gedacht. Größere brauchen den Überschuss selbst auf und schalten dann häufig.
+- Neue Speicherregelung: Bei später Abregelung am Nachmittag kann trotz Pre-Dump ein Teil der Abregelung bestehen bleiben.
+
+## Updatehinweise
+
+- **Bare Metal:** Über „System Update“ aktualisieren und anschließend die Seite neu laden. Für Ubuntu 26.04 gilt der Hinweis oben.
+- **Docker:** Den bestehenden Updateweg verwenden. Einen festen Versionsstand bei Veröffentlichung bewusst auf 5.6.8 ändern; eine reine Image-Aktualisierung ohne Neuerstellen des Containers aktiviert die neue Version nicht.
+- **Von älteren Versionen:** Die Updatehinweise der übersprungenen Versionen gelten weiter.
+
+## Rückfall
+
+Steht die Klimasteuerung auf „Steuern“, sie zuerst auf „Aus“ stellen und warten, bis die Klima-Seite das Ausschalten nicht mehr als offen zeigt; 5.6.7 kann ein laufendes Gerät nicht ausschalten.
+
+Auf Bare Metal das beim Update angelegte verifizierte Backup verwenden. Bei Docker den bestehenden Updateweg mit der vorherigen Version 5.6.7 nutzen und den Container neu erstellen. Einzelheiten stehen in der Rollback-Anleitung.
+
+---
+
 # E3DC-Control v5.6.7
 
 E3DC-Control 5.6.7 ist ein Korrektur- und Aufräumupdate zu 5.6.6. Schwerpunkte sind die Push-Benachrichtigungen, der Wiederanlauf der E3DC-Wallbox und die neue Speicherregelung.

@@ -97,6 +97,9 @@ class Verbraucher:
     # Wallbox-Modus dieser Box für ihr Akkurecht („PV-Kurve ruhig“ auch für „Sofort bis Preislimit“ außerhalb des
     # Netzfensters); None: wie der Anlagenmodus der Haltezone (Angabe fehlt).
     modus: int | None = None
+    # Teil der Anfrage, den das angesteckte Auto von seinem anliegenden Angebot nicht nimmt; 0: Angabe fehlt oder das
+    # Auto nimmt sein Angebot. Er wird nicht gebucht, der Befehl bleibt.
+    ungenutzt_w: float = 0.0
 
     def watt(self, jetzt: float) -> float | None:
         """Deckelmessung mit unverändertem Quellzeitstempel, keine Freigabe.
@@ -321,6 +324,8 @@ class Eingang:
     spitze: Spitze | None = None
     last: Lastkappe | None = None
     native_anlage: Messwert | None = None
+    # Getrennt gemessene Wärmepumpe, in ``haus`` enthalten: (Watt, Messzeit); nur für die Überbrückung im Folgetakt.
+    wp_getrennt: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -431,6 +436,8 @@ class Zustand:
     entlade_slot: str | None = None
     entlade_slot_wh: float = 0.0
     platz_zuletzt_s: float | None = None
+    # Letzte gültige Leistung der getrennt gemessenen Wärmepumpe (Watt, Messzeit); überbrückt bis UEBERBRUECKUNG_S.
+    wp_getrennt: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -595,6 +602,9 @@ PV_KURVE_MODUS = 2                 # Gespeicherter Wallbox-Modus „PV-Kurve ruh
 # Netzfensters liest der Lesepfad je Box als „PV-Kurve ruhig“; der Eintrag 5 wirkt im Netzfenster der Box und ohne
 # Modusangabe der Box (bisheriges Verhalten).
 UNTERGRENZE_MODI = (4, 5, 12)
+# „Grundladung stabil“: Die Entladegrenze bleibt über wbminSoC in jeder Korridorlage offen wie im bisherigen Regler
+# (R-SP-15); das Recht der Box setzt der Lesepfad.
+GRUNDLADUNG_MODUS = 3
 
 
 def _modus(v, e):
@@ -642,10 +652,11 @@ def _akkuanteil(v, e, soc, reserve, gesperrt, modus, kurve_ok, entlade_max, haus
         "boden" if soc <= max(reserve, v.boden_pct) or _wolke_getragen(v, e, kurve_ok) else
         "keine_freigabe" if v.akku_freigabe is not True else
         "klasse" if v.klasse in ("pv_only", "floor_closed") else
-        # Bis zur Korridor-Oberkante kein Akkurecht, außer in den Modi bis zur Untergrenze: Dort gilt das Recht des
-        # Wallbox-Vertrags über wbminSoC wie im bisherigen Regler; es endet am Boden (wbminSoC bzw. Reserve).
+        # Bis zur Korridor-Oberkante kein Akkurecht, außer in „Grundladung stabil“ und den Modi bis zur Untergrenze:
+        # Dort gilt das Recht des Wallbox-Vertrags über wbminSoC wie im bisherigen Regler; es endet am Boden
+        # (wbminSoC bzw. Reserve).
         "kurve" if (kurve_ok and soc <= e.kurve.deckel_pct and v.klasse != "floor_contingent"
-                    and _modus(v, e) not in UNTERGRENZE_MODI) else
+                    and _modus(v, e) not in (*UNTERGRENZE_MODI, GRUNDLADUNG_MODUS)) else
         "hausbedarf_unbekannt" if hausbedarf is None else "")
     kappe = max(0.0, v.akku_kappe_w) if _zahl(v.akku_kappe_w) else entlade_max
     wert = (min(max(0.0, entlade_max - hausbedarf), kappe) if not grund else
@@ -1042,7 +1053,7 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
     e, z = eingang, vorzustand
     # Warteuhr und Rückfall des Pre-Dump gelten nur, solange der Verbraucherauftrag sie in diesem Zyklus fortschreibt.
     neu = replace(z, kandidat=None, kandidat_s=0.0, kandidat_wh=0.0, restlast_w=None, restlast_zuordnung=(),
-                  vorab_warte_seit_s=None, vorab_netz_aktiv=False)
+                  vorab_warte_seit_s=None, vorab_netz_aktiv=False, wp_getrennt=e.wp_getrennt)
     notstrom = e.notstrom.zahl(e.jetzt_s, 0, 4)
     soc = e.soc.zahl(e.jetzt_s, 0, 100)
     # Schutzliste 2: genau die vier vereinbarten Gesamtauslöser.
@@ -1552,7 +1563,9 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
         house_base_quelle="Haus inkl. Verbraucher" if basis_unbekannt else
             ("gehaltene_optimierung:" if pv_gehalten else "aktuelle_verbraucherbereinigung:") + e.haus.quelle)
     if vorab and not aktiv:
-        budget = replace(budget, vorab_rate_w=rate if code == "PLAN_VORAB" else None,
+        # Auch im Netzrückfall bleiben die Geräte freigegeben: Nimmt eines an, endet er (``_vorab_netz``). Einen
+        # Akkuanteil bekommen sie dort nicht; ihr Verbrauch steckt in der einen Entladeleistung.
+        budget = replace(budget, vorab_rate_w=rate if code in ("PLAN_VORAB", "PLAN_VORAB_NETZ") else None,
             vorab_boden_pct=_vorab_boden(reserve, a.ziel_pct))
     if faellig:
         neu = replace(neu, optimierung=Optimierung(e.monoton_s, vorgabe, budget, rate,

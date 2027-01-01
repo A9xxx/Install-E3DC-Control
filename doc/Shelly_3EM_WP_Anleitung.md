@@ -334,8 +334,7 @@ curl -X POST http://192.0.2.163/rpc/Switch.Set \
 
 | Symptom | Ursache | Lösung |
 |---|---|---|
-| `wp_type nicht 2 oder 3 - inaktiv` | wp_type noch auf 0 | Im Web-UI wp_type=3 setzen und speichern |
-| `shelly_3em_ip fehlt` | IP nicht konfiguriert | shelly_3em_ip eintragen |
+| `[!] Kein Heizstab/Shelly/BWWP-Zusatzverbraucher konfiguriert.` | Wärmepumpen-Typ ist nicht „Shelly Pro3EM“ oder die IP-Adresse fehlt | Im Config-Editor Wärmepumpen-Typ „Shelly Pro3EM“ wählen, IP-Adresse eintragen und speichern |
 | `[!] Shelly Pro3EM <IP> Lesefehler: …` | Shelly nicht erreichbar (Zeitüberschreitung 3 s) | IP prüfen, Shelly im Browser öffnen; bis dahin gilt die WP-Leistung als unbekannt (`wp_power_w` ist `null`), nicht als 0 W |
 | WP schaltet nie ein | Überschuss reicht nicht | WP-Mindestleistung prüfen (zu hoch?) |
 | WP taktet schnell ein/aus | Mindestleistung knapp am Überschuss oder Taktschutz zu kurz | Mindestleistung leicht erhöhen und `wp_min_runtime_min`/`wp_restart_block_min` prüfen |

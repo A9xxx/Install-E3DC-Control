@@ -1,9 +1,9 @@
 {
-  "version": "5.6.7",
+  "version": "5.6.8",
   "min_version": "4.0.0",
-  "stable_release": "v5.6.7",
-  "release_date": "2026-12-28",
-  "description": "v5.6.7 - Push-Benachrichtigungen bleiben nach Updates erhalten, E3DC-Wallbox startet nach verspätet bestätigtem Stopp wieder, neue Speicherregelung (experimentell) folgt nach Wolken der Sonne, wirkungslose Einstellungen und ungenutzte Programmteile entfernt",
+  "stable_release": "v5.6.8",
+  "release_date": "2027-01-01",
+  "description": "v5.6.8 - Klimasteuerung für Toshiba (experimentell, ab Werk aus), Matter-Signale statt Steckdosen, Weboberfläche unter Ubuntu 26.04, Mindestlaufzeit der Wärmepumpe auch bei niedrigem Akkustand, Verbraucherreihenfolge im laufenden Betrieb in der neuen Speicherregelung (experimentell)",
   "update_strategy": "backup_replace_restart_v1",
   "installer_requires": "python3",
   "sanitized_republication": false,

@@ -166,8 +166,8 @@ class TariffShiftRuntime:
             'holiday_free': ctx.get('wp_is_vacation') is False,
             'user_free': not bool(block_reasons & {
                 'manual_user_off', 'automatic_mode_user_off', 'manual_source_temperature_stop',
-                'manual_low_soc_stop', 'pre_control_independent_safety_stop', 'independent_safety_stop',
-                'source_recovery_pause', 'legacy_pv_pause'}),
+                'pre_control_independent_safety_stop', 'independent_safety_stop', 'source_recovery_pause',
+                'legacy_pv_pause'}),
             'power_limit_w': number(cfg.get('wp_pv_max_power_w')),
             'ww': {'actual_c': number(data.get('Warmwasser_Ist')), 'target_c': number(ctx.get('CONF_WWW'))},
             'hz': {'actual_c': number(data.get('Ruecklauf_Ist')), 'target_c': number(ctx.get('CONF_HZ'))},

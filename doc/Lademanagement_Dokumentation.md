@@ -48,11 +48,11 @@ Prognose liefert dafür Eingabedaten, besitzt aber keinen Hardwareausgang.
 
 ---
 
-## 4. Feature: Wärme-Gestehungskosten (Thermischer Preis-Boost)
+## 4. Preis-Boost der Wärmepumpe
 
-Dieses Feature optimiert das Heizen mit dynamischen Stromtarifen (aWATTar/Tibber), wenn eine Wärmepumpe angeschlossen ist.
-*   **Das Problem:** Strom ist nachts oft am günstigsten. Aber nachts ist es auch am kältesten, was den Wirkungsgrad (COP) der Wärmepumpe drückt. 15 ct/kWh bei einem COP von 2,5 sind am Ende teurer als 20 ct/kWh am Mittag bei einem COP von 4,0!
-*   **Die Lösung:** Der Energy Manager schätzt den zu erwartenden COP anhand der Quelleneintrittstemperatur (Sole oder Luft). Bei schlechtem COP wird dein eingestelltes Preislimit (`price_limit`) automatisch **nach unten korrigiert**. Bei sehr effizienten Bedingungen (hohe Quellentemperatur) wird das Limit leicht angehoben. Es wird also nach dem echten *Wärmepreis* geregelt, nicht nur nach dem Strompreis.
+Günstige oder teure Börsenstunden allein lösen keinen Boost aus. Boosts entstehen aus der separat
+freigegebenen Negativpreis-Funktion oder aus Pre-Dump. Eine Korrektur des Preislimits nach dem
+erwarteten Wirkungsgrad (COP) gibt es nicht.
 
 ---
 
@@ -77,8 +77,8 @@ Temperaturüberwachung und Komfortgrenzen.
 
 ### Regelprinzip in E3DC-Control
 
-*   **Besitzer:** Die Quell-Erholung darf langfristig nur als Auftrag des
-    Storage Managers laufen. Der Energy Manager bleibt Aktor für SG-Ready,
+*   **Besitzer:** Die Quell-Erholung läuft nur als Auftrag des
+    Storage Managers. Der Energy Manager bleibt Aktor für SG-Ready,
     Luxtronik, Shelly oder Heizstab und darf keine versteckte Eigenregelung
     gegen den Speicherpfad starten.
 *   **Startbedingung:** Eine Pause ist nur sinnvoll, wenn Prognose,
@@ -112,7 +112,7 @@ Dieses Feature hebt die klassische "Lade für X Stunden" Logik auf ein völlig n
 *   **Die Funktion:** Das System nutzt den echten Akkustand deines Elektroautos, wenn er bestätigt geliefert wird, zum Beispiel über den integrierten Bluelink-Client, EVCC, Home Assistant via MQTT oder die Wallbox selbst.
 *   **Ohne Smart-Vehicle (Manueller SoC):** Falls dein Fahrzeug über keine Schnittstelle verfügt, kannst du den aktuellen Ladezustand oben auf der Wallbox-Seite in der Karte **Fahrzeugzuordnung** eingeben. Der Wallbox Manager registriert ab diesem Moment die exakt eingeladene Energie (kWh) und interpoliert den SoC weiter.
 *   **Fahrzeug-Vorlagen Speichern (Gast-Fahrzeuge):** Für Autos ohne Cloud-Anbindung können im Lade-Menü bequeme Profile (zum Beispiel "Kleinwagen 36 kWh", "Kombi 77 kWh") samt Kapazität und typischer Ladeleistung gespeichert werden. Das System berechnet Ladezeiten und Restreichweite dann auto-spezifisch, selbst für reine "Gast-Fahrzeuge"!
-*   **Die Berechnung:** Hast du einen Ziel-SoC (z.B. 80%) im Config-Editor hinterlegt, berechnet der Energy Manager anhand der konfigurierten Batteriekapazität (z.B. 72 kWh) präzise die noch fehlende Energiemenge.
+*   **Die Berechnung:** Aus dem Ziel-SoC (Feld **Ziel %** auf der Wallbox-Seite, z. B. 80 %) berechnet der Wallbox-Planer anhand der konfigurierten Batteriekapazität (z.B. 72 kWh) präzise die noch fehlende Energiemenge.
 *   **Verlust-Kalkulation:** Das System schlägt automatisch **10 % Ladeverluste** auf den Bedarf auf.
 *   **Die Ausführung & Anzeige:** Anhand der dynamischen Ladeleistung (z.B. 11 kW) wandelt das System die benötigten kWh in volle Lade-Stunden um, die auch im Dashboard direkt als **Restladezeit** (*"Voll: 3:30h"*) grafisch visualisiert werden. Ist für die Wallbox „Fertig bis“ mit Dauer aus dem Fahrzeug-SoC aktiv (`wb<n>_smart_wbhour_enable = 1`), nutzt der Wallbox-Manager diese Dauer, um die günstigsten Lade-Slots bis zur Zielzeit zu planen; außerhalb der Slots laden PV und Speicher.
 
@@ -135,19 +135,19 @@ Das System unterstützt den parallelen Betrieb von mehreren Fahrzeugen und Lades
 *   **Intelligente Fahrzeug-Erkennung:** Wenn du mehrere Autos hast (z. B. über einen Hyundai-Account mit zwei Fahrzeugen oder per MQTT via EVCC), baut das Dashboard automatisch für jedes Auto einen eigenen Karteireiter auf. Der Energy Manager prüft minütlich alle registrierten Fahrzeuge. Sobald ein Auto als "angesteckt" (Connected) gemeldet wird, aktiviert das System **automatisch** die für dieses Fahrzeug hinterlegten Parameter (Batteriekapazität, individuelles Ladeziel/Target-SoC) für die weitere Ladeplanung.
 *   **Duale Wallbox-Visualisierung:** Neben der Haupt-Wallbox (E3DC) kann eine zweite, externe Ladestelle (z. B. go-e, openWB oder eine reine Leistungsmessung per MQTT) eingebunden werden. Diese wird im Dashboard als eigene Kachel "Wallbox 2" geführt und im Energiefluss-Diagramm separat dargestellt.
 *   **Zentrales Logging:** Die Verbräuche beider Ladestellen werden getrennt erfasst, summiert und in die Langzeitstatistik exportiert. Das System erkennt dabei automatisch, welche Energie für welches Fahrzeug aufgewendet wurde, sofern die Zuordnung über die Ladepunkte (Loadpoints) erfolgt.
-*   **Interaktive Steuerung:** Ladeziele können für jedes Fahrzeug individuell im Dashboard oder direkt in der App des Herstellers geändert werden – der Energy Manager synchronisiert diese Werte bidirektional.
+*   **Ladeziel:** Die Regelung folgt dem Feld **Ziel %** in der Karte **Fahrzeugzuordnung & Profile**. Das in der Hersteller-App eingestellte Ladelimit wird nur gelesen; E3DC-Control schreibt es nicht in das Fahrzeug.
 
 ### Native Wallbox Steuerung
 Das alte Wallbox-Management wurde durch den nativen **Python Wallbox Manager** ersetzt. Die sichtbaren Nutzer-Modi sind:
 
-* **Beobachten (intern Aus):** E3DC-Control beobachtet, die Wallbox bzw. der E3DC regelt selbst. Beim bewussten Wechsel und beim Fortsetzen einer Pause in diesem Modus wird einmalig die Grundeinstellung freigegeben. Pause und Not-Aus stoppen weiterhin sofort. Geplantes Netzladen bleibt gesperrt.
+* **Nur beobachten (intern Aus):** E3DC-Control beobachtet, die Wallbox bzw. der E3DC regelt selbst. Beim bewussten Wechsel und beim Fortsetzen einer Pause in diesem Modus wird einmalig die Grundeinstellung freigegeben. Pause und Not-Aus stoppen weiterhin sofort. Geplantes Netzladen bleibt gesperrt.
 * **PV-Kurve ruhig:** Laden aus PV-Überschuss entlang der Speicher-Ladekurve mit Hysterese. Unter dem Kurvenkorridor erhält die Wallbox den reinen PV-Überschuss, und der Hausspeicher überbrückt Wolken nur im Rahmen des Wolken-Kontingents. Im und über dem Korridor gilt diese Mengengrenze nicht.
 * **Grundladung stabil:** Wie PV-Kurve ruhig, aber mit stabiler 1p/3p-Grundladung, solange `wbminSoc` laut Planung erreichbar bleibt.
 * **PV + Akku bis Untergrenze:** Das Auto darf PV plus Hausspeicher oberhalb der Hausakku-Untergrenze nutzen; oberhalb der Haltezone bleibt die bisherige Speicherfreigabe. Unterhalb der Grenze lädt das Auto wie in `PV-Kurve ruhig` nur aus PV-Überschuss, der Speicher stützt nur Hausverbrauch und Wärmepumpe, Netz bleibt außen vor.
 * **Sofort bis Preislimit:** E3DC-Control bietet die Ladung bei ausreichender Leistung aus PV und Hausspeicher bis zur Hausakku-Untergrenze an. Das Wallbox-Preislimit gilt für spontanen Netzstrom. Echte Ladepläne und bestätigte Marktfreigaben können Netzstrom unabhängig davon freigeben. Mit der neuen Speicherregelung (experimentell) lädt die Wallbox außerhalb ihres Netzfensters beim Hausspeicher wie „PV-Kurve ruhig“: aus Sonne und dem Wolkenkontingent, ohne Start aus dem Akku und abends ohne Ladekurve ohne Akku. Bei zwei Wallboxen gilt das Akkurecht je Wallbox nach ihrem eigenen Modus.
-* **Akku bis Abfahrt:** Lädt im Freigabefenster vor der Abfahrtszeit aus PV und Hausspeicher bis zur Hausakku-Untergrenze `wbminsoc`; Netzladen bleibt gesperrt. Gestoppt wird bei erreichter Abfahrtszeit und bei vollem Fahrzeug; an der Untergrenze kann mit ausreichendem PV-Anteil weitergeladen werden (`wb<n>_battery_departure_time`, `wb<n>_battery_departure_window_h`).
+* **Akku bis Abfahrt:** Lädt im Freigabefenster vor der Abfahrtszeit aus PV und Hausspeicher bis zur Hausakku-Untergrenze `wbminsoc`; Netzladen bleibt gesperrt (Ausnahme: eigens eingeschalteter Negativpreis-Boost für die Wallbox), ein Netz-Ladeplan entfällt. Gestoppt wird bei erreichter Abfahrtszeit und bei vollem Fahrzeug; an der Untergrenze kann mit ausreichendem PV-Anteil weitergeladen werden (`wb<n>_battery_departure_time`, `wb<n>_battery_departure_window_h`).
 
-Geplantes Netzladen per Zeitfenster/Slot ist davon getrennt: Es darf in allen aktiven Modi laden und ignoriert das globale Wallbox-Preislimit, weil die günstigsten Stunden bereits bei der Slotplanung ausgewählt werden. Im Modus **Aus** bleibt geplantes Laden gesperrt.
+Geplantes Netzladen per Zeitfenster/Slot ist davon getrennt: Es darf in allen aktiven Modi außer **Akku bis Abfahrt** laden und ignoriert das globale Wallbox-Preislimit, weil die günstigsten Stunden bereits bei der Slotplanung ausgewählt werden. In **Nur beobachten** bleibt geplantes Laden gesperrt.
 
 Pause, Not-Aus und Ladepunktsperre beenden eine laufende Ladung sofort mit quittiertem Stopp, auch in „Beobachten“. Anti-Flattern und Mindestladezeit verzögern diesen Stopp nicht. Das Abbruchbit der Box zeigt, ob die Box eine Ladung freigibt oder gesperrt hat. Native E3DC-Wallboxen erhalten einen Stoppimpuls nur, wenn sie frisch „nicht abgebrochen“ melden, auch ohne Leistungsbezug. „Abgebrochen“ quittiert den Stopp ohne weitere Flanke. Fehlt die Abbruchmeldung der Box über mehrere Proben, ist genau ein Stopp mit frischem Ladebeleg zulässig; die Anzeige meldet „Zustand der Box nicht lesbar“. Andere Typen nehmen auch ein stehendes Angebot zurück. Bleibt nach einer nativen Stoppflanke der Bitwechsel 30 Sekunden aus, entsteht ein Fehler. In diesem Fehlerzustand erhalten Pause, Ladepunktsperre, Not-Aus und Hausanschluss gemeinsam genau eine zusätzliche Stoppflanke: frühestens 60 Sekunden nach dem letzten Stoppversuch, bei frischer Probe mit „nicht abgebrochen“ oder unbekanntem Bit und nur mit frischem Ladebeleg. Die Fehleranzeige erscheint ab Fehlerbeginn. Die zusätzliche Einmalflanke ist höchstens einmal je Stecksession und Dienstlauf zulässig; ist sie verbraucht oder für den Stoppgrund nicht berechtigt, bittet die Oberfläche, den Ladepunkt zu prüfen. Nach einem Neustart des Dienstes steht sie einmal neu zur Verfügung. Eine Stecksession endet erst mit bestätigtem Abstecken: mindestens drei aufeinanderfolgende frische Proben ohne gestecktes Fahrzeug über mindestens zehn Sekunden. Insgesamt sind höchstens drei Versuche je Ereignis zulässig; eine bereits verbrauchte Einmalflanke wird durch einen späteren Nutzer-Stopp nicht erneuert. Ein beobachteter externer Neustart wird bei Nutzer-Aus, Schutzgründen, Ladefensterende, Ziel erreicht, Abfahrt oder Budget-Zeitlimit erneut gestoppt, frühestens 30 Sekunden nach der letzten Flanke. Bei Unterdeckung übernimmt der Regelkern die externe Ladung und beendet sie nach seinen normalen Sitzungsregeln. Sperre, Pause und Not-Aus bleiben nach Dienst- und Host-Neustart sowie Containerstart bestehen. Die Ladepunktsperre gilt als Nutzer-Aus. Die Ladepunktsperre über den Schalter mit dem Power-Symbol des jeweiligen Ladepunkts aufheben. Nach Not-Aus bleibt die Freigabe in der erweiterten Ansicht auf der Seite „Wallbox“. Moduswahl, Abstecken und Speichern in der einfachen Ansicht heben die Sperre nicht auf. Fortsetzen, ein bewusster Moduswechsel, Sofortstart oder externes Fortsetzen an einer openWB Primary heben nur die Pause auf. Eine Pause an einer leeren Box bleibt bis „Fortsetzen“. Abstecken beendet sie nur, wenn E3DC-Control das Fahrzeug während der Pause gesteckt gelesen hat. Konnte die Box in dieser Zeit nicht gelesen werden (Statuslücke, Neustart), bleibt die Pause nach dem Abziehen bestehen und endet mit „Fortsetzen“. Fehlt der eingestellte Ladepunkt in der openWB-Antwort, zeigt die Diagnose dessen Nummer; die Ladepunktnummer im Config-Editor prüfen. Bleibt „Beobachten“ eingestellt, wird beim Fortsetzen oder Freigeben einmalig die Grundeinstellung freigegeben und anschließend wieder beobachtet. Bei nativen Boxen hebt Fortsetzen in „Beobachten“ nur die eigene Pause oder Ladepunktsperre derselben Stecksession genau einmal auf, wenn die Box frisch „abgebrochen“ meldet. Diese Übergabe benötigt kein Regelbudget. Eine in der E3DC-App gesetzte Sperre hebt „Beobachten“ nicht auf. Nach Not-Aus erfolgt in „Beobachten“ keine automatische Freigabe; die Box bleibt bis zur App-Freigabe gesperrt. Endet eine Pause in „Beobachten“ durch bestätigtes Abstecken, bleibt eine native Box gesperrt, bis sie in der E3DC-App freigegeben oder ein Regelmodus gewählt wird. In einem Regelmodus ist eine App-Sperre kein dauerhaftes Aus: Die Box erhält Start und Stopp über denselben Umschaltbefehl, deshalb hebt der nächste reguläre Start der Regelung eine vor dem Start in der App gesetzte Sperre auf. Für ein dauerhaftes Aus die Ladepunktsperre (Schalter mit dem Power-Symbol) verwenden. Die bewusste Freigabe über den Schalter der Ladepunktsperre gibt die Box genau einmal frei, auch ohne gestecktes Fahrzeug, solange seit der Sperre weder eine Pause noch ein neues Anstecken dazwischenlag.
 
@@ -190,14 +190,14 @@ in `Verbrauchsprognose_Dokumentation.md` beschrieben.
 
 ---
 
-## 11. System-Autonomie (Survival Mode)
-**Inselnetz-Schutz:** Fällt das öffentliche Stromnetz aus, schaltet der Energy Manager sofort in den "Survival Mode". Alle Großverbraucher (wie Wärmepumpen-Boost oder das Laden des Autos) werden hart abgeworfen. Das System regelt extrem defensiv, um die Energie im Hausakku maximal lange für kritische Infrastruktur (Kühlschrank, Router) zu erhalten.
+## 11. Verhalten bei Netzausfall
+Fällt das öffentliche Stromnetz aus, überlässt E3DC-Control den Speicher dem E3DC und gibt keine Leistungsbudgets für Verbraucher frei. Welche Verbraucher im Inselnetz versorgt werden, legt die Elektroinstallation fest.
 
 
 ## Startknopf und Wiederanlauf
 
 Der Startknopf erhält den gewählten Lademodus und betrifft nur die
-ausgewählte Wallbox. Bei „Aus / autonom“ entsteht kein Startbefehl. Ein
+ausgewählte Wallbox. Bei „Nur beobachten“ entsteht kein Startbefehl. Ein
 angenommener Start bestätigt die Anforderung; die Ladung beginnt erst mit
 gültigen Messwerten, ausreichendem zugeteiltem Quellenanteil und den
 Freigaben der Box. Eigene Ladeende- und Untergrenzenanker werden nur in

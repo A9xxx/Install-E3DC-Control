@@ -180,7 +180,6 @@ except ImportError:
 
 logger = logging.getLogger("EnergyManager")
 _SESSION_WRITE_WARNED = set()
-UPDATE_DISPATCHER = "/usr/local/sbin/e3dc-web-update-launcher"
 
 
 try:
@@ -3969,7 +3968,6 @@ def heatpump_keepalive_force_open(
     wp_type,
     boost_active=False,
     pv_pause_active=False,
-    pre_pause_active=False,
     price_boost_active=False,
 ):
     """Hält die empfindliche Luxtronik-SHI-Sitzung auch in NORMAL offen."""
@@ -3978,7 +3976,6 @@ def heatpump_keepalive_force_open(
     return bool(
         boost_active
         or pv_pause_active
-        or pre_pause_active
         or price_boost_active
     )
 
@@ -5511,27 +5508,6 @@ def heatpump_takt_stop_block(wp_takt_protect, last_start_ts, min_runtime_min, no
     now_s = time.time() if now_ts is None else _safe_float(now_ts, time.time())
     return max(0.0, min_s - max(0.0, now_s - last_start))
 
-def heatpump_ww_price_stop_allowed(
-    price_action,
-    started_ts,
-    *,
-    now_ts=None,
-    min_runtime_s=None,
-):
-    """Erlaubt einen rein ökonomischen WW-Stopp erst nach belegter Mindestzeit."""
-
-    if str(price_action or "") != "PAUSE_HIGH_PRICE":
-        return False
-    started = _safe_float(started_ts, 0.0)
-    if started <= 0.0:
-        return False
-    now_value = time.time() if now_ts is None else _safe_float(now_ts, time.time())
-    required_s = max(
-        float(heat_policy.WW_CYCLE_MIN_RUNTIME_S),
-        _safe_float(min_runtime_s, heat_policy.WW_CYCLE_MIN_RUNTIME_S),
-    )
-    return max(0.0, now_value - started) >= required_s
-
 def heatpump_native_source_timestamp(wp_status):
     """Liefert ausschließlich einen typisierten nativen Messzeitpunkt."""
 
@@ -5942,8 +5918,7 @@ def luxtronik_pv_contract_cycle(ctx, previous, *, clock_sample):
                            or ctx.get("price_heatpump_start_requested")
                            or ctx.get("predump_heatpump_active")
                            or (ctx.get("manual_boost_command") or {}).get("valid"))
-    ordinary_pause = bool(ctx.get("pre_pause_active") or ctx.get("pv_pause_active")
-                          or ctx.get("price_action") in ("PAUSE", "PAUSE_HIGH_PRICE"))
+    ordinary_pause = bool(ctx.get("pv_pause_active"))
     grid_counted = _luxtronik_pv_number(grant.get("grid_counted_w")) if fresh_control else None
     if ordinary_pause and command_outstanding and grid_counted is not None and grid_counted > 0:
         state["pause_grid_stop_request"] = command.get("request_id")
@@ -5956,8 +5931,7 @@ def luxtronik_pv_contract_cycle(ctx, previous, *, clock_sample):
         and command_outstanding and pv_effect and not pause_grid_stop
         and not competing_owner and not output_protection
         and not ctx.get("source_recovery_pause_eligible"))
-    pending_pause = bool(not pause_waits and (ctx.get("pre_pause_active") or ctx.get("pv_pause_active")
-                         or ctx.get("price_action") in ("PAUSE", "PAUSE_HIGH_PRICE")
+    pending_pause = bool(not pause_waits and (ctx.get("pv_pause_active")
                          or ctx.get("source_recovery_pause_eligible")))
     # Der Luxtronik-PV-Pfad erhält seine Freigabe ausschließlich aus der
     # identitätsgebundenen Speicherzusage unten. Ein Preis-Shadow-Gate darf
@@ -6205,7 +6179,7 @@ def luxtronik_pv_contract_cycle(ctx, previous, *, clock_sample):
               "hold_required": bool(bound and grant.get("hold_required")),
               "competing_owner": bool(ctx.get("manual_ww_active")
                                       or ctx.get("price_boost_active")
-                                      or ((ctx.get("pre_pause_active") or ctx.get("pv_pause_active")) and not pause_waits)
+                                      or (ctx.get("pv_pause_active") and not pause_waits)
                                       or (ctx.get("manual_boost_command") or {}).get("valid"))}
     persisted_command = command
     if retiring and withdrawal_ack:
@@ -6365,8 +6339,6 @@ def heatpump_budget_request_readiness(ctx):
         blockers.append("heatpump_status_invalid")
     if bool(source.get("heatpump_pause_blocks_boost")):
         blockers.append("heatpump_pause_active")
-    if bool(source.get("car_blocks_boost_applied")):
-        blockers.append("heatpump_blocked_by_vehicle_priority")
     if bool(source.get("wallbox_phase_transition_active")):
         blockers.append("wallbox_phase_transition_active")
     if bool(source.get("predump_heatpump_targets_reached")):
@@ -6899,7 +6871,6 @@ def energy_history_critical_events(record):
 
     holds = {
         "pv_pause": bool(decision.get("pv_pause_active")),
-        "pre_pause": bool(decision.get("pre_pause_active")),
         "source_recovery": bool(decision.get("source_recovery_pause_latched")),
         "predump": bool(heatpump.get("predump_hold_active")),
     }
@@ -7342,6 +7313,20 @@ def manual_ww_central_actuator_for(wp, wp_type):
         isinstance(wp, (StiebelIsgSgReady, ShellyHeatpump, IDMHeatpump))
         or (wp_type == 5 and isinstance(wp, DimplexHeatpump))
     )
+
+
+def notstrom_status_change(last_status, live_status):
+    """Vergleicht den Notstromstatus des E3DC (1 Notstrom, 4 Inselbetrieb; 0, 2 und 3: Netz vorhanden).
+
+    Rückgabe: (neuer gemerkter Status, Ereignis ``ausfall``, ``netz`` oder leer). Ein fehlender oder unbekannter Status
+    ist kein Wechsel, der gemerkte bleibt.
+    """
+
+    if type(live_status) is not int or not 0 <= live_status <= 4 or live_status == last_status:
+        return last_status, ""
+    if live_status in (1, 4):
+        return live_status, "ausfall"
+    return live_status, "netz" if last_status in (1, 4) else ""
 
 
 def heatpump_emergency_power_veto(storage_state_name, notstrom_status):
@@ -8288,7 +8273,6 @@ def build_energy_decision_record(ctx):
             "legacy_price_heatpump_active": bool(legacy_price_heatpump_active),
             "pv_pause_active": bool(pv_pause_active),
             "pv_pause_owner": pv_pause_owner,
-            "pre_pause_active": bool(ctx.get("pre_pause_active", False)),
             "heatpump_boost_owner": ctx.get("heatpump_boost_owner", "none"),
             "source_recovery_pause_requested": bool(source_recovery_pause_requested),
             "source_recovery_pause_allowed": bool(ctx.get("source_recovery_pause_allowed", False)),
@@ -8302,7 +8286,6 @@ def build_energy_decision_record(ctx):
             "source_recovery_compressor_off_before_s": ctx.get("source_recovery_compressor_off_before_s"),
             "source_recovery_planned_pause_s": _safe_float(ctx.get("source_recovery_planned_pause_s", 0.0), 0.0),
             "storage_manager_owns_energy": bool(ctx.get("storage_manager_owns_energy", True)),
-            "energy_autonomy_allowed": bool(ctx.get("energy_autonomy_allowed", False)),
             "local_autonomy_blocked": local_autonomy_blocked,
             "actions": cycle_actions[-8:],
             **({"heat_tariff_shift": copy.deepcopy(ctx["heat_tariff_shift"])}
@@ -8524,7 +8507,6 @@ def build_energy_decision_record(ctx):
             "wb1_locked": bool(ctx.get("wb1_locked", False)),
             "wb2_locked": bool(ctx.get("wb2_locked", False)),
             "car_blocks_boost": bool(ctx.get("car_blocks_boost", False)),
-            "car_blocks_boost_applied": bool(ctx.get("car_blocks_boost_applied", False)),
             "car_blocks_pause": bool(ctx.get("car_blocks_pause", False)),
         },
     }
@@ -10053,7 +10035,6 @@ ENERGY_RESTART_CHECKPOINT_KEYS = (
     "last_notstrom_status",
     "boost_active",
     "price_boost_active",
-    "pre_pause_active",
     "pv_pause_active",
     "pv_pause_blocked_until",
     "wp_last_pv_boost_start_ts",
@@ -10095,7 +10076,6 @@ ENERGY_RESTART_SEMANTIC_KEYS = (
     "last_notstrom_status",
     "boost_active",
     "price_boost_active",
-    "pre_pause_active",
     "pv_pause_active",
     "heatpump_positive_signal_started_ts",
     "heatpump_positive_signal_demand_class",
@@ -10158,7 +10138,6 @@ def persist_energy_restart_checkpoint(path, live_state, runtime_state, *, now_ts
         for key in (
             "boost_active",
             "price_boost_active",
-            "pre_pause_active",
             "pv_pause_active",
             "predump_heatpump_active",
             "pv_pause_hold_active",
@@ -10366,7 +10345,6 @@ def restored_heatpump_state_contract(
         saved.get("boost_active")
         or saved.get("pv_pause_active")
         or saved.get("price_boost_active")
-        or saved.get("pre_pause_active")
         or _safe_int(saved.get("wp_curr_ext_ww", saved.get("idm_ext_ww", 0)), 0)
         or _safe_int(saved.get("wp_curr_ext_hz", saved.get("idm_ext_hz", 0)), 0)
         or _safe_int(saved.get("wp_curr_ext_khl", saved.get("idm_ext_khl", 0)), 0)
@@ -11028,28 +11006,9 @@ def main():
         )
     stiebel_sg_output_active = isinstance(wp, StiebelIsgSgReady)
 
-    # Prüfen, ob der Neustart durch ein Update ausgelöst wurde, um eine Endlosschleife zu verhindern.
-    restarted_by_update = False
-    update_flag_path = "/var/www/html/ramdisk/em_restarted_by_update.flag"
-    if os.path.exists(update_flag_path):
-        try:
-            restarted_by_update = True
-            os.remove(update_flag_path)
-            logger.info("Neustart durch Update erkannt. Erster Auto-Update-Check wird übersprungen.")
-        except Exception as e:
-            logger.warning(f"Konnte Update-Flag nicht entfernen: {e}")
-
-    # Altes Flag im /tmp Verzeichnis sicherheitshalber ignorieren/löschen
-    if os.path.exists("/tmp/em_restarted_by_update.flag"):
-        try: os.remove("/tmp/em_restarted_by_update.flag")
-        except: pass
-
     # Vorab-Deklaration für send_telegram (Closure Scope)
     TELEGRAM_TOKEN = ''
     TELEGRAM_CHAT_ID = ''
-
-    # Wenn durch Update neugestartet, den ersten Check überspringen.
-    update_checked_today = restarted_by_update
 
     boost_active = False
     price_boost_active = False
@@ -11058,7 +11017,6 @@ def main():
     pv_pause_owner = "none"
     source_recovery_pause_context = {}
     source_recovery_release = {}
-    pre_pause_active = False
     deficit_start_time = None
     last_day = datetime.now().day
     first_run = True
@@ -11169,7 +11127,6 @@ def main():
         "reason": "",
         "retry_not_before_ts": 0.0,
     }
-    pv_pause_pending_end = None
     pv_pause_blocked_until = 0
     legacy_discharge_warned = False
     legacy_autonomy_warned = False
@@ -11532,9 +11489,7 @@ def main():
         price_heatpump_takt_start_blocked = False
         price_heatpump_takt_stop_held = False
         storage_manager_owns_energy = True
-        energy_autonomy_allowed = False
         local_autonomy_blocked = []
-        car_blocks_boost_applied = False
         heat_policy_decision = None
         heat_forecast_result = None
         heat_intent_export, heat_intent_runtime_validation = (
@@ -11675,11 +11630,6 @@ def main():
 
         try:
             # Dynamisches Nachladen wichtiger Parameter sicher im Try-Block
-            AUTO_UPDATE_ENABLE = get_cfg_int(current_config, 'auto_update_enable', 0)
-            update_time_str = str(get_cfg_value(current_config, 'auto_update_time', "23:00"))
-            try: update_hour, update_minute = map(int, update_time_str.split(':'))
-            except: update_hour, update_minute = 23, 0
-
             GRID_START_LIMIT = get_cfg_value(current_config, 'GRID_START_LIMIT', -3500)
             PV_BOOST_DELAY = get_cfg_int(current_config, 'pv_boost_delay', 30)
             heatpump_start_reservation_max_s = heatpump_start_reservation_duration_s(
@@ -11699,11 +11649,6 @@ def main():
             MIN_SOC = get_cfg_value(current_config, 'MIN_SOC', 80)
             AUTO_MODE = get_cfg_int(current_config, 'auto_mode', 1)
             HEIZGRENZE_TEMP = get_cfg_value(current_config, 'HEIZGRENZE_TEMP', 10.0)
-            storage_manager_owns_energy = get_cfg_int(current_config, 'storage_manager_owns_energy_distribution', 1) == 1
-            energy_autonomy_allowed = (
-                not storage_manager_owns_energy
-                or get_cfg_int(current_config, 'energy_manager_legacy_autonomy_enable', 0) == 1
-            )
             # Gecachte Sollwerte für die Schleife
             CONF_WWS = get_cfg_value(current_config, 'WWS', 50.0)
             CONF_WWW = get_cfg_value(current_config, 'WWW', 48.0)
@@ -11752,8 +11697,6 @@ def main():
                 get_cfg_int(current_config, 'price_boost_enable', 0) == 1
             )
             PRICE_LIMIT = get_cfg_value(current_config, 'price_limit', 20.0)
-            PRICE_MIN_DURATION = get_cfg_value(current_config, 'price_min_duration', 60)
-            PRICE_MAX_DAILY = get_cfg_value(current_config, 'price_max_daily', 180)
             PRICE_HARD_LIMIT = get_cfg_value(current_config, 'price_hard_limit', -99.0)
             PRICE_PAUSE_LIMIT = get_cfg_value(current_config, 'price_pause_limit', 35.0)
             heat_runtime_actuation = heat_runtime_actuation_contract(
@@ -11775,7 +11718,7 @@ def main():
                 legacy_discharge_warned = True
 
             SMART_WBHOUR_ENABLE_RAW = get_cfg_int(current_config, 'smart_wbhour_enable', 0)
-            SMART_WBHOUR_ENABLE = SMART_WBHOUR_ENABLE_RAW if energy_autonomy_allowed else 0
+            SMART_WBHOUR_ENABLE = 0  # Die Ladeplanung führt der Wallbox-Planer.
             try: CAR_CAPACITY = float(get_cfg_value(current_config, 'car_capacity', 72.0))
             except: CAR_CAPACITY = 72.0
             try: CAR_TARGET_SOC = float(get_cfg_value(current_config, 'car_target_soc', 80.0))
@@ -11793,7 +11736,6 @@ def main():
             TELEGRAM_CHAT_ID = str(get_cfg_value(current_config, 'telegram_chat_id', ''))
 
             PV_PAUSE_ENABLE_RAW = get_cfg_int(current_config, 'pv_pause_enable', 0)
-            PV_PAUSE_ENABLE = PV_PAUSE_ENABLE_RAW if energy_autonomy_allowed else 0
             PV_PAUSE_SOC = get_cfg_value(current_config, 'pv_pause_soc', 80)
             PV_PAUSE_WATT = get_cfg_value(current_config, 'pv_pause_watt', 3000.0)
             PV_PAUSE_TIMEOUT_MINUTES = get_cfg_value(current_config, 'pv_pause_timeout_minutes', 120)
@@ -11810,13 +11752,12 @@ def main():
                 local_autonomy_blocked.append(
                     "allgemeine Wärmepumpen-Preisverschiebung (nur Candidate/Shadow)"
                 )
-            if not energy_autonomy_allowed:
-                if PV_PAUSE_ENABLE_RAW == 1:
-                    local_autonomy_blocked.append("PV-Pause")
-                if SMART_WBHOUR_ENABLE_RAW == 1:
-                    local_autonomy_blocked.append("Smart-wbhour")
-                if legacy_mb_enable == 1 or legacy_si_enable == 1:
-                    local_autonomy_blocked.append("Legacy-Morning/SI")
+            if PV_PAUSE_ENABLE_RAW == 1:
+                local_autonomy_blocked.append("PV-Pause")
+            if SMART_WBHOUR_ENABLE_RAW == 1:
+                local_autonomy_blocked.append("Smart-wbhour")
+            if legacy_mb_enable == 1 or legacy_si_enable == 1:
+                local_autonomy_blocked.append("Legacy-Morning/SI")
             if local_autonomy_blocked and not legacy_autonomy_warned:
                 logger.info(
                     "Zentrale Besitzerregel aktiv: Storage Manager entscheidet Energieverteilung; "
@@ -11825,104 +11766,6 @@ def main():
                     ", ".join(local_autonomy_blocked),
                 )
                 legacy_autonomy_warned = True
-
-            # Auto-Update Check oder Update-Benachrichtigung
-            push_notify_updates = str(get_cfg_value(current_config, 'push_notify_updates', '0')).lower() in ['1', 'true']
-
-            if AUTO_UPDATE_ENABLE == 1 or push_notify_updates:
-                if now.hour == update_hour and now.minute == update_minute:
-                    if not update_checked_today:
-                        logger.info(f"Starte tägliche Update-Prüfung ({update_hour:02d}:{update_minute:02d} Uhr)...")
-                        install_root = os.path.abspath(os.path.join(script_dir, "../../"))
-
-                        if AUTO_UPDATE_ENABLE == 1:
-                            if os.path.isfile("/.dockerenv"):
-                                logger.error(
-                                    "Auto-Update im Container ist gesperrt; "
-                                    "der Release-Wechsel muss auf dem Docker-Host erfolgen."
-                                )
-                            elif os.path.isfile(UPDATE_DISPATCHER) and os.access(UPDATE_DISPATCHER, os.X_OK):
-                                try:
-                                    log_file = os.path.join(LOG_DIR, "auto_self_update.log")
-                                    cmd = (
-                                        [UPDATE_DISPATCHER]
-                                        if os.geteuid() == 0
-                                        else ["/usr/bin/sudo", "-n", "--", UPDATE_DISPATCHER]
-                                    )
-
-                                    with open(log_file, "w") as f:
-                                        f.write(f"=== Starting Auto-Update at {datetime.now()} ===\n")
-                                        f.write("Command: " + " ".join(cmd) + "\n---\n")
-                                    os.chmod(log_file, 0o664)
-
-                                    logger.info("Übergebe Auto-Update an den root-eigenen Hintergrund-Dispatcher.")
-                                    with open(log_file, "a") as output:
-                                        result = subprocess.run(
-                                            cmd,
-                                            stdin=subprocess.DEVNULL,
-                                            stdout=output,
-                                            stderr=subprocess.STDOUT,
-                                            timeout=30,
-                                            check=False,
-                                        )
-                                    if result.returncode == 0:
-                                        logger.info(
-                                            "Update gestartet: e3dc-web-update.service; "
-                                            "Status: systemctl status --no-pager e3dc-web-update.service; "
-                                            "Protokoll: journalctl -fu e3dc-web-update.service; "
-                                            "Dateilog: tail -f /var/log/e3dc-control/web-update.log"
-                                        )
-                                    else:
-                                        logger.error(
-                                            "Update-Dispatcher lehnte den Auftrag ab (Exit %s); "
-                                            "Details: %s",
-                                            result.returncode,
-                                            log_file,
-                                        )
-                                except Exception as e:
-                                    logger.error(f"Fehler beim Starten des Auto-Updates: {e}")
-                            else:
-                                logger.error(
-                                    "Auto-Update fehlgeschlagen: root-eigener Update-Dispatcher "
-                                    "fehlt oder ist nicht ausführbar (%s).",
-                                    UPDATE_DISPATCHER,
-                                )
-
-                        # Nur Benachrichtigung (kein Auto-Update)
-                        elif push_notify_updates:
-                            try:
-                                # 1. Fetch remote (kurzer Prozess)
-                                subprocess.run(["git", "-C", install_root, "fetch"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-                                # 2. Count new commits
-                                res = subprocess.run(["git", "-C", install_root, "rev-list", "--count", "HEAD..@{u}"], capture_output=True, text=True, timeout=5)
-                                if res.returncode == 0:
-                                    commits_behind = int(res.stdout.strip())
-                                    if commits_behind > 0:
-                                        # "Nur 1x benachrichtigen, auch wenn weitere Commits hinzukommen" (vergleiche lokalen HEAD Hash)
-                                        local_hash_res = subprocess.run(["git", "-C", install_root, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5)
-                                        if local_hash_res.returncode == 0:
-                                            local_hash = local_hash_res.stdout.strip()
-                                            notified_file = "/var/www/html/ramdisk/last_notified_update_hash.txt"
-
-                                            already_notified = False
-                                            if os.path.exists(notified_file):
-                                                with open(notified_file, "r") as nf:
-                                                    if nf.read().strip() == local_hash:
-                                                        already_notified = True
-
-                                            if not already_notified:
-                                                actions = json.dumps([
-                                                    {"action": "update_now", "title": "Jetzt Aktualisieren"}
-                                                ])
-                                                send_webpush('push_notify_updates', 'Neues Update verfügbar!', f"Es gibt {commits_behind} neue Änderung(en) für E3DC-Control. Bitte im System-Menü aktualisieren.", url="/logs.php", actions=actions)
-                                                with open(notified_file, "w") as nf:
-                                                    nf.write(local_hash)
-                            except Exception as e:
-                                logger.error(f"Fehler bei Update-Prüfung für Web-Push: {e}")
-
-                        update_checked_today = True
-                else:
-                    update_checked_today = False
 
             manual_boost_command = read_manual_boost_command()
             manual_ww_requested_before_io = False
@@ -12442,16 +12285,8 @@ def main():
                         if hz_is_wp_own_schedule:
                             # WP laeuft nach eigener Zeitschaltuhr (Komfort) -- nur debug, nicht eingreifen
                             logger.debug(f"WP HZ Komfort-Timer aktiv (Setpoint={hz_set}C) -- WP-eigene Zeitschaltuhr, kein Eingriff.")
-                        elif wp_status.get('HZ_Mode') == 1 and abs(hz_set - PAUSE_SETPOINT_C) < 1.0:
-                            if PV_PAUSE_ENABLE == 1:
-                                logger.info(
-                                    "Erkenne aktive weiche Sollwertsperre (%.1f°C). Übernehme.",
-                                    PAUSE_SETPOINT_C,
-                                )
-                                boost_active = True
-                                pv_pause_active = True
-                                if not pv_pause_start_time: pv_pause_start_time = time.time()
-                        else:
+                        # Die eigene weiche Sollwertsperre einer Pause ist kein fremder Boost.
+                        elif not (wp_status.get('HZ_Mode') == 1 and abs(hz_set - PAUSE_SETPOINT_C) < 1.0):
                             # Gnadenfrist von 60s nach Befehlen, da WP Zeit braucht den Status zu aktualisieren
                             if (time.time() - last_wp_command_time) > 60:
                                 # Nicht resetten wenn ein aktueller Boost-/Pause-Pfad aktiv ist.
@@ -12459,7 +12294,6 @@ def main():
                                     price_boost_active
                                     or bool((heatpump_pv_state.get("command") or {}).get("issued_ts")
                                             and not (heatpump_pv_state.get("command") or {}).get("withdrawal_confirmed"))
-                                    or pre_pause_active
                                     or pv_pause_active
                                     or heatpump_positive_signal_window.get(
                                         "active"
@@ -12536,7 +12370,6 @@ def main():
                         stiebel_shelly_owner_active = bool(
                             boost_active
                             or price_boost_active
-                            or pre_pause_active
                             or pv_pause_active
                             or predump_heatpump_hold_active
                             or os.path.exists(FLAG_FILE)
@@ -12681,7 +12514,6 @@ def main():
                                 boost_active = False
                                 deficit_start_time = None
                                 price_boost_active = False
-                                pre_pause_active = False
                                 pv_pause_active = False
                                 heatpump_positive_signal_started_ts = 0.0
                                 heatpump_positive_signal_demand_class = "none"
@@ -12989,17 +12821,16 @@ def main():
                 e3dc_valid = True
 
                 # Notstrom / Inselbetrieb Überwachung
-                notstrom_status_live = e3dc.get('notstrom_status', 0)
-                if notstrom_status_live != last_notstrom_status:
-                    if notstrom_status_live in [1, 4]:
-                        n_mode = "Inselbetrieb" if notstrom_status_live == 4 else "Notstrom"
-                        actions = json.dumps([
-                            {"action": "emergency_stop", "title": "Großverbraucher ABSCHALTEN"}
-                        ])
-                        send_webpush('push_notify_notstrom', f'⚠️ ACHTUNG: {n_mode}!', f'Das System läuft aktuell im {n_mode} Modus! Netzstrom-Ausfall erkannt.', actions=actions)
-                    elif last_notstrom_status in [1, 4] and notstrom_status_live == 0:
-                        send_webpush('push_notify_notstrom', '✅ Netz ist zurück', 'Der E3DC Notstrom / Inselbetrieb wurde beendet. Das Stromnetz ist verfügbar.')
-                    last_notstrom_status = notstrom_status_live
+                last_notstrom_status, notstrom_event = notstrom_status_change(
+                    last_notstrom_status, e3dc.get('notstrom_status'))
+                if notstrom_event == "ausfall":
+                    n_mode = "Inselbetrieb" if last_notstrom_status == 4 else "Notstrom"
+                    actions = json.dumps([
+                        {"action": "emergency_stop", "title": "Großverbraucher ABSCHALTEN"}
+                    ])
+                    send_webpush('push_notify_notstrom', f'⚠️ ACHTUNG: {n_mode}!', f'Das System läuft aktuell im {n_mode} Modus! Netzstrom-Ausfall erkannt.', actions=actions)
+                elif notstrom_event == "netz":
+                    send_webpush('push_notify_notstrom', '✅ Netz ist zurück', 'Der E3DC Notstrom / Inselbetrieb wurde beendet. Das Stromnetz ist verfügbar.')
 
             except Exception as e:
                 if AUTO_MODE == 1 or os.path.exists(FLAG_FILE) or has_shelly_heatpump or stiebel_sg_output_active:
@@ -13742,7 +13573,6 @@ def main():
             # Autovorrang aus der gemessenen Gesamtleistung der Ladepunkte.
             car_blocks_pause, car_blocks_boost = _car_priority_blocks(
                 e3dc, wb1_locked or wb2_locked, grid, car_soc, car_needs_energy)
-            car_blocks_boost_applied = bool(car_blocks_boost and energy_autonomy_allowed)
 
             if SMART_WBHOUR_ENABLE == 1 and car_soc is not None:
                 current_wbh = get_cfg_int(current_config, 'wbhour', -1)
@@ -13941,6 +13771,16 @@ def main():
             user_stop_requested = bool(AUTO_MODE == 0 or manual_boost_command.get("valid")
                 and (manual_boost_command.get("action") == "off"
                     or time.time() - manual_boost_command.get("mtime", time.time()) > MANUAL_BOOST_MAX_DURATION * 60))
+            # Der Boost-Mindest-SoC sperrt nur den Start. Ohne Luxtronik-Kanalautomat läuft ein eigener
+            # Boost darunter über denselben Restlauf aus wie nach Nutzer-Aus. Ein fehlender SoC sperrt nicht.
+            manual_low_soc = bool(manual_boost_command.get("valid") and manual_boost_command.get("action") == "on"
+                and manual_boost_command.get("schema") == "manual_heatpump_command_v1"
+                and not user_stop_requested and wq_aus >= WQ_MIN_TEMP
+                and e3dc_valid and soc < MANUAL_BOOST_MIN_SOC)
+            manual_low_soc_running = bool(manual_low_soc and not isinstance(wp, SafeLuxtronik)
+                and (manual_direct_boost.get("state") == "running"
+                    or manual_direct_boost.get("state") == "unknown"
+                    and (heatpump_user_stop.get("direct") or {}).get("owned") is True))
             user_stop_plans = {}
             if WW_PRICE_MODE == 2 and isinstance(wp, SafeLuxtronik) and wp_compressor_observation_valid:
                 ww_heater.note_compressor(time.time(), wp_compressor_running_now)
@@ -13967,7 +13807,9 @@ def main():
                         ("idm74", isinstance(wp, IDMHeatpump) and wp.last_sent_surplus_kw > 0.001, True)):
                     old_stop = heatpump_user_stop.get(output) or {}
                     stop_state, stop_plan = user_stop_plan(old_stop,
-                        clock=control_time.sample(), stopping=user_stop_requested or isinstance(wp, StiebelIsgSgReady) and wp.startup_reconcile_pending, owned=owned,
+                        clock=control_time.sample(), stopping=user_stop_requested
+                            or output == "direct" and manual_low_soc_running and wp_write_allowed
+                            or isinstance(wp, StiebelIsgSgReady) and wp.startup_reconcile_pending, owned=owned,
                         started_ts=wp_compressor_last_start_ts,
                         minimum_s=(soc_episode.get("min_runtime_min", WP_MIN_RUNTIME_MIN)
                             if isinstance(wp, StiebelIsgSgReady) and wp.startup_reconcile_pending
@@ -13975,8 +13817,10 @@ def main():
                         running=wp_compressor_running_now if wp_compressor_observation_valid else None,
                         device_ts=wp_status.get("source_ts") if wp_compressor_observation_valid else None,
                         e3dc_ts=_grid_live.get("_ts") if e3dc_valid else None,
+                        # Der SoC-Stopp gehört nicht dazu: Er wartet selbst die Mindestlaufzeit ab,
+                        # und spätestens mit ihr endet der Restlauf.
                         protection=bool(heatpump_grid_safety_stop or heatpump_emergency_veto
-                            or heatpump_soc_stop or wq_aus < WQ_MIN_TEMP
+                            or wq_aus < WQ_MIN_TEMP
                             or wp_data.get("Betriebsart") == 3
                             or isinstance(wp, StiebelIsgSgReady) and (
                                 not wp.enabled or wp.readback.get("input2") == 1)),
@@ -13997,7 +13841,11 @@ def main():
                 manual_boost_command = dict(manual_boost_command, valid=False, reason="automatic_mode_user_off")
 
             # Manueller Boost Check: vor dem ersten SHI-Connect gebunden.
+            low_soc_stop_state = heatpump_user_stop.get("direct") or {}
             if not (AUTO_MODE == 0 and manual_direct_boost.get("state") == "running"
+                    # Der Signalbeginn trägt den SoC-Mindesthalt bis zum Ende des Restlaufs.
+                    or manual_direct_boost.get("low_soc_ending") and low_soc_stop_state.get("active")
+                    and low_soc_stop_state.get("owned") and not low_soc_stop_state.get("confirmed")
                     or manual_boost_command.get("valid")
                     and (manual_boost_command.get("action") == "on"
                         or (not isinstance(wp, SafeLuxtronik)
@@ -14055,17 +13903,13 @@ def main():
                                 heatpump_positive_signal_start_reservation_allowed = False
                                 heatpump_positive_signal_hold_guard = {}
                                 consume_manual_boost_command(manual_boost_command)
-                    elif (
-                        e3dc_valid
-                        and soc < MANUAL_BOOST_MIN_SOC
-                        and isinstance(wp, SafeLuxtronik)
-                    ):
+                    elif manual_low_soc:
                         # Der Boost-Mindest-SoC sperrt nur den Start. Ein laufender
-                        # Boost endet regulär über den Kanalautomaten, also erst nach
-                        # Mindestlaufzeit und Signalhalt. Unter MIN_SOC - 5 greift
-                        # weiterhin die unabhängige Sicherheitsabschaltung. Ein
-                        # fehlender SoC ist kein SoC von 0 %.
-                        manual_boost_running = any(
+                        # Boost endet regulär: bei Luxtronik über den Kanalautomaten
+                        # nach Mindestlaufzeit und Signalhalt, sonst über den
+                        # gemeinsamen Restlauf nach der Mindestlaufzeit. Unter MIN_SOC - 5
+                        # greift weiterhin die unabhängige Sicherheitsabschaltung.
+                        manual_boost_running = manual_low_soc_running if not isinstance(wp, SafeLuxtronik) else any(
                             value["owner"] == "manual"
                             and value["possible_effect"]
                             and str(value["request_id"]).startswith("manual:")
@@ -14080,7 +13924,7 @@ def main():
                             if manual_boost_running:
                                 logger.info(
                                     "Manueller Boost endet regulär: SoC %s %% unter dem Boost-Mindest-SoC %s %%; "
-                                    "Mindestlaufzeit und Signalhalt bleiben erhalten.",
+                                    "die Mindestlaufzeit bleibt erhalten.",
                                     soc,
                                     MANUAL_BOOST_MIN_SOC,
                                 )
@@ -14090,22 +13934,10 @@ def main():
                                     soc,
                                     MANUAL_BOOST_MIN_SOC,
                                 )
-                            consume_manual_boost_command(manual_boost_command)
-                    elif e3dc_valid and soc < MANUAL_BOOST_MIN_SOC:
-                        heatpump_positive_output_blocked_this_cycle = True
-                        heatpump_positive_output_block_reasons.append(
-                            "manual_low_soc_stop"
-                        )
-                        if wp_write_allowed:
-                            logger.info(f"Manueller Boost gestoppt: SoC niedrig ({soc}%).")
-                            if request_heatpump_boost(wp, 0, None, 0, CONF_WWW, owner="manual"):
-                                last_wp_command_time = time.time()
-                                manual_direct_boost = {"state": "idle"}
-                                heatpump_positive_signal_started_ts = 0.0
-                                heatpump_positive_signal_demand_class = "none"
-                                heatpump_positive_signal_restored_unconfirmed = False
-                                heatpump_positive_signal_start_reservation_allowed = False
-                                heatpump_positive_signal_hold_guard = {}
+                            if manual_low_soc_running:
+                                manual_direct_boost = dict(manual_direct_boost, low_soc_ending=True)
+                            # Der Auftrag endet erst, wenn der Restlauf einen Neustart übersteht.
+                            if not manual_low_soc_running or persist_user_stop():
                                 consume_manual_boost_command(manual_boost_command)
                     else:
                         # Ohne Luxtronik-Kanalautomat (iDM, Dimplex, SG-Ready) gilt bei
@@ -14295,7 +14127,9 @@ def main():
                 state = heatpump_user_stop["direct"]
                 if user_stop_requested or state.get("active") and state.get("owned") and not state.get("confirmed"):
                     heatpump_positive_output_blocked_this_cycle = True
-                    heatpump_positive_output_block_reasons.append("automatic_mode_user_off")
+                    heatpump_positive_output_block_reasons.append(
+                        "manual_low_soc_release" if manual_direct_boost.get("low_soc_ending") and not user_stop_requested
+                        else "automatic_mode_user_off")
                     pv_boost_pending_start = None
                     if run_user_stop_output(wp, state, user_stop_plans["direct"],
                             lambda: request_heatpump_boost(wp, 0, None, 0, CONF_WWW, owner="pv"), persist_user_stop):
@@ -14311,7 +14145,6 @@ def main():
                         heatpump_positive_signal_hold_guard = {}
                         boost_active = False
                         pv_pause_active = False
-                        pre_pause_active = False
                         manual_direct_boost = {"state": "idle"}
                         pv_pause_owner = "none"
                         source_recovery_pause_context = {}
@@ -14398,8 +14231,6 @@ def main():
                     heatpump_pause_blocks_boost = bool(source_recovery_pre_policy_state.get("blocks_boost"))
                     source_recovery_pause_blocks_boost = heatpump_pause_blocks_boost
                     source_recovery_pause_eligible = bool(source_recovery_pause_allowed and heatpump_pause_blocks_boost)
-                    effective_pv_pause_enable = 1 if source_recovery_pause_eligible else PV_PAUSE_ENABLE
-                    pause_label = "Quell-Erholung" if source_recovery_pause_eligible else "PV-Pause"
                     pause_min_at = (
                         _safe_float(heatpump_pause_request.get("min_outdoor_temp_c"), PV_PAUSE_MIN_AT)
                         if source_recovery_pause_eligible
@@ -14424,15 +14255,7 @@ def main():
                         pv_pause_active
                         and pv_pause_owner == "source_recovery_heatpump"
                     )
-                    source_recovery_release_pending = bool(
-                        source_recovery_active_before_pause_logic
-                        and not source_recovery_pause_eligible
-                    )
-                    if (
-                        effective_pv_pause_enable == 1
-                        and current_price > 0
-                        and not source_recovery_release_pending
-                    ):
+                    if source_recovery_pause_eligible and current_price > 0:
                         # Auskühlschutz: Keine Pause bei tiefen Temperaturen
                         if at < pause_min_at:
                             if pv_pause_active:
@@ -14449,7 +14272,6 @@ def main():
                                     if release_heatpump_pause(wp, wp_type, pv_pause_owner, CONF_WWW):
                                         last_wp_command_time = time.time()
                                         pv_pause_active = False; boost_active = False; pv_pause_start_time = None
-                                        pv_pause_pending_end = None
 
                         elif pv_pause_active:
                             # Temperatur-Hysterese prüfen (Auskühlschutz)
@@ -14474,30 +14296,7 @@ def main():
                                     if release_heatpump_pause(wp, wp_type, pv_pause_owner, CONF_WWW):
                                         last_wp_command_time = time.time()
                                         pv_pause_active = False; boost_active = False; pv_pause_start_time = None
-                                        pv_pause_pending_end = None
                                         pv_pause_blocked_until = time.time() + (4 * 3600)  # 4 Stunden Sperre!
-
-                            elif (
-                                (not source_recovery_pause_eligible)
-                                and not wallbox_phase_transition_active
-                                and heat_policy_budget_w >= abs(GRID_START_LIMIT)
-                            ):
-                                if pv_pause_pending_end is None:
-                                    pv_pause_pending_end = now
-                                elif (now - pv_pause_pending_end).total_seconds() > PV_BOOST_DELAY:
-                                    if wp_write_allowed and automatic_heat_actuation_allowed:
-                                        logger.info(f"PV-Pause beendet -> Gehirn-Budget bestätigt ({heat_policy_budget_w}W über {PV_BOOST_DELAY}s).")
-                                        if release_heatpump_pause(wp, wp_type, pv_pause_owner, CONF_WWW):
-                                            last_wp_command_time = time.time()
-                                            pv_pause_active = False; boost_active = False; pv_pause_start_time = None
-                                            pv_pause_pending_end = None
-                                            if pv_pause_owner == "source_recovery_heatpump":
-                                                cooldown_s = source_recovery_release_cooldown_s(
-                                                    heatpump_pause_request,
-                                                    PV_BOOST_DELAY,
-                                                    source_recovery_pre_policy_state.get("ww_cycle_min_runtime_remaining_s", 0.0),
-                                                )
-                                                pv_pause_blocked_until = max(pv_pause_blocked_until, time.time() + cooldown_s)
 
                             elif e3dc_valid and soc > 0 and soc < (PV_PAUSE_SOC - 5):
                                 if wp_write_allowed:
@@ -14512,30 +14311,11 @@ def main():
                                         last_wp_command_time = time.time()
                                         pv_pause_active = False; boost_active = False; pv_pause_start_time = None
                                         pv_pause_blocked_until = time.time() + pause_restart_block_s
-                            elif forecast and not source_recovery_pause_eligible:
-                                gmt = time.gmtime(); now_gmt = gmt.tm_hour + gmt.tm_min / 60.0
-                                peak_still_valid = False; max_future_w = 0.0; current_w = 0.0
-                                for entry in forecast:
-                                    h = entry['h'];
-                                    if h < (now_gmt - 12): h += 24
-                                    if abs(h - now_gmt) < 0.25: current_w = entry['w']
-                                    if now_gmt < h <= (now_gmt + 1.5) and entry['w'] > max_future_w: max_future_w = entry['w']
-                                if max_future_w >= PV_PAUSE_WATT and max_future_w > (current_w * 1.1): peak_still_valid = True
 
-                                if not peak_still_valid:
-                                    if wp_write_allowed and automatic_heat_actuation_allowed:
-                                        logger.info("PV-Pause beendet (Trend entfallen).")
-                                        if release_heatpump_pause(wp, wp_type, pv_pause_owner, CONF_WWW):
-                                            last_wp_command_time = time.time()
-                                            pv_pause_active = False; boost_active = False; pv_pause_start_time = None
-
-                            # Hysterese: Timer abbrechen, wenn Netzbezug um 500W über Limit steigt
-                            if pv_pause_active and pv_pause_pending_end is not None and grid > (GRID_START_LIMIT + 500):
-                                pv_pause_pending_end = None
-                            # Warmwasser sofort: der Nutzerbefehl hat Vorrang vor JEDER Pause, nicht nur vor der
-                            # als Quell-Erholung etikettierten - eine PV-Prognosepause schriebe sonst WW-Modus 0
-                            # mitten in den laufenden Befehl.
-                            elif not boost_active and soc >= PV_PAUSE_SOC and not car_blocks_pause and not manual_ww_sofort_priority_active and time.time() > pv_pause_blocked_until:
+                            # Der Kanalautomat kann das Pausensignal beendet haben, während der Auftrag des
+                            # Speichers weiterläuft. Bei Prognosespitze setzt die Pause dann neu an.
+                            # Warmwasser sofort hat als Nutzerbefehl Vorrang.
+                            if not boost_active and soc >= PV_PAUSE_SOC and not car_blocks_pause and not manual_ww_sofort_priority_active and time.time() > pv_pause_blocked_until:
                                 peak_found = False
                                 if forecast:
                                     gmt = time.gmtime(); now_gmt = gmt.tm_hour + gmt.tm_min / 60.0
@@ -14564,38 +14344,11 @@ def main():
                                                 pv_pause_active = True; boost_active = True; pv_pause_start_time = time.time()
                                                 pv_pause_owner = "legacy_pv_pause"
                         elif not boost_active and not car_blocks_pause and time.time() > pv_pause_blocked_until:
-                            peak_found = bool(source_recovery_pause_eligible)
-                            # Warmwasser sofort: Vorrang des Nutzerbefehls auch im Rückfall auf die
-                            # PV-Prognosepause - sonst startet bei gleicher Prognoselage doch eine Pause.
-                            if not peak_found and not manual_ww_sofort_priority_active and soc >= PV_PAUSE_SOC and forecast:
-                                gmt = time.gmtime(); now_gmt = gmt.tm_hour + gmt.tm_min / 60.0
-                                max_future_w = 0.0; current_w = 0.0
-                                for entry in forecast:
-                                    h = entry['h'];
-                                    if h < (now_gmt - 12): h += 24
-                                    if abs(h - now_gmt) < 0.25: current_w = entry['w']
-                                    if now_gmt < h <= (now_gmt + 1.5) and entry['w'] > max_future_w: max_future_w = entry['w']
-                                if max_future_w >= PV_PAUSE_WATT and max_future_w > (current_w * 1.1): peak_found = True
-
-                            if (
-                                peak_found
-                                and wp_write_allowed
-                                and automatic_heat_actuation_allowed
-                            ):
-                                # Warmwasser sofort: ehrliche Anzeige - der Grundtext der Quell-Erholung gehört
-                                # zur Quell-Erholung; eine PV-Prognosepause nennt ihren eigenen Grund.
-                                pause_reason = (
-                                    str(heatpump_pause_request.get("reason") or f"Prognose > {PV_PAUSE_WATT}W")
-                                    if source_recovery_pause_eligible
-                                    else f"Prognose > {PV_PAUSE_WATT}W"
-                                )
-                                logger.info(f"Starte {pause_label} ({pause_reason}).")
+                            if wp_write_allowed and automatic_heat_actuation_allowed:
+                                pause_reason = str(heatpump_pause_request.get("reason") or "Auftrag des Speichers")
+                                logger.info(f"Starte Quell-Erholung ({pause_reason}).")
                                 heatpump_positive_output_blocked_this_cycle = True
-                                heatpump_positive_output_block_reasons.append(
-                                    "source_recovery_pause"
-                                    if source_recovery_pause_eligible
-                                    else "legacy_pv_pause"
-                                )
+                                heatpump_positive_output_block_reasons.append("source_recovery_pause")
                                 if request_heatpump_boost(wp, 1, PAUSE_SETPOINT_C, 0, CONF_WWW, owner="price", purpose="price_pause"):
                                     last_wp_command_time = time.time()
                                     heatpump_positive_signal_started_ts = 0.0
@@ -14604,18 +14357,8 @@ def main():
                                     heatpump_positive_signal_start_reservation_allowed = False
                                     heatpump_positive_signal_hold_guard = {}
                                     pv_pause_active = True; boost_active = True; pv_pause_start_time = time.time()
-                                    pv_pause_owner = "source_recovery_heatpump" if source_recovery_pause_eligible else "legacy_pv_pause"
-                    elif (
-                        pv_pause_active
-                        and not source_recovery_pause_eligible
-                        and (
-                            PV_PAUSE_ENABLE != 1
-                            or pv_pause_owner == "source_recovery_heatpump"
-                            # Warmwasser sofort: ein laufender Nutzerbefehl gibt jede Pause frei, nicht nur die
-                            # als Quell-Erholung etikettierte.
-                            or manual_ww_sofort_priority_active
-                        )
-                    ):
+                                    pv_pause_owner = "source_recovery_heatpump"
+                    elif pv_pause_active and not source_recovery_pause_eligible:
                         source_recovery_was_owner = pv_pause_owner == "source_recovery_heatpump"
                         pause_release_succeeded = False
                         if wp_write_allowed and (automatic_heat_actuation_allowed or
@@ -14639,7 +14382,7 @@ def main():
                                         "oder Quell-Erholungsauftrag beendet."
                                     )
                                 else:
-                                    logger.info("Beende alte PV-Pause: PV-Pause ist deaktiviert oder Storage Manager ist Besitzer der Energieverteilung.")
+                                    logger.info("Beende PV-Pause: Der Auftrag zur Quell-Erholung ist beendet.")
                             elif (time.time() - last_source_recovery_release_error_log_time) >= 60.0:
                                 logger.warning("Pausenfreigabe konnte nicht geschrieben werden; Zustand bleibt aktiv.")
                                 last_source_recovery_release_error_log_time = time.time()
@@ -14647,8 +14390,7 @@ def main():
                             pv_pause_active = False
                             source_recovery_pause_active = False
                             pv_pause_start_time = None
-                            pv_pause_pending_end = None
-                            boost_active = bool(price_boost_active or pre_pause_active)
+                            boost_active = bool(price_boost_active)
                     if source_recovery_active_before_pause_logic and not pv_pause_active:
                         cooldown_s = source_recovery_release_cooldown_s(
                             source_recovery_pause_context or heatpump_pause_request,
@@ -14724,10 +14466,7 @@ def main():
                         and not predump_heatpump_active
                     ):
                         price_action = "NONE"
-                    price_candidate_requested = bool(
-                        price_action == "BOOST"
-                        or price_action == "PAUSE_HIGH_PRICE"
-                    )
+                    price_candidate_requested = price_action == "BOOST"
                     if price_candidate_requested and not price_boost_active and not predump_heatpump_active:
                         price_heatpump_start_block_remaining_s = heatpump_takt_start_block(
                             WP_TAKT_PROTECT,
@@ -14806,7 +14545,7 @@ def main():
                             if (price_boost_active or predump_heatpump_active)
                             else (
                                 heat_policy.TARGET_PV_SURPLUS
-                                if (boost_active and not pv_pause_active and not pre_pause_active)
+                                if (boost_active and not pv_pause_active)
                                 else heat_policy.TARGET_NORMAL
                             )
                         ),
@@ -14815,7 +14554,7 @@ def main():
                             if (price_boost_active or predump_heatpump_active)
                             else (
                                 heat_policy.SG_READY_PV
-                                if (boost_active and not pv_pause_active and not pre_pause_active)
+                                if (boost_active and not pv_pause_active)
                                 else heat_policy.SG_READY_NORMAL
                             )
                         ),
@@ -15295,7 +15034,7 @@ def main():
                     central_heatpump_start_budget_gate["soc"] = dict(heatpump_soc_state)
                     automatic_heat_foreign_lock = heatpump_foreign_start_lock(
                         wp, wp_type, wp_data, wp_status,
-                        own_pause=bool(pre_pause_active or pv_pause_active),
+                        own_pause=bool(pv_pause_active),
                         automatic=True, now_ts=time.time(),
                     )
                     automatic_heat_restart_left_s = heatpump_takt_start_block(
@@ -15929,38 +15668,7 @@ def main():
                             )
                             last_shelly_startup_sync_log_time = time.time()
 
-                    if price_action == "PAUSE" or price_action == "PAUSE_HIGH_PRICE":
-                        if not pre_pause_active:
-                            if (
-                                wp_write_allowed
-                                and automatic_heat_actuation_allowed
-                                and heatpump_positive_signal_window.get(
-                                    "minimum_signal_hold_active"
-                                )
-                                is not True
-                                # Warmwasser sofort hat Vorrang vor jeder Pause; am
-                                # einzelnen SG-/iDM-Ausgang würde die Preis-Pause
-                                # den Nutzerbefehl sonst beenden.
-                                and not manual_ww_central_priority
-                            ):
-                                reason = "Preis-Pause (Vorlauf)" if price_action == "PAUSE" else f"Hochpreis-Pause (> {PRICE_PAUSE_LIMIT}ct)"
-                                logger.info(f"Start {reason}.")
-                                heatpump_positive_output_blocked_this_cycle = True
-                                heatpump_positive_output_block_reasons.append(
-                                    "price_pause"
-                                )
-                                automatic_heat_start_allowed = False
-                                central_heatpump_command_cap_w = 0
-                                if request_heatpump_boost(wp, 1, PAUSE_SETPOINT_C, 0, CONF_WWW, owner="price", purpose="price_pause"):
-                                    last_wp_command_time = time.time()
-                                    heatpump_positive_signal_started_ts = 0.0
-                                    heatpump_positive_signal_demand_class = "none"
-                                    heatpump_positive_signal_restored_unconfirmed = False
-                                    heatpump_positive_signal_start_reservation_allowed = False
-                                    heatpump_positive_signal_hold_guard = {}
-                                    pre_pause_active = True; price_boost_active = False; boost_active = True
-
-                    elif (
+                    if (
                         price_heatpump_start_requested
                         and wallbox_phase_transition_active
                         and not boost_active
@@ -16108,7 +15816,7 @@ def main():
                                             "price_ct": current_price,
                                             "market_plan_action": market_heatpump_release.get("action"),
                                         })
-                                    price_boost_active = True; pre_pause_active = False; boost_active = True
+                                    price_boost_active = True; boost_active = True
                                 else:
                                     heatpump_positive_signal_retry_not_before_ts = max(
                                         heatpump_positive_signal_retry_not_before_ts,
@@ -16118,7 +15826,7 @@ def main():
                              daily_boost_counter += 0.5 # Nur bei dynamischem Boost das tägliche Limit zählen
 
                     elif (
-                        (price_boost_active or pre_pause_active)
+                        price_boost_active
                         and ((price_action == "NONE" and heatpump_budget_demand_class == "none")
                              or heatpump_soc_stop)
                         and not heatpump_signal_manufacturer_cycle_hold
@@ -16191,7 +15899,7 @@ def main():
                                     })
                                 predump_heatpump_started_ts = 0.0
                                 predump_heatpump_hold_until = 0.0
-                                price_boost_active = False; pre_pause_active = False; boost_active = False
+                                price_boost_active = False; boost_active = False
 
                     # LAUFENDE ÜBERWACHUNG (PV-Boost)
                     if (
@@ -16199,7 +15907,6 @@ def main():
                         and not luxtronik_pv_direct
                         and heatpump_positive_signal_demand_class == "pv_surplus"
                         and not price_boost_active
-                        and not pre_pause_active
                         and not pv_pause_active
                     ):
                         # PV-Boost aktiv: Wir haben den Speicherstart bereits passiert
@@ -16392,7 +16099,7 @@ def main():
                         and heatpump_budget_demand_class == "ww_immediate_manual"
                         and heatpump_positive_signal_window.get("active") is not True
                         and not price_boost_active
-                        and (not boost_active or pre_pause_active or pv_pause_active)
+                        and (not boost_active or pv_pause_active)
                     ):
                         pv_boost_pending_start = None
                         # Wiedereinschaltsperre ab Verdichterstillstand und, wie beim
@@ -16420,7 +16127,7 @@ def main():
                         # Shelly bzw. Dimplex-SG „Rot“ (12) ohne eigene Pause ist fremd.
                         manual_ww_foreign_lock = heatpump_foreign_start_lock(
                             wp, wp_type, wp_data, wp_status,
-                            own_pause=bool(pre_pause_active or pv_pause_active),
+                            own_pause=bool(pv_pause_active),
                             now_ts=time.time(),
                         )
                         manual_ww_wait_reason = (
@@ -16522,15 +16229,10 @@ def main():
                                 # Das bestätigte Signal ist noch kein Verdichterstart;
                                 # die Mindestlaufzeit beginnt mit dem gemessenen Start.
                                 wp_last_pv_boost_start_ts = 0.0
-                                if pre_pause_active or pv_pause_active:
-                                    logger.info(
-                                        "Warmwasser sofort übernimmt den Ausgang von der laufenden %s.",
-                                        "Preis-Pause" if pre_pause_active else "PV-Pause",
-                                    )
-                                pre_pause_active = False
+                                if pv_pause_active:
+                                    logger.info("Warmwasser sofort übernimmt den Ausgang von der laufenden PV-Pause.")
                                 pv_pause_active = False
                                 pv_pause_start_time = None
-                                pv_pause_pending_end = None
                                 pv_pause_owner = "none"
                                 boost_active = True
                                 deficit_start_time = None
@@ -16584,7 +16286,7 @@ def main():
                         pv_boost_pending_start = None
                     if (
                         not luxtronik_pv_direct
-                        and not boost_active and not heatpump_pause_blocks_boost and not car_blocks_boost_applied
+                        and not boost_active and not heatpump_pause_blocks_boost
                         and not wallbox_phase_transition_active
                         # Warmwasser sofort startet an SG-Kontakten und iDM nur über den
                         # eigenen Startweg oben (Besitzer „manual“, ohne Budget).
@@ -16798,7 +16500,6 @@ def main():
                             wp_type,
                             boost_active,
                             pv_pause_active,
-                            pre_pause_active,
                             price_boost_active,
                         )
                         modbus_at = wp.keep_alive(force_open=force_socket_open)
@@ -16944,7 +16645,7 @@ def main():
                         ww_circ_boost_source = ""
 
                         boost_ww_temp = CONF_WWS if at_mittel > HEIZGRENZE_TEMP else CONF_WWW
-                        force_pause = (pre_pause_active or pv_pause_active)
+                        force_pause = pv_pause_active
                         # SG-Ready-Kontakte (Stiebel-ISG, Shelly, Dimplex) sind ein
                         # einzelner Ausgang ohne getrennten WW-Kanal. Dort ist der
                         # WW-Pfad kein eigener Schreiber: Die Nachfrage des WW-Timers
@@ -17247,10 +16948,6 @@ def main():
                             pv_ww_contract_withdrawal or
                             heatpump_soc_stop
                             or (heatpump_grid_safety_stop and _safe_float(soc, 0.0) <= _safe_float(MIN_SOC, 80.0))
-                            or heatpump_ww_price_stop_allowed(
-                                price_action,
-                                wp_last_ww_cycle_start_ts,
-                            )
                             or not AUTO_MODE
                             or not wp_write_allowed
                             or ww_positive_output_hard_blocked
@@ -17388,10 +17085,6 @@ def main():
                                 pv_ww_contract_withdrawal or
                                 heatpump_soc_stop
                                 or (heatpump_grid_safety_stop and _safe_float(soc, 0.0) <= _safe_float(MIN_SOC, 80.0))
-                                or heatpump_ww_price_stop_allowed(
-                                    price_action,
-                                    wp_last_ww_cycle_start_ts,
-                                )
                                 or not AUTO_MODE
                                 or not wp_write_allowed
                                 or ww_positive_output_hard_blocked
@@ -17964,7 +17657,7 @@ def main():
                 "last_pv_boost_time": last_pv_boost_time,
                 "last_wp_command_time": last_wp_command_time,
                 "last_notstrom_status": last_notstrom_status,
-                "price_boost_active": price_boost_active, "pre_pause_active": pre_pause_active,
+                "price_boost_active": price_boost_active,
                 "market_plan_heatpump_active": bool(market_heatpump_active),
                 "market_plan_heatpump_requested": bool(market_heatpump_requested),
                 "market_plan_heatpump_policy_gate": (
@@ -18068,10 +17761,8 @@ def main():
                 "source_recovery_compressor_off_before_s": source_recovery_compressor_off_before_s,
                 "source_recovery_planned_pause_s": source_recovery_planned_pause_s,
                 "storage_manager_owns_energy": storage_manager_owns_energy,
-                "energy_autonomy_allowed": energy_autonomy_allowed,
                 "local_autonomy_blocked": local_autonomy_blocked,
                 "car_blocks_boost": car_blocks_boost,
-                "car_blocks_boost_applied": car_blocks_boost_applied,
                 "pv_pause_blocked_until": pv_pause_blocked_until,
                 "manual_heatpump_active": manual_heatpump_active,
                 "manual_ww_boost_active": manual_ww_boost_active_export,
@@ -18298,7 +17989,6 @@ def main():
                     "legacy_price_heatpump_active": bool(legacy_price_heatpump_active),
                     "pv_pause_active": bool(pv_pause_active),
                     "pv_pause_owner": pv_pause_owner,
-                    "pre_pause_active": bool(pre_pause_active),
                     "heatpump_boost_owner": heatpump_boost_owner,
                     "source_recovery_pause_requested": bool(source_recovery_pause_requested),
                     "source_recovery_pause_allowed": bool(source_recovery_pause_allowed),
@@ -18308,7 +17998,6 @@ def main():
                     "source_recovery_release_reason": source_recovery_release_reason,
                     "source_recovery_release": copy.deepcopy(source_recovery_release),
                     "storage_manager_owns_energy": bool(storage_manager_owns_energy),
-                    "energy_autonomy_allowed": bool(energy_autonomy_allowed),
                     "local_autonomy_blocked": local_autonomy_blocked,
                     "actions": cycle_actions[-8:],
                 },
@@ -18366,7 +18055,6 @@ def main():
                     "wb1_locked": bool(wb1_locked),
                     "wb2_locked": bool(wb2_locked),
                     "car_blocks_boost": bool(car_blocks_boost),
-                    "car_blocks_boost_applied": bool(car_blocks_boost_applied),
                     "car_blocks_pause": bool(car_blocks_pause),
                     "phase_transition_active": bool(wallbox_phase_transition_active),
                     "phase_transition_reserved_w": _safe_int(wallbox_phase_transition_reserved_w),

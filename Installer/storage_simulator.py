@@ -410,6 +410,27 @@ def direct_marketing_runtime_config(config, daily_report, today=None):
         export_kwh = 0.0
     result["_runtime_direct_marketing_daily_export_used_wh"] = export_kwh * 1000.0
     return result
+# Feste Werte für den Platzbedarf bei Wolkenlücken und aus dem Verlauf der letzten Tage.
+CLOUD_EDGE_LIVE_MAX_AGE_S = 900.0
+CLOUD_EDGE_MIN_HOME_W = 300.0
+CLOUD_EDGE_ENTER_MARGIN_W = 500.0
+CLOUD_EDGE_EXPORT_NEAR_BAND_W = 1200.0
+CLOUD_EDGE_FORECAST_RATIO = 1.25
+CLOUD_EDGE_HORIZON_H = 4.0
+CLOUD_EDGE_RATIO_CAP = 1.8
+CLOUD_EDGE_CLEAR_SKY_FACTOR = 1.08
+CLOUD_EDGE_PEAK_FACTOR = 1.15
+CLOUD_EDGE_MIN_PRESSURE_W = 300.0
+HISTORICAL_PEAK_DAYS = 21
+HISTORICAL_PEAK_MAX_FILES = HISTORICAL_PEAK_DAYS + 7
+HISTORICAL_PEAK_MIN_PRESSURE_W = 300.0
+HISTORICAL_PEAK_CAP_FACTOR = 1.15
+HISTORICAL_PEAK_TEMP_MIN_RADIATION_WM2 = 500.0
+HISTORICAL_PEAK_TEMP_REF_C = 12.0
+HISTORICAL_PEAK_TEMP_GAIN_PER_C = 0.006
+HISTORICAL_PEAK_TEMP_MAX_BOOST = 0.08
+HISTORICAL_SAFE_HOME_FLEX_LIMIT_W = 250.0
+
 SIM_INTERVAL_S = 900
 SIM_INPUT_POLL_S = 30
 SIM_REPLAN_INPUT_FILES = (
@@ -1427,98 +1448,6 @@ def _market_price_fields(e):
         if key in e:
             slot[key] = e[key]
     return slot
-
-
-def check_awattar(epex_slots, current_soc, target_soc, v4_config):
-    """
-    Vereinfachte Python-Version von Eba's CheckaWATTar() aus awattar.cpp.
-
-    Returncode (awattar_mode):
-      0 = Entladen stoppen (Preis aktuell hoch, Batterie schonen fuer spaeter)
-      1 = Normalbetrieb (kein Eingriff)
-      2 = Aus Netz laden (Preis gerade guenstig, Batterie nachladen)
-
-    Eba-Logik (vereinfacht):
-      - Wenn aktueller Preis <= Niedrigpreis-Schwelle UND SoC < Ziel: Netzladen (2)
-      - Wenn aktueller Preis hoch UND ausreichend SoC bis naechstes Preistief: Stopp (0)
-      - Sonst: Normal (1)
-    """
-    if not epex_slots:
-        return 1, 'kein EPEX', 0.0
-
-    try:
-        def _sf(k, d):
-            try: return float(str(v4_config.get(k, d) or d).replace(',', '.'))
-            except: return float(d)
-
-        # Konfiguration Batterie-Arbitrage (NICHT dvcarlimit = das ist fuer Wallbox/DV!)
-        # bat_buy_price_limit = max. Preis fuer Batterie-Netzladen (EUR/MWh)
-        bat_buy_limit = _sf('bat_buy_price_limit', -1.0)  # -1 = deaktiviert
-        aw_diff       = _sf('aw_diff',       100.0)  # Mindestdiff High-Low (EUR/MWh)
-        aw_aufschlag  = _sf('aw_aufschlag',  1.25)   # Preisaufschlag fuer High-Suche
-        reserve_pct   = _sf('ep_reserve_pct', 8.0)   # Notfallreserve %
-
-        # WICHTIG: bat_buy_price_limit steuert BEIDE Richtungen (Arbitrage-Paar):
-        # Wenn nicht gesetzt (-1): KEIN Stop-Discharge, KEIN Netzladen.
-        if bat_buy_limit <= 0:
-            return 1, 'kein bat_buy_price_limit (Arbitrage deaktiviert)', 0.0
-
-        now_ms = time.time() * 1000
-
-        # Aktuellen Slot finden
-        curr = next((s for s in epex_slots
-                     if s.get('start_timestamp', 0) <= now_ms <= s.get('end_timestamp', 0)), None)
-        if curr is None:
-            # Erster zukuenftiger Slot
-            future = [s for s in epex_slots if s.get('start_timestamp', 0) >= now_ms]
-            curr = future[0] if future else epex_slots[0]
-
-        curr_price = float(curr.get('marketprice', 0))  # EUR/MWh
-
-        # Naechste 24h Slots
-        cutoff_ms = now_ms + 24 * 3600 * 1000
-        future_slots = [s for s in epex_slots
-                        if s.get('start_timestamp', 0) > now_ms
-                        and s.get('start_timestamp', 0) <= cutoff_ms]
-
-        min_future = min((s.get('marketprice', 9999) for s in future_slots), default=9999)
-        max_future = max((s.get('marketprice', 0)    for s in future_slots), default=0)
-
-        # ---- Eba-Logik ----
-        # 1. Netzladen: wenn Preis guenstig UND SoC unter Ziel
-        #    bat_buy_price_limit = Grenzpreis (EUR/MWh). 0 oder -1 = deaktiviert.
-        if bat_buy_limit > 0 and current_soc < target_soc:
-            if curr_price <= bat_buy_limit:
-                reason = 'Netzladen: %.1f EUR/MWh <= Limit %.1f, SoC %.1f%%<%.1f%%' % (
-                    curr_price, bat_buy_limit, current_soc, target_soc)
-                return 2, reason, curr_price
-
-        # 2. Entladen stoppen: aktueller Preis hoch, aber bald kommt Billigfenster
-        #    (Eba: current > low * aufschlag + Diff -> Speicher fuer spaeter aufheben)
-        if future_slots:
-            low_price_slot = min(future_slots, key=lambda s: s.get('marketprice', 9999))
-            low_price = low_price_slot.get('marketprice', 9999)
-            # Preisspread gross genug fuer Arbitrage?
-            if curr_price > (low_price * aw_aufschlag + aw_diff):
-                # Genug SoC um bis zum Tiefpunkt zu ueberbruecken?
-                hours_to_low = max(0, (low_price_slot.get('start_timestamp', now_ms) - now_ms) / 3600000)
-                # Grobe Annahme: 3% SoC/h Hausverbrauch (konfigurierbar)
-                soc_consumption_pct_h = _sf('aw_soc_per_h', 3.0)
-                needed_soc = hours_to_low * soc_consumption_pct_h + reserve_pct
-                if current_soc > needed_soc + 5:
-                    reason = 'Entladen stopp: aktuell %.1f > %.1f (low=%.1f in %.1fh, SoC%.1f%%>%.1f%%)' % (
-                        curr_price, low_price * aw_aufschlag + aw_diff,
-                        low_price, hours_to_low, current_soc, needed_soc)
-                    return 0, reason, curr_price
-
-        # 3. Normal
-        reason = 'Normal: %.1f EUR/MWh (min24h=%.1f max24h=%.1f)' % (
-            curr_price, min_future, max_future)
-        return 1, reason, curr_price
-
-    except Exception as e:
-        logger.warning('check_awattar Fehler: %s' % e)
-        return 1, 'Fehler: %s' % e, 0.0
 
 
 def bind_configured_billing_prices(timeline, config, slot_ms=900000):
@@ -2733,7 +2662,6 @@ class StorageSimulator:
                 return value
             return str(value).strip().lower() in ("1", "true", "yes", "on", "ja", "ein")
 
-        meta = target_curve_meta if isinstance(target_curve_meta, dict) else {}
         adaptive = adaptive_headroom if isinstance(adaptive_headroom, dict) else {}
         registry = anchor_registry if isinstance(anchor_registry, dict) else {}
         direct = direct_marketing if isinstance(direct_marketing, dict) else {}
@@ -3269,7 +3197,6 @@ class StorageSimulator:
                     e3dc_dc_limit_source=e3dc_dc_limit_source,
                     pcc_limit_source=slot_export_contract.get("source", pcc_limit_source),
                 )
-                pressure_w = float(pressure.get("combined_pressure_w", 0.0) or 0.0)
                 preventable_w = float(pressure.get("preventable_w", 0.0) or 0.0)
                 unavoidable_w = float(pressure.get("unavoidable_w", 0.0) or 0.0)
                 reserve_pv_w = max(
@@ -3305,7 +3232,6 @@ class StorageSimulator:
                     e3dc_dc_limit_source=e3dc_dc_limit_source,
                     pcc_limit_source=slot_export_contract.get("source", pcc_limit_source),
                 )
-                reserve_pressure_w = float(reserve_pressure.get("combined_pressure_w", 0.0) or 0.0)
                 reserve_preventable_w = float(reserve_pressure.get("preventable_w", 0.0) or 0.0)
                 reserve_extra_w = max(0.0, reserve_preventable_w - preventable_w)
                 total_preventable_w = max(preventable_w, reserve_preventable_w)
@@ -3979,20 +3905,16 @@ class StorageSimulator:
                 self.capacity_kwh = float(d.get("bat_total_usable_kwh", d.get("bat_usable_kwh")))
                 self.capacity_wh  = self.capacity_kwh * 1000.0
 
-            # Einspeiselimit (Abregelung)
-            _live_derate_limit_w = None
+            # Einspeiselimit (Abregelung): Es gilt der kleinere vorhandene Wert aus E3DC und Einstellung.
             derate_limit_w = self._safe_float(d.get("derate_at_power_w"), 0.0)
-            if derate_limit_w > 0:
-                _live_derate_limit_w = derate_limit_w
-                self.export_limit_w = _live_derate_limit_w
-                self.export_limit_source = "live:derate_at_power_w"
-            else:
-                _cfg_export_limit_w = self._safe_float(self.v4_config.get('einspeiselimit', 0.0), 0.0)
-                if 0.0 < _cfg_export_limit_w < 100.0:
-                    _cfg_export_limit_w *= 1000.0
-                if _cfg_export_limit_w > 0.0:
-                    self.export_limit_w = _cfg_export_limit_w
-                    self.export_limit_source = "config:einspeiselimit"
+            _live_derate_limit_w = derate_limit_w if derate_limit_w > 0 else None
+            _cfg_export_limit_w = self._safe_float(self.v4_config.get('einspeiselimit', 0.0), 0.0)
+            if 0.0 < _cfg_export_limit_w < 100.0:
+                _cfg_export_limit_w *= 1000.0
+            self.export_limit_w, self.export_limit_source = min(
+                (limit for limit in ((derate_limit_w, "live:derate_at_power_w"),
+                                     (_cfg_export_limit_w, "config:einspeiselimit")) if limit[0] > 0.0),
+                default=(0.0, "unavailable"), key=lambda limit: limit[0])
             self._refresh_pcc_headroom_limit_contract(_live_derate_limit_w)
 
             self.target_soc = self._safe_float(self.v4_config.get('storage_target_soc', self.target_soc), self.target_soc)
@@ -4591,22 +4513,17 @@ class StorageSimulator:
             return {"active": False, "reason": "no_live_pv"}
         live_ts_s = self._safe_float(live_snapshot.get("ts_s", 0.0), 0.0)
         now_s = max(0.0, float(now_ms) / 1000.0)
-        max_age_s = max(60.0, self._safe_float(self.v4_config.get("storage_cloud_edge_live_max_age_s", 900.0), 900.0))
-        if live_ts_s > 0.0 and now_s > 0.0 and now_s - live_ts_s > max_age_s:
+        if live_ts_s > 0.0 and now_s > 0.0 and now_s - live_ts_s > CLOUD_EDGE_LIVE_MAX_AGE_S:
             return {"active": False, "reason": "stale_live"}
 
         grid_w = self._safe_float(live_snapshot.get("grid_w", 0.0), 0.0)
         live_export_w = max(0.0, -grid_w)
         live_derate_w = max(0.0, self._safe_float(live_snapshot.get("derate_w", 0.0), 0.0))
         power_limits_active = self._cfg_bool(live_snapshot.get("power_limits_active"), False)
-        safe_home_w = max(0.0, self._safe_float(self.v4_config.get("storage_cloud_edge_min_home_w", 300.0), 300.0))
-        enter_margin_w = max(100.0, self._safe_float(self.v4_config.get("storage_cloud_edge_enter_margin_w", 500.0), 500.0))
-        export_near_band_w = max(200.0, self._safe_float(self.v4_config.get("storage_cloud_edge_export_near_band_w", 1200.0), 1200.0))
+        safe_home_w = CLOUD_EDGE_MIN_HOME_W
+        enter_margin_w = CLOUD_EDGE_ENTER_MARGIN_W
         live_pressure_w = max(0.0, live_pv_w - self.export_limit_w - safe_home_w)
-        high_pv_threshold_w = max(
-            self.export_limit_w + safe_home_w + enter_margin_w,
-            self._safe_float(self.v4_config.get("storage_cloud_edge_min_pv_w", 0.0), 0.0),
-        )
+        high_pv_threshold_w = self.export_limit_w + safe_home_w + enter_margin_w
 
         slots = sorted(
             [slot for slot in (day_slots or []) if isinstance(slot, dict)],
@@ -4617,10 +4534,9 @@ class StorageSimulator:
         nearest = min(slots, key=lambda item: abs(self._safe_float(item.get("ts", 0.0), 0.0) - float(now_ms)))
         forecast_now_w = max(0.0, self._safe_float(nearest.get("pv_w", 0.0), 0.0))
         ratio = live_pv_w / forecast_now_w if forecast_now_w >= 500.0 else 99.0
-        ratio_enter = max(1.02, self._safe_float(self.v4_config.get("storage_cloud_edge_forecast_ratio", 1.25), 1.25))
-        export_near = bool(live_export_w >= max(0.0, self.export_limit_w - export_near_band_w))
+        export_near = bool(live_export_w >= max(0.0, self.export_limit_w - CLOUD_EDGE_EXPORT_NEAR_BAND_W))
         live_high = bool(live_pv_w >= high_pv_threshold_w or live_pressure_w >= enter_margin_w)
-        under_forecast = bool(ratio >= ratio_enter)
+        under_forecast = bool(ratio >= CLOUD_EDGE_FORECAST_RATIO)
         if not (live_high and (under_forecast or export_near or power_limits_active or live_derate_w > 0.0)):
             return {
                 "active": False,
@@ -4630,14 +4546,10 @@ class StorageSimulator:
                 "forecast_ratio": round(ratio, 3),
             }
 
-        horizon_h = max(0.5, min(8.0, self._safe_float(self.v4_config.get("storage_cloud_edge_horizon_h", 4.0), 4.0)))
-        ratio_cap = max(1.0, self._safe_float(self.v4_config.get("storage_cloud_edge_ratio_cap", 1.8), 1.8))
-        clear_factor = max(0.0, self._safe_float(self.v4_config.get("storage_cloud_edge_clear_sky_factor", 1.08), 1.08))
-        peak_factor = max(1.0, self._safe_float(self.v4_config.get("storage_cloud_edge_peak_factor", 1.15), 1.15))
-        min_pressure_w = max(100.0, self._safe_float(self.v4_config.get("storage_cloud_edge_min_pressure_w", 300.0), 300.0))
+        horizon_h = CLOUD_EDGE_HORIZON_H
         peak_kw = max(0.0, self._configured_pv_peak_kw())
-        physical_cap_w = max(live_pv_w, peak_kw * 1000.0 * peak_factor)
-        ratio_limited = min(ratio_cap, max(1.0, ratio))
+        physical_cap_w = max(live_pv_w, peak_kw * 1000.0 * CLOUD_EDGE_PEAK_FACTOR)
+        ratio_limited = min(CLOUD_EDGE_RATIO_CAP, max(1.0, ratio))
         horizon_ms = horizon_h * 3600000.0
         marked = 0
         reserve_pressure_wh = 0.0
@@ -4652,13 +4564,13 @@ class StorageSimulator:
             progress = max(0.0, min(1.0, (ts - float(now_ms)) / max(1.0, horizon_ms)))
             taper = 1.0 - progress
             slot_dt = datetime.fromtimestamp(ts / 1000.0)
-            clear_w = self._clear_sky_pv_w(slot_dt, peak_kw) * clear_factor if peak_kw > 0.0 else 0.0
+            clear_w = self._clear_sky_pv_w(slot_dt, peak_kw) * CLOUD_EDGE_CLEAR_SKY_FACTOR if peak_kw > 0.0 else 0.0
             scaled_w = base_pv_w * (1.0 + (ratio_limited - 1.0) * taper)
             carry_w = live_pv_w * max(0.0, 1.0 - progress * 1.5)
             headroom_pv_w = min(physical_cap_w, max(base_pv_w, clear_w, scaled_w, carry_w))
             pressure_w = max(0.0, headroom_pv_w - self.export_limit_w - safe_home_w)
             pressure_w = min(float(self.max_charge_w), pressure_w)
-            if pressure_w < min_pressure_w or headroom_pv_w <= base_pv_w + 50.0:
+            if pressure_w < CLOUD_EDGE_MIN_PRESSURE_W or headroom_pv_w <= base_pv_w + 50.0:
                 continue
             previous_headroom_w = max(
                 0.0,
@@ -4744,25 +4656,13 @@ class StorageSimulator:
 
         if temp_c is None:
             return 1.0, None, radiation_wm2
-        rad_min = max(0.0, self._safe_float(
-            self.v4_config.get("storage_historical_peak_temp_min_radiation_wm2", 500.0),
-            500.0,
-        ))
-        if radiation_wm2 is not None and radiation_wm2 > 0.0 and radiation_wm2 < rad_min:
+        if radiation_wm2 is not None and radiation_wm2 > 0.0 and radiation_wm2 < HISTORICAL_PEAK_TEMP_MIN_RADIATION_WM2:
             return 1.0, temp_c, radiation_wm2
 
-        ref_c = self._safe_float(self.v4_config.get("storage_historical_peak_temp_ref_c", 12.0), 12.0)
-        per_c = max(0.0, min(0.02, self._safe_float(
-            self.v4_config.get("storage_historical_peak_temp_gain_per_c", 0.006),
-            0.006,
-        )))
-        max_boost = max(0.0, min(0.20, self._safe_float(
-            self.v4_config.get("storage_historical_peak_temp_max_boost", 0.08),
-            0.08,
-        )))
-        if temp_c >= ref_c:
+        if temp_c >= HISTORICAL_PEAK_TEMP_REF_C:
             return 1.0, temp_c, radiation_wm2
-        return 1.0 + min(max_boost, (ref_c - temp_c) * per_c), temp_c, radiation_wm2
+        boost = (HISTORICAL_PEAK_TEMP_REF_C - temp_c) * HISTORICAL_PEAK_TEMP_GAIN_PER_C
+        return 1.0 + min(HISTORICAL_PEAK_TEMP_MAX_BOOST, boost), temp_c, radiation_wm2
 
     def _historical_curtailment_limit_w(self):
         configured = 0.0
@@ -4848,15 +4748,8 @@ class StorageSimulator:
         except Exception:
             target_date = datetime.now().date()
 
-        max_days = int(max(2, min(90, self._safe_float(
-            self.v4_config.get("storage_historical_peak_days", 21),
-            21,
-        ))))
-        max_files = int(max(3, min(120, self._safe_float(
-            self.v4_config.get("storage_historical_peak_max_files", max_days + 7),
-            max_days + 7,
-        ))))
-        paths = self._history_peak_paths(target_date, max_days, max_files)
+        max_days = HISTORICAL_PEAK_DAYS
+        paths = self._history_peak_paths(target_date, max_days, HISTORICAL_PEAK_MAX_FILES)
         if not paths:
             return {"active": False, "reason": "no_history"}
 
@@ -4884,30 +4777,17 @@ class StorageSimulator:
             self.v4_config.get("storage_historical_peak_min_slot_samples", 2),
             2,
         ))))
-        flex_limit_w = max(0.0, self._safe_float(
-            self.v4_config.get("storage_historical_safe_home_flex_limit_w", 250.0),
-            250.0,
-        ))
+        flex_limit_w = HISTORICAL_SAFE_HOME_FLEX_LIMIT_W
         min_home_w = max(0.0, self._safe_float(
-            self.v4_config.get(
-                "storage_historical_peak_min_home_w",
-                self.v4_config.get("storage_cloud_edge_min_home_w", 300.0),
-            ),
-            300.0,
+            self.v4_config.get("storage_historical_peak_min_home_w", CLOUD_EDGE_MIN_HOME_W),
+            CLOUD_EDGE_MIN_HOME_W,
         ))
-        min_pressure_w = max(100.0, self._safe_float(
-            self.v4_config.get("storage_historical_peak_min_pressure_w", 300.0),
-            300.0,
-        ))
-        peak_cap_factor = max(1.0, min(1.5, self._safe_float(
-            self.v4_config.get("storage_historical_peak_cap_factor", 1.15),
-            1.15,
-        )))
+        min_pressure_w = HISTORICAL_PEAK_MIN_PRESSURE_W
         explicit_peak_cap_w = self._safe_float(
             self.v4_config.get("storage_historical_peak_max_pv_w", 0.0),
             0.0,
         )
-        configured_peak_w = max(0.0, self._configured_pv_peak_kw() * 1000.0 * peak_cap_factor)
+        configured_peak_w = max(0.0, self._configured_pv_peak_kw() * 1000.0 * HISTORICAL_PEAK_CAP_FACTOR)
         pv_cap_w = explicit_peak_cap_w if explicit_peak_cap_w > 0.0 else configured_peak_w
 
         slot_values = {}
@@ -5569,7 +5449,6 @@ class StorageSimulator:
             future = timeline[h+1 : h+1+lookahead_slots]
             prices_future = [_slot_price(s, 0.0) for s in future]
             min_future_price = min(prices_future) if prices_future else curr_price
-            max_future_price = max(prices_future) if prices_future else curr_price
 
             for slot in future:
                 price  = _slot_price(slot, 0.0)
@@ -5838,7 +5717,6 @@ class StorageSimulator:
             else self.pv_topology_contract,
         }
 
-        home_tl = []; wp_tl = []
         ml_data = {}
         ml_tl = []
         if os.path.exists(ML_PRED_FILE):
@@ -7048,7 +6926,6 @@ class StorageSimulator:
                     e3dc_dc_limit_source=_live_e3dc_dc_limit_source,
                     pcc_limit_source=_predump_pcc_contract.get("source", self.export_limit_source),
                 )
-                pressure_w = float(_predump_pressure.get("combined_pressure_w", 0.0) or 0.0)
                 preventable_pressure_w = float(_predump_pressure.get("preventable_w", 0.0) or 0.0)
                 unavoidable_pressure_w = float(_predump_pressure.get("unavoidable_w", 0.0) or 0.0)
                 StorageSimulator._retain_slot_headroom_evidence(s, _predump_pressure)
@@ -7423,10 +7300,9 @@ class StorageSimulator:
             today_end_ms = days[0] + 86400000
             selected_day_offset = 0
             selected_day_label = "Heute"
-            selected_pv_tl = []
 
             for _idx, _day_ms in enumerate(days):
-                _start, _end, _day_pv = _pv_window_for_day(_day_ms, cap_late_start=(_idx == 0))
+                _start, _end, _ = _pv_window_for_day(_day_ms, cap_late_start=(_idx == 0))
                 if not (_start and _end):
                     continue
                 _candidate_end = max(_start + 3600000, _end - LADEENDE_OFFSET_MS)
@@ -7440,7 +7316,6 @@ class StorageSimulator:
                 pv_start_ts = _start
                 pv_start_replaced = _start != _pv_window_for_day(_day_ms)[0]
                 pv_end_ts = _end
-                selected_pv_tl = _day_pv
                 selected_day_offset = _idx
                 selected_day_label = _curve_day_label(_day_ms)
                 break
@@ -7501,9 +7376,6 @@ class StorageSimulator:
                         float(cloud_edge_headroom_meta.get("reserve_pressure_wh", 0.0) or 0.0),
                     )
                 )
-
-            # PV-Fenster aus der Roh-Prognose bestimmen (stabiler als simulierte timeline)
-            today_pv_tl = selected_pv_tl
 
             curve_end_ts = pv_end_ts
             _forecast100_late_full_guard_active = False
@@ -7623,33 +7495,13 @@ class StorageSimulator:
                 isinstance(existing_meta, dict)
                 and existing_meta.get("curve_start_policy") == _curve_start_policy
             )
-            _now_ms_for_reanchor = time.time() * 1000.0
-            _live_reanchored_today = False
-            _live_reanchor_reason = ""
-            _live_reanchor_old_soc = None
-            _live_reanchor_new_soc = None
-            _live_reanchor_start_ts = None
-            _live_reanchor_before_morning_blocked = False
-            _live_reanchor_blocked_reason = ""
-            _live_reanchor_threshold_pct = max(
-                2.0,
-                self._safe_float(self.v4_config.get("storage_live_reanchor_drop_pct", 5.0), 5.0),
-            )
-            _configured_morning_anchor_ts = None
-            if self.morning_soc > 0 and not forecast_only_curve:
-                _morning_h_for_reanchor = max(0.0, min(23.75, float(self.morning_hour)))
-                _configured_morning_anchor_ts = int(today_0_ms + (_morning_h_for_reanchor * 3600000))
-
-            def _live_reanchor_candidate_soc():
-                candidate_soc = max(0.0, min(100.0, float(current_soc)))
-                return max(0.0, min(100.0, candidate_soc))
-
+            _curve_start_now_ms = time.time() * 1000.0
             if pv_start_ts and curve_end_ts and curve_end_ts > pv_start_ts:
                 # Anker: SoC am PV-Start (Fußpunkt der Ladekurve)
                 # Wenn PV-Start in der Vergangenheit liegt → aus altem Plan lesen
 
                 if (
-                    pv_start_ts <= _now_ms_for_reanchor
+                    pv_start_ts <= _curve_start_now_ms
                     and 'ladestart_soc' in existing_plan
                     and _existing_curve_contract_ok
                     and not _predump_lock_reset_today
@@ -7659,49 +7511,10 @@ class StorageSimulator:
                         _old_ladestart_soc = float(_existing_curve_anchors[0].get('soc', existing_plan.get('ladestart_soc', current_soc)))
                     else:
                         _old_ladestart_soc = float(existing_plan.get('ladestart_soc', current_soc))
-                    _candidate_ladestart_soc = _live_reanchor_candidate_soc()
-                    if _old_ladestart_soc - _candidate_ladestart_soc >= _live_reanchor_threshold_pct:
-                        _before_configured_morning = bool(
-                            _configured_morning_anchor_ts
-                            and _now_ms_for_reanchor < float(_configured_morning_anchor_ts)
-                        )
-                        if _before_configured_morning:
-                            morning_soc_tl = _old_ladestart_soc
-                            _live_reanchor_before_morning_blocked = True
-                            _live_reanchor_blocked_reason = (
-                                "Live-Reanker vor konfiguriertem Morgenanker blockiert: "
-                                "alter Tagesanker %.1f%% bleibt bis %s gültig, Live-SoC %.1f%%."
-                                % (
-                                    _old_ladestart_soc,
-                                    datetime.fromtimestamp(float(_configured_morning_anchor_ts) / 1000).strftime("%H:%M"),
-                                    float(current_soc),
-                                )
-                            )
-                            logger.info(_live_reanchor_blocked_reason)
-                        else:
-                            morning_soc_tl = _old_ladestart_soc
-                            _live_reanchor_old_soc = round(_old_ladestart_soc, 1)
-                            _live_reanchor_new_soc = round(_candidate_ladestart_soc, 1)
-                            _live_reanchor_reason = (
-                                "Live-SoC %.1f%% liegt %.1f%% unter dem eingefrorenen Tagesanker %.1f%%"
-                                % (
-                                    float(current_soc),
-                                    _old_ladestart_soc - _candidate_ladestart_soc,
-                                    _old_ladestart_soc,
-                                )
-                            )
-                            _live_reanchor_blocked_reason = (
-                                "Automatischer Live-Reanker deaktiviert: "
-                                "Tagesanker %.1f%% bleibt fix, Live-SoC %.1f%% ändert nur Erreichbarkeit/Diagnose."
-                                % (_old_ladestart_soc, float(current_soc))
-                            )
-                            logger.info(_live_reanchor_blocked_reason)
-                    else:
-                        morning_soc_tl = _old_ladestart_soc
-                        logger.info(
-                            f"Kurvenstart frozen: bestehender Tagesanker {_old_ladestart_soc:.1f}%% bleibt erhalten "
-                            "(kein deutlicher Live-SoC-Abfall)."
-                        )
+                    morning_soc_tl = _old_ladestart_soc
+                    logger.info(
+                        f"Kurvenstart frozen: bestehender Tagesanker {_old_ladestart_soc:.1f}% bleibt erhalten."
+                    )
                 else:
                     _slot_anchor_found = False
                     for s in today_slots_tl:
@@ -7766,7 +7579,7 @@ class StorageSimulator:
                         today_slots_tl,
                         _dump_curve_start_ts,
                         self.capacity_wh,
-                        _now_ms_for_reanchor,
+                        _curve_start_now_ms,
                         morning_soc_tl,
                         float(self.morning_soc) if self.morning_soc > 0 else 0.0,
                     )
@@ -8015,8 +7828,6 @@ class StorageSimulator:
                     else:
                         _frozen_ladestart_soc = _old_frozen_ladestart_soc
                         logger.debug(f"ladestart_soc eingefroren: {_frozen_ladestart_soc:.1f}%% (aus Plan, verhindert SOC-Überschreibung)")
-
-                pv_duration_ms = pv_end_ts - pv_start_ts
 
                 # FIX v4.6.9: target_timeline soll ab ladestart_ts starten, nicht ab pv_start_ts.
                 # Wenn heute Morgen bewoelkt war, liegt pv_start_ts erst bei 11:00 statt 07:00.
@@ -8740,17 +8551,6 @@ class StorageSimulator:
                     "curve_day_start_ts": int(today_0_ms),
                     "anchor_step_min": int(ANCHOR_STEP_MS / 60000),
                     "curve_start_policy": _curve_start_policy,
-                    "live_reanchor_enabled": False,
-                    "live_reanchor_policy": "frozen_start_anchor_no_auto_reanchor",
-                    "live_reanchored_today": bool(_live_reanchored_today),
-                    "live_reanchor_blocked": bool(_live_reanchor_blocked_reason),
-                    "live_reanchor_reason": _live_reanchor_reason,
-                    "live_reanchor_old_soc": _live_reanchor_old_soc,
-                    "live_reanchor_new_soc": _live_reanchor_new_soc,
-                    "live_reanchor_threshold_pct": round(float(_live_reanchor_threshold_pct), 1),
-                    "live_reanchor_start_ts": _live_reanchor_start_ts,
-                    "live_reanchor_before_morning_blocked": bool(_live_reanchor_before_morning_blocked),
-                    "live_reanchor_blocked_reason": _live_reanchor_blocked_reason,
                     "start_anchor_ts": _meta_start_anchor_ts,
                     "start_anchor_t": _meta_start_anchor_t,
                     "start_anchor_soc": _meta_morning_anchor_soc,
@@ -8847,7 +8647,6 @@ class StorageSimulator:
                 # --- target_timeline aus Ankern interpolieren (15-Min-Slots) ---
                 # Lineares Interpolieren zwischen benachbarten Ankerpunkten.
                 # Der storage_manager liest target_timeline unveraendert (kein Code-Aenderung noetig).
-                all_day_slots = [s for s in timeline if today_0_ms <= s['ts'] < today_end_ms]
                 if len(curve_anchors) >= 2:
                     for i in range(len(curve_anchors) - 1):
                         a0 = curve_anchors[i]
@@ -9106,24 +8905,6 @@ class StorageSimulator:
         effective_target_soc = float(reach_target_soc)
         if can_reach_target:
             max_reachable_soc = round(float(reach_target_soc), 1)
-        elif (
-            _target_reach_dc_only
-            and _target_reach_decision_evidence_complete
-            and self.capacity_wh > 0.0
-        ):
-            source_limited_soc = reach_start_soc + (
-                today_chargeable_surplus_wh
-                / 1.1
-                / self.capacity_wh
-                * 100.0
-            )
-            max_reachable_soc = round(
-                max(
-                    float(current_soc),
-                    min(float(reach_target_soc), float(source_limited_soc)),
-                ),
-                1,
-            )
         elif _target_reach_dc_only:
             # Ohne vollständigen Entscheidungsvertrag wird aus der
             # Punktprognose kein erreichbarer Zukunfts-SoC behauptet.
@@ -9663,17 +9444,9 @@ class StorageSimulator:
 
         # --- Eba CheckaWATTar(): EPEX-Preisanalyse mit Ensemble-PV-Prognose ---
         # Vollimplementierung: nutzt timeline (PV+Verbrauch+EPEX) statt simple Preisvergleich.
-        # Fallback auf check_awattar() (nur Preise) wenn timeline keine PV-Daten hat.
-        pv_in_timeline = any(s.get('pv_w', 0) > 10 for s in timeline)
-        if pv_in_timeline or True:  # Immer _check_awattar_full nutzen (timeline hat immer home_w)
-            awattar_mode, awattar_reason, awattar_price = self._check_awattar_full(
-                timeline, current_soc, epex_tl)
-            logger.info('CheckaWATTar (full): mode=%d %s' % (awattar_mode, awattar_reason[:80]))
-        else:
-            # Fallback: simple Preisvergleich ohne Verbrauchsprognose
-            awattar_mode, awattar_reason, awattar_price = check_awattar(
-                epex_tl, current_soc, self.target_soc, self.v4_config)
-            logger.info('CheckaWATTar (simple): mode=%d %s' % (awattar_mode, awattar_reason))
+        awattar_mode, awattar_reason, awattar_price = self._check_awattar_full(
+            timeline, current_soc, epex_tl)
+        logger.info('CheckaWATTar (full): mode=%d %s' % (awattar_mode, awattar_reason[:80]))
 
         _previous_direct_marketing_policy = None
         _previous_direct_marketing_market_windows = None

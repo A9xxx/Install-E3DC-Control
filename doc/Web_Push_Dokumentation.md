@@ -15,10 +15,9 @@ Wichtige Keys:
 ```ini
 push_vapid_public = ...
 push_vapid_private = ...
-push_enabled = 1
 ```
 
-Die Schlüssel werden automatisch erzeugt. Das Skript `Installer/generate_vapid.py` schreibt neue Keys direkt in `e3dc_v4.json`; ein expliziter Legacy-TXT-Pfad ist nur noch für alte Installationen gedacht.
+Die Schlüssel erzeugt und speichert die Weboberfläche automatisch. Welche Ereignisse gemeldet werden, stellt der Config-Editor unter „System › Benachrichtigungen“ ein (`push_notify_…`).
 
 ## Ablauf
 
@@ -29,11 +28,10 @@ Die Schlüssel werden automatisch erzeugt. Das Skript `Installer/generate_vapid.
 
 ## Typische Ereignisse
 
-- Ziel-SoC erreicht
-- Fahrzeug nicht angesteckt
-- automatischer Lade- oder Speicherstart
+- Fahrzeug angesteckt, Ziel-SoC erreicht, Fahrzeug trotz Ladeplan nicht angesteckt (nur bei laufendem Wärmepumpen-Manager, Dienst `energy_manager`)
+- Netzausfall und Netzrückkehr (nur bei laufendem Wärmepumpen-Manager)
 - Update verfügbar
-- Notstrom oder Systemwarnung
+- Systemwarnung
 - Kontaktwarnung des HA-Ersatzrechners bei unerreichbarem Hauptrechner
 
 ## Fehlerbehebung

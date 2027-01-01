@@ -828,7 +828,8 @@ function e3dcWbTxManualPlanRequired(array $flat, $wbId, $runtimeWb2 = null) {
         }
     }
     $modeKey = 'wb' . $wbId . '_mode';
-    if (array_key_exists($modeKey, $flat) && trim((string)$flat[$modeKey]) !== '' && (int)$flat[$modeKey] === 0) return false;
+    if (array_key_exists($modeKey, $flat) && trim((string)$flat[$modeKey]) !== ''
+        && in_array((int)$flat[$modeKey], [0, 12], true)) return false;  // wie MODES_WITHOUT_GRID_PLAN im Planer
     $legacy = $wbId === 1 ? ($flat['wbhour'] ?? $flat['Wbhour'] ?? 0) : 0;
     $hours = (int)($flat['wb' . $wbId . '_plan_hours'] ?? $flat['wb' . $wbId . '_wbhour'] ?? $legacy);
     return $hours > 0 && $hours < 99;

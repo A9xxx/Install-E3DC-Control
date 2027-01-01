@@ -206,23 +206,19 @@ if ($isTest) {
     $msg = "✅ *Testnachricht gesendet:*\n";
 } elseif ($isBoot) {
     // --- SPAM-SCHUTZ: Erst beim echten System-Boot benachrichtigen ---
-    $uptime_file = '/var/www/html/data/last_system_boot_uptime.txt';
-    $current_uptimes = @file_get_contents('/proc/uptime');
-    $current_seconds = $current_uptimes ? (float)explode(' ', $current_uptimes)[0] : 0;
-    
-    if (file_exists($uptime_file)) {
-        $last_seconds = (float)@file_get_contents($uptime_file);
-        // Wenn die aktuelle Uptime GRÖSSER ist als die letzte gespeicherte,
-        // dann lief das System zwischendurch weiter -> Nur Container-Neustart!
-        // Wir erlauben eine kleine Differenz von 10s für Dateizugriffe.
-        if ($current_seconds > $last_seconds) {
-            // Schreibe die Uptime trotzdem fort, um den Zähler aktuell zu halten
-            @file_put_contents($uptime_file, $current_seconds);
-            exit("Spam-Schutz: Container-Neustart erkannt (System läuft seit $current_seconds Sek.). Keine Nachricht gesendet.\n");
-        }
+    // Der Kernel vergibt je Rechnerstart eine neue Kennung. Ein Neustart von Dienst oder
+    // Container behält sie; gemerkt wird sie erst nach bestätigtem Versand.
+    $boot_file = '/var/www/html/data/last_system_boot_uptime.txt';
+    $boot_id = trim((string)@file_get_contents('/proc/sys/kernel/random/boot_id'));
+    $last_boot = file_exists($boot_file) ? trim((string)@file_get_contents($boot_file)) : '';
+    if ($boot_id === '' || $last_boot === $boot_id) {
+        exit("Spam-Schutz: kein neuer Rechnerstart erkannt. Keine Nachricht gesendet.\n");
     }
-    // Bei echtem Reboot (current < last) oder Erststart: Nachricht senden und Uptime speichern.
-    @file_put_contents($uptime_file, $current_seconds);
+    // Frühere Versionen merkten sich hier die Laufzeit in Sekunden: einmalig übernehmen.
+    if (is_numeric($last_boot) && (float)@file_get_contents('/proc/uptime') > (float)$last_boot) {
+        @file_put_contents($boot_file, $boot_id);
+        exit("Spam-Schutz: Kennung des Rechnerstarts übernommen. Keine Nachricht gesendet.\n");
+    }
     $msg = "✅ *System gestartet:*\n";
 } else {
     $msg = "✅ *Täglicher Statusbericht:*\n";
@@ -260,6 +256,7 @@ if ($haInfo) {
 
 $url = "https://api.telegram.org/bot" . $token . "/sendMessage";
 
+$delivered = false;
 $chat_ids = array_map('trim', explode(',', $chat_id));
 foreach ($chat_ids as $cid) {
     if (empty($cid)) continue;
@@ -270,7 +267,19 @@ foreach ($chat_ids as $cid) {
     curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($postData));
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
     curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-    curl_exec($ch);
+    $response = curl_exec($ch);
     curl_close($ch);
+    $payload = is_string($response) ? json_decode($response, true) : null;
+    $delivered = $delivered || (is_array($payload) && ($payload['ok'] ?? false) === true);
+}
+if ($isBoot) {
+    if (!$delivered) {
+        fwrite(STDERR, "Telegram hat die Startmeldung nicht bestätigt.\n");
+        exit(1);
+    }
+    if (@file_put_contents($boot_file, $boot_id) === false) {
+        fwrite(STDERR, "Die Kennung des Rechnerstarts konnte nicht gespeichert werden.\n");
+        exit(1);
+    }
 }
 ?>

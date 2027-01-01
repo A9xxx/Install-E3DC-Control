@@ -351,6 +351,25 @@ def _vorhalte_auftrag(manual, ergebnis, cfg, soc, max_laden, jetzt, plan, lade_d
         max_laden, ziel, rest, konto, a, job["target_energy_wh"]/job["efficiency"]), marker
 
 
+def _vorab_teilnehmer(plan, cfg, live, jetzt, verbraucher, ziel):
+    """Freigegebene Geräte des Pre-Dump mit Wallbox-Mindestleistung und spätestem gemeinsamem Beginn.
+
+    Nur die Wallbox startet kurz und passend zum Fristende; Wärmepumpe und Heizstab beginnen mit dem Fenster. Solange
+    die Box auf ihre Startzeit wartet und andere Geräte freigegeben sind, fehlt allein sie in der Liste."""
+    frei = [v for v in verbraucher if not v.gesperrt and cfg_bool(cfg,
+        "predump_" + ("wallbox" if v.art.startswith("wallbox_") else
+            {"waermepumpe": "heatpump", "heizstab": "heater"}.get(v.art, "unbekannt")) + "_enable")]
+    boxen = [v for v in frei if v.art.startswith("wallbox_")]
+    minimum = max((v.mindest_w for v in boxen), default=0.0)
+    block = predump_wallbox_block_window(cfg, live, plan, dict(target_soc=ziel), jetzt,
+        _konfigzahl(cfg.get("maximaleentladeleistung")), minimum, start_buffer_s=120.0) if minimum and not any(
+            v.laeuft for v in boxen) else {}
+    start = block.get("start_ts", 0.0)
+    if jetzt < start and len(boxen) < len(frei):
+        return [v for v in frei if not v.art.startswith("wallbox_")], 0.0, 0.0
+    return frei, minimum, start
+
+
 def _vorab(plan, cfg, live, jetzt, verbraucher):
     """Nur Planrechnung; G3b kontiert VORAB nicht als endliches Netzladen."""
     if not cfg_bool(cfg, "predump_enable", True):
@@ -388,16 +407,10 @@ def _vorab(plan, cfg, live, jetzt, verbraucher):
         gate.get("planned_dump_wh", dump), hysteresis_pct=0.0)
     if trajectory.get("phase") in ("waiting", "expired", "invalid") or not trajectory:
         return None, "Trajektorie " + str(trajectory.get("phase", "invalid"))
-    allowed = [v for v in verbraucher if not v.gesperrt and cfg_bool(cfg,
-        "predump_" + ("wallbox" if v.art.startswith("wallbox_") else
-            {"waermepumpe": "heatpump", "heizstab": "heater"}.get(v.art, "unbekannt")) + "_enable")]
-    minimum = max((v.mindest_w for v in allowed if v.art.startswith("wallbox_")), default=0.0)
+    _, minimum, start = _vorab_teilnehmer(plan, cfg, live, jetzt, verbraucher, target)
     if minimum > maximum:
         return None, "Wallbox-Mindestblock über Gerätemaximum"
-    block = predump_wallbox_block_window(cfg, live, plan, dict(target_soc=target),
-        jetzt, maximum, minimum, start_buffer_s=120.0) if minimum and not any(
-            v.laeuft for v in allowed) else {}
-    begin = max(window["start_ts"], block.get("start_ts", window["start_ts"]))
+    begin = max(window["start_ts"], start)
     revision = plan.get("_vorab_revision") or plan.get("plan_id") or plan.get("revision")
     if not revision:
         return None, "Pflichtfeld: Planrevision"
@@ -642,6 +655,17 @@ def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None, plan=No
         p = punkte.get(cid) or []
         return _punkt_modus(p[0]) if len(p) == 1 else None
 
+    def ungenutzt_w(cid, ist):
+        """Anteil der Anfrage, den das Auto liegen lässt: Die Box meldet seit über 30 s, dass es weniger nimmt als
+        sein Angebot (``below_offer_since_ts``). Ein volles Auto ist derselbe Fall mit 0 W. Ohne frische Messung oder
+        eindeutige Angaben 0: Dann gilt die Anfrage."""
+        p = punkte.get(cid) or []
+        d = [x for x in (native or {}).get("wb_details") or () if isinstance(x, dict) and x.get("id") == cid]
+        alter = runtime_input_age_s(p[0].get("below_offer_since_ts"), jetzt) if len(p) == 1 else None
+        if ist is None or len(d) != 1 or alter is None or alter <= 30.0:
+            return 0.0
+        return max(0.0, wallbox_possible_power(cfg, intent, dict(native, wb_details=d)) - ist)
+
     def eigenes_recht(cid):
         """Eine Box, die wie „PV-Kurve ruhig“ lädt, übernimmt kein Akkurecht aus der Gruppenabsicht.
 
@@ -651,9 +675,13 @@ def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None, plan=No
     result = []
     frisch = intent_age is not None and intent_age <= 60.0
     request = intent.get("battery_request") if frisch else None
+    # Über wbminSoC meldet der Wallbox-Manager das freigegebene Netz als „release“ mit „grid_allowed_mode“, darunter als
+    # „hold_discharge“. Beides ist dasselbe gewollte Netzladen (R-SP-12). Ein gültiger Pre-Dump geht über wbminSoC vor.
     netzladen = bool(request == "hold_discharge" and (intent.get("scheduled_slot_active")
         or intent.get("price_plan_storage_protect") or intent.get("reason") in
-        ("slot_grid_storage_protection", "price_plan_storage_protection")))
+        ("slot_grid_storage_protection", "price_plan_storage_protection"))
+        or request == "release" and intent.get("reason") == "grid_allowed_mode"
+        and _vorab(dict(plan or {}, _vorab_revision="-"), cfg, live, jetzt, ())[0] is None)
     # Not-Aus sperrt alle Ladepunkte sofort; der Wallbox-Manager schreibt im Not-Aus keine neue Absicht, nur seinen
     # Status mit dem Not-Aus-Kennzeichen.
     gesperrt = (not frisch or intent.get("wb_mode_active") == 0 or any(intent.get(key) is True for key in
@@ -679,13 +707,16 @@ def _verbraucher(live, native, cfg, intent, jetzt, energy_decision=None, plan=No
         # Nur die frische Messung belegt eine laufende Box; nach der Messfrist gilt sie wie ohne Box.
         return k.Verbraucher(art, messwert, art != "wallbox_nativ",
             ist is not None and ist > k.LADEBELEG_W, anfrage, CONSUMER_MIN_W["wallbox"],
-            request == "allow_discharge" and intent.get("battery_support_authorized") is not False
+            # „Grundladung stabil“ trägt der Akku auch ohne Entlastungswunsch der Gruppe („none“); Boden, Reserve und
+            # Speicher-Veto gelten wie bei jedem Recht.
+            (request == "allow_discharge" or request == "none" and modus == k.GRUNDLADUNG_MODUS)
+            and intent.get("battery_support_authorized") is not False
             and eigenes_recht(cid) if request is not None else None,
             intent.get("effective_wb_floor_soc", intent.get("wbminsoc", cfg.get("wbminsoc"))),
             _box_kappe(intent), intent.get("curve_corridor_class", intent.get("curve_support_class"))
             if kurvenartig else intent.get("curve_support_class"),
             intent.get("pv_only_authorized_w", intent.get("pv_only_allowed_w")), netzladen, gesperrt,
-            beobachtet=beobachtet(cid), modus=modus)
+            beobachtet=beobachtet(cid), modus=modus, ungenutzt_w=ungenutzt_w(cid, ist))
     for cid, item in power["points"].items():
         art = "wallbox_nativ" if item["role"] == "native_separate" else "wallbox_extern"
         result.append(box(art, cid, item))
@@ -786,6 +817,20 @@ def _box_kappe(intent):
     return wert if _zahl(wert) and wert >= 0 else None
 
 
+def _wp_getrennt(live, cfg, kern_vorzustand, jetzt, ts):
+    """Leistung der Wärmepumpe mit eigenem Zähler, die im Hauswert fehlt: (Watt, Messzeit) oder None.
+
+    Fehlt die Messung, gilt der letzte gültige Wert bis 60 s nach seiner Messzeit; eine gültige Null gilt sofort."""
+    wert = live.get("WP_Power")
+    if _zahl(wert):
+        if live.get("Home_Includes_WP") is not False:
+            return None
+        zeit = ts if str(cfg.get("wp_type", "")).strip() == "6" else live.get("Heatpump_Evidence_TS")
+        return max(0.0, float(wert)), zeit if _zahl(zeit) else jetzt
+    alt = kern_vorzustand.wp_getrennt if kern_vorzustand is not None else None
+    return alt if alt and 0 <= jetzt - alt[1] <= k.UEBERBRUECKUNG_S else None
+
+
 def _wallbox_auftrag(verbraucher, intent, jetzt, hand_wirksam, vorzustand):
     if hand_wirksam:
         return None
@@ -865,6 +910,11 @@ def eingang_und_quellen_bauen(uebergabe, quellen_vorzustand=None, kern_vorzustan
         # erhalten, damit die physische Last weiterhin genau einmal zählt.
         hauswert = control_home_power_w(dict(Home_Power=live.get("Home_Power_Raw"),
                                             Home_Power_Valid=model.home_valid))
+    # Eigener Zähler der WP: Der Hauswert enthält sie nicht. Der Kern rechnet sie
+    # wie in der anderen Messlage als Hauslast, auch hier genau einmal.
+    wp_getrennt = _wp_getrennt(live, cfg, kern_vorzustand, jetzt, ts)
+    if wp_getrennt and hauswert is not None:
+        hauswert += wp_getrennt[0]
     reserve_ts = live.get("ep_reserve_observed_at_s", ts)
     house_fuse = auftauen(e.house_fuse)
     verbraucher_quelle = auftauen(e.verbraucher)
@@ -900,10 +950,8 @@ def eingang_und_quellen_bauen(uebergabe, quellen_vorzustand=None, kern_vorzustan
         # nicht, solange ein externer Besitzer die harte Einspeisegrenze hält oder der Besitzer unbekannt ist.
         auftrag = spitzen_auftrag
     if auftrag and auftrag.modus == "VORAB":
-        verbraucher = tuple(replace(v, vorab_angemeldet=bool(not v.gesperrt and cfg_bool(cfg,
-            "predump_" + ("wallbox" if v.art.startswith("wallbox_") else
-                {"waermepumpe": "heatpump", "heizstab": "heater"}.get(v.art, "unbekannt")) + "_enable")))
-            for v in verbraucher)
+        angemeldet = _vorab_teilnehmer(plan, cfg, live, jetzt, verbraucher, auftrag.ziel_pct)[0]
+        verbraucher = tuple(replace(v, vorab_angemeldet=v in angemeldet) for v in verbraucher)
     # Haltezone aus derselben Sicht wie die Verbraucher: Behält eine ausgefallene Box
     # Anfrage und Rechte, behält sie auch die Haltezone (sonst gäbe der Datenausfall
     # Akkubudget frei).
@@ -975,7 +1023,7 @@ def eingang_und_quellen_bauen(uebergabe, quellen_vorzustand=None, kern_vorzustan
             for w in fahrzeugwerte),
         anschluss_abstand_a=max(0.0, safe_float(cfg.get("grid_max_reserve_amp"), 2.0)),
         regelung_an=e.regelung_an, rscp_fehler=e.rscp_fehler,
-        verbraucher=verbraucher, native_anlage=native_anlage, haltezone=zone, kurve=kurve,
+        verbraucher=verbraucher, native_anlage=native_anlage, wp_getrennt=wp_getrennt, haltezone=zone, kurve=kurve,
         vorhalt=vorhalt,
         auftrag=auftrag, sonderfunktion="; ".join(sonder) or None,
         einspeise_ladebedarf=k.Messwert(quellen.bedarf_w, quellen.bedarf_w is not None,

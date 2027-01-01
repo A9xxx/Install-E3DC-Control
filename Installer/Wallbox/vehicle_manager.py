@@ -57,8 +57,21 @@ def _withdraw_stale_tracker_soc_rule(status):
         status["car_soc_rule_confirmed"] = False
 
 
-def request_missing_openwb_cloud_soc(wb_id, config, status, soc_info=None, now=None):
+def _cloud_reports_zero_soc(aliases):
+    """Die Fahrzeug-Cloud meldet für das zugeordnete Auto genau 0 %, gleich ob gesteckt oder nicht."""
+    return any(
+        isinstance(car, dict) and type(car.get("soc")) in (int, float) and car["soc"] == 0
+        and str(car.get("soc_source") or "").strip().lower() in wallbox_soc_tracker.VEHICLE_CLOUD_SOC_SOURCES
+        and wallbox_soc_tracker._compact_aliases(car, wallbox_soc_tracker.PROFILE_ALIAS_KEYS + ("car_id",)) & aliases
+        for car in wallbox_soc_tracker._load_live_vehicles()
+    )
+
+
+def request_missing_openwb_cloud_soc(wb_id, config, status, soc_info=None, now=None, *, e3dc=False):
     """Fordere fehlenden SoC einmal pro Stecksession beim Cloud-Dienst an.
+
+    Die E3DC-Wallbox (``e3dc``) fordert nur an, wenn die Cloud genau 0 % meldet.
+    Ihre Stecksession ist das vom Manager gemerkte letzte Anstecken.
 
     Hier findet weder ein Cloud-Aufruf noch ein Fahrzeug-/Wallbox-Befehl statt.
     Die vorhandene Force-Datei bleibt alleiniger Auftrag an den Bluelink-Dienst.
@@ -82,7 +95,7 @@ def request_missing_openwb_cloud_soc(wb_id, config, status, soc_info=None, now=N
         or not str(config.get("bluelink_user") or "").strip()
         or not str(config.get("bluelink_password") or "")
         or status.get("driver_status_valid") is not True
-        or status.get("plug_state") is not True
+        or status.get("car_connected_rscp" if e3dc else "plug_state") is not True
         or status.get("car_soc_invalid_reason") == "cloud_soc_ambiguous"
         or wallbox_soc_tracker._soc_record_vetoed(status)
         or not wallbox_soc_tracker._fresh_timestamp(
@@ -90,16 +103,23 @@ def request_missing_openwb_cloud_soc(wb_id, config, status, soc_info=None, now=N
             wallbox_soc_tracker.OPENWB_PRO_STATUS_MAX_AGE_S,
         )
         or wallbox_soc_tracker._openwb_pro_direct_soc_fresh(status, now=now)
-        or (isinstance(soc_info, dict) and soc_info.get("soc_rule_confirmed") is True)
+        # Genau 0 % aus der Fahrzeug-Cloud ist oft kein echter Wert und verhindert das Aufwecken nicht.
+        or (isinstance(soc_info, dict) and soc_info.get("soc_rule_confirmed") is True
+            and not (soc_info.get("raw_soc") == 0
+                     and soc_info.get("raw_source") in wallbox_soc_tracker.VEHICLE_CLOUD_SOC_SOURCES))
         # Eine Verlaufslücke ist kein Anlass, das Fahrzeug erneut abzufragen.
         or (isinstance(soc_info, dict) and soc_info.get("estimate_unconfirmed_reason")
             == wallbox_soc_tracker.SOC_ANCHOR_HISTORY_INCOMPLETE_REASON)
     ):
         return False
-    session_id = str(status.get("plug_session_id") or "").strip()
+    if e3dc:
+        driver_session_start = wallbox_soc_tracker._timestamp(config.get(f"_wb{wb_id}_plugged_since_ts"), 0)
+        session_id = f"wb{wb_id}:{driver_session_start}"
+    else:
+        driver_session_start = wallbox_soc_tracker._timestamp(status.get("_session_start_ts"), 0)
+        session_id = str(status.get("plug_session_id") or "").strip()
     if not wallbox_soc_tracker._plug_session_started_ts(session_id, now):
         return False
-    driver_session_start = wallbox_soc_tracker._timestamp(status.get("_session_start_ts"), 0)
     if driver_session_start <= 0 or driver_session_start > now + 300:
         return False
     selected_id = str(config.get(f"wb{wb_id}_car_id") or "").strip()
@@ -113,6 +133,8 @@ def request_missing_openwb_cloud_soc(wb_id, config, status, soc_info=None, now=N
     if wallbox_soc_tracker.resolve_openwb_pro_profile(config, wb_id)["capacity_kwh"] is None:
         return False
     aliases = wallbox_soc_tracker._compact_aliases(profile)
+    if e3dc and not _cloud_reports_zero_soc(aliases):
+        return False
     # Mehrdeutige vorhandene Werte sind kein Anlass, das Fahrzeug erneut
     # abzufragen. Diese Sperre gilt auch ohne einen nutzbaren Sitzungsanker.
     binding_diagnostics = {}
@@ -158,7 +180,7 @@ def request_missing_openwb_cloud_soc(wb_id, config, status, soc_info=None, now=N
             os.fchmod(handle.fileno(), 0o664)
             json.dump({
                 "schema": "vehicle_soc_refresh_request_v1",
-                "source": "openwb_plug",
+                "source": "e3dc_plug" if e3dc else "openwb_plug",
                 "vehicle_id": str(profile["cloud_vehicle_id"]).strip(),
                 "wb": int(wb_id), "plug_session_id": session_id,
                 "driver_session_start_ts": driver_session_start,
@@ -415,8 +437,9 @@ class VehicleManager:
             status,
             charger_class=charger_class,
         )
-        if str(charger_class or "") == "OpenWBProCharger":
-            request_missing_openwb_cloud_soc(wb_id, config, status, soc_info=soc_info)
+        e3dc = charger_class in ("E3DCCharger", "E3DCMultiConnectCharger")
+        if e3dc or charger_class == "OpenWBProCharger":
+            request_missing_openwb_cloud_soc(wb_id, config, status, soc_info=soc_info, e3dc=e3dc)
         if not soc_info:
             _transport_session_estimate_contract(status, None)
             _withdraw_stale_tracker_soc_rule(status)

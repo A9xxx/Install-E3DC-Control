@@ -230,6 +230,10 @@ def _simple_core_detail_fields(c_data):
             status = dict(status, reason=error, state=display_state)
         status = dict(status, sentence=(text + '; ' if text else '') + str(status.get('sentence') or ''))
     inputs = (c_data or {}).get("_simple_core_input") or {}
+    # Zwischen zwei Regeltakten gilt der Grund des letzten Takts weiter; sonst wechselte der Klartext alle paar Sekunden.
+    if status.get("reason") != "cycle_wait" and c_data is not None:
+        c_data["_simple_core_plain_status"] = dict(status)
+    shown = (c_data or {}).get("_simple_core_plain_status") or status
     sentence = core_status_sentence(status, c_data or {}, now_ts=time.time(),
         box_stopped=bool(_wallbox_status_fresh_at(sample, now_ts=time.time(), max_age_s=15)
             and sample.get("driver_status_valid") is True
@@ -242,6 +246,9 @@ def _simple_core_detail_fields(c_data):
             # Letztes Anstecken für den Ladeplan; übersteht damit einen Dienstneustart.
             "plugged_since_ts": (c_data or {}).get("_plugged_since_ts"),
             "simple_core_active": active,
+            "simple_core_plain": {
+                **{key: shown.get(key) for key in ("reason", "action", "limit_cause", "battery_note", "need_w")},
+                "phases_missing": inputs.get("house_phase_source") == "phases_missing"} if active else None,
             "simple_core_sentence": sentence,
             "simple_core_reason": str(simple_core.limit_display_reason(status) or "cycle_pending") if active else None,
             "simple_core_state": status.get("state", "idle") if active else None,
@@ -490,38 +497,32 @@ def _simple_core_cycle(c_data, snapshot, *, now_ts, last_change_ts, chargers=Non
     return confirmed
 
 
-def _wallbox_budget_freshness_contract(ts_or_age: float, now_ts: Optional[float] = None) -> Dict[str, Any]:
-    if now_ts is not None:
-        try:
-            ts = float(ts_or_age or 0.0)
-            now = float(now_ts)
-            if now < ts:
-                return {
-                    "age_s": now - ts,
-                    "ok": False,
-                    "stale": True,
-                    "timeout": True,
-                    "valid": False,
-                    "reason": "timestamp_future",
-                }
-            age = now - ts
-        except (TypeError, ValueError):
-            age = 0.0
-    else:
-        age = max(0.0, float(ts_or_age or 0.0))
+def _wallbox_budget_freshness_contract(ts: Any, now_ts: float) -> Dict[str, Any]:
+    """Einzige Beurteilung des Budgetalters: frisch unter 15 s, veraltet unter 45 s, danach abgelaufen.
 
-    stale = age >= 15.0
-    timeout = age >= 45.0
-    ok = not stale
-    reason = "ok" if ok else ("timeout" if timeout else "stale")
-
+    Ein Zeitstempel aus der Zukunft oder ohne lesbaren Wert gilt als abgelaufen.
+    """
+    try:
+        age = float(now_ts) - float(ts or 0.0)
+    except (TypeError, ValueError, OverflowError):
+        age = float("nan")
+    if not math.isfinite(age):
+        age = 9999.0
+    future = age < 0.0
+    timeout = bool(future or age >= 45.0)
+    stale = bool(timeout or age >= 15.0)
     return {
         "age_s": age,
-        "ok": ok,
+        "ok": not stale,
         "stale": stale,
         "timeout": timeout,
         "valid": not timeout,
-        "reason": reason,
+        "reason": (
+            "timestamp_future" if future
+            else "timeout" if timeout
+            else "stale" if stale
+            else "ok"
+        ),
     }
 
 
@@ -618,7 +619,7 @@ def write_status(state_dict):
             "",
             reason="unbound_transition",
         )
-    return _write_status_raw(payload)
+    return _write_status_raw(attach_plain_status(payload, time.time()))
 
 
 def _bind_prospective_one_phase_points(chargers, statuses, budget, modes, *, now_ts, valid):
@@ -947,14 +948,6 @@ def _wallbox_grid_funded_safety_envelope_contract(
         or freshness.get("valid") is not True
     ):
         result["reason"] = "budget_not_fresh"
-        return result
-    freshness_age_s = freshness.get("age_s")
-    if (
-        type(freshness_age_s) not in (int, float)
-        or not math.isfinite(float(freshness_age_s))
-        or not 0.0 <= float(freshness_age_s) < 15.0
-    ):
-        result["reason"] = "freshness_age_invalid"
         return result
     if not isinstance(budget, dict):
         result["reason"] = "budget_missing"
@@ -3141,7 +3134,7 @@ from Wallbox.fixed_phase_runtime import FixedPhaseRuntime
 from Wallbox import surplus_control as wallbox_surplus_control
 from Wallbox.phase_sequencer import PhaseSwitchSequencer
 from Wallbox.phase_sequencer import begin_phase_transition_reservation, phase_transition_reservation
-from Wallbox.diagnostics import WallboxDiagnostics, core_status_sentence
+from Wallbox.diagnostics import WallboxDiagnostics, attach_plain_status, core_status_sentence, wallbox_free_power
 from Wallbox.status_service import StatusService
 from Wallbox.storage_intent import (StorageIntentPublisher, measured_charge_state,
                                     storage_curve_can_reach_target, wallbox_type_is_e3dc)
@@ -25343,6 +25336,14 @@ def _wallbox_intent_storage_points(config, chargers, statuses, modes, *,
                        "charging_active": _wb_status_real_charging(status), "manual_pause": paused,
                        "power_w": _bound_wallbox_measurement(box, status, time.time())["values"]["power_w"]})
         points[-1].update(_wallbox_current_ack_fields(box))
+        # Budget nach dem Start: Nimmt das Auto sein Angebot nicht, bucht der Speicher nur die Messung.
+        mono = time.monotonic()
+        since = simple_core.below_offer_since(
+            box.setdefault("_simple_core_state", {}), points[-1]["power_w"],
+            (box.get("_simple_core_input") or {}).get("phases") or 3, mono, connected=_wb_status_connected(status),
+            claim=not (observe or paused or mode == MODE_OFF or box.get("_bev_full_blocked")),
+            charging=points[-1]["charging_active"])
+        points[-1]["below_offer_since_ts"] = time.time() - (mono - since) if since is not None else None
         if isinstance(status.get("measurement"), dict):
             points[-1]["measurement"] = status["measurement"]
     return points
@@ -26114,102 +26115,6 @@ def _attach_wallbox_actuator_contract_diagnostics(wb_detail, c_data):
     )
     wb_detail["admitted_actuator_intent_audit_count"] = len(audit)
     wb_detail["admitted_actuator_intent_conflict_count"] = conflicts
-
-
-def _phase_window_step(
-    c_data,
-    config,
-    *,
-    now_ts,
-    openwb_pro,
-    direct_phase_control,
-    live,
-    live_fresh,
-    live_sample_invalid,
-    grid_power_w,
-    battery_power_w,
-    wb_power_w,
-    phase_budget_w,
-    allowed_w,
-    budget_fresh,
-    phase_3p_min_w,
-    phase_block_active,
-    max_dt_s=None,
-):
-    """Schreibt das experimentelle 10-min-Fenster eines Ladepunkts fort.
-
-    Ohne Geräte-I/O; verändert nur ``c_data["_phase_window_state"]``. Das
-    Fenster läuft immer mit (Diagnose), wirkt aber nur, wenn
-    ``wb_phase_up_window_enable`` (Standard 0) und die Energie-Phasenpolitik
-    eingeschaltet sind und die Box die openWB Pro oder der E3DC-Direktvertrag
-    ist (``effective_ready``). Live-Werte zählen nur frisch und plausibel,
-    das Budget des Speicherreglers nur frisch autorisiert (dieselbe Bindung
-    wie die Hochschaltregel). Während einer Phasensperre und der Haltezeit
-    nach jedem Wechsel (``phase_block_active``) beginnt das Fenster neu.
-    Schwelle: 3p-Minimum plus ``PHASE_WINDOW_MARGIN_PCT``. Die größte
-    Probenlücke folgt dem Leerlauftakt des Managers (``wb_idle_poll_s``,
-    ``phase_window_max_dt_s``), sofern ``max_dt_s`` nicht vorgegeben ist.
-    """
-
-    data = c_data if isinstance(c_data, dict) else {}
-    cfg = config if isinstance(config, dict) else {}
-    live_ok = bool(
-        isinstance(live, dict)
-        and live.get("Grid_Power") is not None
-        and live.get("Battery_Power") is not None
-        and live_fresh
-        and not live_sample_invalid
-    )
-    budget_w = (
-        min(float(phase_budget_w or 0.0), float(allowed_w or 0.0))
-        if budget_fresh
-        else None
-    )
-    sample_w = wallbox_decision.phase_window_sample_w(
-        wb_power_w=wb_power_w,
-        grid_power_raw_w=(grid_power_w if live_ok else None),
-        battery_power_w=(battery_power_w if live_ok else None),
-        margin_w=max(0.0, _cfg_float(cfg.get("wb_phase_up_export_margin_w"), 125.0)),
-        authorized_budget_w=budget_w,
-    )
-    # Nie unter dem physikalischen 3p-Minimum (6 A × 230 V × 3 Phasen).
-    floor_w = max(6 * 230.0 * 3, _cfg_float(phase_3p_min_w, 0.0))
-    window_max_dt_s = (
-        _cfg_float(max_dt_s, wallbox_decision.PHASE_WINDOW_MAX_DT_S)
-        if max_dt_s is not None
-        else wallbox_decision.phase_window_max_dt_s(
-            idle_loop_s=wallbox_loop_sleep_s(cfg),
-            active_loop_s=wallbox_loop_sleep_s(cfg, made_changes=True),
-        )
-    )
-    window = wallbox_decision.phase_window_contract(
-        None if phase_block_active else data.get("_phase_window_state"),
-        p_avail_w=sample_w,
-        data_valid=live_ok,
-        now_ts=now_ts,
-        threshold_w=floor_w * (1.0 + wallbox_decision.PHASE_WINDOW_MARGIN_PCT / 100.0),
-        dip_floor_w=floor_w,
-        max_dt_s=window_max_dt_s,
-    )
-    # In der Sperre bleibt kein Zeitanker stehen: Die erste Probe danach deckt
-    # keine Sperrzeit ab, das Fenster beginnt mit dem Ende der Sperre.
-    data["_phase_window_state"] = None if phase_block_active else window.get("state")
-    enabled = bool(
-        (openwb_pro or direct_phase_control)
-        and _truthy_config(cfg.get("wb_phase_energy_policy_enable", 1))
-        and _truthy_config(cfg.get("wb_phase_up_window_enable", 0))
-    )
-    result = {key: value for key, value in window.items() if key != "state"}
-    result.update({
-        "enabled": enabled,
-        "effective_ready": bool(enabled and window.get("ready") is True),
-        "live_ok": live_ok,
-        "sample_w": sample_w,
-        "budget_bound": budget_w is not None,
-        "block_restart": bool(phase_block_active),
-        "max_dt_s": round(window_max_dt_s, 1),
-    })
-    return result
 
 
 def _openwb_pro_phase_up_start_hold_amp(phase_budget_w, allowed_w):
@@ -44124,12 +44029,17 @@ def run():
                                 )
                     except Exception: pass
 
-                    _budget_ok      = _budget_age_s < 15.0   # Fresh: < 15s
-                    _budget_stale   = 15.0 <= _budget_age_s < 45.0  # Stale: 15-45s
-                    # Ab 45 s gilt der alte Budgetstand für die Budgetverträge nicht mehr.
-                    # Einen eigenen Stopp gibt es dafür nicht: Die laufende Ladung endet
-                    # allein über die gemeinsame Datenfrist des Kerns (budget_valid).
-                    _budget_timeout = _budget_age_s >= 45.0          # Timeout: > 45s
+                    # Das Alter wird je Zyklus nur hier beurteilt; Regelung, Budgetverträge
+                    # und Karte nutzen dasselbe Ergebnis. Ab 45 s gilt der alte Budgetstand
+                    # nicht mehr. Einen eigenen Stopp gibt es dafür nicht: Die laufende Ladung
+                    # endet allein über die gemeinsame Datenfrist des Kerns (budget_valid).
+                    _budget_freshness_contract = _wallbox_budget_freshness_contract(
+                        _budget.get("ts"),
+                        now_ts=time.time(),
+                    )
+                    _budget_ok = _budget_freshness_contract["ok"]
+                    _budget_timeout = _budget_freshness_contract["timeout"]
+                    _budget_stale = bool(_budget_freshness_contract["stale"] and not _budget_timeout)
 
                     # Angebot nach dem Abstecken (nur openWB Pro): nach dem
                     # NOT-AUS-Vorrang und vor jeder Regelung, auch ohne
@@ -44382,10 +44292,6 @@ def run():
 
                     _budget_state   = _budget.get('state', 'run') if _budget_ok else ('reduce' if _budget_stale else 'stop')
                     _budget_live_sample_invalid = bool(live_sample_invalid or (_budget_ok and _budget.get('live_sample_invalid')))
-                    _budget_freshness_contract = _wallbox_budget_freshness_contract(
-                        _budget.get("ts", 0),
-                        now_ts=time.time(),
-                    )
                     _storage_wallbox_budget_contract = _wallbox_storage_power_budget_contract(
                         _budget,
                         _budget_freshness_contract,
@@ -48369,6 +48275,12 @@ def run():
                     ui_state.update(_operator_hint)
                     ui_state["price_plan_bound_ids"] = sorted(_plan_bound_price_mode_ids)
                     ui_state["price_plan_soc_missing_ids"] = sorted(_plan_soc_missing_price_mode_ids)
+                    # Nur für den Klartext je Ladepunkt.
+                    ui_state["wb_plan_next"] = schedule_service.next_windows(controllable_charger_ids)
+                    ui_state["wb_free_power"] = wallbox_free_power(_budget) if _budget_ok and not _budget_stale else {}
+                    ui_state["wb_plan_soc_missing"] = [str(_cid) for _cid in sorted(_plan_soc_missing_price_mode_ids)]
+                    ui_state["wb_departure_start"] = {
+                        str(_cid): _state.get("start_ts") for _cid, _state in battery_departure_states.items()}
                     ui_state["wb_mode_active"]    = effective_public_wb_mode
                     ui_state["wb_control_mode"]   = effective_wb_mode
                     ui_state["wb_priority_mode"]  = int(wb_dist_mode)
@@ -53208,54 +53120,10 @@ def run():
                         _phase_3p_block_active = phase_change_veto_active
                         if _phase_3p_block_active:
                             phase_3p_supported = False
-                        # Typneutrale Haltezeit nach jedem Phasenwechsel
-                        # (openWB Pro und E3DC-Direktvertrag gleich). Uhr und
-                        # Export-Wh-Konto halten in der Sperre (am
-                        # Direktvertrag enthält sie die Haltezeit, siehe
-                        # phase_change_veto_until); das 10-min-Fenster beginnt
-                        # in Sperre und Haltezeit neu, auch nach einem nur
-                        # beobachteten Wechsel.
-                        _phase_switch_hold_active = bool(
-                            now_ts - float(c_data.get("_last_phase_switch_ts", 0.0) or 0.0)
-                            < phase_effective_hold_s
-                        )
-                        _phase_up_hold_active = bool(
-                            _phase_3p_block_active or _phase_switch_hold_active
-                        )
                         phase_retry_block_s = max(
                             300.0,
                             float(_sf(config.get("wb_phase_retry_block_s", 900 if openwb_pro else 1800), 900.0 if openwb_pro else 1800.0)),
                         )
-
-                        # Experimentelles 10-min-Fenster des verfügbaren
-                        # Überschusses je Ladepunkt (Standard aus). Es wird
-                        # auch vor dem Anstecken fortgeschrieben, damit ein
-                        # 3p-Start möglich ist; während einer Phasensperre
-                        # und der Haltezeit nach jedem Wechsel beginnt es neu
-                        # (nach einem Wechsel neu verdient). Schalter,
-                        # Live-Frische, Budgetbindung, Schwelle und die an den
-                        # Leerlauftakt gekoppelte Probenlücke liegen in
-                        # _phase_window_step.
-                        _phase_window = _phase_window_step(
-                            c_data,
-                            config,
-                            now_ts=now_ts,
-                            openwb_pro=openwb_pro,
-                            direct_phase_control=e3dc_direct_phase_control,
-                            live=live,
-                            live_fresh=live_snapshot_fresh,
-                            live_sample_invalid=live_sample_invalid,
-                            grid_power_w=grid_power_raw,
-                            battery_power_w=battery_power_raw,
-                            wb_power_w=stable_hw_power_w,
-                            phase_budget_w=phase_budget_w,
-                            allowed_w=c_allowed_w,
-                            budget_fresh=_fresh_wallbox_budget_authorized,
-                            phase_3p_min_w=phase_3p_min_w,
-                            phase_block_active=_phase_up_hold_active,
-                        )
-                        _phase_window_enabled = _phase_window.get("enabled") is True
-                        _phase_window_ready = _phase_window.get("effective_ready") is True
 
                         if not charger_connected:
                             # Kein Fahrzeug an genau dieser Wallbox: keine
@@ -56187,10 +56055,6 @@ def run():
                             phase_up_export_required_wh=_phase_up_export_required_wh,
                             direct_phase_control=e3dc_direct_phase_control,
                             phase_up_import_block_active=_phase_up_import_block_active,
-                            phase_window_ready=_phase_window_ready,
-                            # 3p-Start im Fenster nur mit gebundenem 3p-Profil
-                            # (gleiche Bedingung wie known_3p_vehicle).
-                            vehicle_known_3p=int(vehicle_max_phases or 0) >= 3,
                         )
                         _phase_up_since_diag = _cfg_float(c_data.get("_phase_up_budget_since"), 0.0)
                         c_data["_phase_energy_policy"] = {
@@ -56255,17 +56119,6 @@ def run():
                             "import_evidence": str(_phase_up_import_evidence.get("reason") or ""),
                             # Konto hält während der Sperre (Anti-Flattern).
                             "account_block_hold": bool(_phase_3p_block_active),
-                            # Experimentelles 10-min-Fenster (Diagnose auch
-                            # bei ausgeschaltetem Schalter) und Auslöser.
-                            "window_enabled": bool(_phase_window_enabled),
-                            "window_ready": bool(_phase_window.get("ready")),
-                            "window_reason": str(_phase_window.get("reason") or ""),
-                            "window_mean_w": _cfg_float(_phase_window.get("mean_w"), 0.0),
-                            "window_cover_s": _cfg_float(_phase_window.get("cover_s"), 0.0),
-                            "window_dip_min_w": _phase_window.get("dip_min_w"),
-                            "window_dip_cover_s": _cfg_float(_phase_window.get("dip_cover_s"), 0.0),
-                            "window_dip_gap": bool(_phase_window.get("dip_gap")),
-                            "window_threshold_w": _cfg_float(_phase_window.get("threshold_w"), 0.0),
                             "trigger": str(phase_recommendation.get("trigger") or ""),
                         }
                         # Zweite, reine Verteidigungslinie direkt vor dem

@@ -64,7 +64,7 @@ def heizstab_vollgas(live, jetzt_s):
 
 
 def heizstab_puffer(ist_w, sonne_w, *, puffer_wh, vorher=None, jetzt_s=0.0, soc=None, min_soc=None,
-                    reserve=False, relais=False, vollgas=False, an=False):
+                    reserve=False, relais=False, vollgas=False, an=False, nachlauf=False):
     """Befehlskappe des Heizstabs (None heißt frei) und Zustand für den nächsten Takt; gebucht bleibt seine
     Istleistung (genau einmal).
 
@@ -79,7 +79,8 @@ def heizstab_puffer(ist_w, sonne_w, *, puffer_wh, vorher=None, jetzt_s=0.0, soc=
     (Kappe 0 bis dahin). Ein eingeschalteter Heizstab ohne Last (``an``, Thermostat offen) bleibt frei, solange die
     Sonne einen Anteil liefert, und bekommt ohne Sonnenanteil die Kappe 0. An der Notstromreserve ist die Kappe 0,
     auch für einen stehenden Heizstab. Unbekannte Sonne zählt als 0, ein unbekannter Ladestand gibt keinen Puffer
-    frei."""
+    frei. ``nachlauf`` (neue Speicherregelung): Zeigt die Messung den gesenkten Befehl noch nicht, bleibt er stehen;
+    sonst zählte die alte Leistung als Sonne, und der Heizstab schaltete wieder ein."""
     alt = vorher if isinstance(vorher, dict) else {}
     jetzt = float(jetzt_s) if _endlich(jetzt_s) else 0.0
     groesse = max(0.0, float(puffer_wh)) if _endlich(puffer_wh) else 0.0
@@ -101,6 +102,10 @@ def heizstab_puffer(ist_w, sonne_w, *, puffer_wh, vorher=None, jetzt_s=0.0, soc=
         kappe = None if konto <= 0 else 0
         return dict(kappe_w=kappe, zustand=dict(zustand, konto_wh=round(konto, 3), kappe_w=kappe,
                                                 grund="steht" if kappe is None else "rueckzahlung"))
+    if (nachlauf is True and not vollgas and alt.get("grund") in ("puffer_leer", "ohne_puffer_ladestand")
+            and _endlich(alt.get("kappe_w")) and ist > alt["kappe_w"] + HEIZSTAB_TOTBAND_W):
+        kappe = min(sonne, int(alt["kappe_w"]))
+        return dict(kappe_w=kappe, zustand=dict(zustand, konto_wh=round(konto, 3), kappe_w=kappe, grund=alt["grund"]))
     soc_ok = _endlich(soc) and _endlich(min_soc) and soc >= min_soc
     if soc_ok and konto < groesse:
         kappe, grund = None, ("puffer" if ist - sonne > HEIZSTAB_TOTBAND_W else "sonne")
@@ -122,6 +127,12 @@ def _ist_w(v, jetzt):
     return int(w) if w is not None and w > 0 else None
 
 
+def _box_ist_w(budget, jetzt, ersatz_w):
+    """Gemessene Leistung aller Ladepunkte; ohne frische Messung ihre Buchung (keine Null als Messwert)."""
+    werte = [v.leistung.zahl(jetzt, 0, LEISTUNG_MAX_W) for v in _gruppe(budget, "wallbox")]
+    return int(ersatz_w) if None in werte else int(sum(werte))
+
+
 def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
              wp_runon_s=600.0, reservations_w=None, priority_changed_at_s=-999999.0,
              wp_runon_active=None, wartend=(), gehalten=(), heizstab=None):
@@ -137,6 +148,10 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
     statt der Messung. Eine ladende Wallbox zählt darin nur dann vorab mit ihrer Mindestleistung, wenn sie in der
     Reihenfolge vor der Wärmepumpe steht; bis zu deren Messung behält sie immer ihren ganzen Anteil.
 
+    Wallbox: Was das angesteckte Auto von seinem Angebot nicht nimmt (``ungenutzt_w``), bucht sie nicht; ein volles
+    Auto bucht so 0 W. Ihr Befehl bleibt der Rahmen für die volle Anfrage. Während ihrer Phasenumschaltung gilt die
+    Anfrage auch als Buchung.
+
     Laufende Wärme behält ihre frische Istleistung wie im Produkt; Geräteminima sind Startschwellen. Ohne eigenen
     Akkuvertrag steckt sie im Hausmesspunkt: Der Rahmen wächst um genau diesen Betrag, sie bucht ihn vor allen
     anderen, und für die übrigen bleibt der Rahmen gleich (genau einmal, kein zweiter Abzug). Ohne frische Messung
@@ -148,7 +163,11 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
     Anfrage. Die Kappe folgt dem Sonnenanteil plus Wolkenpuffer, und nach einer Wolke startet er erst, wenn die Sonne
     das Konto zurückgezahlt hat (``heizstab_puffer``). Sonnenanteil der Kappe ist ``sonnenrest_w`` plus die
     Istleistung des Heizstabs, also PV nach dem Haus ohne Heizstab (mit laufender Wärmepumpe) und nach fester
-    Anlagenlast, wie beim alten Regler. Mit Pre-Dump-Freigabe für den Heizstab (``vorab``) gibt es keine Kappe."""
+    Anlagenlast, wie beim alten Regler. Mit Pre-Dump-Freigabe für den Heizstab (``vorab``) gibt es keine Kappe.
+
+    Reihenfolge im Lauf: Ein laufender Heizstab weicht dem Gerät vor ihm, soweit es wirklich nimmt. Dessen Angebot
+    zählt seine Leistung aus Sonne als frei; sein eigener Sonnenanteil sinkt um die Messung der Wallbox vor ihm. In
+    Handstellung „Voll“ (``vollgas``) und mit Pre-Dump-Freigabe (eigener Akkuvertrag) weicht er nicht."""
     previous = previous_contract or {}
     requests = dict.fromkeys(cp.CONSUMERS, 0)
     minimums = dict(cp.CONSUMER_MIN_W)
@@ -158,7 +177,7 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
     hauslast = dict(requests)
     laufend = dict(requests)
     pegel = False
-    rampe = schwelle = wp_anfrage = 0
+    rampe = schwelle = wp_anfrage = ungenutzt = 0
     for anteil in budget.verbraucher:
         v = anteil.verbraucher
         name = _art(v)
@@ -189,6 +208,8 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
         if name == "heatpump":
             wp_anfrage += max(request, ist or 0)
             request = ist if ist is not None else request if v.laeuft else 0
+        elif name == "wallbox" and name not in gehalten:
+            ungenutzt += int(v.ungenutzt_w)
         requests[name] += request
         minimums[name] = max(minimums[name], int(v.mindest_w))
         enabled[name] = True
@@ -196,8 +217,11 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
         caps[name] += max(0, int(anteil.battery_w.wert_w or 0))
     for name in gehalten:
         active[name] = active[name] or enabled.get(name, False)
+    wb_gesamt = requests["wallbox"]
     if budget.haltezone and budget.haltezone["active"]:
         requests["wallbox"] = min(requests["wallbox"], budget.haltezone["frame_w"])
+    wb_anfrage = requests["wallbox"]
+    requests["wallbox"] = min(wb_anfrage, max(0, wb_gesamt - ungenutzt))
     if reservations_w:
         # Eine Reservierung bucht einen Teil der eigenen Anfrage, nie mehr (kein zweiter Lastabzug).
         reservations_w = {name: min(max(0, int(w)), requests.get(name, 0)) for name, w in reservations_w.items()}
@@ -217,24 +241,42 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
         if name in vorn:
             reservations_w[name] = max(reservations_w.get(name, 0), gebucht)
             active[name] = True
-    grenzen = dict(heater=rampe, heatpump=wp_anfrage)
+    grenzen = dict(heater=rampe, heatpump=wp_anfrage, wallbox=wb_anfrage)
+    # Weichen: Wallbox (außer während ihrer Phasenumschaltung) und laufender Heizstab folgen in Sekunden. Im Rahmen
+    # eines Geräts vor ihnen zählen sie deshalb als frei; gebucht bleibt überall die Messung.
+    # Ein Heizstab in Handstellung „Voll“ folgt dem Budget nicht und weicht deshalb nicht; ohne diese Angabe ist nichts
+    # frei. Mit Pre-Dump-Freigabe hat er einen eigenen Akkuvertrag und steht nicht in ``vorn``.
+    hz = heizstab or {}
+    folgsam = "heater" in vorn and hz.get("vollgas") is False
     folge = cp.parse_priority_order(order)
-    # Eine nachrangige Wallbox weicht der Wärmepumpe, außer während ihrer Phasenumschaltung (Reservierung).
-    weicht = (("wallbox",) if folge.index("heatpump") < folge.index("wallbox") and not reservations_w.get("wallbox")
-              else ())
+    schnell = [name for name, frei in (("wallbox", not reservations_w.get("wallbox")), ("heater", folgsam)) if frei]
+    weicht = {name: tuple(n for n in schnell if folge.index(name) < folge.index(n)) for name in ("heatpump", "wallbox")}
+    # Frei ist beim Heizstab nur, was die Sonne nach dem Ladeanspruch des Akkus trägt: Was er gerade aus dem Akku
+    # (Wolkenpuffer) oder aus dessen Anspruch nimmt, bekommt das Auto oder die Wärmepumpe nicht (ohne gültige Sonne
+    # nichts).
+    rest, anspruch = hz.get("sonnenrest_w"), max(0.0, float(budget.akkuanspruch_w or 0.0))
+    ohne_sonne = (0 if not folgsam else hauslast["heater"] if not _endlich(rest)
+                  else int(min(hauslast["heater"], max(0.0, anspruch - rest))))
 
-    def rechnen(wp_w, ruecknehmbar=()):
-        return cp.allocate_consumer_budget_contract(total, dict(requests, heatpump=wp_w), order,
+    def rechnen(wp_w, ruecknehmbar=(), wb_w=requests["wallbox"], abzug=0):
+        # Unter der Mindestleistung der Box liegt nur eine Buchung nach der Messung, nie ihr Befehl.
+        minima = dict(minimums, wallbox=min(minimums["wallbox"], wb_w)) if wb_w < wb_anfrage else minimums
+        return cp.allocate_consumer_budget_contract(total - abzug, dict(requests, heatpump=wp_w, wallbox=wb_w), order,
             enabled=enabled, evidence_valid=gueltig,
-            minimums_w=minimums, maximums_w={name: max(requests[name], minimums[name], grenzen.get(name, 0))
+            minimums_w=minima, maximums_w={name: max(requests[name], minimums[name], grenzen.get(name, 0))
                                              for name in cp.CONSUMERS},
             active=active, reservations_w=reservations_w or None,
             previous_active=previous.get("active"), priority_changed_at_s=priority_changed_at_s,
-            now_s=now_s, wp_runon_s=wp_runon_s, wp_runon_active_override=wp_runon_active, pv_pool_w=pv,
-            battery_pool_w=total-pv, battery_caps_w=caps, priority_front=vorn,
+            now_s=now_s, wp_runon_s=wp_runon_s, wp_runon_active_override=wp_runon_active, pv_pool_w=pv - abzug,
+            battery_pool_w=total-pv, battery_caps_w=caps,
+            priority_front=tuple(name for name in vorn if name not in ruecknehmbar),
             reclaimable_active=ruecknehmbar)
     contract = rechnen(requests["heatpump"])
-    rahmen = rechnen(wp_anfrage, weicht) if wp_anfrage > requests["heatpump"] else contract
+    rahmen = (rechnen(wp_anfrage, weicht["heatpump"], abzug=ohne_sonne if "heater" in weicht["heatpump"] else 0)
+              if wp_anfrage > requests["heatpump"] else contract)
+    wb_rahmen = (rechnen(requests["heatpump"], weicht["wallbox"], wb_w=wb_anfrage,
+                         abzug=ohne_sonne if weicht["wallbox"] else 0)
+                 if wb_anfrage > requests["wallbox"] or weicht["wallbox"] else contract)
     contract.update(command_eligible=dict(enabled),
         command_allocations=dict(contract["allocations"]),
         accounting_allocations=dict(contract["allocations"]))
@@ -243,15 +285,19 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
     # bleibt mit seiner Startschwelle an; ein laufender stufenloser Heizstab bekommt den Befehl bis zum Sonnenanteil
     # nach dem Ladeanspruch des Akkus, höchstens seine Anfrage: PV-Teil des Speichers (PV nach Haus, Akkuanspruch und
     # fester Anlagenlast, ``pv - zuschlag``, nie unter 0) plus seine Messung. Nimmt er mehr an, steigt die gemessene
-    # Hauslast, und die übrigen folgen der Messung.
+    # Hauslast, und die übrigen folgen der Messung. Was die Wallbox vor ihm gerade nimmt (während ihrer
+    # Phasenumschaltung ihre Reservierung), geht einmal ab; eine laufende Wärmepumpe steckt schon im Haus.
+    box_vorn_w = (max(_box_ist_w(budget, now_s, requests["wallbox"]), reservations_w.get("wallbox") or 0)
+                  if folge.index("wallbox") < folge.index("heater") else 0)
+    sonnenanteil_w = pv - zuschlag + hauslast["heater"] - box_vorn_w
     befehl_w = minimums["heater"] if pegel else 0
-    hz = heizstab or {}
     if rampe > 0 and hauslast["heater"] > 0 and gueltig and hz.get("vorab") is not True:
         if hz.get("relais") is True:
             befehl_w = min(schwelle, rampe)
         else:
-            befehl_w = min(rampe, pv - zuschlag + hauslast["heater"])
-    befehle = {name: w for name, w in (("heater", befehl_w), ("heatpump", rahmen["allocations"]["heatpump"]))
+            befehl_w = min(rampe, sonnenanteil_w)
+    befehle = {name: w for name, w in (("heater", befehl_w), ("heatpump", rahmen["allocations"]["heatpump"]),
+                                       ("wallbox", wb_rahmen["allocations"]["wallbox"]))
                if accounting["valid"] and w > contract["command_allocations"][name]}
     if befehle:
         contract["command_level_w"] = befehle
@@ -259,11 +305,16 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
     commands = cp.validate_consumer_command_allocations(contract)
     if heizstab is not None and heizstab.get("vorab") is not True:
         ist = hauslast["heater"] + laufend["heater"]
-        rest = heizstab.get("sonnenrest_w")
-        puffer = heizstab_puffer(ist, rest + ist if gueltig and _endlich(rest) else None,
+        sonne = rest + ist if gueltig and _endlich(rest) else None
+        if sonne is not None and box_vorn_w and not pegel:
+            # Er weicht der Wallbox vor ihm, auch soweit sie den Ladeanspruch des Akkus mitnimmt. Eingeschaltet ohne
+            # Last nimmt er ihr nichts.
+            sonne = min(sonne - box_vorn_w, sonnenanteil_w)
+        puffer = heizstab_puffer(ist, sonne,
             puffer_wh=heizstab.get("puffer_wh"), vorher=heizstab.get("vorher"), jetzt_s=now_s,
             soc=heizstab.get("soc"), min_soc=heizstab.get("min_soc"), reserve=heizstab.get("reserve") is True,
-            relais=heizstab.get("relais") is True, vollgas=heizstab.get("vollgas") is True, an=pegel)
+            relais=heizstab.get("relais") is True, vollgas=heizstab.get("vollgas") is True, an=pegel,
+            nachlauf=True)
         if (puffer["kappe_w"] is not None and accounting["valid"] and commands["valid"]
                 and contract["command_allocations"]["heater"] > puffer["kappe_w"]):
             # Nur der Befehl sinkt; die Buchung (Hauslast, freier Rest) bleibt unverändert.
@@ -275,6 +326,8 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
     # ihn wieder ab (phasenfreigaben), damit der freie Rest die Bedeutung des alten Reglers behält.
     return dict(contract=contract, accounting=accounting, commands=commands,
         valid=accounting["valid"] and commands["valid"],
+        wallbox_quellen=(wb_rahmen.get("source_allocations") or {}).get("wallbox"),
+        heizstab_weicht_wp="heater" in weicht["heatpump"],
         hauslast_w={name: hauslast[name] if zuschlag else 0 for name in cp.CONSUMERS})
 
 
@@ -379,14 +432,17 @@ def pv_waermevertrag(budget, zuteilung, eingang, waerme, *, reihenfolge, phasen=
     phasen_aktiv = (phasen or {}).get("aktiv") is True
     wp_vorrang = bool(reihenfolge.index("heatpump") < reihenfolge.index("wallbox") and box_w is not None
                       and any(not v.gesperrt for v in boxen) and not phasen_aktiv)
+    # Gemessene Leistung, die der Wärmepumpe weicht: Wallbox und laufender Heizstab hinter ihr.
+    stab_weicht = zuteilung.get("heizstab_weicht_wp") is True
+    nachrangig_w = ((box_w or 0) if wp_vorrang else 0) + ((stab_w or 0) if stab_weicht else 0)
     laeuft = any(v.laeuft for v in eingang.verbraucher if v.art == "waermepumpe")
     reihe = list(vertrag.get("consumer_priority_effective_order") or reihenfolge)
     davor = (set(vertrag.get("priority_front") or ()) | set(reihe[:reihe.index("heatpump")] if "heatpump" in reihe
-                                                            else reihe)) - {"heatpump"}
+                                                            else reihe)) - ({"heatpump", "heater"} if stab_weicht else {"heatpump"})
     quellen = vertrag.get("source_allocations") or {}
     pv_rest = max(0, int(vertrag.get("pv_pool_w") or 0) - sum(int((quellen.get(n) or {}).get("pv_w") or 0)
                                                               for n in davor)) if zuteilung["valid"] else 0
-    kapazitaet = (max(0.0, angebot - defizit + (wp_w or 0) + ((box_w or 0) if wp_vorrang else 0))
+    kapazitaet = (max(0.0, angebot - defizit + (wp_w or 0) + nachrangig_w)
                   if gemessen and angebot is not None else pv_rest)
     if not laeuft and waerme.get("wirkung_offen") is not True:
         kapazitaet = min(kapazitaet, pv_rest)
@@ -402,7 +458,7 @@ def pv_waermevertrag(budget, zuteilung, eingang, waerme, *, reihenfolge, phasen=
         sample_ts=float(eingang.messzeit_s or 0.0), balance_grid_w=netz if bilanz else None,
         balance_battery_w=akku if bilanz else None, measured_pv_offer_w=angebot, measured_pv_deficit_w=defizit,
         wallbox_measured_w=int(box_w) if bilanz and box_w is not None else None,
-        deficit_wallbox_reclaim_w=int(box_w) if wp_vorrang and bilanz else None,
+        deficit_wallbox_reclaim_w=int(nachrangig_w) if bilanz and (wp_vorrang or nachrangig_w) else None,
         prospective_capacity_w=kapazitaet, shared_capacity_w=kapazitaet,
         battery_available_w=0, battery_available_wh=0.0, battery_reaction_available_w=0, grid_available_w=0,
         battery_response_required_w=reaktion_w,
@@ -484,7 +540,7 @@ def projektion(budget, zuteilung, eingang, jetzt, *, haltezone=None, intent=None
     allocations = dict(zuteilung["commands"]["allocations"]) if valid else dict.fromkeys(cp.CONSUMERS, 0)
     accounting = dict(zuteilung["accounting"].get("allocations") or dict.fromkeys(cp.CONSUMERS, 0))
     wb = allocations["wallbox"]
-    sources = (contract.get("source_allocations") or {}).get("wallbox") or dict(pv_w=0, battery_w=0)
+    sources = zuteilung.get("wallbox_quellen") or dict(pv_w=0, battery_w=0)   # Quellen des Befehls
     finanzierung = startfinanzierung(budget, zuteilung)
     waerme = waerme or {}
     pv_vertrag = {key: waerme[key] for key in ("vertrag", "quelle") if key in waerme}

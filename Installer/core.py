@@ -118,7 +118,7 @@ def auto_discover_modules():
         "core", "__init__", "e3dc_mqtt_hub",
         "bluelink_client", "sqlite_archiver", "notification_manager", "ha_manager",
         "ml_predictor", "generate_vapid", "wallbox_manager", "energy_manager", "idm_live",
-        "heizstab_manager", "climate_live", "climate_control", "stiebel", "e3dc_live",
+        "heizstab_manager", "climate_live", "climate_control", "climate_policy", "climate_sender", "stiebel", "e3dc_live",
         "storage_manager", "storage_manager_legacy", "storage_simulator", "epex_manager",
 
         # Obsolete Installer Module verbannen (Echte Dateinamen!). Auch entfernte Module bleiben genannt:

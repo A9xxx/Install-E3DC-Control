@@ -8,6 +8,12 @@ Die Ladekurve ist eine regelungsnahe Soll-SoC-Kurve für den laufenden Tag. Sie
 ist keine Garantie für den späteren realen SoC, sondern die Führungsgröße, an
 der Speicher, Wallbox, Wärmepumpe, Abregelschutz und Preislogik geordnet werden.
 
+> Dieses Dokument beschreibt die bestehende Speicherregelung, die ab Werk führt. Ist „Neue
+> Speicherregelung führt den Speicher (experimentell)“ eingeschaltet, sendet die neue Regelung
+> die Akkubefehle und das Verbraucherbudget. Abweichungen nennen die gekennzeichneten Absätze und
+> `V4_Konfiguration_und_Regelung.md`, Abschnitt „Neue Speicherregelung führt den Speicher
+> (experimentell)“.
+
 ## 1. Grundidee
 
 Der Speicher soll nicht morgens stumpf vollgeladen werden, wenn mittags
@@ -54,7 +60,8 @@ die Ramdisk. Wichtige Inhalte:
 - `ladestart_ts`: Kurvenstart, meist der Beginn sinnvoller PV-Leistung.
 - `ladestart_soc`: Startwert am Kurvenbeginn.
 - `target_soc`: Tagesziel zum Freilauf.
-- optionaler Mittagsanker (`storage_noon_target_soc`, `storage_noon_hour`).
+- optionale Zwischenziele 1 und 2 (`storage_mid_target_soc`/`storage_mid_hour`,
+  `storage_noon_target_soc`/`storage_noon_hour`; 0 = aus).
 - Pre-Dump-Daten (`predump_dump_wh`, `predump_start_ts`, `predump_end_ts`,
   `predump_reason`).
 - Adaptive-Headroom-Daten (`adaptive_headroom_available_wh`,
@@ -66,8 +73,8 @@ die Ramdisk. Wichtige Inhalte:
 
 Für alle Wallboxen (geregelt und beobachtet) gilt dieselbe Zielwahl:
 In `PV + Akku bis Untergrenze` sowie in `Aus` mit der Auswahl
-„Nur beobachten, Speicher oberhalb Hausreserve freigegeben“ prüft der
-Planer Akku, Fahrzeug und Gesamtbedarf getrennt. Mit „Nur beobachten, Speicher folgt Ladekurve“ bleibt das normale Abendziel unverändert.
+„PV + Akku (Speicher oberhalb Hausreserve)“ im Feld „Speicher bei Beobachten“ der Wallbox-Seite prüft der
+Planer Akku, Fahrzeug und Gesamtbedarf getrennt. Mit „PV (Speicher folgt Ladekurve)“ bleibt das normale Abendziel unverändert.
 
 Der Akku-Anteil ist auf seine Ladeleistung begrenzt. Fahrzeugenergie zählt
 nur in Slots, deren Überschuss die Fahrzeug-Mindestleistung erreicht.

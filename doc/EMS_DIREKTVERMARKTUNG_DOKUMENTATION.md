@@ -135,7 +135,6 @@ direct_marketing_enable = 1
 direct_marketing_mode = safe
 direct_marketing_export_enable = 0
 direct_marketing_grid_charge_enable = 0
-direct_marketing_v2x_discharge_enable = 0
 direct_marketing_low_price_curtail_enable = 0
 ```
 
@@ -342,15 +341,15 @@ wattgenau verfolgen, entstünde ein 200-Watt-Pendel. Deshalb gilt:
   echtem Netzbezug unter der lokalen Last liegt, fällt der Storage Manager auf
   AUTO zurück.
 
-Aktuelle interne Defaultwerte:
+Einstellbar ist nur der Mindestexport, die übrigen Werte sind fest:
 
-| Key | Standard | Wirkung |
+| Größe | Wert | Wirkung |
 |---|---:|---|
-| `direct_marketing_min_grid_export_w` | `100 W` | gewünschter Mindestexport im Verkaufsfenster |
-| `direct_marketing_netpoint_deadband_w` | `30 W` | Mess-/Totband gegen Kleinsignale |
-| `direct_marketing_netpoint_ramp_up_w` | `1000 W` | schnelle Erhöhung bei Netzbezug |
-| `direct_marketing_netpoint_ramp_down_w` | `100 W` | ruhige Rücknahme Richtung Basis |
-| `direct_marketing_netpoint_release_margin_w` | `80 W` | Rücknahme erst, wenn Export mindestens Mindestexport plus Margin erreicht |
+| Mindestexport (`direct_marketing_min_grid_export_w`) | Standard `100 W` | gewünschter Mindestexport im Verkaufsfenster |
+| Totband | fest `30 W` | Mess-/Totband gegen Kleinsignale |
+| Schritt nach oben | fest `1000 W` | schnelle Erhöhung bei Netzbezug |
+| Schritt nach unten | fest `100 W` | ruhige Rücknahme Richtung Basis |
+| Rücknahmeabstand | fest `80 W` | Rücknahme erst, wenn Export mindestens Mindestexport plus Margin erreicht |
 
 ## Gewinn-Hysterese laufender Verkaufsfenster
 
@@ -443,8 +442,9 @@ Wichtig für die Architektur:
 Für spätere Inbetriebnahmen die Vergütung von Hand eintragen, bis eine neue Tabelle
 mit einem Update kommt.
 
-Eingebettete aktuelle BNetzA-Tabelle für Inbetriebnahmen vom 01.08.2026 bis
-31.12.2026:
+Jüngste eingebettete BNetzA-Tabelle (Inbetriebnahmen vom 01.08.2026 bis
+31.12.2026; für Inbetriebnahmen ab 01.01.2027 enthält dieser Stand keine
+Tabelle):
 
 | Basis | Anlage | Einspeiseart | Stufen ct/kWh |
 | --- | --- | --- | --- |
@@ -603,9 +603,9 @@ Architekturregel für E3DC-Control:
 | `direct_marketing_variable_fee_basis_ct_per_kwh` | ct/kWh | Manuelle Vertragsbasis der prozentualen Gebühr. Nur bei `manual` wirksam. |
 | `direct_marketing_service_vat_pct` | % | USt. auf Dienstleistungs-, variable und Ausgleichskosten, Standard 19 %. |
 | `direct_marketing_input_vat_recoverable` | 0/1 | `1` nur bei tatsächlich möglichem Vorsteuerabzug. Standard `0` rechnet USt. konservativ als Kosten. Keine Steuerberatung. |
-| `direct_marketing_installed_kwp` | kWp | Abrechnungsleistung für Ausgleichskosten. `0` nutzt die Summe der PV-Prognoseanlagen. |
-| `direct_marketing_balancing_cost_eur_per_kwp_month` | €/kWp/Monat | Aktueller Abschlag/Schätzwert der Ausgleichskosten. Nur Monatsabrechnung, keine Slot-Umsortierung. |
-| `direct_marketing_balancing_cost_actual_eur_per_kwp_month` | €/kWp/Monat | Nachträglich abgerechneter Ist-Wert für Diagnose und Abgleich. |
+| `direct_marketing_installed_kwp` | kWp | Ohne Feld im Config-Editor und ohne Einfluss auf die Regelung: Abrechnungsleistung für Ausgleichskosten. `0` nutzt die Summe der PV-Prognoseanlagen. |
+| `direct_marketing_balancing_cost_eur_per_kwp_month` | €/kWp/Monat | Ohne Feld im Config-Editor und ohne Einfluss auf die Regelung: Abschlag der Ausgleichskosten. |
+| `direct_marketing_balancing_cost_actual_eur_per_kwp_month` | €/kWp/Monat | Ohne Feld im Config-Editor und ohne Einfluss auf die Regelung: abgerechneter Ist-Wert. |
 | `direct_marketing_min_margin_pct` | % | Mindestmarge auf die jeweilige Kosten-/Opportunitätsbasis. Grenzwerte können wegen Rundung in der Anzeige um 0,1 Prozentpunkt wirken. |
 | `direct_marketing_min_profit_ct_per_kwh` | ct/kWh | Absolute Mindestspanne. `0` bedeutet: nur die Prozentmarge entscheidet. |
 | `direct_marketing_min_window_profit_eur` | €/Fenster | Absoluter Mindestgewinn im Standardprofil, Standard `0,25 €`. |
@@ -636,14 +636,14 @@ Architekturregel für E3DC-Control:
 | `direct_marketing_pv_store_export_limit_guard_w` | W | Toleranz über dem DV-Exportlimit, bevor PV-Speichern die Laderampe beschleunigen darf. Standard `100 W`. |
 | `direct_marketing_pv_store_export_limit_ramp_bypass_w` | W | Restexport-Schwelle, ab der Exportlimit-0-Fenster die normale PV-Laderampe übersteuern dürfen. Standard `300 W`. |
 | `direct_marketing_price_max_age_s` | s | Optionales Maximalalter, wenn die Preisquelle ein Alter liefert. `0` nutzt nur explizite Stale-Markierungen. |
-| `direct_marketing_v2x_discharge_enable` | 0/1 | Reserviert für spätere Auto-/V2X-Entladung. Aktuell ohne aktive Befehle. |
+| `direct_marketing_v2x_discharge_enable` | 0/1 | Ohne Wirkung und ohne Feld im Config-Editor; ein gespeicherter Wert bleibt erhalten. |
 | `direct_marketing_max_export_w` | W | Harte Obergrenze der Batterieentladung im Verkaufsfenster. Lokale Wächter dürfen nur drosseln, niemals über das Policy-Budget erhöhen. |
 | `direct_marketing_min_grid_export_w` | W | Mindest-Netzeinspeisung im aktiven Verkaufsfenster. Standard `100 W`; `0` deaktiviert den Netzpunkt-Puffer. |
 | `direct_marketing_max_grid_charge_w` | W | Maximale Netzladeleistung im Arbitrage-Zweig. |
 | `direct_marketing_max_cycles_per_day` | Zyklen/Tag | Tageslimit für zusätzliche Direktvermarktungs-Zyklen. Standard 1,0, Einstellbereich 0 bis 3. |
 | `direct_marketing_home_reserve_soc_pct` | % SoC | Mindestreserve für Hausversorgung. Leer bedeutet: aus vorhandenen Reserven ableiten. |
 | `direct_marketing_night_reserve_soc_pct` | % SoC | Mindestreserve für die Nacht. Sie wird mit Haus- und Notstromreserve zur harten Untergrenze zusammengeführt. |
-| `direct_marketing_morning_export_target_soc_pct` | % SoC | Tiefster gewünschter Morgen-SoC für geplanten Eco+-Export. Leer bedeutet: kein aktiver Morgenexport. |
+| `direct_marketing_morning_export_target_soc_pct` | % SoC | Ohne Wirkung und ohne Feld im Config-Editor; ein gespeicherter Wert bleibt erhalten. |
 | `direct_marketing_negative_price_no_export` | 0/1 | Sperrt Verkauf bei negativem Marktpreis. |
 | `direct_marketing_negative_headroom_enable` | 0/1 | Erlaubt vorgelagerten Headroom-Hold vor langen Negativpreisfenstern. |
 | `direct_marketing_negative_headroom_lookahead_min` | min | Maximaler Vorlauf, in dem ein kommendes Negativpreis- oder günstiges Ladefenster die PV-Speicherladung vorher blockieren darf. Standard `720`. |
@@ -710,8 +710,8 @@ net_sell_ct = gross_sell_ct - fee_cost_ct
 ```
 
 Der USt.-Multiplikator ist nur bei nicht abziehbarer Vorsteuer größer als 1.
-Monatliche Grundgebühr und Ausgleichskosten werden separat ausgewiesen und
-ändern `net_sell_ct` nicht.
+Die monatliche Grundgebühr wird separat ausgewiesen und ändert `net_sell_ct`
+nicht.
 
 `net_sell_ct` ist die weiße Nettoerlöskurve in der Vorschau. Sie ist die
 Sortiergröße für knappe Verkaufsenergie: Wenn die Reserve nur für einen Teil der

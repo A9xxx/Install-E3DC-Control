@@ -412,8 +412,8 @@ class LuxtronikChannelController:
         island_veto = ctx.get("heatpump_emergency_veto") == "emergency_power"
         operating_mode = (ctx.get("wp_data") or {}).get("Betriebsart", (ctx.get("wp_status") or {}).get("Betriebsart"))
         hard = bool(island_veto or operating_mode == 3 or ctx.get("heatpump_signal_typed_protection_stop")
-                    or blocks.intersection({"manual_source_temperature_stop", "manual_low_soc_stop",
-                                            "pre_control_independent_safety_stop", "independent_safety_stop"}))
+                    or blocks.intersection({"manual_source_temperature_stop", "pre_control_independent_safety_stop",
+                                            "independent_safety_stop"}))
         protection_reason = str(pv_output.get("protection_reason") or pv_demand.get("protection_reason") or "")
         # Eine abgelaufene E3DC-Datenlücke meldet der PV-Vertrag nur für seinen
         # eigenen Auftrag. Je Kanal gilt unten die Toleranz seines Besitzers.
@@ -469,7 +469,7 @@ class LuxtronikChannelController:
         # Bestehende Nicht-PV-Aufträge werden nur von ihrer aktuellen Policy
         # gehalten. Caches oder alte globale Boostflags erzeugen keinen Besitz.
         owner_live = {
-            "price": bool(ctx.get("price_heatpump_start_requested") or ctx.get("pre_pause_active") or ctx.get("pv_pause_active")),
+            "price": bool(ctx.get("price_heatpump_start_requested") or ctx.get("pv_pause_active")),
             "predump": bool(ctx.get("predump_heatpump_active")),
             "manual": manual_on or ww_active,
         }
@@ -489,7 +489,7 @@ class LuxtronikChannelController:
                 if not str(state["request_id"]).startswith("timer:") or desired[name] is None:
                     desired[name] = self._desired(state["owner"], name, state["target_c"], identity=state)
         requested = {
-            "price": bool(ctx.get("price_heatpump_start_requested") or ctx.get("pre_pause_active") or ctx.get("pv_pause_active")),
+            "price": bool(ctx.get("price_heatpump_start_requested") or ctx.get("pv_pause_active")),
             "predump": bool(ctx.get("predump_heatpump_active")),
             "manual": bool(manual_on or ww_active),
             "timer": bool(ctx.get("WW_TIMER_ENABLE")),
@@ -594,7 +594,7 @@ class LuxtronikChannelController:
                 desired['hz'] = None
         # WW-Sofort hat Vorrang vor HZ; sein bloßes Dateiflag ist jedoch keine
         # Vollmacht zur Übernahme eines fremden SHI-Sollwerts.
-        if manual_on and not blocks.intersection({"manual_command_expired", "manual_source_temperature_stop", "manual_low_soc_stop",
+        if manual_on and not blocks.intersection({"manual_command_expired", "manual_source_temperature_stop",
                                                   "manual_low_soc_start_blocked", "manual_low_soc_release"}):
             if ctx.get("wp_write_allowed") and not any(offer["owner"] == "manual" for offer in offers):
                 if number(ctx.get("at_mittel")) is not None and number(ctx.get("HEIZGRENZE_TEMP")) is not None:

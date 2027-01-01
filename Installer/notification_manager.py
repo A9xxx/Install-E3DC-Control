@@ -5,14 +5,25 @@ import subprocess
 import os
 import json
 import stat
-from datetime import datetime
+from datetime import datetime, timedelta
+from pathlib import Path
 
 try:
     from quiet_logging import ensure_utf8_stdio
 except ImportError:
     from Installer.quiet_logging import ensure_utf8_stdio
 
+try:
+    from json_cache import atomic_write_json
+    from release_version import stable_update_check
+except ImportError:
+    from Installer.json_cache import atomic_write_json
+    from Installer.release_version import stable_update_check
+
 V4_CONFIG = '/var/www/html/data/e3dc_v4.json'
+UPDATE_DISPATCHER = '/usr/local/sbin/e3dc-web-update-launcher'
+# Überlebt Dienst- und Rechnerneustart: Tag des letzten Updateversuchs und zuletzt gemeldete Version.
+UPDATE_STATE_FILE = '/var/www/html/data/update_notifier_state.json'
 
 def read_config():
     # 1. Versuch: Lese blitzschnell aus dem RAM-Disk Cache des Webportals
@@ -134,6 +145,19 @@ def _consume_docker_restart_flag(path):
 def is_true(val):
     return str(val).lower() in ['1', 'true', 'on']
 
+def send_push(script_dir, title, body, url, *extra):
+    """Verschickt einen Web-Push und liefert die Antwort von send_push.py ({} = kein auswertbares Ergebnis)."""
+    try:
+        result = subprocess.run([
+            sys.executable, os.path.join(script_dir, 'send_push.py'), title, body, '--url', url, *extra,
+        ], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"}, timeout=30, check=False)
+        delivery = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    return delivery if result.returncode == 0 and isinstance(delivery, dict) else {}
+
+
 def notify_heatpump_channel_alarm(cfg, last_run, script_dir):
     """Meldet einen offenen SHI-Rücknahmealarm einmal; Fehlversand wird wiederholt."""
     try:
@@ -157,20 +181,110 @@ def notify_heatpump_channel_alarm(cfg, last_run, script_dir):
     title = 'Wärmepumpe: Rücknahme nicht bestätigt'
     body = 'Heizen' if channels == ('hz',) else 'Warmwasser' if channels == ('ww',) else 'Heizen und Warmwasser'
     body += ': Grundzustand nicht bestätigt. Bitte SHI-Verbindung und Gerätestatus prüfen.'
-    try:
-        result = subprocess.run([
-            sys.executable, os.path.join(script_dir, 'send_push.py'), title, body,
-            '--url', '/index.php?seite=waermepumpe',
-        ], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                env={**os.environ, "PYTHONIOENCODING": "utf-8"}, timeout=30, check=False)
-        delivery = json.loads(result.stdout)
-        delivered = result.returncode == 0 and isinstance(delivery, dict) and delivery.get('success') is True
-    except (OSError, ValueError, subprocess.SubprocessError):
-        delivered = False
-    if delivered:
+    if send_push(script_dir, title, body, '/index.php?seite=waermepumpe').get('success') is True:
         last_run['heatpump_channel_alarm'] = channels
     else:
         print('Wärmepumpe: Alarm-Push nicht bestätigt; erneuter Versuch folgt.', flush=True)
+
+
+def _log(text):
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] {text}", flush=True)
+
+
+def _update_state(**changes):
+    """Liest den dauerhaften Update-Stand; mit Änderungen schreibt sie ihn zuerst (OSError bei Fehlschlag)."""
+    try:
+        with open(UPDATE_STATE_FILE, 'r', encoding='utf-8') as stream:
+            state = json.load(stream)
+    except (OSError, ValueError):
+        state = {}
+    if not isinstance(state, dict):
+        state = {}
+    if changes:
+        state.update(changes)
+        atomic_write_json(UPDATE_STATE_FILE, state)
+    return state
+
+
+def start_web_update():
+    """Übergibt das Update an denselben root-eigenen Hintergrundauftrag wie die Weboberfläche."""
+    if not (os.path.isfile(UPDATE_DISPATCHER) and os.access(UPDATE_DISPATCHER, os.X_OK)):
+        _log(f"Auto-Update nicht möglich: {UPDATE_DISPATCHER} fehlt oder ist nicht ausführbar.")
+        return
+    cmd = [UPDATE_DISPATCHER] if os.geteuid() == 0 else ['/usr/bin/sudo', '-n', '--', UPDATE_DISPATCHER]
+    try:
+        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, encoding="utf-8", errors="replace", timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        _log(f"Auto-Update konnte nicht gestartet werden: {exc}")
+        return
+    if result.returncode == 0:
+        _log("Auto-Update gestartet: e3dc-web-update.service; Protokoll: /var/log/e3dc-control/web-update.log")
+    else:
+        _log(f"Auto-Update abgelehnt (Rückgabecode {result.returncode}):\n{(result.stdout or '').strip()}")
+
+
+def check_for_update(cfg, last_run, now, script_dir, is_standby):
+    """Prüft täglich zur Auto-Update-Uhrzeit den veröffentlichten Release: Auto-Update (Bare Metal) oder Push-Hinweis."""
+    # Seit dem letzten Durchlauf verstrichene Zeit: Eine lange Aufgabe des Dienstes darf die Minute nicht verschlucken.
+    # Monoton gemessen, damit ein Uhrensprung nach dem Start keine alte Uhrzeit nachholt.
+    tick = time.monotonic()
+    window_start = (now - timedelta(seconds=tick - last_run.get('update_tick', tick))).replace(second=0, microsecond=0)
+    last_run['update_tick'] = tick
+    auto_update = is_true(cfg.get('auto_update_enable', '0'))
+    # Wie im Config-Editor gilt ohne gespeicherten Wert „an“.
+    if is_standby or not (auto_update or is_true(str(cfg.get('push_notify_updates', '')) or '1')):
+        return
+    if auto_update and (os.environ.get("E3DC_CONTAINER_MODE") == "1" or os.path.isfile('/.dockerenv')):
+        return  # Im Container führt Watchtower das Auto-Update aus (7b).
+    try:
+        hour, minute = map(int, str(cfg.get('auto_update_time', '23:00')).split(':'))
+        due = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    except ValueError:
+        due = now.replace(hour=23, minute=0, second=0, microsecond=0)
+    if not window_start <= due <= now or last_run.get('update_check') == due:
+        return
+    last_run['update_check'] = due
+
+    release = stable_update_check(Path(script_dir).parent)
+    if release.get('success') is not True:
+        _log(f"Update-Prüfung ohne Ergebnis: {release.get('error') or 'unbekannter Fehler'}")
+        return
+    if release.get('missing') != 1:
+        return
+    today, version = now.strftime('%Y-%m-%d'), str(release['target_version'])
+    try:
+        # Der Vermerk steht vor der Aktion; ohne ihn gibt es weder Update noch Meldung.
+        state = _update_state()
+        if auto_update:
+            if state.get('attempt_date') != today:
+                _update_state(attempt_date=today)
+                start_web_update()
+        elif state.get('notified_version') != version:
+            _update_state(notified_version=version)
+            delivery = send_push(
+                script_dir, 'Neues Update verfügbar!',
+                f"E3DC-Control {version} ist veröffentlicht, installiert ist {release['current_version']}. "
+                "Bitte im System-Menü aktualisieren.", '/index.php?seite=config',
+                '--actions', json.dumps([{"action": "update_now", "title": "Jetzt aktualisieren"}]),
+            )
+            # Sicher nichts verschickt (kein Gerät, kein Schlüssel, Dienst nicht erreichbar): am nächsten Tag erneut.
+            if delivery.get('retryable') is True or delivery.get('configured') is False:
+                _update_state(notified_version=state.get('notified_version'))
+    except OSError as exc:
+        _log(f"Update-Stand nicht gespeichert, keine Aktion: {exc}")
+
+
+def send_boot_message(last_run):
+    """Startmeldung; scheitert der Versand (Netz noch nicht bereit), folgt je Minute ein Versuch, 15 Minuten lang."""
+    tick = time.monotonic()
+    if last_run.get('boot') == 'done' or tick < last_run.get('boot_next', tick):
+        return
+    until = last_run.setdefault('boot_until', tick + 15 * 60)
+    sent = safe_execute(["/usr/bin/php", "/var/www/html/send_status_telegram.php", "boot"])
+    if sent or time.monotonic() >= until:
+        last_run['boot'] = 'done'
+    last_run['boot_next'] = time.monotonic() + 60
 
 
 def main():
@@ -196,10 +310,12 @@ def main():
         if not is_standby:
             notify_heatpump_channel_alarm(cfg, last_run, script_dir)
 
-        # 1. Boot-Benachrichtigung einmalig beim Start des Dienstes senden
-        if last_run.get('boot') != 'done' and not is_standby:
-            safe_execute(["/usr/bin/php", "/var/www/html/send_status_telegram.php", "boot"])
-            last_run['boot'] = 'done'
+        # Update-Hinweis und Auto-Update auf Bare Metal, vor den länger laufenden Aufgaben
+        check_for_update(cfg, last_run, now, script_dir, is_standby)
+
+        # 1. Boot-Benachrichtigung einmalig nach dem Start des Dienstes senden
+        if not is_standby:
+            send_boot_message(last_run)
 
         # 2. Täglicher Statusbericht (Uptime, Temp)
         if is_true(cfg.get('telegram_status_enable', '0')) and not is_standby:
@@ -274,7 +390,7 @@ def main():
         # 7b. Docker-Auto-Update: Der Nutzer entscheidet im Config-Editor
         # (auto_update_enable, auto_update_time); Watchtower führt nur aus.
         # Ohne neues Image bleibt der Lauf leer, der Container läuft weiter.
-        # Bare Metal übernimmt denselben Schalter im Energy Manager.
+        # Bare Metal übernimmt denselben Schalter in check_for_update().
         if os.environ.get("E3DC_CONTAINER_MODE") == "1" and is_true(cfg.get('auto_update_enable', '0')) and not is_standby:
             auto_update_time = normalize_time(cfg.get('auto_update_time', '23:00'))
             auto_update_id = f"{c_date}_{auto_update_time}"

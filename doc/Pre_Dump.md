@@ -99,8 +99,11 @@ Der Rohdruck ist also nur die potenziell gefährdete Energie. Er wird erst dann
 zum aktiven Dump-Bedarf, wenn er nicht mehr in den sicheren Speicherplatz bis
 zum Ziel-SoC passt. Als sichere Verbraucher rechnet das Druckmodell mit einer festen
 Mindest-Hauslast von 300 Watt; Lastspitzen aus Prognose oder Messung zählen nicht.
-Die prognostizierte Wärmepumpenleistung zählt nur dann als sichere Senke, wenn
-`predump_trust_heatpump_forecast_as_sink` eingeschaltet ist (Standard: aus).
+Die prognostizierte Wärmepumpenleistung zählt nicht als sichere Senke.
+
+Bei Speichern ab 25 kWh entlädt der normale Pre-Dump der bestehenden Speicherregelung
+grundsätzlich nur bis 80 Prozent. Tiefer geht er nur so weit, wie Rohdruck plus Regelpuffer
+unterhalb des Tagesziels Platz brauchen, nie unter das Pre-Dump-Minimum.
 
 Grenzbeispiel mit genug Headroom:
 
@@ -214,17 +217,15 @@ bleibt.
 ## Wiedereintrittssperre
 
 Endet eine laufende Vorab-Entladung, sperrt das System eine neue Vorab-Entladung
-für `predump_reopen_block_s` (Standard 900 Sekunden). Das verhindert, dass der
+für 900 Sekunden. Das verhindert, dass der
 SoC an der Zielkante durch Rundung flattert und die Vorab-Entladung ständig neu
 anläuft. Als Zielkante gilt das Pre-Dump-Ziel; lief ein Verbraucher mit Landeband,
 gilt dessen Unterkante.
 
 Die Sperre endet vorzeitig, wenn der SoC über die Zielkante plus Wiedereintrittsabstand
-steigt (`predump_reopen_soc_margin_pct`; Standard: Trajektorien-Hysterese
-`pd_traj_hyst` von 0,7 Prozentpunkten plus 1,0 Prozentpunkte, mindestens aber
-0,8 Prozentpunkte) oder wenn sich das Pre-Dump-Ziel um mehr als 0,7 Prozentpunkte
-ändert (`predump_reopen_target_change_pct`). Ein Wert von 0 für
-`predump_reopen_block_s` schaltet die Sperre ab.
+steigt (1,7 Prozentpunkte: Trajektorien-Hysterese von 0,7 plus 1,0 Prozentpunkte)
+oder wenn sich das Pre-Dump-Ziel um mehr als 0,7 Prozentpunkte ändert. Diese Werte
+sind fest.
 
 ## Verbraucherbudget
 
@@ -268,14 +269,13 @@ Bedarf kann wegfallen.
 ### Landeband für laufende Verbraucher
 
 Die Vorab-Entladung endet normalerweise am Pre-Dump-Ziel zuzüglich der
-Trajektorien-Hysterese (`pd_traj_hyst`). Ist unter „Pre-Dump: freigegebene
+Trajektorien-Hysterese von 0,7 Prozentpunkten. Ist unter „Pre-Dump: freigegebene
 Verbraucher“ mindestens ein Verbraucher (Wallbox, Wärmepumpe, Heizstab)
-freigegeben und läuft er bereits (Last von mindestens 250 Watt,
-`predump_consumer_active_w`, oder Verbraucherbetrieb im Zyklus davor), darf er bis
+freigegeben und läuft er bereits (Last von mindestens 250 Watt
+oder Verbraucherbetrieb im Zyklus davor), darf er bis
 zu einer Unterkante unterhalb des Ziels weiterlaufen. Sie liegt höchstens
 0,5 Prozentpunkte beziehungsweise 300 Wh unter dem Ziel
-(`predump_consumer_landing_under_pct`, `predump_consumer_landing_under_wh`; es
-gilt der kleinere Wert). Die Unterkante dieses zusätzlichen Pre-Dump-Budgets
+(es gilt der kleinere Wert). Die Unterkante dieses zusätzlichen Pre-Dump-Budgets
 liegt nie unter dem Pre-Dump-Minimum oder der Notstromreserve. An der
 Unterkante endet die zusätzliche Pre-Dump-Zuteilung. Die Wallbox folgt ihren
 vorhandenen Mindestlade- und Unterdeckungszeiten; dadurch kann der Akku noch

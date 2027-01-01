@@ -16,6 +16,41 @@ export E3DC_INSTALL_PATH="/absoluter/pfad/zur/installation"
 test -f "$E3DC_INSTALL_PATH/e3dc-setup"
 ```
 
+## Rückfall von 5.6.8 auf 5.6.7
+
+**Vor dem Rückfall umstellen:** Steht die Klimasteuerung auf „Steuern“, sie im
+Config-Editor zuerst auf „Aus“ stellen und warten, bis die Klima-Seite das
+Ausschalten nicht mehr als offen zeigt. 5.6.7 schaltet keine Klimaanlage; ein
+laufendes Gerät liefe sonst mit dem letzten Auftrag weiter und ließe sich nur am
+Gerät oder in der Toshiba-App ausschalten.
+
+**Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.7` setzen und `sudo
+docker compose up -d` ausführen; die vorhandenen Daten-Volumes bleiben erhalten.
+Beim Start bereinigt 5.6.7 die Konfiguration und entfernt die in 5.6.8 neuen
+Einstellungen „Shelly für den Gesamtverbrauch“ der OVUM-Wärmepumpe und
+„Stromquelle“ der Klimasteuerung. Nach einer erneuten
+Aktualisierung sind sie im Config-Editor wieder einzutragen.
+
+**Bare Metal:** Der Rückweg ist das beim Update angelegte verifizierte Backup
+(siehe „Betriebsdaten wiederherstellen“). Nach dem Update geänderte
+Einstellungen und hinzugekommene Statistik- und Diagnosedaten sind darin nicht
+enthalten und vorher gesondert zu sichern. Unter Ubuntu 26.04 kann die
+Zusatzdatei `/etc/systemd/system/apache2.service.d/e3dc-control.conf` bestehen
+bleiben; sie hält die Systemfunktionen der Weboberfläche auch unter 5.6.7 frei.
+
+**Wallbox:** An der E3DC-Wallbox rechnet 5.6.7 den Ladestand aus der
+Fahrzeug-Cloud beim Laden nicht weiter; ohne neuen Cloudwert kann das Ladeziel
+in Prozent wieder überschritten werden.
+
+**Matter:** 5.6.7 meldet wieder die drei früheren Steckdosen statt der fünf
+Kontaktsensoren. Automationen mit den neuen Signalen sind anzupassen.
+
+**Uhrzeiten:** Warmwasser, Zirkulation und Ladekurve zeigt 5.6.7 wieder als
+Dezimalzahl an. Die gespeicherten Zeiten bleiben gleich.
+
+**Daten und Dienste:** 5.6.8 ergänzt in der Tagesstatistik eine Merkspalte, die
+5.6.7 nicht stört, und führt keine neuen systemd-Units ein.
+
 ## Rückfall von 5.6.7 auf 5.6.6
 
 **Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.6` setzen und `sudo
@@ -903,7 +938,7 @@ oder einen Prozessabbruch außerhalb des erkannten Fehlerpfads.
 
 ## Programmstand zurücksetzen
 
-Der aktuelle Stable-Stand ist `v5.6.7`.
+Der aktuelle Stable-Stand ist `v5.6.8`.
 
 Beim Rücklauf wird der tatsächliche Dateisystemzustand einer Unit weiterhin
 streng gegen reguläre Unit-Datei, kanonische `/dev/null`-Maske, unerwarteten

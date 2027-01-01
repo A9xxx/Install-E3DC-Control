@@ -269,7 +269,7 @@ Setzen und prüfen Sie zuerst den absoluten Produktpfad wie in
 [Installer](Installer.md) beschrieben.
 
 1. Starten Sie den Installer: `bash "$E3DC_INSTALL_PATH/e3dc-setup"`
-2. Navigieren Sie zu den **Erweiterungen** und wählen Sie Punkt **104 (Smart Home MQTT-Hub einrichten)**.
+2. Öffnen Sie im Hauptmenü **7) Expertenmenü** und wählen Sie Punkt **48) Smart Home MQTT-Hub (HA/ioBroker)**.
 3. Geben Sie die IP-Adresse Ihres Smart-Home-Servers (Broker) ein.
 4. (Optional) Passen Sie Port, Benutzername, Passwort und das Basis-Topic an.
 

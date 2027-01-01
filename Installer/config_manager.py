@@ -368,9 +368,6 @@ V4_BLOCK_WALLBOX = {
     # Symmetrie-Klausel der Hochschaltung 1p→3p (0/1,
     # Standard 0); Schwelle ist der bestehende Schieflastwert grid_pcc_imbalance_max_a.
     'wb_phase_up_symmetry_enable',
-    # Experimentelles 10-min-Fenster für 3p-Start und Hochschaltung 1p→3p
-    # (0/1, Standard 0); gelesen in wallbox_manager.py.
-    'wb_phase_up_window_enable',
     'wb_restart_delay_s', 'wb_min_charge_time_s',
     'wb_cloud_stop_delay_s', 'wb_phase_change_hold_s',
     'wb1_restart_delay_s', 'wb1_min_charge_time_s',
@@ -462,6 +459,7 @@ V4_BLOCK_HEATPUMP = {
     'luxtronik_pause_setpoint_c',
     'idm_ip', 'idm_port', 'idm_e_total', 'idm_cooling_boost_min_at',
     'ovum_ip',               # OVUM mit MIRA-Regler (wp_type=8), nur Anzeige
+    'wp_power_meter_ip',     # Shelly Pro 3EM für den Gesamtverbrauch (nur wp_type=8, nur gelesen; experimentell, Prüftermin 31.10.2027)
     'wp_outdoor_sensor', 'wp_outdoor_sensor_ip',  # Eigener Außentemperaturfühler (none, shelly, mqtt)
     'idm_pv_surplus_enable', 'idm_pv_surplus_max_kw', 'idm_pv_surplus_min_kw',
     'idm_pv_surplus_ramp_kw', 'idm_pv_surplus_deadband_kw',
@@ -514,18 +512,12 @@ V4_BLOCK_HEATPUMP = {
     'climate_control_enable',
     'climate_control_provider',
     'climate_control_mode',
-    'climate_control_poll_s',
     'climate_toshiba_cloud_enable',
     'climate_toshiba_username',
     'climate_toshiba_password',
     'climate_toshiba_device_ids',
-    'climate_day_temp_c',
-    'climate_night_temp_c',
-    'climate_night_start',
-    'climate_night_end',
-    'climate_night_eco_enable',
-    'climate_night_quiet_enable',
-    'climate_high_power_enable',
+    # Klimasteuerung (experimentell, ab Werk aus; Entscheidung über Standard oder Rückbau bis 31.12.2027)
+    'climate_power_source',
     # Stiebel Eltron ISG / WPM (wp_type=4)
     'stiebel_isg_ip',
     'stiebel_isg_port',
@@ -1190,32 +1182,13 @@ def cleanup_v4_config(dry_run: bool = False) -> bool:
         suffix = 'Dry-run, noch kein Backup/Write' if dry_run else 'Backup angelegt'
         print(f"  [OK] E3/DC-WBchar6-Kompatibilität erhalten: {wallboxes}; {suffix}.")
 
-    # Sicherung
-    if not dry_run:
-        ts = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-        backup_dir = os.path.join(os.path.dirname(V4_CONFIG_FILE), 'config_backups')
-        os.makedirs(backup_dir, exist_ok=True)
-        try:
-            run_command(f'sudo chgrp www-data {backup_dir} && sudo chmod {config_secret_dir_mode_text()} {backup_dir}')
-        except: pass
-
-        bak = os.path.join(backup_dir, f'e3dc_v4_{ts}.json.bak')
-        try:
-            shutil.copy2(V4_CONFIG_FILE, bak)
-            apply_config_secret_permissions(bak, install_user=get_install_user())
-            print(f'  [OK] Backup: {os.path.basename(bak)}')
-        except Exception as e:
-            print(f'  [!] Backup fehlgeschlagen: {e}')
-            log.error(f'V4 Backup fehlgeschlagen: {e}')
-            return False
-
     data = _load_v4()
     if not data:
         print('  [!] e3dc_v4.json ist leer oder unlesbar.')
         return False
 
     # Ladeprofil vor Standardwerten und Unbekannt-Bereinigung aus den vorhandenen
-    # Werten setzen (nur wenn der Schlüssel fehlt); Backup ist oben bereits angelegt, dry_run schreibt nicht.
+    # Werten setzen (nur wenn der Schlüssel fehlt); das Backup entsteht unten vor dem Schreiben, dry_run schreibt nicht.
     data, profile_migration = resolve_market_charge_profile_migration(data)
     if profile_migration.get('changed'):
         message = market_charge_profile_migration_message(profile_migration)
@@ -1276,6 +1249,24 @@ def cleanup_v4_config(dry_run: bool = False) -> bool:
         if dry_run:
             print(f'\n  [Dry-Run] {total} Schlüssel WÜRDEN entfernt, {len(filled_defaults)} Standardwerte WÜRDEN ergänzt.')
         else:
+            # Sicherung nur vor einer tatsächlichen Änderung
+            ts = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+            backup_dir = os.path.join(os.path.dirname(V4_CONFIG_FILE), 'config_backups')
+            os.makedirs(backup_dir, exist_ok=True)
+            try:
+                run_command(f'sudo chgrp www-data {backup_dir} && sudo chmod {config_secret_dir_mode_text()} {backup_dir}')
+            except: pass
+
+            bak = os.path.join(backup_dir, f'e3dc_v4_{ts}.json.bak')
+            try:
+                shutil.copy2(V4_CONFIG_FILE, bak)
+                apply_config_secret_permissions(bak, install_user=get_install_user())
+                print(f'  [OK] Backup: {os.path.basename(bak)}')
+            except Exception as e:
+                print(f'  [!] Backup fehlgeschlagen: {e}')
+                log.error(f'V4 Backup fehlgeschlagen: {e}')
+                return False
+
             sorted_kept = _sort_by_blocks(kept)
             if _save_v4(sorted_kept):
                 print(f'\n  [OK] {total} Schlüssel entfernt, {len(filled_defaults)} Standardwerte ergänzt. Datei nach Blockschema sortiert.')
@@ -1406,6 +1397,7 @@ def _migrate_txt_config():
 
             # Nur gültige Schlüssel migrieren, die im JSON noch nicht existieren
             if (key in V4_ALL_KEYS and key not in V4_TXT_IMPORT_SKIP_KEYS
+                    and key not in V4_BLACKLIST
                     and key not in v4 and val != ''):
                 v4[key] = val
                 migrated_keys += 1

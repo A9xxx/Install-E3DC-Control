@@ -89,7 +89,7 @@ function e3dc_run_module_launcher($action, $module) {
     $result = json_decode((string)$output, true);
     if (!is_array($result)) {
         return ['success' => false, 'write_blocked' => true, 'reason_code' => 'sudo_or_launcher_failed',
-                'message' => 'Modul-Launcher lieferte kein gültiges Ergebnis. sudo-Freigabe und Installationsprotokoll administrativ prüfen.'];
+                'message' => e3dcApacheSudoBlockMessage() ?: 'Modul-Launcher lieferte kein gültiges Ergebnis. sudo-Freigabe und Installationsprotokoll administrativ prüfen.'];
     }
     return $result + ['via_module_launcher' => true];
 }

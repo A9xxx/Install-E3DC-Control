@@ -57,6 +57,7 @@ CONFIG_FILE = os.path.join(get_install_path(), "e3dc.config.txt")
 V4_CONFIG_FILE = "/var/www/html/data/e3dc_v4.json"
 VEHICLES_JSON_FILE = "/var/www/html/ramdisk/vehicles.json"
 FORCE_FLAG_FILE = "/var/www/html/ramdisk/force_bluelink.flag"
+PLUG_REQUEST_SOURCES = ("openwb_plug", "e3dc_plug")
 BLUELINK_REFRESH_SCHEMA = "bluelink_refresh_status_v1"
 BLUELINK_SOC_SOURCES = {"bluelink", "hyundai", "kia", "cloud", "vehicle_cloud"}
 # Anmeldung mit Benutzer/Passwort (Region 1 = Europa; Marke hyundai → 2, kia → 1 laut Bibliothek).
@@ -86,7 +87,7 @@ def _read_force_refresh_request(path=None):
     if (
         not isinstance(request, dict)
         or request.get("schema") != "vehicle_soc_refresh_request_v1"
-        or request.get("source") != "openwb_plug"
+        or request.get("source") not in PLUG_REQUEST_SOURCES
         or not str(request.get("vehicle_id") or "").strip()
         or not str(request.get("plug_session_id") or "").strip()
         or type(request.get("wb")) is not int or request["wb"] not in (1, 2)
@@ -170,6 +171,15 @@ def _validate_automatic_refresh_context(request):
                 or sum(compact(cfg.get(f"wb{slot}_car_id")) == selected for slot in (1, 2)) != 1):
             raise ValueError("Fahrzeugzuordnung wurde geändert oder ist nicht eindeutig")
 
+        if request.get("source") == "e3dc_plug":
+            # Der Manager schreibt das letzte Anstecken je Wallbox; 0 heißt abgesteckt.
+            path = os.path.join(os.path.dirname(FORCE_FLAG_FILE), "wallbox_native.json")
+            plugged_since = next((box.get("plugged_since_ts") for box in read(path)["wb_details"]
+                                  if box.get("id") == wb), None)
+            if (time.time() - os.path.getmtime(path) > 60 or not plugged_since
+                    or float(plugged_since) != float(request["driver_session_start_ts"])):
+                raise ValueError("Keine aktuelle Steckbestätigung für den SoC-Auftrag")
+            return
         # Der Pro-Treiber schreibt diesen Status vor der SoC-Anforderung.
         # Nicht auf erst später publizierte Manager-/Phasenpersistenz warten.
         status = read(os.path.join(os.path.dirname(FORCE_FLAG_FILE), f"openwb_data_wb{wb}.json"))
@@ -985,7 +995,7 @@ def _discard_paused_force_request():
         except ValueError:
             request = None
         if (isinstance(request, dict) and request.get("schema") == "vehicle_soc_refresh_request_v1"
-                and request.get("source") == "openwb_plug" and type(request.get("wb")) is int
+                and request.get("source") in PLUG_REQUEST_SOURCES and type(request.get("wb")) is int
                 and request["wb"] in (1, 2) and request.get("plug_session_id")):
             path = os.path.join(os.path.dirname(FORCE_FLAG_FILE), "vehicle_soc_cloud_refresh.json")
             try:

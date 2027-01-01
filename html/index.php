@@ -186,7 +186,9 @@ if (!$dashboardReadAllowed) {
         .tile-kwh-badge { font-size: 0.72rem; line-height: 1.15; white-space: nowrap; }
         .wallbox-card-main { min-width: 0; }
         .wallbox-meta-stack { min-width: 90px; max-width: min(48%, 13rem); }
-        .wallbox-car-badge { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.15; }
+        .wallbox-car-badge { display: inline-block; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: right; line-height: 1.15; }
+        .dashboard-wallbox-badge .card-body > .flex-grow-1 { min-width: 0; }
+        .dashboard-wallbox-badge .icon-box { flex-shrink: 0; }
         .battery-meta-stack { min-width: 6.4rem; line-height: 1; }
         .battery-icon-box { flex-shrink: 0; }
         .battery-value-row { display: inline-flex; align-items: baseline; gap: 0.58rem; flex-wrap: wrap; min-width: 0; }
@@ -1546,7 +1548,7 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                     <div class="d-flex align-items-center">
                         <div id="wb-native-pulse" class="rounded-circle me-2 flex-shrink-0" style="width:12px; height:12px; background:#a855f7;"></div>
                         <div style="min-width:0;">
-                            <div class="fw-bold text-truncate" style="font-size:0.85rem; line-height:1.3;">
+                            <div class="fw-bold" style="font-size:0.85rem; line-height:1.3;">
                                 <span id="wb-native-status">Warte auf Daten...</span>
                             </div>
                             <div class="text-muted text-truncate" style="font-size:0.68rem; margin-top:1px;" id="wb-native-status-detail" title="">
@@ -2098,7 +2100,8 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                                             <div class="d-flex align-items-baseline gap-2 mb-1">
                                                 <div class="val-large text-body" id="val-wb" style="line-height:1;">–</div>
                                             </div>
-                                            <div class="small text-muted text-truncate tile-detail" id="wb-status">Bereit</div>
+                                            <div class="small text-muted" id="wb-status">Bereit</div>
+                                            <div class="small text-muted" id="wb-status-hint" hidden></div>
                                             <div class="small text-muted tile-detail" id="wb-measure-only-hint" hidden>Messung per MQTT, keine Steuerung</div>
                                             <div class="small text-muted tile-detail wallbox-identity-detail" id="wb-identity" style="display:none; font-size:0.7rem;"></div>
                                             <div class="small text-muted mt-1 tile-detail" id="wb-details" style="display:none; font-size: 0.7rem;"></div>
@@ -2150,7 +2153,8 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                                             <div class="d-flex align-items-baseline gap-2 mb-1">
                                                 <div class="val-large text-body" id="val-wb2" style="line-height:1;">–</div>
                                             </div>
-                                            <div class="small text-muted text-truncate tile-detail" id="wb2-status">Bereit</div>
+                                            <div class="small text-muted" id="wb2-status">Bereit</div>
+                                            <div class="small text-muted" id="wb2-status-hint" hidden></div>
                                             <div class="small text-muted tile-detail" id="wb2-measure-only-hint" hidden>Messung per MQTT, keine Steuerung</div>
                                             <div class="small text-muted tile-detail wallbox-identity-detail" id="wb2-identity" style="display:none; font-size:0.7rem;"></div>
                                             <div class="small text-muted mt-1 tile-detail" id="wb2-details" style="display:none; font-size: 0.7rem;"></div>
@@ -4632,7 +4636,12 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                 if (wbAmpUnitEl) wbAmpUnitEl.textContent = multiPowerDisplay ? 'kW' : 'A';
                 const wbNativeStatusEl = document.getElementById('wb-native-status');
                 if (wbNativeStatusEl) {
-                    const nativeOperatorHint = data.operator_hint || data.status_msg || 'Bereit';
+                    // Der Klartext je Ladepunkt; der anlagenweite Hinweis nur, solange es keinen gibt.
+                    const plainRows = wbDetails.map(wb => ({id: wb.id, plain: wallboxPlainStatus(data, wb.id)})).filter(row => row.plain);
+                    const plainActive = plainRows.filter(row => row.plain.code !== 'no_vehicle');
+                    const plainShown = plainActive.length ? plainActive : plainRows.slice(0, 1);
+                    const plainText = plainShown.map(row => (plainRows.length > 1 && plainActive.length ? 'WB' + row.id + ': ' : '') + row.plain.text).join(' · ');
+                    const nativeOperatorHint = plainText || data.operator_hint || data.status_msg || 'Bereit';
                     const nativeHintCode = String(data.operator_hint_code || '');
                     const nativeHintLevel = String(data.operator_hint_level || 'info');
                     const nativeHintClasses = {
@@ -4645,13 +4654,14 @@ $initialChartView = strtolower(trim((string)($_GET['view'] ?? '')));
                     const wbFloorNote = String(data.wbminsoc_floor_note || '');
                     let nativeStatusText = nativeOperatorHint;
                     let nativeStatusDetail = '';
-                    if (nativeHintCode === 'no_vehicle') {
+                    if (!plainText && nativeHintCode === 'no_vehicle') {
                         nativeStatusText = 'Kein Fahrzeug';
                         nativeStatusDetail = 'Einstellungen gespeichert';
                     }
                     wbNativeStatusEl.textContent = nativeStatusText;
                     wbNativeStatusEl.title = nativeOperatorHint;
-                    wbNativeStatusEl.className = nativeHintClasses[nativeHintLevel] || nativeHintClasses.info;
+                    wbNativeStatusEl.className = plainText ? plainShown[0].plain.className
+                        : (nativeHintClasses[nativeHintLevel] || nativeHintClasses.info);
                     const statusDetailEl = document.getElementById('wb-native-status-detail');
                     if (statusDetailEl) {
                         const wallboxType = wbCount > 1 ? `Multi (${wbCount} WB)` : (e3dcInfo.familyLabel || reportedWallboxType || 'Wallbox');

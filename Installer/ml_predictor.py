@@ -67,6 +67,10 @@ ML_EMPIRICAL_MIN_SAMPLES = 48
 ML_EMPIRICAL_RECENT_DAYS = 56
 ML_TRAINING_DAYS = 30
 ML_TEMPERATURE_MIN_COVERAGE = 0.80
+# Klimaprognose: Messwerte gelten als ähnlich bis 2 °C und eine Stunde Abstand.
+CLIMATE_TEMP_WINDOW_C = 2.0
+CLIMATE_SLOT_WINDOW = 4
+CLIMATE_MIN_SIMILAR = 4
 _LAST_TRAINING_DIAGNOSTICS = {}
 
 
@@ -844,46 +848,78 @@ def _extract_outdoor_temp(row, lux_index=None, dt=None):
     return None
 
 
+def _history_temperature_index(paths, probes=144):
+    """Gemessene Außentemperatur je Tag und Stunde aus Verlaufsdateien.
+
+    Eine Tagesdatei hat bis zu 10 MB. Gelesen werden deshalb gleichmäßig verteilte Zeilen statt der ganzen Datei.
+    """
+    values = {}
+    for path in paths:
+        try:
+            with open(path, "rb") as stream:
+                size = stream.seek(0, os.SEEK_END)
+                for probe in range(probes):
+                    stream.seek(size * probe // probes)
+                    if probe:
+                        stream.readline()  # angeschnittene Zeile
+                    try:
+                        row = json.loads(stream.readline())
+                        dt, temp = _parse_live_ts(row.get("ts")), _measured_outdoor_temp(row)
+                    except (ValueError, AttributeError):
+                        continue
+                    if dt is not None and temp is not None:
+                        values.setdefault((dt.date().isoformat(), dt.hour), []).append(temp)
+        except OSError:
+            continue
+    return {key: statistics.fmean(temps) for key, temps in values.items()}
+
+
 def _iter_climate_history_samples(max_files=45):
-    lux_index = _build_luxtronik_temp_index()
     rows = []
 
-    if os.path.isdir(CLIMATE_HISTORY_DIR):
-        files = sorted(
-            (fn for fn in os.listdir(CLIMATE_HISTORY_DIR) if fn.endswith(".jsonl")),
-            reverse=True,
-        )[:max_files]
-        for filename in files:
-            path = os.path.join(CLIMATE_HISTORY_DIR, filename)
-            try:
-                with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            row = json.loads(line)
-                        except Exception:
-                            continue
-                        dt = _parse_live_ts(row.get("ts"))
-                        if dt is None:
-                            continue
-                        temp = _extract_outdoor_temp(row, lux_index=lux_index, dt=dt)
-                        if temp is None:
-                            continue
-                        if "power_valid" in row:
-                            power = _as_float(row.get("power_w"), None)
-                            if not row["power_valid"] or power is None or not math.isfinite(power):
-                                continue
-                        rows.append({
-                            "dt": dt,
-                            "temp_c": float(temp),
-                            "power_w": max(0.0, _as_float(row.get("power_w"), 0.0)),
-                            "active": bool(row.get("active", False)),
-                            "source": "climate_history",
-                        })
-            except Exception:
-                continue
+    files = sorted(
+        (fn for fn in os.listdir(CLIMATE_HISTORY_DIR) if fn.endswith(".jsonl")),
+        reverse=True,
+    )[:max_files] if os.path.isdir(CLIMATE_HISTORY_DIR) else []
+    # Der Klimaverlauf selbst enthält keine Außentemperatur; sie steht im Tagesverlauf der Anlage.
+    history_dir = os.path.join(os.path.dirname(os.path.dirname(LIVE_HISTORY_PATH)), "data", "history_backups")
+    history_files = [os.path.join(history_dir, "history_" + fn[:-len(".jsonl")] + ".txt") for fn in files]
+    temp_index = {
+        **_build_luxtronik_temp_index(),
+        **_history_temperature_index(history_files + [LIVE_HISTORY_PATH]),
+    }
+
+    for filename in files:
+        path = os.path.join(CLIMATE_HISTORY_DIR, filename)
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except Exception:
+                        continue
+                    dt = _parse_live_ts(row.get("ts"))
+                    if dt is None:
+                        continue
+                    temp = _extract_outdoor_temp(row, lux_index=temp_index, dt=dt)
+                    if temp is None:
+                        continue
+                    # Eine gescheiterte Messung steht als null im Verlauf und ist keine Leistung von 0 W.
+                    power = _as_float(row.get("power_w"), None)
+                    if not row.get("power_valid", True) or power is None or not math.isfinite(power):
+                        continue
+                    rows.append({
+                        "dt": dt,
+                        "temp_c": float(temp),
+                        "power_w": max(0.0, power),
+                        "active": bool(row.get("active", False)),
+                        "source": "climate_history",
+                    })
+        except Exception:
+            continue
 
     if os.path.exists(LIVE_HISTORY_PATH):
         try:
@@ -904,9 +940,10 @@ def _iter_climate_history_samples(max_files=45):
                         if not row["climate_power_valid"] or power is None or not math.isfinite(power):
                             continue
                     power_w = max(0.0, _as_float(row.get("climate", row.get("climate_power_w")), 0.0))
-                    if power_w <= 0.0 and "climate_active" not in row:
+                    # Ohne Messung steht hier ebenfalls 0 W. Als ausgeschaltet zählt nur eine Zeile mit Messnachweis.
+                    if power_w <= 0.0 and "climate_power_valid" not in row and "e_climate" not in row:
                         continue
-                    temp = _extract_outdoor_temp(row, lux_index=lux_index, dt=dt)
+                    temp = _extract_outdoor_temp(row, lux_index=temp_index, dt=dt)
                     if temp is None:
                         continue
                     rows.append({
@@ -944,21 +981,20 @@ def _build_climate_forecast_profile(cfg=None):
             "active_samples": len(active),
         }
 
-    active_temps = [float(s["temp_c"]) for s in active]
-    activation_temp_c = round(_percentile(active_temps, 0.25), 1)
-    active_powers = [max(min_power_w, float(s.get("power_w", 0.0) or 0.0)) for s in active]
-    avg_active_kw = max(0.0, sum(active_powers) / len(active_powers) / 1000.0)
-
-    slot_samples = {}
-    for s in active:
+    # Mittelwerte je Viertelstunde: Ausgeschaltete Zeiten zählen mit 0 W mit, dicht geschriebene Zeilen nicht mehrfach.
+    # Der laufende Tag steht in beiden Verläufen; der Klimaverlauf hat Vorrang.
+    quarters = {}
+    for s in samples:
         dt = s["dt"]
-        slot_key = dt.hour * 4 + int(dt.minute / 15)
-        slot_samples.setdefault(slot_key, []).append(max(min_power_w, float(s.get("power_w", 0.0) or 0.0)) / 1000.0)
-    slot_kw = {
-        str(slot): round(sum(values) / len(values), 4)
-        for slot, values in slot_samples.items()
-        if values
-    }
+        key = (dt.date(), dt.hour * 4 + dt.minute // 15)
+        quarters.setdefault(key, {}).setdefault(s.get("source"), []).append(s)
+    slots = {}
+    temps = []
+    for (_day, slot), sources in quarters.items():
+        values = sources.get("climate_history") or next(iter(sources.values()))
+        temp = statistics.fmean(float(s["temp_c"]) for s in values)
+        temps.append(temp)
+        slots.setdefault(slot, []).append((temp, statistics.fmean(float(s["power_w"]) for s in values) / 1000.0))
 
     return {
         "enabled": True,
@@ -966,22 +1002,33 @@ def _build_climate_forecast_profile(cfg=None):
         "source": "climate_history_temperature",
         "samples": len(samples),
         "active_samples": len(active),
-        "activation_temp_c": activation_temp_c,
-        "avg_active_kw": round(avg_active_kw, 4),
-        "slot_kw": slot_kw,
+        "temp_min_c": round(min(temps), 1),
+        "temp_max_c": round(max(temps), 1),
+        "slots": slots,
     }
 
 
-def _climate_power_kw_for_slot(profile, slot_temp_c, slot_key):
+def _climate_power_for_slot(profile, slot_temp_c, slot_key):
+    """Erwartete Klimaleistung in kW und ihre Güte.
+
+    Es gilt der Mittelwert der Viertelstunden mit ähnlicher Außentemperatur, zuerst zu ähnlicher Tageszeit, sonst
+    über den ganzen Tag. Das gilt für Heizen und Kühlen gleich, eine Einschaltgrenze gibt es nicht. Ohne ähnliche
+    Temperatur im Verlauf gilt der gemessene
+    Mittelwert der Tageszeit über alle Temperaturen, gekennzeichnet; der Rand wird nicht fortgeschrieben.
+    """
     if not isinstance(profile, dict) or not profile.get("enabled"):
-        return 0.0
-    try:
-        if float(slot_temp_c) < float(profile.get("activation_temp_c", 99.0)):
-            return 0.0
-    except Exception:
-        return 0.0
-    slot_kw = profile.get("slot_kw") if isinstance(profile.get("slot_kw"), dict) else {}
-    return max(0.0, _as_float(slot_kw.get(str(slot_key)), _as_float(profile.get("avg_active_kw"), 0.0)))
+        return 0.0, "not_applicable"
+    slots = profile["slots"]
+    near = [
+        value for offset in range(-CLIMATE_SLOT_WINDOW, CLIMATE_SLOT_WINDOW + 1)
+        for value in slots.get((slot_key + offset) % 96, ())
+    ]
+    everything = [value for values in slots.values() for value in values]
+    for candidates in (near, everything):
+        similar = [kw for temp, kw in candidates if abs(temp - slot_temp_c) <= CLIMATE_TEMP_WINDOW_C]
+        if len(similar) >= CLIMATE_MIN_SIMILAR:
+            return statistics.fmean(similar), "empirical"
+    return statistics.fmean(kw for _temp, kw in near or everything), "no_similar_temperature"
 
 
 def _load_consumption_eval_log():
@@ -2534,11 +2581,8 @@ def predict_today():
     climate_profile = _build_climate_forecast_profile(cfg)
     if climate_profile.get("enabled"):
         print(
-            "Klima-Prognose aktiv: Einschaltgrenze ab %.1fC, %d aktive Historienpunkte."
-            % (
-                float(climate_profile.get("activation_temp_c", 0.0) or 0.0),
-                int(climate_profile.get("active_samples", 0) or 0),
-            )
+            "Klima-Prognose aktiv: gelernt von %.1f bis %.1f °C, %d aktive Historienpunkte."
+            % (climate_profile["temp_min_c"], climate_profile["temp_max_c"], climate_profile["active_samples"])
         )
     elif _truthy(cfg.get("climate_enable"), False):
         print(f"Klima-Prognose inaktiv: {climate_profile.get('reason', 'unknown')}.")
@@ -2597,13 +2641,14 @@ def predict_today():
             power_wp = consumption_slot["wp_kw"]
 
         # Leistung in kW (Durchschnittsleistung im 15-Min-Slot)
-        power_climate = _climate_power_kw_for_slot(climate_profile, slot_temp, slot_key)
+        power_climate, climate_quality = _climate_power_for_slot(climate_profile, slot_temp, slot_key)
         climate_source = (
             str(climate_profile.get("source") or "historical_climate_profile")
             if climate_profile.get("enabled")
             else "not_applicable"
         )
-        climate_quality = ("model_temperature_fallback" if slot_temperature_fallback else "empirical") if climate_profile.get("enabled") else "not_applicable"
+        if climate_profile.get("enabled") and slot_temperature_fallback:
+            climate_quality = "model_temperature_fallback"
 
         # Energie in kWh = Leistung * 0.25h (für aufsummierte Tages-Statistik)
         energy_home = power_home * 0.25
@@ -2788,8 +2833,8 @@ def predict_today():
             "source": climate_profile.get("source", ""),
             "samples": int(climate_profile.get("samples", 0) or 0),
             "active_samples": int(climate_profile.get("active_samples", 0) or 0),
-            "activation_temp_c": climate_profile.get("activation_temp_c"),
-            "avg_active_kw": climate_profile.get("avg_active_kw"),
+            "temp_min_c": climate_profile.get("temp_min_c"),
+            "temp_max_c": climate_profile.get("temp_max_c"),
         },
         "temp_source": "weather_forecast" if slots_with_forecast > slots_with_fallback else "fallback",
         "bias_home":  round(bias_home, 3),

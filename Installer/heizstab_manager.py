@@ -577,6 +577,14 @@ def load_config():
         "heat_heater_min_temp_c": "45",
         "heat_heater_max_temp_c": "60",
         "heat_wp_daily_kwh": "",
+        # Freigaben für den angezeigten Grund (Pre-Dump, Marktfenster, negativer Preis)
+        "predump_heater_enable": "0",
+        "cheap_grid_boost_enable": "0",
+        "cheap_grid_heater_enable": "0",
+        "market_heater_enable": "0",
+        "grid_friendly_mode": "1",
+        "stromtarif_typ": "",
+        "luxtronik_ip": "",
     }
 
     # 1. Primaer: e3dc_v4.json laden (V4-Standard)

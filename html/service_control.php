@@ -91,7 +91,7 @@ $fallback_allowed_services = [
     "e3dc-dimplex-live.service" => ["name" => "Dimplex WPM Live", "group" => "consumers", "desc" => "Read-only Modbus-Livewerte für Dimplex WPM Touch / NWPM."],
     "e3dc-heizstab.service" => ["name" => "Heizstab / Shelly", "group" => "consumers", "desc" => "Speichert Verbrauchs-Bilanzen autarker Heizstäbe/Shellys."],
     "e3dc-climate-live.service" => ["name" => "Klimaanlage Live", "group" => "consumers", "desc" => "Liest Klimaanlagenverbrauch über einen eigenen Shelly-Zähler read-only."],
-    "e3dc-climate-control.service" => ["name" => "Klimaanlage Status", "group" => "consumers", "desc" => "Schreibt Toshiba-Zeitprofil und Regelstatus ohne aktive Kommandos."],
+    "e3dc-climate-control.service" => ["name" => "Klimaanlage Status", "group" => "consumers", "desc" => "Liest den Toshiba-Status und zeigt, was die Klima-Automatik tun würde. Schaltet nur mit „Klimasteuerung“ auf „Steuern“."],
     "e3dc-forecast-evidence.service" => ["name" => "PV-Prognosediagnose", "group" => "core", "desc" => "Vergleicht Prognose und abgeschlossene E3/DC-DC-Historienslots rein diagnostisch."],
     "e3dc-ha.service" => ["name" => "HA Master/Slave", "group" => "system", "desc" => "Stellt ausfallsichere Redundanz für gekoppelte HA-Installationen (Cluster Mode) her."],
     "e3dc-matter-bridge.service" => ["name" => "Matter Bridge", "group" => "integrations", "desc" => "Stellt drei lokale read-only Statusschalter ohne Anlagenbefehle für Matter bereit."],

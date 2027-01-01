@@ -724,7 +724,7 @@ def heatpump_ha_power(live, source, cfg):
         return max(0.0, value) if fresh and origin == "e3dc_pm" else None
     # OVUM ist nur Anzeige: ohne frische eigene Messung unbekannt, nie 0 W und kein Fremdwert.
     if wp_type == "8":
-        return max(0.0, value) if fresh and origin == "ovum_live" else None
+        return max(0.0, value) if fresh and origin in {"ovum_live", "ovum_shelly"} else None
     if fresh and origin in {"e3dc_pm", "luxtronik_live", "stiebel_live",
                             "idm_live", "dimplex_live", "shelly_live", "native_live"}:
         return max(0.0, value)
@@ -1269,6 +1269,28 @@ def on_message(client, userdata, msg):
     except Exception as e:
         logger.error("Fehler beim Schreiben der vehicles.json")
 
+def on_wb_connect(client, userdata, flags, reason_code, properties=None):
+    """Abonniert bei jeder Verbindung neu; der Broker vergisst Abonnements beim Neustart."""
+    if not _mqtt_context_valid(refresh=True):
+        _write_disabled_mqtt_state()
+        return
+    if not mqtt_reason_success(reason_code):
+        logger.error(f"{userdata['label']} Verbindungsfehler, RC: {reason_code}")
+        return
+    logger.info(f"{userdata['label']} verbunden.")
+    for topic in (userdata['wb_topic'], userdata.get('sub_topic'), userdata.get('sub_topic2')):
+        if topic:
+            client.subscribe(topic)
+
+def on_wb_connect_fail(client, userdata):
+    # Einmal melden; paho versucht die Verbindung im Hintergrund weiter.
+    if not userdata.get('connect_fail_logged'):
+        userdata['connect_fail_logged'] = True
+        logger.warning(
+            f"{userdata['label']} nicht erreichbar, neue Versuche folgen automatisch. "
+            "Broker (z.B. Mosquitto) starten/installieren oder MQTT-Broker-IP in der WebUI korrigieren."
+        )
+
 def on_wb_message(client, userdata, msg):
     if not _mqtt_context_valid(refresh=True):
         _write_disabled_mqtt_state()
@@ -1339,8 +1361,7 @@ def on_wb_message(client, userdata, msg):
 
         inbound_device = "wallbox2" if wb_id == "wb2" else "wallbox1"
         update_inbound_telemetry(inbound_device, "power_w", power, topic)
-        if power > 50:
-            update_inbound_telemetry(inbound_device, "charging", True, topic)
+        update_inbound_telemetry(inbound_device, "charging", power > 50, topic)
     except Exception as e:
         logger.error(f"Fehler in on_wb_message: {e}")
 
@@ -1427,15 +1448,14 @@ def main():
         wb_host, wb_port = split_mqtt_endpoint(wb_ip)
         logger.info(f"Verbinde zu Wallbox 1 MQTT Broker auf {wb_host}:{wb_port} (Topic: {wb_topic})...")
         wb_client = create_mqtt_client()
-        wb_client.user_data_set({'wb_id': 'wb1', 'sub_topic': sub_topic, 'sub_topic2': sub_topic2, 'sub_topic_name': sub_topic_name, 'sub_topic_name2': sub_topic_name2, 'base_topic': base_topic})
+        wb_client.user_data_set({'wb_id': 'wb1', 'label': 'Wallbox 1 MQTT Broker', 'wb_topic': wb_topic, 'sub_topic': sub_topic, 'sub_topic2': sub_topic2, 'sub_topic_name': sub_topic_name, 'sub_topic_name2': sub_topic_name2, 'base_topic': base_topic})
+        wb_client.on_connect = on_wb_connect
+        wb_client.on_connect_fail = on_wb_connect_fail
         wb_client.on_message = on_wb_message
         if wb_user:
             wb_client.username_pw_set(wb_user, wb_pass)
         try:
-            wb_client.connect(wb_host, wb_port, 60)
-            wb_client.subscribe(wb_topic)
-            if sub_topic: wb_client.subscribe(sub_topic)
-            if sub_topic2: wb_client.subscribe(sub_topic2)
+            wb_client.connect_async(wb_host, wb_port, 60)
             wb_client.loop_start()
         except Exception as e:
             log_mqtt_connect_error("Wallbox 1 MQTT Broker", wb_host, wb_port, e)
@@ -1447,15 +1467,14 @@ def main():
         wb2_host, wb2_port = split_mqtt_endpoint(wb2_ip)
         logger.info(f"Verbinde zu Wallbox 2 MQTT Broker auf {wb2_host}:{wb2_port} (Topic: {wb2_topic})...")
         wb2_client = create_mqtt_client()
-        wb2_client.user_data_set({'wb_id': 'wb2', 'sub_topic': sub_topic, 'sub_topic2': sub_topic2, 'sub_topic_name': sub_topic_name, 'sub_topic_name2': sub_topic_name2, 'base_topic': base_topic})
+        wb2_client.user_data_set({'wb_id': 'wb2', 'label': 'Wallbox 2 MQTT Broker', 'wb_topic': wb2_topic, 'sub_topic': sub_topic, 'sub_topic2': sub_topic2, 'sub_topic_name': sub_topic_name, 'sub_topic_name2': sub_topic_name2, 'base_topic': base_topic})
+        wb2_client.on_connect = on_wb_connect
+        wb2_client.on_connect_fail = on_wb_connect_fail
         wb2_client.on_message = on_wb_message
         if wb2_user:
             wb2_client.username_pw_set(wb2_user, wb2_pass)
         try:
-            wb2_client.connect(wb2_host, wb2_port, 60)
-            wb2_client.subscribe(wb2_topic)
-            if sub_topic: wb2_client.subscribe(sub_topic)
-            if sub_topic2: wb2_client.subscribe(sub_topic2)
+            wb2_client.connect_async(wb2_host, wb2_port, 60)
             wb2_client.loop_start()
         except Exception as e:
             log_mqtt_connect_error("Wallbox 2 MQTT Broker", wb2_host, wb2_port, e)

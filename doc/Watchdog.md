@@ -1,4 +1,4 @@
-# Watchdog und Dienstueberwachung
+# Watchdog und Dienstüberwachung
 
 E3DC-Control V4 läuft über systemd-Dienste. `screen`-Sessions sind nur noch
 Legacy und werden nicht für den normalen Betrieb verwendet.
@@ -8,6 +8,14 @@ behält die letzten 200 Zeilen. Dafür verwendet der Watchdog `setpriv`, ersatzw
 `runuser`. Fehlen beide Werkzeuge, meldet er dies im Journal und schreibt keine
 Webdateien mit Root-Rechten. Das gilt auch für Docker-Hosts mit installiertem
 Watchdog.
+
+## Neustart bei Netzausfall
+
+Eine Neuinstallation richtet den PV-Wächter (`piguard`) mit dem Standard-Gateway als
+Router-Adresse ein. Antwortet keine eingetragene Router-Adresse etwa 5 Minuten lang, startet
+der PV-Wächter den Rechner neu. Nach einem Routertausch oder Adresswechsel die Adresse ändern:
+`e3dc-setup` → `7) Expertenmenü` → `15) PV-Wächter (Watchdog) einrichten / reparieren` →
+„Router-IP ändern“.
 
 ## Wichtige Dienste
 
@@ -76,6 +84,6 @@ ungültige Live-/Ramdisk-Datei hinweisen.
 ## Web-Diagnose
 
 Die Installationszentrale kann Diagnosepakete erzeugen. Diese enthalten
-maskierte Konfiguration, Dienststatus, ausgewaehlte Logs und Ramdisk-Dateien.
+maskierte Konfiguration, Dienststatus, ausgewählte Logs und Ramdisk-Dateien.
 Vor dem Teilen immer kurz prüfen, ob keine privaten Zusatzdateien enthalten
 sind.

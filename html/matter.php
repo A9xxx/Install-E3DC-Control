@@ -41,10 +41,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['reset_pairing'])) {
     } elseif (!empty($reset['service_preserved_inactive'])) {
         $resetNotice = "Matter-Kopplungsdaten wurden sicher gelöscht. Der zuvor gestoppte Matter-Dienst bleibt wie gewünscht gestoppt.";
     } else {
-        $resetNotice = "Matter-Kopplung wurde sicher zurückgesetzt. Der stabil bestätigte Dienststart erzeugt gleich einen neuen Code.";
+        $resetNotice = "Matter-Kopplung wurde zurückgesetzt. Gleich erscheint ein neuer Code; dafür die Seite in einigen Sekunden neu laden.";
     }
     if ($resetOk && !empty($reset['storage_quarantined'])) {
-        $resetNotice .= ' Der alte Matter-Storage wurde in der privaten Resettransaktion isoliert, descriptorgebunden geleert und die Quarantäne anschließend vollständig entfernt.';
+        $resetNotice .= ' Die alten Kopplungsdaten sind gelöscht.';
     }
 }
 
@@ -54,7 +54,7 @@ if ($resetNotice === null && e3dcIsDockerEnvironment()) {
         $resetOk = true;
         $resetNotice = 'Matter-Kopplungsdaten wurden vor dem Workerstart sicher gelöscht. Die Matter Bridge darf mit einem neuen Kopplungscode starten.';
         if ($dockerResetStatus === 'MATTER_RESET_OK_DOCKER_QUARANTINED') {
-            $resetNotice .= ' Der alte Matter-Storage wurde isoliert, descriptorgebunden geleert und die private Quarantäne vollständig entfernt.';
+            $resetNotice .= ' Die alten Kopplungsdaten sind gelöscht.';
         }
     } elseif (str_starts_with($dockerResetStatus, 'MATTER_RESET_ERROR_DOCKER_')) {
         $resetOk = false;
@@ -128,16 +128,24 @@ if (!is_array($pairingNamed) && $pairingRaw === null) {
                             </div>
                         <?php else: ?>
                             <div class="text-muted mb-3">
-                                Das „E3DC Hauskraftwerk“ in Apple Home, Google Home oder einem anderen Matter-Controller mit dem manuellen Code hinzufügen.
+                                Das „E3DC Hauskraftwerk“ in Apple Home, Google Home oder einer anderen Matter-App hinzufügen<?= $pairingData['qr'] ? ': den QR-Code scannen oder den Code eingeben.' : '. Dazu den Code in der App eingeben.' ?>
                             </div>
 
                             <?php if (!empty($pairingData['manual'])): ?>
-                                <div class="alert alert-info mb-3 text-start">
-                                    <i class="fas fa-shield-halved me-2"></i>Der Pairing-Code wird aus Datenschutzgründen nicht an einen externen QR-Dienst übertragen. Den manuellen Code in der Home-App eingeben.
+                                <?php if ($pairingData['qr']): ?>
+                                <div class="mb-2">
+                                    <svg id="matterQr" role="img" aria-label="QR-Code für die Matter-Kopplung" viewBox="0 0 29 29" width="232" height="232" shape-rendering="crispEdges" style="max-width:100%;height:auto;border-radius:8px"><rect width="29" height="29" fill="#fff"/><path fill="#000" d="<?php
+                                        foreach ($pairingData['qr'] as $qrY => $qrRow) {
+                                            for ($qrX = 0; $qrX < 21; $qrX++) {
+                                                if ($qrRow[$qrX] === '1') echo 'M' . ($qrX + 4) . ' ' . ($qrY + 4) . 'h1v1h-1z';
+                                            }
+                                        } ?>"/></svg>
                                 </div>
+                                <div class="small text-muted mb-3"><i class="fas fa-shield-halved me-1"></i>Der QR-Code entsteht auf diesem Gerät und wird nicht ins Internet übertragen.</div>
+                                <?php endif; ?>
 
                                 <div class="mt-2 p-2 bg-body-tertiary rounded">
-                                    <div class="small text-muted mb-1 text-uppercase fw-bold">Oder manueller Code</div>
+                                    <div class="small text-muted mb-1 text-uppercase fw-bold"><?= $pairingData['qr'] ? 'Oder manueller Code' : 'Manueller Code' ?></div>
                                     <h4 class="font-monospace tracking-wide m-0"><?= htmlspecialchars((string)$pairingData['manual'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></h4>
                                 </div>
                             <?php else: ?>
@@ -183,16 +191,33 @@ if (!is_array($pairingNamed) && $pairingRaw === null) {
                             </li>
                             <li class="list-group-item d-flex justify-content-between align-items-center">
                                 Endpunkte (Geräte)
-                                <span class="badge bg-secondary rounded-pill">3 virtuelle Schalter</span>
+                                <span class="badge bg-secondary rounded-pill">5 Kontaktsensoren</span>
                             </li>
                         </ul>
 
                         <div class="alert alert-info mt-4 small">
-                            <strong>Betriebsumfang:</strong> Die Bridge stellt drei read-only Statusschalter bereit. Sie übermittelt keine Steuerbefehle an Speicher, Wallbox oder andere Anlagenkomponenten.
+                            <strong>Betriebsumfang:</strong> Die Bridge meldet fünf Ein/Aus-Signale und liest nur. Sie übermittelt keine Steuerbefehle an Speicher, Wallbox oder andere Anlagenkomponenten.
                         </div>
 
                         <div class="alert alert-success mt-3 small">
-                            <strong>Aktuelle Matter-Schalter:</strong> E3DC Wallbox aktiv, E3DC PV produziert und E3DC Einspeisung aktiv. Google Home und SmartThings zeigen sie als Steckdosen an, können sie dadurch aber zuverlässig in Routinen verwenden.
+                            <strong>Signale (experimentell):</strong> Jedes Signal erscheint als Kontaktsensor. <strong>Offen</strong> heißt: Signal an. <strong>Geschlossen</strong> heißt: Signal aus.
+                            <ul class="mb-2 mt-2">
+                                <li><strong>Überschuss vorhanden:</strong> Sonnenstrom ist übrig, nach Haus und Ladeplan des Hausakkus. Gedacht für kleine Verbraucher bis etwa 300 W; größere brauchen den Überschuss selbst auf und schalten dann häufig.</li>
+                                <li><strong>Strom günstig:</strong> Der Preis gehört zum günstigsten Viertel der bekannten Stunden oder liegt nahe am Tagestief; bei festen Tarifstufen gilt die günstige Stufe. Beim Festpreis bleibt das Signal aus.</li>
+                                <li><strong>Hausakku voll:</strong> Der Hausakku ist fast ganz geladen.</li>
+                                <li><strong>Auto lädt:</strong> An der Wallbox wird geladen.</li>
+                                <li><strong>Sonne liefert:</strong> Die PV-Anlage erzeugt Strom.</li>
+                            </ul>
+                            Ein Signal wechselt erst, wenn der neue Zustand fünf Minuten anhält. Fehlen aktuelle Werte, ist es nach einer Minute aus und nicht erreichbar.
+                        </div>
+
+                        <div class="alert alert-info mt-3 small">
+                            <strong>Beispiel „Lüfter bei Überschuss“:</strong> In der Smart-Home-App zwei Automationen anlegen: Öffnet „Überschuss vorhanden“, Lüfter einschalten. Schließt „Überschuss vorhanden“, Lüfter ausschalten.<br>
+                            Für Zahlenwerte wie Leistung oder Ladestand ist Home Assistant über MQTT der richtige Weg.
+                        </div>
+
+                        <div class="alert alert-warning mt-3 small">
+                            <strong>Schon gekoppelt?</strong> Die Kopplung bleibt nach dem Update bestehen. Statt der drei früheren Steckdosen erscheinen die fünf Sensoren; Automationen mit den alten Steckdosen bitte neu anlegen. Zeigt die App die Sensoren nicht, die App und die Steuerzentrale neu starten.
                         </div>
 
                         <div class="alert alert-secondary mt-3 small">

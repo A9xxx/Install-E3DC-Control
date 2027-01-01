@@ -2216,14 +2216,18 @@ function resolveWallboxDisplayVehicle($active, $stableIdentityCurrent, $liveName
 function vehicleSocDisplayCacheKeys($vehicle) {
     if (!is_array($vehicle)) return [];
     $keys = [];
+    // Die feste Kennung einer Box benennt den Ladepunkt, kein Fahrzeug. Unter ihr
+    // bekäme das nächste Auto an derselben Box den Wert des vorigen.
+    $slotObservation = strpos(trim((string)($vehicle['id'] ?? '')), 'openwb_observed_') === 0;
     foreach (['id', 'profile_id', 'vehicle_id', 'cloud_vehicle_id', 'rfid_tag'] as $field) {
+        if ($field === 'id' && $slotObservation) continue;
         $compact = compactVehicleIdentifier($vehicle[$field] ?? '');
         if ($compact !== '') $keys[] = $field . ':' . $compact;
     }
     // Namen sind nur Legacyfallback, wenn wirklich keine stabile Bindung
     // existiert. Ein Profilwechsel darf niemals über denselben Anzeigenamen
     // einen alten SoC übernehmen.
-    if (empty($keys)) {
+    if (empty($keys) && !$slotObservation) {
         $nameKey = normalizeVehicleMergeKey($vehicle['name'] ?? '');
         if ($nameKey !== '') $keys[] = 'name:' . $nameKey;
     }
@@ -3458,7 +3462,10 @@ function mergeVehicleRecords($base, $incoming, $cloudFreshnessS = 900) {
     if (empty($merged['name']) && !empty($incoming['name'])) {
         $merged['name'] = $incoming['name'];
     }
-    if (empty($merged['id']) && !empty($incoming['id'])) {
+    if (!empty($merged['profile_id'])) {
+        // Steht das Profil fest, gilt seine Kennung, gleich welcher Datensatz zuerst kam.
+        $merged['id'] = $merged['profile_id'];
+    } elseif (empty($merged['id']) && !empty($incoming['id'])) {
         $merged['id'] = $incoming['id'];
     }
 
@@ -6126,9 +6133,6 @@ if (is_array($liveData) && isset($liveData['PV_Power'])) {
                 if (isset($climateControl['devices']) && is_array($climateControl['devices'])) {
                     $data['climate_cloud_devices'] = $climateControl['devices'];
                 }
-                if (isset($climateControl['schedule']) && is_array($climateControl['schedule'])) {
-                    $data['climate_control_schedule'] = $climateControl['schedule'];
-                }
             }
         }
 
@@ -6277,13 +6281,15 @@ if (is_array($liveData) && isset($liveData['PV_Power'])) {
         $data['grid']    = $process('grid', $gridVal);
 
         file_put_contents($filterFile, json_encode($fState), LOCK_EX);
-        @chmod($filterFile, 0666);
+        @chmod($filterFile, 0664);
 
         // SOC: Glitch-Schutz gegen C++ Sentinel-Wert -1 ("Batterie kurz nicht lesbar").
         // Wenn Python aktiv ist, kommt SOC von dort (immer gueltig 0-100).
         // Falls nur C++ verfuegbar: Wert ausserhalb 0-100 auf letzten bekannten Wert halten.
         $rawSoc = (float)($liveData['SOC'] ?? -1);
         $data['soc'] = ($rawSoc >= 0.0 && $rawSoc <= 100.0) ? $rawSoc : ($data['soc'] ?: 0.0);
+        // Notstromstatus des E3DC für die Warnung „Stromausfall“ (1 Notstrom, 4 Inselbetrieb).
+        $data['notstrom_status'] = (int)($liveData['Notstrom_Status'] ?? 0);
         clearstatcache(true, $liveSourceFile);
         $houseSocSourceTs = is_file($liveSourceFile) ? (int)@filemtime($liveSourceFile) : 0;
         $data['house_battery_soc'] = [

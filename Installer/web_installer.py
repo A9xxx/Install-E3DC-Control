@@ -172,6 +172,7 @@ CONFIG_FIELD_LABELS = {
     "stiebel_isg_ip": "Stiebel ISG IP",
     "dimplex_ip": "Dimplex IP",
     "ovum_ip": "OVUM IP",
+    "wp_power_meter_ip": "Shelly für den Gesamtverbrauch der Wärmepumpe",
     "wp_outdoor_sensor": "Eigener Außenfühler",
     "wp_outdoor_sensor_ip": "IP-Adresse des Außenfühlers",
     "heizstab_ip": "Heizstab IP",
@@ -191,9 +192,9 @@ CONFIG_FIELD_LABELS = {
     "climate_enable": "Klimaanlage aktiv",
     "climate_meter_ip": "Klimaanlagen-Zähler IP",
     "climate_meter2_ip": "Zweiter Klimaanlagen-Zähler IP",
-    "climate_control_enable": "Klimaanlage Regel-Vorbereitung aktiv",
-    "climate_control_provider": "Klimaanlagen-Regelprovider",
-    "climate_control_mode": "Klimaanlagen-Regelmodus",
+    "climate_control_enable": "Klima-Status aktiv",
+    "climate_control_provider": "Klimaanlage Verbindung",
+    "climate_control_mode": "Klimasteuerung",
 }
 
 
@@ -212,6 +213,7 @@ def config_field_labels(items: list[str] | tuple[str, ...]) -> list[str]:
 WRITE_ACTIONS_ENABLED = os.environ.get("E3DC_WEB_INSTALLER_ENABLE_WRITES") == "1"
 ALLOWED_JOB_TYPES = set(READ_ACTIONS) | set(SERVICE_ACTIONS) | {
     "catalog",
+    "journal_logs",
     "installer_status",
     "job_status",
     "write_readiness",
@@ -254,6 +256,7 @@ WEB_ROOT = Path("/var/www/html")
 
 READ_ONLY_ACTIONS = {
     "catalog",
+    "journal_logs",
     "installer_status",
     "job_status",
     "write_readiness",
@@ -319,6 +322,7 @@ def configure_utf8_stdio() -> None:
 
 PASSIVE_STATUS_ACTIONS = {
     "catalog",
+    "journal_logs",
     "installer_status",
     "job_status",
 }
@@ -3642,6 +3646,27 @@ def read_journal_preview(service_unit: str | None, max_lines: int = 12) -> dict[
     }
 
 
+def journal_log_units(modules: Any = None) -> dict[str, str]:
+    """Protokolldatei -> Unit für Dienste, deren Ausgabe laut systemd ins Journal statt in diese Datei geht."""
+
+    if is_docker():
+        return {}
+    logs = {
+        module.service_unit: module.log_file
+        for module in (iter_modules() if modules is None else modules)
+        if module is not None and module.service_unit and module.log_file and not module.owns_rotating_log
+    }
+    if not logs:
+        return {}
+    shown = run_cmd(["systemctl", "show", "-p", "Id", "-p", "StandardOutput", *logs])
+    units = {}
+    for block in shown["stdout"].split("\n\n"):
+        values = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        if values.get("Id") in logs and values.get("StandardOutput", "").startswith("journal"):
+            units[Path(logs[values["Id"]]).name] = values["Id"]
+    return units
+
+
 JOURNAL_UNHEALTHY_PATTERNS = (
     "Unvollständige E3DC-RSCP-Konfiguration",
     "E3DC-RSCP-Ziel oder Zugangsdaten fehlen",
@@ -3723,6 +3748,7 @@ def diagnose_module(module_key: str | None = None) -> dict[str, Any]:
     modules = [get_module(module_key)] if module_key else list(iter_modules())
     docker = is_docker()
     cfg = load_config()
+    journal_units = journal_log_units(modules).values()
     result = {}
     for module in modules:
         if module is None:
@@ -3772,7 +3798,8 @@ def diagnose_module(module_key: str | None = None) -> dict[str, Any]:
             "systemd": systemd,
             "alive": alive,
             "config": config,
-            "log": read_log_preview(module.log_file),
+            # Eine Datei, in die der Dienst nicht mehr schreibt, ist kein Protokoll; dann gilt nur das Journal.
+            "log": read_log_preview(None if module.service_unit in journal_units else module.log_file),
             "journal": journal,
             "journal_unhealthy": journal_unhealthy,
             "healthy": healthy,
@@ -4164,21 +4191,9 @@ def module_runner_label(module: Any) -> str:
 
 
 def systemd_output_directives(module: Any, log_path: str) -> str:
-    # Diese Dienste besitzen ihr rotierendes Dateilog selbst. systemd darf
+    # Dienste mit owns_rotating_log besitzen ihr rotierendes Dateilog selbst. systemd darf
     # nicht gleichzeitig mit einem zweiten Dateideskriptor dieselbe Datei halten.
-    owns_rotating_log = {
-        "live",
-        "epex",
-        "weather",
-        "wallbox",
-        "heatpump",
-        "mqtt",
-        "storage_manager",
-        "storage_simulator",
-        "idm_live",
-        "dimplex_live",
-    }
-    if getattr(module, "key", "") in owns_rotating_log:
+    if getattr(module, "owns_rotating_log", False):
         return "StandardOutput=journal\nStandardError=journal"
     return f"StandardOutput=append:{log_path}\nStandardError=append:{log_path}"
 
@@ -4194,6 +4209,7 @@ def render_systemd_unit(module: Any, script_path: Path) -> str:
         if str(getattr(module, "key", "")) in {"heatpump", "heizstab"}
         else ""
     )
+    runtime_directory = "".join(f"{line}\n" for line in getattr(module, "runtime_directory_lines", ()))
     condition_line = (
         f"ConditionPathExists=!{PERSISTENT_EMERGENCY_LATCH_PATH}\n"
         f"ConditionPathIsSymbolicLink=!{PERSISTENT_EMERGENCY_LATCH_PATH}\n"
@@ -4232,7 +4248,7 @@ Type=simple
 User={user}
 Group=www-data
 WorkingDirectory={workdir}
-{manager_lock_prestart}ExecStart={python_executable()} -u {script_path}
+{runtime_directory}{manager_lock_prestart}ExecStart={python_executable()} -u {script_path}
 Restart=always
 RestartSec=10
 {output_directives}
@@ -5908,6 +5924,8 @@ def execute_job(job: dict[str, Any]) -> dict[str, Any]:
             m.key: dict(m.public_dict(), setup_dependencies=list(
                 module_dependency_keys(m.key, cfg, tuple(m.dependencies))))
             for m in iter_modules()}}
+    if normalized_action == "journal_logs":
+        return {"success": True, "units": journal_log_units()}
     if normalized_action == "installer_status":
         return installer_status()
     if normalized_action == "job_status":

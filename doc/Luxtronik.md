@@ -28,7 +28,7 @@ Dieses Modul erweitert **E3DC-Control** um eine intelligente Steuerung für Wär
 ### PV-Boost nach einem Update
 
 Für den automatischen Luxtronik-PV-Boost (`wp_type=0`) gibt es zwei
-Betriebsarten. **Messwertgeführt mit Wh-Kontingenten** verwendet eine plausible
+Betriebsarten. **Messwertgeführt: Istaufnahme und Wh-Kontingente** verwendet eine plausible
 Startleistung und danach die gemessene Aufnahme. **Vollständige
 Vorreservierung** erhält die bisherige strenge Energiezusage. Bestehende
 Konfigurationen bleiben beim Update in ihrer bisherigen Betriebsart. Der
@@ -98,8 +98,8 @@ kann wechselnde Bewölkung deshalb wiederholt Netzstrom kosten.
 des Wh-Kontingents und auch bei gesperrter Unterstützung aus Netz oder Akku
 (0 W oder 0 Wh).** Das positive Netzkontingent beendet frühestens nach dieser
 Laufzeit und der zehnminütigen Haltezeit des Sollwerts. Das ist keine pauschale
-Zusage für alle Abschaltpfade. Inselbetrieb, Hausanschlussgrenze, Gerätefehler und die SoC-Sicherheitsabschaltung
-wirken sofort. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen
+Zusage für alle Abschaltpfade. Inselbetrieb, Hausanschlussgrenze und Gerätefehler wirken sofort; die
+SoC-Sicherheitsabschaltung wartet die Mindestlaufzeit eines laufenden Verdichters ab. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen
 WP-Netzanteil über 2.500 W, begrenzt auf min(WP-Leistung, Netzbezug minus 200 W). Im Tariffenster gilt für Tarifaufträge und den Tarifstart stattdessen der eingetragene elektrische Profilwert, mindestens 2.500 W. Ohne frische WP-Einzelmessung (fehlend, ungültig oder älter als 45 Sekunden) zählt der gesamte Netzbezug abzüglich 200 W. Die Frist beträgt auch dann 30 Sekunden zusammenhängend mit frischen Netzwerten; ein Wechsel der Messgrundlage beginnt sie neu. Nutzer-Aus
 und Notstromreserve nehmen den PV-Auftrag zurück; ein laufender Verdichter
 beendet seine Mindestlaufzeit, für Heizung und Warmwasser gleich. An der
@@ -108,7 +108,8 @@ dem Netz. Die SoC-Sicherheitsabschaltung gilt auch bei Preis- und Negativpreis-B
 mit aktivem Tarif-Halt behalten die Mindestlaufzeit. Der Speicherregler muss dazu
 im aktuellen Zyklus nachweislich die Entladung um die gemessene WP-Leistung
 begrenzen. Bei fehlendem oder veraltetem Beleg und bei Vorrang der
-Lastspitzenkappung wirkt der SoC-Schutz sofort.
+Lastspitzenkappung gilt der SoC-Schutz wie bei den übrigen Aufträgen: Ende
+nach der Mindestlaufzeit.
 
 Nutzer-Aus beendet manuelle Aufträge, Preis-, Pre-Dump-, PV- und Tarif-Aufträge
 sofort. Ein bereits laufender Verdichter behält für Warmwasser und Heizung seine Mindestlaufzeit.
@@ -336,8 +337,8 @@ Die Installation erfolgt bequem über den zentralen Installer.
     bash "$E3DC_INSTALL_PATH/e3dc-setup"
     ```
 
-2.  Wähle im Hauptmenü unter **Erweiterungen** den Punkt:
-    *   **101** – Luxtronik Manager installieren/konfigurieren
+2.  Im Hauptmenü **7) Expertenmenü** öffnen und wählen:
+    *   **41) Energy Manager (Wärmepumpe, Heizstab & Lademanagement)**, dort als Wärmepumpen-Typ **0) Luxtronik**
 
 3.  Der Assistent führt dich durch die Einrichtung:
     *   Installation der Python-Abhängigkeiten (`luxtronik`, `requests`).
@@ -359,9 +360,9 @@ Die Bearbeitung erfolgt am einfachsten über das **Web-Interface** (Config Edito
 | Parameter | Beschreibung | Standard |
 | :--- | :--- | :--- |
 | `luxtronik_ip` | IP-Adresse der Wärmepumpe im lokalen Netzwerk. | `0.0.0.0` (nicht konfiguriert) |
-| `grid_start_limit` | Negativ eintragen (Einspeisung). Für die Zuteilung zählt der Betrag der benötigten Freigabe aus dem freien Verbraucherbudget nach Akkuladung, nicht die Einspeisung am Netzpunkt. Die PV-Pause nutzt hingegen das Vorzeichen: Ihr laufender Ende-Timer wird bei Netzleistung über `grid_start_limit + 500 W` zurückgesetzt. Bei `+4500` erst über 5000 W Netzbezug, bei `-4500` sobald die Einspeisung unter 4000 W fällt. Die Zuteilung benötigt mindestens 1500 W. Ein kleinerer Betrag ermöglicht keinen Start. Verbraucherprioritäten gelten weiterhin. Kein Ersatz für die maximale elektrische Geräteaufnahme. | `-3500` |
+| `grid_start_limit` | Negativ eintragen (Einspeisung). Für die Zuteilung zählt der Betrag der benötigten Freigabe aus dem freien Verbraucherbudget nach Akkuladung, nicht die Einspeisung am Netzpunkt. Die Zuteilung benötigt mindestens 1500 W. Ein kleinerer Betrag ermöglicht keinen Start. Verbraucherprioritäten gelten weiterhin. Kein Ersatz für die maximale elektrische Geräteaufnahme. | `-3500` |
 | `min_soc` | Mindest-Ladestand der Hausbatterie für neue Boost-Starts. Im Tariffenster gilt er nicht, solange die Speicherregelung belegt, dass der Akku die Wärmepumpe nicht speist (Abschnitt „Tariffenster-Heizen“). Die physische Notstromreserve wird zusätzlich geschützt; an ihr sperrt die Speicherregelung die Akkuentladung, ein Tarifauftrag läuft dann aus dem Netz. | `80` |
-| `manual_boost_min_soc` | Mindest-Ladestand der Hausbatterie für den Start eines manuellen Boosts. Sinkt er während eines laufenden Boosts darunter, endet der Boost regulär nach Mindestlaufzeit und Signalhaltezeit; unter `min_soc` minus 5 Prozentpunkte greift die sofortige Sicherheitsabschaltung. Ein Start setzt deshalb einen Ladestand von mindestens `manual_boost_min_soc` und mindestens `min_soc` minus 5 Prozentpunkte voraus. Das reguläre Ende kann nur eintreten, wenn `manual_boost_min_soc` über `min_soc` minus 5 Prozentpunkte liegt; sonst beendet die Sicherheitsabschaltung den Boost vorher. Ein fehlender Ladestand zählt nicht als 0 %. | `25` |
+| `manual_boost_min_soc` | Mindest-Ladestand der Hausbatterie für den Start eines manuellen Boosts. Sinkt er während eines laufenden Boosts darunter, endet der Auftrag, und ein laufender Verdichter behält seine Mindestlaufzeit. Das gilt für Luxtronik (dort zusätzlich mit Signalhaltezeit) und ebenso für iDM, Dimplex, Stiebel-ISG und SG-Ready-Kontakte. Unter `min_soc` minus 5 Prozentpunkte gilt dieselbe Mindestlaufzeit. Sofort endet der Boost bei stehendem Verdichter, ohne frische Verdichtermessung, im Notstrom- oder Inselbetrieb, bei der Netzgrenze der Sicherheitsabschaltung und bei zu kalter Wärmequelle. Ein Start setzt einen Ladestand von mindestens `manual_boost_min_soc` und mindestens `min_soc` minus 5 Prozentpunkte voraus. Ein fehlender Ladestand zählt nicht als 0 %. | `25` |
 | `heizgrenze_temp` | Außentemperatur-Grenze in °C zwischen Sommer- und Winterbetrieb. | `10.0` |
 | `wws` | Warmwasser-Sollwert im Boost-Modus im Sommer. | `50.0` |
 | `www` | Warmwasser-Sollwert im Boost-Modus im Winter. | `48.0` |
@@ -370,8 +371,8 @@ Die Bearbeitung erfolgt am einfachsten über das **Web-Interface** (Config Edito
 
 ### PV-Automatik und Überbrückung
 
-Für die normale Einrichtung genügt die Wahl **Messwertgeführt mit
-Wh-Kontingenten**. Danach die erlaubten Quellen auswählen und eine
+Für die normale Einrichtung genügt die Wahl **Messwertgeführt:
+Istaufnahme und Wh-Kontingente**. Danach die erlaubten Quellen auswählen und eine
 **Voreinstellung übernehmen**. Die Vorschau nennt vorab alle vier Werte,
 die übernommen werden. Erst das Speichern aktiviert die Änderungen.
 Das Öffnen der Seite, ein Betriebsartwechsel oder die Auswahl einer
@@ -379,9 +380,9 @@ Voreinstellung verändert vorhandene Quellenwerte nicht automatisch.
 
 | Voreinstellung | Akkuenergie in 24 Stunden | Netzenergie in 24 Stunden |
 | :--- | ---: | ---: |
-| Kurze Überbrückung | 500 Wh | 50 Wh |
-| Normale Überbrückung | 1.000 Wh | 100 Wh |
-| Lange Überbrückung | 2.000 Wh | 200 Wh |
+| Kurz | 500 Wh | 50 Wh |
+| Normal | 1.000 Wh | 100 Wh |
+| Großzügig | 2.000 Wh | 200 Wh |
 
 Nur ausdrücklich ausgewählte Quellen werden beim Übernehmen freigegeben.
 Für den Akku schlägt die Bedienung den elektrischen Profilwert, ersatzweise
@@ -568,7 +569,7 @@ Das Skript läuft als Systemd-Service (`energy_manager`) im Hintergrund.
     *   Bei WP-Vorrang erhält nutzbarer Wärmebedarf zuerst eine abgesicherte Freigabe; der Sollwert wartet nicht auf die Wallbox-Absenkung. Die Wallbox nutzt den tatsächlich nicht angenommenen Rest und passt ihren Ladestrom an. Führt die Wallbox den Speicherausgang (Ladegrenze), wird die Quellenbindung der WP als Entladegrenze in diesen Rahmen gelegt statt ihn durch einen IDLE-Ausgang zu verdrängen.
     *   Bei Wallbox-Vorrang beginnen neue optionale WP-Starts aus dem verbleibenden Rahmen. Ein bereits geschützter Verdichter behält seine gebundene Deckung.
     *   Fällt der Überschuss weg, tragen erlaubte Akku-/Netzquellen den geschützten Übergang. Die Rücknahme wartet auf das Ende der Mindestlaufzeit und der noch wirksamen Signalhaltezeit.
-    *   Das Wh-Kontingentende beendet im Messwertbetrieb erst nach der Mindestlaufzeit; bei Unterstützung auf 0 gilt zusätzlich die Wolkenfrist. Nutzer-Aus und Notstromreserve nehmen den Auftrag zurück, während die Mindestlaufzeit zu Ende läuft. Inselbetrieb, Hausanschlussgrenze, Gerätefehler und SoC-Sicherheitsabschaltung bleiben sofort wirksam. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) über 2.500 W (siehe „Messwertgeführter PV-Boost“).
+    *   Das Wh-Kontingentende beendet im Messwertbetrieb erst nach der Mindestlaufzeit; bei Unterstützung auf 0 gilt zusätzlich die Wolkenfrist. Nutzer-Aus und Notstromreserve nehmen den Auftrag zurück, während die Mindestlaufzeit zu Ende läuft. Inselbetrieb, Hausanschlussgrenze und Gerätefehler bleiben sofort wirksam; die SoC-Sicherheitsabschaltung greift nach der Mindestlaufzeit. Der Netzstopp verlangt 30 Sekunden zusammenhängend frischen WP-Netzanteil (ohne frische WP-Einzelmessung: gesamter Netzbezug abzüglich 200 W) über 2.500 W (siehe „Messwertgeführter PV-Boost“).
 
 Heizung und Warmwasser teilen sich denselben Verdichter und werden elektrisch
 nur einmal bilanziert. Ein zulässiges normales Warmwasser-Zeitfenster benötigt
@@ -593,7 +594,7 @@ Zyklus noch besitzt, bleibt der Auftrag offen. Eine vorhandene externe
 Startsperre bleibt dabei bestehen.
 Ein bestätigter Entzug bleibt für denselben Auftrag bestätigt. Setzt danach
 eine andere Steuerung den Kanal wieder auf den externen Sollwert, etwa
-Preis-Boost, Pre-Dump oder Preis-Pause, auch nach einem Neustart des Energy
+Preis-Boost, Pre-Dump oder Quell-Erholung, auch nach einem Neustart des Energy
 Managers, gilt der PV-Auftrag nicht wieder als offen. Er hält dann weder das
 Ende dieser Steuerung noch einen späteren PV-Boost auf.
 
@@ -619,7 +620,7 @@ Es ist ein kurzzeitiges Betriebsarchiv, kein Langzeit- oder Sicherungsarchiv.
 Die PHP-Datei visualisiert die Daten:
 *   **Live-Werte:** Temperaturen (Vorlauf, Rücklauf, WW, Außen), Leistung, COP (Wirkungsgrad).
 *   **Status:** Zeigt an, ob Verdichter, Heizstab oder Pumpen laufen.
-*   **Steuerung:** Ermöglicht das manuelle Starten eines "Notfall-Boosts" (z.B. um die Batterie vor dem Abend schnell zu leeren).
+*   **Steuerung:** Manueller Boost über **BOOST (AKKU LEEREN)**, Ende über **BOOST STOPPEN** (z. B. um die Batterie vor dem Abend schnell zu leeren).
 
 Zusätzlich zeigt die Oberfläche den rein lesenden Warmwasser-Betriebsfortschritt
 als **WW angefordert**, **WW-Hydraulik aktiv**, **WW-Verdichter läuft**,
@@ -684,10 +685,12 @@ Speicherplanung in einen besseren Arbeitspunkt bringen. Sie braucht deshalb
 immer einen Besitzer, eine Mindestlaufzeit, eine Wiedereinschaltsperre und
 Komfortwächter für Warmwasser, Rücklauf und Außentemperatur.
 
-In V5 ist die alte autonome PV-Pause des Energy Managers standardmäßig
-gesperrt. Langfristig darf Quell-Erholung nur als Auftrag des Storage Managers
-laufen; der Energy Manager setzt dann nur noch Luxtronik-Sollwerte oder
-SG-Ready-/Shelly-Aktoren um.
+Quell-Erholung läuft ausschließlich als Auftrag des Storage Managers. Der
+Energy Manager setzt ihn über Luxtronik-Sollwerte oder SG-Ready-/Shelly-Aktoren
+um und startet keine eigenen Pausen nach Prognose oder Strompreis.
+Endet das Pausensignal an der Luxtronik vor dem Auftrag, setzt die Pause neu an,
+wenn in den nächsten 1,5 Stunden eine PV-Spitze ab `pv_pause_watt` erwartet wird
+und der Speicher mindestens `pv_pause_soc` erreicht hat.
 
 Damit der Pausenmodus fachlich sauber bleibt, muss in der Konfiguration die
 Wärmequelle gesetzt werden. Quell-Erholung ist nur für Sole/Erdreich, Grundwasser oder Direktverdampfung freigegeben.
@@ -830,6 +833,8 @@ Das ist reine Verbindungsverwaltung und keine zusätzliche Regelwirkung:
 erzeugt weder zusätzliche Sollwerte noch zusätzliche FC06-Schreibbefehle.
 
 ### Warmwasser-Sollwerte des Software-Timers
+
+Die Zeitfenster für Warmwasser und Zirkulation stehen als Uhrzeit in der Konfiguration (z. B. 05:30). Das Ende 00:00 bedeutet Mitternacht am Tagesende. Beginnt das Fenster später, als es endet, gilt es über Mitternacht.
 
 Bei aktiviertem Software-Timer gilt innerhalb des Zeitfensters der Normal-Sollwert und außerhalb der Eco-Sollwert. Der Timer hält seinen Sollwert auch nach Erreichen der Temperatur aufrecht; die Wärmepumpe entscheidet mit ihrer eigenen Regelung über den Verdichterbetrieb. Ein freigegebener Boost kann den Sollwert vorübergehend anheben. Anschließend gilt wieder der zum Zeitfenster passende Timer-Sollwert. Eine Absenkung wartet bei einem noch laufenden Warmwasserzyklus auf dessen bestätigtes Ende; Schutzabschaltungen bleiben vorrangig.
 
@@ -1123,8 +1128,9 @@ Tarifaufträge weiterhin. Die Wärmepumpe zählt beim Akku-Netzladen wie jede
 Hauslast zur gemessenen Phasenlast; der Hausanschluss je Phase bleibt
 maßgeblich. Eine reine
 Speicherbelegung beendet einen laufenden Auftrag erst nach dem bestehenden
-Mindestlaufzeitschutz; Inselbetrieb, Nutzer-Aus und Sicherheitsvetos bleiben
-sofort wirksam. An der Notstromreserve gilt der Reserve-Halt als Beleg (siehe
+Mindestlaufzeitschutz; Nutzer-Aus nimmt den Auftrag sofort zurück, ein laufender
+Verdichter behält dabei seine Mindestlaufzeit. Inselbetrieb, Hausanschlussgrenze
+und Gerätefehler bleiben sofort wirksam. An der Notstromreserve gilt der Reserve-Halt als Beleg (siehe
 oben).
 Der Kappungskontext gehört zur selben Live-Stichprobe, ist höchstens zehn
 Sekunden alt und gehört zum Viertelstundenintervall dieser Stichprobe. Ein
@@ -1149,7 +1155,7 @@ Schutzgrenzen bleiben maßgeblich; Lasten werden nicht zusätzlich abgezogen.
 Ein Neustart erteilt ohne erneut gültige Belege keine Freigabe.
 
 Die Außentemperaturgrenze betrifft ausschließlich HZ-Boost-Angebote.
-PV-, Preis- und Hochpreis-Pausen mit abgesenktem Sollwert bleiben davon unberührt.
+Die Quell-Erholung mit abgesenktem Sollwert bleibt davon unberührt.
 
 ### Saisonanzeige
 
@@ -1221,7 +1227,7 @@ Ansicht, zuerst unter „Grundschalter und Automatik“ das WP-Logging einschalt
 | Wert | Hinweis |
 |---|---|
 | Status | zum Beispiel Bereit, Heizen, Warmwasser, Abtauen, Sperrzeit, Störung, Inverter offline |
-| Leistung | elektrische Leistung **ohne Heizstab** |
+| Leistung | elektrische Leistung **ohne Heizstab**; mit eigenem Shelly zusätzlich der Gesamtverbrauch |
 | Wärmeleistung, Leistungszahl | vom Regler **berechnet, nicht geeicht** |
 | Vorlauf, Rücklauf, Warmwasser oben und Soll, Heizungspuffer unten, Außentemperatur | in °C |
 | Betriebszeit des Verdichters | in Stunden |
@@ -1234,8 +1240,31 @@ in der Verbrauchsprognose. Haus und Wärmepumpe ergeben zusammen immer den gemes
 Verbrauch. Speicher- und Wallboxregelung rechnen weiter mit diesem gemessenen
 Gesamtverbrauch und ziehen die Wärmepumpe nicht noch einmal ab.
 
-**Heizstab:** Die Leistung der OVUM enthält den Heizstab nicht. Sein Verbrauch bleibt
-deshalb Teil des Hausverbrauchs, auch im Verlauf und in den Tageswerten.
+**Heizstab:** Die Leistung der OVUM enthält den Heizstab nicht. Ohne eigenen Shelly
+bleibt sein Verbrauch deshalb Teil des Hausverbrauchs, auch im Verlauf und in den
+Tageswerten.
+
+**Gesamtverbrauch mit einem Shelly (optional, experimentell):** Ein Shelly Pro 3EM im
+dreiphasigen Profil kann den gesamten Strom der Wärmepumpe messen, samt Heizstab,
+wenn dieser dahinter angeschlossen ist. Seine Adresse steht im Feld „Shelly für den
+Gesamtverbrauch“ (`wp_power_meter_ip`) unter der Adresse der OVUM. Dann gilt:
+
+- Die Summe des Shelly ist die Leistung der Wärmepumpe in Anzeige, Verlauf,
+  Tageswerten, Verbrauchsprognose und Home Assistant. Sie wird wie bisher genau
+  einmal aus dem Hausverbrauch herausgerechnet.
+- Status, Temperaturen, Wärmeleistung und „Leistung ohne Heizstab“ kommen weiter vom
+  Regler. Die Leistungszahl rechnet weiter mit der Leistung ohne Heizstab, weil auch
+  die Wärmeleistung ohne ihn gilt.
+- Beide Quellen gelten getrennt. Fällt der Regler aus, zählt der Shelly weiter.
+  Liefert der Shelly keinen Wert, ist die Leistung der Wärmepumpe unbekannt; die
+  Leistung ohne Heizstab ersetzt sie nicht.
+- E3DC-Control liest den Shelly alle 10 Sekunden und schaltet ihn nie. Ein Shelly mit
+  Passwort wird nicht gelesen.
+
+Hinter dem Shelly darf kein Verbraucher hängen, den E3DC-Control schon einzeln misst,
+etwa eine Klimaanlage mit eigenem Zähler oder ein eingerichteter Heizstab. Sonst zählt
+er doppelt, und der Hausverbrauch erscheint zu klein. Bleibt das Feld leer, ändert
+sich nichts.
 
 **Ohne gültige Leistung** steht in der Anzeige „Haus inkl. Wärmepumpe“, und der
 Verbrauch bleibt für diese Zeit vollständig beim Haus. Mit einer in E3DC-Control

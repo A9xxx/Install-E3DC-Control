@@ -135,13 +135,13 @@ Wenn du ein Fahrzeug von Hyundai oder Kia besitzt, bietet das System einen eigen
    * `bluelink_password` (Feld **Passwort**): das Passwort des Kontos (Passwortfeld, wird lokal gespeichert),
    * `bluelink_pin` (Feld **PIN**): die PIN des Kontos – optional, nur Ziffern, nur wenn das Konto eine PIN verlangt,
    * `bluelink_brand` (Feld **Marke**): `hyundai` oder `kia`.
-3. Speichern. Der Dienst meldet sich beim nächsten Abruf an; die Anmeldung wird im Prozess gehalten und nur bei Ablauf erneuert, nicht bei jedem Intervall neu ausgeführt. Benutzer und Passwort sind beide erforderlich: Fehlt eines davon, meldet sich der Dienst nicht an und ruft keinen SoC ab; die Schaltfläche „Fahrzeug aufwecken“ wird nicht angeboten, und beim Anstecken an einer openWB Pro wird kein automatischer Abruf beauftragt. Unter Docker startet der Container den Dienst erst, wenn beide Angaben gesetzt sind; nach dem Speichern den Container einmal neu starten.
+3. Speichern. Der Dienst meldet sich beim nächsten Abruf an; die Anmeldung wird im Prozess gehalten und nur bei Ablauf erneuert, nicht bei jedem Intervall neu ausgeführt. Benutzer und Passwort sind beide erforderlich: Fehlt eines davon, meldet sich der Dienst nicht an und ruft keinen SoC ab; die Schaltfläche „Fahrzeug aufwecken“ wird nicht angeboten, und beim Anstecken wird kein automatischer Abruf beauftragt. Unter Docker startet der Container den Dienst erst, wenn beide Angaben gesetzt sind; nach dem Speichern den Container einmal neu starten.
 
 Alternativ stehen dieselben Felder auf der Seite **Wallbox** in der Karte **Fahrzeug Cloud-Integration (Auto SoC)** zur Verfügung.
 
 **Weitere Einstellungen:**
 * `bluelink_vin` (Fahrgestellnummer): eintragen, wenn mehrere Fahrzeuge im Konto sind, damit das richtige Fahrzeug verwendet wird.
-* `bluelink_interval` (Abfrage-Intervall in Minuten, Standard 15, kleinster Wert 5): Empfohlen sind **15 bis 30 Minuten**, um die Abfragelimits des Herstellers einzuhalten und das Fahrzeug nicht unnötig zu belasten. Das reguläre Intervall ruft nur den zwischengespeicherten Fahrzeugstatus der Hersteller-Cloud ab und weckt das Auto nicht auf. Ein Aufwecken erfolgt nur auf Anforderung (Schaltfläche „Fahrzeug aufwecken“) oder automatisch beim Anstecken an einer openWB Pro. Ein Cloud-SoC gilt bis zum eingestellten Intervall plus 5 Minuten als aktuell (mindestens 15 Minuten); danach zeigt die Fahrzeuganzeige ein Warnzeichen, bis die Hersteller-Cloud einen neueren Fahrzeugstand liefert.
+* `bluelink_interval` (Abfrage-Intervall in Minuten, Standard 15, kleinster Wert 5): Empfohlen sind **15 bis 30 Minuten**, um die Abfragelimits des Herstellers einzuhalten und das Fahrzeug nicht unnötig zu belasten. Das reguläre Intervall ruft nur den zwischengespeicherten Fahrzeugstatus der Hersteller-Cloud ab und weckt das Auto nicht auf. Ein Aufwecken erfolgt nur auf Anforderung (Schaltfläche „Fahrzeug aufwecken“) oder automatisch höchstens einmal je Anstecken: an einer openWB Pro, wenn kein brauchbarer Ladestand vorliegt oder die Cloud genau 0 % meldet, an einer E3DC-Wallbox nur bei genau 0 %. Voraussetzung ist ein zugeordnetes Fahrzeug mit Cloud-Anbindung. Meldet die Cloud bei gestecktem Auto plötzlich genau 0 %, obwohl für diese Stecksitzung schon ein höherer Ladestand gilt, rechnet E3DC-Control mit diesem weiter. Bei Pause, Ladepunktsperre oder „Beobachten“ und nach einer Eingabe des Ladestands von Hand wird nicht geweckt. Ein Cloud-SoC gilt bis zum eingestellten Intervall plus 5 Minuten als aktuell (mindestens 15 Minuten); danach zeigt die Fahrzeuganzeige ein Warnzeichen, bis die Hersteller-Cloud einen neueren Fahrzeugstand liefert.
 * `bluelink_car_name`: Anzeigename im Dashboard.
 
 **Wenn die Anmeldung fehlschlägt:**
@@ -157,7 +157,7 @@ Alternativ stehen dieselben Felder auf der Seite **Wallbox** in der Karte **Fahr
 ## Weg 2: EVCC (Über MQTT)
 Wenn du EVCC bereits nutzt, kann dieses System den Auto-SoC an E3DC-Control senden.
 
-**Voraussetzung:** Ein MQTT-Broker. Du kannst den eingebauten Broker im Installer über **Menüpunkt 106 (Lokalen MQTT-Broker installieren)** aktivieren.
+**Voraussetzung:** Ein MQTT-Broker. Den eingebauten Broker richtet der Installer ein: **7) Expertenmenü**, Punkt **47) Lokalen MQTT-Broker (Mosquitto)**.
 
 **Einrichtung:**
 1. Trage in deiner `evcc.yaml` den MQTT-Broker ein:
@@ -193,7 +193,7 @@ Wenn dein Fahrzeug über keine App oder offene Cloud-Schnittstelle verfügt, kan
 2. In der Karte **Fahrzeugzuordnung & Profile** auf der Seite **Wallbox** wird pro Wallbox im Feld **Fahrzeug** das passende Fahrzeug gewählt. Die Auswahl wird automatisch gespeichert; ein separater Button für die Zuordnung ist nicht nötig.
 3. Der aktuelle Ladestand wird vor oder während des Ansteckens in Prozent (%) im Auto abgelesen. In der Karte wird das Fahrzeugprofil gewählt und der Wert bei der passenden Wallbox im Feld **Start-SoC** eingetragen; **Setzen** speichert ihn.
 4. **Fortschreibung:** Das Dashboard speichert diesen Wert. Der im Hintergrund laufende *Wallbox Manager* zählt mit, wie viel Energie (kWh) in das Auto fließt, und **schreibt den SoC daraus automatisch fort**.
-5. Im Dashboard siehst du den errechneten SoC (inkl. 2 Nachkommastellen) mit dem Zusatz `(Manuell)` sowie die dynamische Restladezeit.
+5. Das Dashboard zeigt den fortgeschriebenen Wert gerundet mit Zusatz, etwa „~54 % (geschätzt)“, sowie die Restladezeit.
 6. **Aufgeräumte UI:** In der Fahrzeug-Detailansicht werden für diese manuell berechneten Autos automatisch alle irrelevaten Cloud-Werte (wie 12V Batterie, GPS Standort, Türen & Klappen) komplett ausgeblendet.
 
 ---

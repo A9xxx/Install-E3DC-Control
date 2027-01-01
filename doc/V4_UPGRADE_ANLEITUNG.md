@@ -26,7 +26,7 @@ Verzeichnis der Datei starten:
 sudo /bin/sh ./e3dc-update-bootstrap
 ```
 
-In der Regel sind keine weiteren Angaben nötig. E3DC-Control ermittelt den aktuellen
+In der Regel sind keine weiteren Angaben nötig. Meldet der Auftrag `E3DC-UPD-PATH-004` (keine Installation erkannt), den absoluten Installationsordner anhängen: `sudo /bin/sh ./e3dc-update-bootstrap /absoluter/pfad/zur/installation`. E3DC-Control ermittelt den aktuellen
 veröffentlichten Stand, den Installationsordner, den Installationsbenutzer und
 die Anlagenrolle selbst und arbeitet im Hintergrund. Der Start nennt die Befehle
 für Status und Protokoll; das Terminal kann danach geschlossen werden. Findet

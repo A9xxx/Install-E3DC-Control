@@ -525,7 +525,7 @@ der Reserve, ein laufender Verdichter behält seine Mindestlaufzeit.
 Es gelten die Wiedereinschaltsperre ab
 Verdichterstillstand und, wie beim manuellen Wärmepumpen-Boost, nach jeder
 Rücknahme eine Sperre von mindestens 10 Minuten bzw. `wp_restart_block_min`,
-auch wenn der Verdichter nicht lief. Eine laufende eigene Preis- oder PV-Pause
+auch wenn der Verdichter nicht lief. Eine laufende eigene Quell-Erholung
 übernimmt der Befehl, eine neue beginnt während des Befehls nicht. Eine fremde
 Sperre, etwa ein von außen ausgeschalteter Pause-Kontakt am Shelly, überschreibt
 er nicht; die Diagnose meldet sie. Der Befehl endet frühestens nach dem

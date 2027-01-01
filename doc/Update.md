@@ -5,12 +5,21 @@ Updates werden ausschließlich über den Installer ausgeführt. Ein manuelles
 Nutzerinstallation ist für den regulären Ziel-Updater weder Voraussetzung noch
 Updateautorität.
 
-Der aktuelle Stable-Stand ist `v5.6.7`. Das Dashboard startet ausschließlich
+Der aktuelle Stable-Stand ist `v5.6.8`. Das Dashboard startet ausschließlich
 den root-eigenen Systemjob ohne freie Argumente. Die einzige Ausnahme ist
 die tokengebundene Driftfreigabe. Dieser installiert den neuesten
 veröffentlichten Stable-Stand oder repariert dieselbe Version. Der
 Stable-Versionscheck ist nur eine Anzeige und keine Startfreigabe. Freie Pfade,
 Release-Tags, Neuinstallationen und Rückfälle bleiben im Web gesperrt.
+
+5.6.8 ist ein Funktions- und Korrekturupdate zu 5.6.7 (Klimasteuerung für
+Toshiba, Matter-Signale, Ubuntu 26.04, Wärmepumpe, neue Speicherregelung).
+Bestehende Installationen aktualisieren wie gewohnt über **System Update** bzw.
+das [Docker-Update](#docker-update). Während des Updates kein Fahrzeug
+anstecken. Unter Ubuntu 26.04 dieses Update einmal über die Konsole ausführen,
+falls die Weboberfläche es nicht starten kann. Ein fester Docker-Pin wird
+bewusst auf `E3DC_IMAGE_TAG=v5.6.8` geändert. Einzelheiten stehen in den
+[Release Notes](../RELEASE_NOTES.md).
 
 5.6.7 ist ein Korrektur- und Aufräumupdate zu 5.6.6 (Push-Benachrichtigungen,
 E3DC-Wallbox, neue Speicherregelung). Bestehende Installationen aktualisieren
@@ -376,6 +385,20 @@ Release unter `/run`, und entfernt diesen Arbeitsbereich nach dem Update wieder.
 Scheitert `systemctl daemon-reload`, versucht der Updater es nach kurzer
 Wartezeit einmal erneut und nennt bei einem Abbruch die Ausgabe von systemctl.
 
+### Ubuntu 26.04: abgeschotteter Webserver
+
+Unter Ubuntu 26.04 sperrt der Apache-Dienst des Betriebssystems den Zugriff auf
+sudo. Update, Rechte-Reparatur, Modulinstallation und Dienststeuerung über die
+Weboberfläche scheitern dann, obwohl die Freigaben stimmen; die Regelung läuft
+weiter. Installation und Update erkennen diese Sperre und legen die Zusatzdatei
+`/etc/systemd/system/apache2.service.d/e3dc-control.conf` an. Sie gibt nur die
+sudoers-Dateien, `/proc` und den Schreibzugriff auf den Installationsordner frei;
+die übrige Abschottung und eigene Zusatzdateien bleiben bestehen. Auf Systemen
+ohne diese Sperre entsteht keine Datei.
+
+Ist die Sperre noch wirksam, das Update einmal über die Konsole ausführen (siehe
+Rettungsweg unten). Danach funktioniert die Weboberfläche wieder.
+
 ### Rettungsweg für heterogene Altinstallationen
 
 Für heterogene Altinstallationen wird genau **eine Datei** benötigt:
@@ -622,7 +645,7 @@ bleibt erhalten. War `piguard` nur angehalten, aber beim Systemstart weiter
 aktiviert, läuft er nach dem Update wieder. Ein beim Systemstart deaktivierter
 Watchdog bleibt unverändert; sein venv bleibt erhalten. Manuelles Umrichten
 auf die aktive Umgebung:
-`e3dc-setup`, Menü 15 „Watchdog & Telegram konfigurieren“ →
+`e3dc-setup`, „7) Expertenmenü“ → „15) PV-Wächter (Watchdog) einrichten / reparieren“ →
 „Komplett neu installieren / reparieren“. Die bei diesem
 Wechsel geladenen apt-Pakete bleiben nicht im apt-Cache, pip arbeitet ohne
 Download-Cache.
@@ -1280,8 +1303,8 @@ Wiederherstellung eines verifizierten Datei-Backups der sichere Rückweg.
 Der Normalweg ist der Knopf **System Update** mit eingerichtetem Watchtower
 (siehe unten) oder auf dem Docker-Host `sudo docker compose pull` und
 `sudo docker compose up -d` im Compose-Ordner. Der Knopf steht ab 5.5.0 zur
-Verfügung. Das Update von 5.4.x auf 5.5.0 erfolgt noch über den Host-Weg; ab
-dem nächsten Release genügt der Knopf. Die Schritte stehen in der
+Verfügung. Das Update von 5.4.x auf 5.5.0 erfolgt über den Host-Weg; ab
+5.5.0 genügt der Knopf. Die Schritte stehen in der
 [Docker-Dokumentation](Docker_Dokumentation.md) unter „Übergang von 5.4.x auf
 5.5.0“. Der Host-Helfer bleibt der geprüfte Weg mit automatischem Rückfall und
 ist Pflicht für 5.3.2b-Altbestände sowie für den Rückfall auf ein älteres

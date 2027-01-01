@@ -493,6 +493,10 @@ def _pflichtangabe(abfrage, name):
         print(f"✗ {name} ist Pflicht: Ohne diese Angabe meldet sich E3DC-Control nicht am E3DC an.")
 
 
+# Fester RSCP-Port des E3DC; ein abweichender lässt sich im Config-Editor eintragen.
+_RSCP_PORT = "5033"
+
+
 def verbindung_und_anlage_abfragen():
     """Fragt die Verbindung zum E3DC ab, prüft sie sofort und schlägt Anlagenwerte vor.
 
@@ -500,7 +504,7 @@ def verbindung_und_anlage_abfragen():
     Verbindung oder bei unbekannten Werten bleiben sie leer.
     """
     werte = {
-        "server_ip": "", "server_port": "5033", "user": "", "password": "", "aes": "",
+        "server_ip": "", "server_port": _RSCP_PORT, "user": "", "password": "", "aes": "",
         "speichergroesse": "", "wrleistung": "", "einspeiselimit": "", "forecast1": "",
     }
     print("\n--- VERBINDUNG ZUM E3DC ---\n")
@@ -515,7 +519,6 @@ def verbindung_und_anlage_abfragen():
             if not werte["server_ip"]:
                 print("→ Ohne IP-Adresse: Verbindung später im Browser eintragen.")
                 return werte
-            werte["server_port"] = str(ask("Port", werte["server_port"] or "5033", False) or "5033").strip()
         if "benutzer" in fragen:
             # Enter übernimmt den Vorschlag bzw. die vorige Eingabe; leer bleibt der Benutzer nie.
             werte["user"] = str(ask("E3DC-Benutzer", werte["user"] or _BENUTZER_VORSCHLAG, False) or "").strip()
@@ -598,7 +601,7 @@ def _in_web_konfiguration(cfg, speicherregelung=None):
     return False
 
 
-def create_e3dc_config(headless=False, *, install_path=None, install_user=None):
+def create_e3dc_config(headless=False, *, install_path=None, install_user=None, datei_schon_angeboten=False):
     """Grundkonfiguration: Verbindung prüfen, Anlagenwerte vorschlagen, übrige Werte mit Vorgaben."""
     print("\n=== E3DC-Konfiguration erstellen ===\n")
     config_logger.info("Starte Konfigurations-Wizard.")
@@ -613,8 +616,11 @@ def create_e3dc_config(headless=False, *, install_path=None, install_user=None):
         log_error("create_config", "Konfigurationskontext konnte nicht gebunden werden", exc)
         return False
 
-    # Prüfen ob vorhandene Config kopiert werden soll
-    copy_existing = ask("Möchtest du eine vorhandene e3dc.config.txt kopieren? (j/n)", "n", headless)
+    # Nur fragen, wenn eine Datei da ist und die Installation sie nicht schon angeboten hat.
+    vorhandene = os.path.join(str(authority.get("home_dir") or ""), "Install", "e3dc.config.txt")
+    copy_existing = "n"
+    if not datei_schon_angeboten and os.path.isabs(vorhandene) and os.path.isfile(vorhandene):
+        copy_existing = ask("Vorhandene e3dc.config.txt übernehmen? (j/n)", "n", headless)
 
     if copy_existing and copy_existing.lower() == "j":
         if copy_existing_config(

@@ -35,7 +35,9 @@ sofern sie vorhanden sind:
 
 Zusätzlich werden passende systemd-Unit-Dateien, Installer-Cronjobs,
 Web-sudoers-Freigaben und Webdateien unter `/var/www/html` entfernt bzw.
-bereinigt.
+bereinigt. Hat E3DC-Control unter Ubuntu 26.04 die Apache-Zusatzdatei
+`/etc/systemd/system/apache2.service.d/e3dc-control.conf` angelegt, wird auch sie
+entfernt und Apache neu gestartet; eigene Zusatzdateien bleiben.
 
 ## Was manuell zu prüfen ist
 

@@ -2,7 +2,7 @@
 
 Diese Anleitung fasst die schnellsten Schritte zusammen, um E3DC-Control auf einem frischen Raspberry Pi OS (oder ähnlichem Debian-System) zu installieren.
 
-Aktueller Stable-Stand: `v5.6.7`.
+Aktueller Stable-Stand: `v5.6.8`.
 
 Was sich in den einzelnen Versionen geändert hat, steht in den
 [Release Notes](../RELEASE_NOTES.md) und im [Changelog](../CHANGELOG.md).
@@ -72,7 +72,6 @@ Beide Passwörter notieren; der Installer fragt sie im nächsten Schritt ab.
 Bei einer neuen Installation fragt der Installer nach der Auswahl **„1 Installation / Update“** die Verbindung zum E3DC ab und zum Schluss, ob die Speicherregelung gleich arbeiten soll:
 
 - IP-Adresse des E3DC (steht in der Geräteliste des Routers),
-- Port (Vorschlag 5033 in eckigen Klammern; Enter übernimmt ihn),
 - E3DC-Benutzer (Vorschlag `local.user` in eckigen Klammern; Enter übernimmt ihn, ohne local.user-Feld die E-Mail des E3DC-Portals eintragen),
 - Passwort dazu (das local.user-Passwort aus Schritt 3 bzw. das Passwort des E3DC-Portals),
 - RSCP-Passwort (AES-Passwort) aus Schritt 3.
@@ -346,7 +345,7 @@ Hauptcontainer auch bei laufendem Watchtower ausgenommen. Einzelheiten stehen
 in der [Docker-Dokumentation](Docker_Dokumentation.md), Abschnitt „Updates:
 Weboberfläche, Host und Watchtower“.
 
-**Docker-Rückfall von v5.6.7 auf den veröffentlichten Docker-Rollback-Root:**
+**Docker-Rückfall von v5.6.8 auf den veröffentlichten Docker-Rollback-Root:**
 
 Der aktuelle Host-Updater ist für die private Rückmigration zwingend. Aus
 Bridge zuerst dieselbe aktuelle Runtime-Version im Hostprofil neu aufbauen

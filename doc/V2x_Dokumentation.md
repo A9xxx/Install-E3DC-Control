@@ -1,10 +1,10 @@
 # V2H/V2G-Telemetrie (read-only)
 
-E3DC-Control erkennt negative Wallboxleistung als bidirektionalen Energiefluss und stellt diesen Zustand im Dashboard und über die lokale Telemetrie dar. Die Integration ist derzeit ausschließlich lesend: Sie startet oder stoppt keine Entladung, ändert keine Wallboxleistung, schaltet keine Phasen und betätigt weder CP noch ein Schütz.
+E3DC-Control erkennt negative Wallboxleistung als bidirektionalen Energiefluss und gibt diesen Zustand über MQTT aus. Die Integration ist derzeit ausschließlich lesend: Sie startet oder stoppt keine Entladung, ändert keine Wallboxleistung, schaltet keine Phasen und betätigt weder CP noch ein Schütz.
 
 ## Anzeige und Grenzwerte
 
-Bei erkanntem Energiefluss vom Fahrzeug zum Haus zeigt das Dashboard den V2H/V2G-Zustand und die Flussrichtung an. Mit `v2h_enable=1` wird zusätzlich die lokale Grenzwertauswertung aktiviert:
+Auf den Seiten von E3DC-Control erscheinen dazu keine Hinweise. Im Config-Editor, Abschnitt **Fahrzeug**, Aufklapper **V2H/V2G-Telemetrie**, aktiviert der Schalter **V2H/V2G-Einschätzung über MQTT senden** (`v2h_enable`) die Grenzwertauswertung, deren Ergebnis über MQTT hinausgeht:
 
 - `v2h_min_soc` ist die Warnschwelle für den Fahrzeug-SoC.
 - `v2h_bat_soc_limit` ist die Warnschwelle für den Haus-Speicher-SoC.

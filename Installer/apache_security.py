@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shlex
 import stat
+import subprocess
 import tempfile
 import urllib.error
 import urllib.request
@@ -44,6 +45,8 @@ RUNTIME_PROBE_URLS = (
     "http://127.0.0.1/e3dc.wallbox.txt",
     "http://127.0.0.1/e3dc.wallbox.out",
 )
+SUDO_ACCESS_DROPIN = Path("/etc/systemd/system/apache2.service.d/e3dc-control.conf")
+SUDOERS_PATHS = frozenset({"/etc/sudoers", "/etc/sudoers.d"})
 LEGACY_HISTORY_PROBE_URL = (
     "http://127.0.0.1/history_backups/.e3dc-security-probe"
 )
@@ -503,6 +506,95 @@ def apache_runtime_paths_protected() -> bool:
         if status != 403:
             return False
     return True
+
+
+def _run_argv(argv, *, timeout: int = 30):
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def _apache_inaccessible_paths(run) -> list[str]:
+    result = run(
+        ["/usr/bin/systemctl", "show", "--property=InaccessiblePaths", "--value", "apache2.service"],
+        timeout=30,
+    )
+    return str(result.stdout or "").split() if result.returncode == 0 else []
+
+
+def _sudoers_locked(paths: list[str]) -> bool:
+    return any(path.lstrip("-+") in SUDOERS_PATHS for path in paths)
+
+
+def ensure_apache_sudo_access(install_root, run=_run_argv) -> list[str]:
+    """Lässt sudo aus der Weboberfläche zu, wenn die Apache-Unit es sperrt.
+
+    Betrifft Distributionen, deren apache2.service die sudoers-Dateien ausblendet
+    (Ubuntu 26.04). Ohne diese Sperre geschieht nichts. Der Aufrufer startet
+    Apache danach ohnehin; ein Fehlschlag ist nur eine Warnung.
+    """
+
+    try:
+        paths = _apache_inaccessible_paths(run)
+        if not _sudoers_locked(paths):
+            return []
+        remaining = " ".join(path for path in paths if path.lstrip("-+") not in SUDOERS_PATHS)
+        root = str(install_root).replace("%", "%%")
+        payload = (
+            "# Von E3DC-Control verwaltet; die Deinstallation entfernt diese Datei.\n"
+            "[Service]\n"
+            "# Alle gesperrten Pfade außer den sudoers-Dateien bleiben gesperrt.\n"
+            "InaccessiblePaths=\n"
+            + (f"InaccessiblePaths={remaining}\n" if remaining else "")
+            + "# Die Launcher lesen /proc/sys/kernel/random.\n"
+            "ProcSubset=all\n"
+            "# Nur die Installation, nicht das übrige /home.\n"
+            f'ReadWritePaths="-{root}"\n'
+        )
+        SUDO_ACCESS_DROPIN.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        descriptor, staged = tempfile.mkstemp(prefix=".e3dc-", dir=SUDO_ACCESS_DROPIN.parent)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                os.fchmod(handle.fileno(), 0o644)
+            os.replace(staged, SUDO_ACCESS_DROPIN)
+        finally:
+            Path(staged).unlink(missing_ok=True)
+        reloaded = run(["/usr/bin/systemctl", "daemon-reload"], timeout=60)
+        if reloaded.returncode == 0 and not _sudoers_locked(_apache_inaccessible_paths(run)):
+            print("[OK] Apache-Abschottung für die Systemfunktionen der Weboberfläche angepasst.")
+            return []
+        reason = "die Sperre ist weiterhin wirksam"
+    except (OSError, subprocess.SubprocessError) as exc:
+        reason = type(exc).__name__
+    return [
+        "Apache sperrt sudo für die Weboberfläche, und die Zusatzdatei "
+        f"{SUDO_ACCESS_DROPIN} wirkt nicht ({reason}). Update, Rechte-Reparatur und "
+        "Dienststeuerung sind nur über die Konsole möglich."
+    ]
+
+
+def remove_apache_sudo_access(run=_run_argv) -> list[str]:
+    """Entfernt nur die eigene Zusatzdatei; Dateien des Betreibers bleiben."""
+
+    if not os.path.lexists(SUDO_ACCESS_DROPIN):
+        return []
+    try:
+        SUDO_ACCESS_DROPIN.unlink()
+        try:
+            SUDO_ACCESS_DROPIN.parent.rmdir()
+        except OSError:
+            pass  # Weitere Zusatzdateien gehören dem Betreiber.
+        if all(
+            run(argv, timeout=60).returncode == 0
+            for argv in (
+                ["/usr/bin/systemctl", "daemon-reload"],
+                ["/usr/bin/systemctl", "try-restart", "apache2.service"],
+            )
+        ):
+            return []
+        reason = "systemctl"
+    except (OSError, subprocess.SubprocessError) as exc:
+        reason = type(exc).__name__
+    return [f"Apache-Zusatzdatei nicht vollständig zurückgebaut ({reason}): {SUDO_ACCESS_DROPIN}"]
 
 
 def ensure_apache_runtime_path_protection(

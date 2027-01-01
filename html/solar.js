@@ -13406,54 +13406,34 @@ function updateWallboxControlStatus(data) {
     });
 }
 
+// Klartext des Ladepunkts aus dem Status; ohne ihn bleibt es beim gemessenen Zustand.
+function wallboxPlainStatus(data, wbId) {
+    const row = (Array.isArray(data?.wb_details) ? data.wb_details : []).find(item => Number(item?.id) === Number(wbId));
+    const text = String(row?.plain_text || '').trim();
+    if (!text) return null;
+    const colors = {success: 'text-success', warning: 'text-warning-emphasis', danger: 'text-danger', secondary: 'text-muted'};
+    return {text, hint: String(row.plain_hint || '').trim(), code: String(row.plain_code || ''),
+        className: colors[row.plain_level] || 'text-body'};
+}
+
 function updateWallboxCoreStatus(data) {
     const details = Array.isArray(data?.wb_details) ? data.wb_details : [];
-    const errors = new Map([
-        ['electrical_limit', 'Grenze am Hausanschluss oder Ladepunkt erreicht.'],
-        ['device_limit', 'Höchststrom der Ladestation erreicht.'],
-        ['data_timeout', 'Messdaten oder Ladebudget fehlen.'],
-        ['budget_timeout', 'Gültiges Ladebudget fehlt.'],
-        ['soc_unknown', 'Ladestand des Hausspeichers nicht verfügbar.'],
-        ['limits_unknown', 'Gerätegrenzen oder Phasen nicht verfügbar.'],
-        ['native_disabled_charging', 'Ladepunkt lädt trotz Sperre.'],
-        ['native_start_ineffective', 'Ladepunkt reagiert nicht auf die Freigabe.'],
-        ['native_stop_ineffective', 'Stoppwirkung am Ladepunkt prüfen.']
-    ]);
     document.querySelectorAll('[data-wallbox-core-status]').forEach(el => {
-        const detail = details.find(row => Number(row?.id) === Number(el.dataset.wallboxCoreStatus));
-        const reason = detail?.simple_core_active === true ? detail.simple_core_reason : null;
-        const diagnosis = detail?.simple_core_data_diagnostics;
-        const pvPartsUnknown = reason === 'data_timeout' && detail.simple_core_state === 'protection'
-            && diagnosis?.budget_pv_source === 'source_parts_unknown'
-            && diagnosis.source === 'pv' && diagnosis.share_w === null
-            && diagnosis.live_valid === true && diagnosis.status_valid === true
-            && diagnosis.budget_valid === true && diagnosis.budget_stale === false
-            && diagnosis.budget_timeout === false
-            && (diagnosis.mode !== 4 || diagnosis.soc_valid === true);
-        const vehicleWaiting = reason === 'vehicle_wait';
-        const houseLimit = reason === 'electrical_limit' && detail.simple_core_limit_cause === 'house_connection';
-        const unknownLimit = reason === 'electrical_limit' && detail.simple_core_limit_cause === 'unknown';
-        const sentence = pvPartsUnknown ? ''
-            : vehicleWaiting ? 'Fahrzeug lädt nicht. Das Ladeangebot bleibt bestehen.'
-            : houseLimit ? (detail.simple_core_action === 'set_current'
-                ? (detail.simple_core_battery_note === true
-                    ? 'Grenze am Hausanschluss erreicht – der Akku lädt mit Vorrang aus dem Netz. Ladestrom absenken.'
-                    : 'Grenze am Hausanschluss erreicht. Ladestrom absenken.')
-                : 'Grenze am Hausanschluss erreicht. Ladung beenden.')
-            : unknownLimit ? 'Elektrischer Rahmen begrenzt den Ladestrom.'
-            : (errors.get(reason) || '');
-        const label = pvPartsUnknown ? 'Wartet auf PV-Aufteilung'
-            : vehicleWaiting ? 'Wartet'
-            : houseLimit ? 'Hausanschluss'
-            : reason === 'electrical_limit' || reason === 'device_limit' ? 'Begrenzung' : sentence ? 'Störung' : '';
+        const wbId = el.dataset.wallboxCoreStatus;
+        const plain = wallboxPlainStatus(data, wbId);
+        // Sperre, Pause und Not-Aus haben auf der Seite einen eigenen Hinweis.
+        const shown = plain && !['locked', 'manual_pause', 'emergency_stop'].includes(plain.code) ? plain : null;
+        const sentence = shown ? shown.text : '';
+        const hint = shown ? shown.hint : '';
         const sentenceNode = el.querySelector('[data-wallbox-core-sentence]');
-        const stateNode = el.querySelector('[data-wallbox-core-state]');
+        const hintNode = el.querySelector('[data-wallbox-core-hint]');
         // Gleiche Meldungen lösen bei weiteren Live-Abrufen keine neue Ansage aus.
         if (sentenceNode.textContent !== sentence) sentenceNode.textContent = sentence;
-        if (stateNode.textContent !== label) stateNode.textContent = label;
-        el.title = pvPartsUnknown ? 'Nachts oder in der Dämmerung fehlt die Aufteilung der PV-Leistung; es wird nicht geladen.' : '';
-        el.hidden = !label;
-        const mapping = el.parentElement.querySelector('[data-wallbox-phase-mapping="' + el.dataset.wallboxCoreStatus + '"]');
+        if (hintNode.textContent !== hint) hintNode.textContent = hint;
+        sentenceNode.className = 'fw-bold ' + (shown ? shown.className : '');
+        el.hidden = !sentence;
+        const detail = details.find(row => Number(row?.id) === Number(wbId));
+        const mapping = el.parentElement.querySelector('[data-wallbox-phase-mapping="' + wbId + '"]');
         if (mapping) {
             mapping.textContent = detail?.phase_mapping_hint || '';
             mapping.hidden = !mapping.textContent;
@@ -14006,6 +13986,7 @@ function processLiveData(data) {
                 const suffix = id === 'wb' ? '' : '2';
                 const reason = String(observation?.reason || 'Messwert fehlt');
                 $(`#val-wb${suffix}`).text('--');
+                $(`#wb${suffix}-status-hint`).text('').prop('hidden', true);
                 $(`#wb${suffix}-status`).text(data[id + '_status_valid'] === false ? 'Status unbekannt' : (data[id + '_charging'] === true ? 'Lädt · Messung unbekannt' : (data[id + '_plug'] === true ? 'Verbunden · Messung unbekannt' : 'Messung unbekannt'))).attr('title', reason);
                 const part = [p1, p2, p3].map((value, index) => Number.isFinite(value) ? 'L' + (index + 1) + ': ' + value + ' W' : null).filter(Boolean);
                 $('#wb' + suffix + '-details').text([observation?.hint || 'Keine frischen Messwerte', ...part].join(' · ')).attr('title', reason).show();
@@ -14068,17 +14049,16 @@ function processLiveData(data) {
             }
 
             const statusEl = $(`#wb${wbId}-status`);
-            statusEl.removeAttr('title');
-            if (power > 0) {
-                let t = `Lädt${phText}`;
-                if (mode !== undefined && mode !== 0 && mode !== null) t += ` | Mode ${mode}`;
-                statusEl.text(t);
-            }
+            const hintEl = $(`#wb${wbId}-status-hint`);
+            const plain = power < 0 ? null : wallboxPlainStatus(data, wbId || 1);
+            hintEl.text(plain ? plain.hint : '').prop('hidden', !(plain && plain.hint));
+            statusEl.removeAttr('title').removeClass('text-muted text-body text-success text-warning-emphasis text-danger')
+                .addClass(plain ? plain.className : 'text-muted');
+            if (plain) statusEl.text(plain.text + (power > 0 ? phText : ''));
+            else if (power > 0) statusEl.text(`Lädt${phText}`);
             else if (power < 0) statusEl.html(`<span class="text-success fw-bold"><i class="fas fa-bolt"></i> V2H Entladen</span>`);
             else if (isLocked || (observation && data[`${id}_plug`] === true)) {
-                let t = `Verbunden`;
-                if (mode !== undefined && mode !== 0 && mode !== null) t += ` | Mode ${mode}`;
-                statusEl.text(t);
+                statusEl.text('Verbunden');
             }
             else if (observation && data[`${id}_plug`] === null) statusEl.text('Steckstatus unbekannt');
             else statusEl.text('Bereit');

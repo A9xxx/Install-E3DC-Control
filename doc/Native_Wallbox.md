@@ -12,13 +12,14 @@ Aktor, Anti-Flattern, Akkustützung nach Korridorlage) stehen in
 
 * **Multi-Wallbox:** WB1 und WB2 werden getrennt gelesen, angezeigt und
   budgetiert.
-* **Klare Nutzer-Modi:** `Aus / autonom`, `PV-Kurve ruhig`, `Grundladung stabil`,
+* **Klare Nutzer-Modi:** `Nur beobachten` (intern `Aus`), `PV-Kurve ruhig`, `Grundladung stabil`,
   `PV + Akku bis Untergrenze`, `Sofort bis Preislimit` und `Akku bis Abfahrt`.
-* **Geplantes Netzladen:** Slotladen funktioniert in allen aktiven Modi und
+* **Geplantes Netzladen:** Slotladen funktioniert in allen aktiven Modi außer
+  `Akku bis Abfahrt` (dort bleibt Netzladen gesperrt, ein Ladeplan entfällt) und
   ignoriert das Wallbox-Preislimit, weil die Preislogik bereits in der
-  Slot-Auswahl steckt. Im Modus `Aus` ist geplantes Laden gesperrt.
+  Slot-Auswahl steckt. In `Nur beobachten` ist geplantes Laden gesperrt.
 * **Fahrzeugzuordnung:** Pro Wallbox wird ein Fahrzeug automatisch gespeichert;
-  der manuelle Start-SoC wird über **SoC setzen** geschrieben.
+  der manuelle Start-SoC wird im Feld **Start-SoC** mit **Setzen** geschrieben.
 * **Bestätigter Fahrzeug-SoC:** Ziel-SoC, Restladezeit und `Auto voll` nutzen
   nur SoC-Werte aus Wallbox/openWB, Bluelink/MQTT oder bewusster manueller
   Eingabe. Ein frisch beobachteter openWB-Wert kann ab 5.4.5a mit Quelle und
@@ -44,12 +45,12 @@ Aktor, Anti-Flattern, Akkustützung nach Korridorlage) stehen in
 
 | Modus | Zweck |
 |---|---|
-| `Aus` | NGNA: E3DC-Control beobachtet nur. Eine Standardfreigabe wird nur einmalig nach bewusstem Wechsel auf `Aus` in der WebUI gesendet. |
+| `Nur beobachten, E3DC regelt` bzw. `Nur beobachten, Wallbox regelt` (intern `Aus`) | E3DC-Control beobachtet nur; die Box bzw. der E3DC regelt selbst und kann weiter laden. Eine Standardfreigabe wird nur einmalig nach bewusstem Wechsel in diesen Modus gesendet. |
 | `PV-Kurve ruhig` | E3DC-Control lädt aus PV-Überschuss entlang der Speicher-Ladekurve mit Hysterese. Der Hausspeicher ist keine Ladequelle für das Fahrzeug. Das Wolkenkontingent gilt nur unterhalb des Kurvenkorridors. Unter dem Korridor erhält die Wallbox den reinen PV-Überschuss. Details stehen in `V4_Konfiguration_und_Regelung.md`, Abschnitt „Akkustützung der Wallbox in `PV-Kurve ruhig` nach Korridorlage“. |
 | `Grundladung stabil` | Hält eine ruhige Grundladung, solange das Speicherziel laut Planung erreichbar bleibt. |
-| `PV + Akku bis Untergrenze` | Nutzt PV und oberhalb der Hausakku-Untergrenze zusätzlich den Speicher. In der Haltezone direkt über der Untergrenze folgt die Wallbox dem PV-Rahmen des Speichers; der Akku überbrückt bis zum normalen Unterdeckungsstopp ohne eigenes Energiekonto. Reicht die PV unter den Speicher- und belegten Fahrzeug-Leistungsgrenzen nicht für Akku und geeignete Fahrzeuge, endet die heutige PV-Kurve bei wbminSoC, auch bei Prognose auf 100%. Bedarf 0 lässt das normale Ziel bestehen; unbekannter Bedarf zählt nach bestätigter Ladung weiter, nur am selben Kurventag und in derselben Steck-Episode; nach 60 Minuten unter 300 W bei ausreichendem PV- und Stromangebot endet dieser Beleg. Unterbrechungen bis zwei Minuten pausieren die Uhr; längere setzen sie zurück. Das gilt für alle Wallboxen (geregelt und beobachtet), in Aus nur mit „Nur beobachten, Speicher oberhalb Hausreserve freigegeben“. Zur normalen Kurve ab 110 %, zurück unter 100 %; jede Wahl hält etwa 15 Minuten. Bestätigtes Abstecken und Pause wirken ab dem nächsten Planlauf; relevante Änderungen lösen nach 60 Sekunden stabilem Zustand neu aus. Folgetage und Netzladeziele bleiben normal. Details stehen in `Ladekurve_Berechnung.md`, Abschnitt „Abendziel bei PV + Akku“. Ist die Untergrenze erreicht und trägt das PV-Budget dieser Wallbox die Mindestleistung der aktuellen Phasenzahl nicht, wird eine laufende Ladung bei dieser Phasenzahl auf den Mindeststrom gesetzt (ohne PV sofort, bei noch anliegendem PV nach 20 s Bestätigung) und nach einem Durchlauf des Wh-Kontos gestoppt; eine dreiphasig ladende openWB Pro wechselt stattdessen auf 1p, wenn das PV-Budget das 1p-Minimum trägt. Laden mehrere Wallboxen, wird diese Wallbox ohne Netzbezug zuerst abgesenkt, sofern sie selbst über ihrer Zuteilung lädt; deckt ihre Zuteilung die tatsächliche Ladeleistung, lädt sie weiter. Netzbezug und ein laufender Phasenwechsel einer anderen Wallbox haben Vorrang. |
+| `PV + Akku bis Untergrenze` | Nutzt PV und oberhalb der Hausakku-Untergrenze zusätzlich den Speicher. In der Haltezone direkt über der Untergrenze folgt die Wallbox dem PV-Rahmen des Speichers; der Akku überbrückt bis zum normalen Unterdeckungsstopp ohne eigenes Energiekonto. Reicht die PV unter den Speicher- und belegten Fahrzeug-Leistungsgrenzen nicht für Akku und geeignete Fahrzeuge, endet die heutige PV-Kurve bei wbminSoC, auch bei Prognose auf 100%. Bedarf 0 lässt das normale Ziel bestehen; unbekannter Bedarf zählt nach bestätigter Ladung weiter, nur am selben Kurventag und in derselben Steck-Episode; nach 60 Minuten unter 300 W bei ausreichendem PV- und Stromangebot endet dieser Beleg. Unterbrechungen bis zwei Minuten pausieren die Uhr; längere setzen sie zurück. Das gilt für alle Wallboxen (geregelt und beobachtet), in `Nur beobachten` nur mit „PV + Akku (Speicher oberhalb Hausreserve)“. Zur normalen Kurve ab 110 %, zurück unter 100 %; jede Wahl hält etwa 15 Minuten. Bestätigtes Abstecken und Pause wirken ab dem nächsten Planlauf; relevante Änderungen lösen nach 60 Sekunden stabilem Zustand neu aus. Folgetage und Netzladeziele bleiben normal. Details stehen in `Ladekurve_Berechnung.md`, Abschnitt „Abendziel bei PV + Akku“. Ist die Untergrenze erreicht und trägt das PV-Budget dieser Wallbox die Mindestleistung der aktuellen Phasenzahl nicht, wird eine laufende Ladung bei dieser Phasenzahl auf den Mindeststrom gesetzt (ohne PV sofort, bei noch anliegendem PV nach 20 s Bestätigung) und nach einem Durchlauf des Wh-Kontos gestoppt; eine dreiphasig ladende openWB Pro wechselt stattdessen auf 1p, wenn das PV-Budget das 1p-Minimum trägt. Laden mehrere Wallboxen, wird diese Wallbox ohne Netzbezug zuerst abgesenkt, sofern sie selbst über ihrer Zuteilung lädt; deckt ihre Zuteilung die tatsächliche Ladeleistung, lädt sie weiter. Netzbezug und ein laufender Phasenwechsel einer anderen Wallbox haben Vorrang. |
 | `Sofort bis Preislimit` | E3DC-Control bietet bei ausreichender Leistung sofort PV und Hausspeicher bis zur Hausakku-Untergrenze an. Das Preislimit gilt für spontanen Netzstrom. Ladepläne und bestätigte Marktfreigaben haben eine eigene Netzfreigabe. Mit der neuen Speicherregelung (experimentell) lädt die Wallbox außerhalb ihres Netzfensters beim Hausspeicher wie `PV-Kurve ruhig` (Sonne und Wolkenkontingent, kein Akkustart); bei zwei Wallboxen gilt das Akkurecht je Wallbox nach ihrem eigenen Modus. |
-| `Akku bis Abfahrt` | Lädt im Freigabefenster vor der Abfahrtszeit aus PV und Hausspeicher bis zur Hausakku-Untergrenze `wbminsoc`; Netzladen bleibt gesperrt. Gestoppt wird bei erreichter Abfahrtszeit und bei vollem Fahrzeug; an der Untergrenze kann mit ausreichendem PV-Anteil weitergeladen werden. Abfahrtszeit `wb<n>_battery_departure_time` (Standard `06:30`), Fenster `wb<n>_battery_departure_window_h` (Standard 3 h, 1–36 h). |
+| `Akku bis Abfahrt` | Lädt im Freigabefenster vor der Abfahrtszeit aus PV und Hausspeicher bis zur Hausakku-Untergrenze `wbminsoc`; Netzladen bleibt gesperrt (Ausnahme: eigens eingeschalteter Negativpreis-Boost für die Wallbox), ein Netz-Ladeplan entfällt. Gestoppt wird bei erreichter Abfahrtszeit und bei vollem Fahrzeug; an der Untergrenze kann mit ausreichendem PV-Anteil weitergeladen werden. Abfahrtszeit `wb<n>_battery_departure_time` (Standard `06:30`), Fenster `wb<n>_battery_departure_window_h` (Standard 3 h, 1–36 h). |
 
 ## Phasenerkennung an einer festen Wallbox
 
@@ -223,6 +224,8 @@ Eine neue Anlage beginnt mit „Keine Wallbox“ und zeigt weder Wallbox noch
 Wallbox-Warnung. Auch eine E3/DC-Wallbox wird einmal unter „Wallbox 1“ ausgewählt.
 Gespeicherte Einstellungen bleiben unverändert. Läuft die Wallbox-Regelung schon
 ohne gespeicherten Typ, schlägt der Config-Editor weiterhin „E3/DC automatisch“ vor.
+Der ältere Eintrag „E3/DC“ aus früheren Versionen bleibt gültig und lädt wie
+„automatisch“, auch aus dem Netz. Umstellen ist nicht nötig.
 
 Wichtige Felder:
 
@@ -246,10 +249,7 @@ wb_openwb_auto_discovery = 1
 wb_openwb_auto_role_enable = 1
 wb_openwb_command_fail_limit = 3
 wb_openwb_command_block_s = 300
-wb_openwb_start_cp_retries = 3   # openWB Pro: derzeit ohne Wirkung, der Regelkern sendet beim Start keinen Weckimpuls
 openwb_pro_start_hold_s = 180    # openWB Pro Startfenster: 60..600 s, ungültig -> 180
-openwb_pro_start_retry_cycle_s = 300  # openWB Pro: derzeit ohne Wirkung, siehe oben
-openwb_pro_start_cp_grace_s = 60 # openWB Pro: derzeit ohne Wirkung, siehe oben
 wb_openwb_start_retry_s = 45     # openWB/openWB Pro: Mindestabstand für Start-Wiederholungen; wirksam mindestens 30 s.
 openwb_pro_start_reject_timeout_s = 120  # openWB Pro: Mindestalter eines unbeantworteten Startangebots (wirksam mindestens 60 s); der Start-Reject-Latch verlangt zusätzlich eine vollständige Start-Episode und frischen SoC am Ziel.
 openwb_pro_start_grace_s = 60    # openWB Pro: Annahmefrist eines frischen Startangebots; in dieser Zeit erzeugt ein Budget-Einbruch kein 0 A. Im haltenden Startfenster ohne zusätzliche Wirkung.
@@ -278,6 +278,18 @@ bei Festpreis, Octopus Heat und Spezialtarif in Stunden mit niedrigem Börsenpre
 ein hoher Börsenpreis zählt mit höchstens 5 ct/kWh Aufschlag. Bei dynamischem
 Tarif bestimmt allein der Tarifpreis die Reihenfolge: Der Schalter ist dort
 ausgeblendet, der gespeicherte Wert bleibt erhalten und hat keine Wirkung.
+
+Der Plan wählt nur laufende und kommende Viertelstunden. Rechnet er während des
+Ladens mit einem neuen Ladestand neu, verteilt er den Rest auf die verbleibende
+Zeit bis „Fertig bis“, auch bei einer Uhrzeit mit Minuten.
+
+Das Fenster 00:00 bis 23:59 gilt wie „Kein Zeitfenster“: Der Plan nimmt die
+günstigsten Viertelstunden ohne feste Fertig-Uhrzeit, auch erst am nächsten Tag.
+Soll das Auto zu einer bestimmten Zeit voll sein, gehört diese Uhrzeit in
+„Fertig bis“. Mit „Täglich wiederholen“ bleibt es ein Fenster je Kalendertag.
+
+In der einfachen Ansicht speichert die Fahrzeugauswahl sofort und übernimmt
+Akkugröße, Ladeleistung und Ladeziel des gewählten Fahrzeugs.
 
 „Sofort bis Preislimit“ legt in beiden Ansichten keinen Ladeplan an.
 Ohne echten Ladeplan oder bestätigte Marktfreigabe ist Netzstrom nur bis zum
@@ -358,7 +370,7 @@ zur Regelbasis, wenn er frisch bestätigt ist:
 
 * die Wallbox oder openWB/openWB Pro meldet den SoC,
 * Bluelink oder ein konfiguriertes MQTT-Topic liefert den Fahrzeug-SoC,
-* der Nutzer trägt den aktuellen Wert ein und klickt **SoC setzen**.
+* der Nutzer trägt den aktuellen Wert im Feld **Start-SoC** ein und klickt **Setzen**.
 
 Alte Startwerte, einfache Profilwerte und Werte aus einer beendeten Session
 werden nicht als Regelwert fortgeschrieben. Ein frisch beobachteter openWB-SoC
@@ -369,16 +381,23 @@ wird die SoC-Regelsession geschlossen; nach erneutem Anstecken bleibt sie ohne
 neue Bestätigung gesperrt. Laden nach PV, Mindestleistung, Preisfenster oder
 kWh-Ziel bleibt möglich.
 
-E3DC-Control verwendet bei gestecktem, ruhendem Fahrzeug den letzten gültigen
-Cloud-Ladestand dieser Stecksitzung auch nach Ablauf der Abruffrist. Der Wert
-gilt für den Ladeplan und für das Ziel im Modus „Akku bis Abfahrt“. Das
-Protokoll nennt die Uhrzeit des Cloudwerts. E3DC-Control beendet das Halten
-beim Abstecken oder bei erkannter Ladung und übernimmt einen neueren gültigen
-Cloudwert. Bei einer nativen E3DC-Wallbox erkennt E3DC-Control die Ladung
-auch am bestätigten Zuwachs der Sitzungsenergie: Mehr als 20 Wh seit dem
-Cloudwert genügen, auch wenn das Ladebit und die gemessene Leistung noch
-keine Ladung melden. Ein ungültiger oder unplausibler Cloudwert (außerhalb
-von 0 bis 100 %) gilt nie.
+E3DC-Control verwendet bei gestecktem Fahrzeug den letzten gültigen
+Cloud-Ladestand dieser Stecksitzung auch nach Ablauf der Abruffrist. Lädt das
+Auto, rechnet E3DC-Control die geladene Energie mit der eingestellten
+Akkukapazität und dem Lade-Wirkungsgrad dazu. Der Wert gilt für den Ladeplan
+und für das Ladeziel. Das Protokoll nennt die Uhrzeit des Cloudwerts.
+
+Die Schätzung wirkt bis 20 Prozentpunkte über dem letzten Cloudwert. Darüber
+ist sie nur noch Anzeige, und der Ladestand gilt für die Regelung als
+unbekannt, bis die Cloud einen neuen Wert meldet. Ohne eingestellte
+Akkukapazität gilt der letzte Stand nur bis zum Ladebeginn.
+
+Ein neuerer gültiger Cloudwert ersetzt die Schätzung, Abstecken beendet sie.
+Ein ungültiger oder unplausibler Cloudwert (außerhalb von 0 bis 100 %) gilt
+nie.
+
+Ein von Hand eingetragener Ladestand gilt 36 Stunden. Lädt das Auto in dieser
+Zeit, rechnet E3DC-Control die geladene Energie dazu.
 
 Fehlt bei aktiver Zielplanung ein bestätigter Fahrzeug-SoC, plant der Ladeplaner
 konservativ mit 0 % (volle Energiemenge bis zum Ziel). Die geplanten Ladefenster,
@@ -781,7 +800,7 @@ Pfad bewährt:
   genauso aus. Die Einstellungen `openwb_pro_automatic_start_cp_enable`,
   `openwb_pro_start_cp_grace_s`, `openwb_pro_start_wakeup_delay_s`,
   `openwb_pro_start_retry_cycle_s` und `wb_openwb_start_cp_retries` bleiben
-  gespeichert, wirken derzeit aber nicht. Die kurze CP-Unterbrechung gehört
+  gespeichert, wirken aber nicht und stehen nicht mehr im Config-Editor. Die kurze CP-Unterbrechung gehört
   nur zur Gerätesequenz des Phasenwechsels.
 * **Neustart der openWB Pro:** Startet die openWB Pro selbst neu, etwa nach
   einem Stromausfall oder einem manuellen Neustart, gilt bis zur ersten
@@ -808,10 +827,10 @@ Bei gleichzeitigem Akku-Netzladen und Fahrzeugladen hat der Hausspeicher Vorrang
 
 Die Wallbox-Karte unterscheidet bei einer Stromabsenkung zwei Ursachen:
 
-- **Hausanschluss:** „Grenze am Hausanschluss erreicht. Ladestrom absenken.“ Der gemessene Phasenrahmen verlangt eine Absenkung. Lädt der Akku dabei gemessen mit mindestens 300 W, lautet die Meldung „Grenze am Hausanschluss erreicht – der Akku lädt mit Vorrang aus dem Netz. Ladestrom absenken.“ Ein elektrischer Stopp am Rahmen bleibt immer ein Schutzstopp am Hausanschluss.
-- **Begrenzung:** „Höchststrom der Ladestation erreicht.“ Die Grenze von Wallbox, Kabel oder Fahrzeugprofil bestimmt den Sollstrom; dies ist kein Schutzstopp.
+- **Hausanschluss:** „Lädt, begrenzt durch den Hausanschluss“. Der gemessene Phasenrahmen verlangt eine Absenkung. Lädt der Akku dabei gemessen mit mindestens 300 W, steht darunter „Der Akku lädt mit Vorrang aus dem Netz“. Ein elektrischer Stopp am Rahmen bleibt immer ein Schutzstopp am Hausanschluss; die Karte zeigt dann „Angehalten: Hausanschluss ausgelastet“.
+- **Begrenzung:** „Lädt mit der höchsten erlaubten Leistung“. Die Grenze von Wallbox, Kabel oder Fahrzeugprofil bestimmt den Sollstrom; dies ist kein Schutzstopp.
 
-Im Log stehen die gehaltene Hauslast je Phase (einschließlich des tatsächlich fließenden Akkustroms) und die gemessene Akkuleistung. Bei fehlendem Ursachennachweis bleibt die allgemeine Meldung zum elektrischen Rahmen.
+Im Log stehen die gehaltene Hauslast je Phase (einschließlich des tatsächlich fließenden Akkustroms) und die gemessene Akkuleistung. Bei fehlendem Ursachennachweis steht „Lädt, die Leistung ist gerade begrenzt“.
 
 Ohne gültige Phasenwerte warten neue Starts, Sofortladen, Fortsetzen und Phasenwechsel. Eine laufende Ladung nutzt während der vorhandenen Datenfrist den letzten gemessenen Hauswert unverändert und hält sofort Mindeststrom; nach 60 Sekunden endet sie. Nach dem Nullsetzen einer Phasenfolge bleibt die Box ohne gültige Phasenwerte auf 0 A. Elektrische Grenzen und Nutzerstopps wirken weiterhin sofort. Falsche, aber frische und gültige Zählerwerte oder eine falsch eingetragene Netzphase können zu einer dauerhaften Überschreitung führen. Ein fremder Lastsprung in der Datenlücke bleibt bis zum Fristende unbemerkt.
 
@@ -1303,7 +1322,7 @@ PV + Akku“ in [Ladekurve_Berechnung.md](Ladekurve_Berechnung.md).
 ## Startknopf und Wiederanlauf
 
 Der Startknopf erhält den gewählten Lademodus und betrifft nur die
-ausgewählte Wallbox. Bei „Aus / autonom“ entsteht kein Startbefehl. Ein
+ausgewählte Wallbox. Bei „Nur beobachten“ entsteht kein Startbefehl. Ein
 angenommener Start bestätigt die Anforderung; die Ladung beginnt erst mit
 gültigen Messwerten, ausreichendem zugeteiltem Quellenanteil und den
 Freigaben der Box. Eigene Ladeende- und Untergrenzenanker werden nur in
@@ -1397,7 +1416,7 @@ Grundladungsbedingung gilt, bei Akkubetriebsarten nur oberhalb der Untergrenze.
 Haltestützung erlaubt keinen Start aus fehlender Quelle. Ist das
 Wolken-Kontingent aufgebraucht, entfällt die Akkustützung; Mindestladezeit und
 Unterdeckungsprüfung können eine junge Ladung dennoch fortsetzen, dabei kann
-Netzenergie anfallen (im untersuchten Fall etwa 0,2 kWh). Notstromreserve und
+Netzenergie anfallen. Notstromreserve und
 elektrische Grenzen bleiben verbindlich. Nach drei Minuten
 Unterdeckung und mindestens fünf Minuten Ladung endet die Sitzung regulär;
 danach benötigt ein PV-Start erneut 60 Sekunden ausreichenden Anteil.

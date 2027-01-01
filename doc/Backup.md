@@ -174,7 +174,7 @@ eigene Grenzen:
 - Mit **„Dauerhaft lokal sichern“** angelegte Konfigurationsstände werden nicht
   automatisch gelöscht. Dasselbe gilt für Migrationssicherungen, unbekannte
   Altnamen, Links und nicht sicher gebundene Dateien.
-- Unter „System-Werkzeuge“, Karte „Konfigurationssicherung“ stehen zwei Downloads:
+- Unter „System › Sicherung und Werkzeuge“, Karte „Konfigurationssicherung“ stehen zwei Downloads:
   „Einstellungen ohne Zugangsdaten“ entfernt Passwörter, Tokens, Standort und
   RSCP-Zugangsdaten, enthält aber weiterhin IP-Adressen und Gerätekennungen und
   ist nicht zum Teilen gedacht; für Forum und Support dient das Diagnosepaket der

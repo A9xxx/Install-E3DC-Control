@@ -1,23 +1,22 @@
 # E3DC Mobile Dashboard Dokumentation
 
-Die Datei `mobile.php` dient als zentrale, mobil-optimierte Oberfläche zur Überwachung und Steuerung des E3DC-Hauskraftwerks sowie der Integration von dynamischen Strompreisen (aWATTar).
+Die Datei `mobile.php` dient als zentrale, mobil-optimierte Oberfläche zur Überwachung und Steuerung des E3DC-Hauskraftwerks sowie der Integration von dynamischen Strompreisen.
 
 ## Hauptfunktionen
 
 ### 1. Live-Dashboard
 *   **Photovoltaik:** Anzeige der aktuellen Erzeugung.
     *   Berechnet die Summe aller konfigurierten Strings (`forecast1` bis `forecast5`).
-    *   Vergleicht die Live-Leistung mit dem theoretischen Sonnenstand (Soll) und der PV-Prognose aus `pv_forecast.json`.
-    *   Farbliches Feedback: Grün bei >90% Effizienz, Rot bei <50% der Prognose.
+    *   Zeigt neben der Live-Leistung den theoretischen Wert nach Sonnenstand (Soll) und die PV-Prognose aus `pv_forecast.json`.
 *   **Batterie:** Anzeige von SoC (%) und aktueller Leistung.
     *   Dynamische Puls-Animation: Die Geschwindigkeit und Intensität des Pulsierens passt sich der Lade-/Entladeleistung an.
     *   Farbcodierung: Grün (Laden), Rot (Entladen).
 *   **Hausverbrauch & Netz:** Visualisierung des Eigenverbrauchs und der Netzeinspeisung/-bezugs inklusive Richtungs-Icons.
 *   **Wallbox & Wärmepumpe:** Werden automatisch eingeblendet, sobald sie konfiguriert sind oder frische Messwerte liefern. Deaktivierte Wallboxen verschwinden aus dem Energiefluss; reine evcc/openWB-MQTT-Leistung gilt als aktive Wallboxmessung.
 
-### 2. Strompreis-Integration (aWATTar)
+### 2. Strompreis-Integration
 *   **Aktueller Preis:** Anzeige in ct/kWh inklusive Tendenz-Icon (steigend, fallend, stabil).
-*   **Frühwarnsystem:** Das Tendenz-Icon blinkt, wenn in den nächsten 2 Stunden ein Preissprung von mehr als 5 Cent bevorsteht.
+*   **Frühwarnsystem:** Das Tendenz-Icon blinkt, wenn sich der Preis vom laufenden zum nächsten Preisabschnitt um mehr als 5 Cent ändert.
 *   **Preis-Chart:** Ein im Hintergrund der Karte liegendes Area-Chart zeigt den Preisverlauf des Tages.
     *   Eine vertikale, gestrichelte Linie markiert die aktuelle Uhrzeit (GMT-korrigiert).
     *   Hervorhebung: Die Karte leuchtet grün, wenn der Preis unter 10 ct/kWh fällt.
@@ -36,7 +35,7 @@ Die Datei `mobile.php` dient als zentrale, mobil-optimierte Oberfläche zur Übe
 *   **Kosten & Ersparnis:** Aufschlüsselung der Stromkosten und Ersparnisse pro Verbraucher (Haus, Wallbox, Wärmepumpe), inklusive dynamischer Strompreise.
 
 ### 4. UI-Features & Performance
-*   **Globales Auge-Icon (Clean UI):** In der Kopfleiste gibt es ein Auge-Icon ("Details umschalten"). Damit lassen sich detaillierte technische Parameter (wie String-Spannungen der PV, Phasen/Modus der Wallbox, Verdichter-Temperaturen der Wärmepumpe) global ein- oder ausblenden. Die Wahl wird dauerhaft im Browser gespeichert (`localStorage`).
+*   **Ansichtsdichte (nur Desktop):** Das Auge-Icon in der Kopfleiste des Desktop-Dashboards schaltet die Ansichtsdichte um. Die mobile Ansicht hat dieses Symbol nicht.
 *   **Intelligentes Ausblenden:** Elemente mit nicht vorhandenen Werten (z.B. Phasen bei Fremd-Wallboxen via Shelly/MQTT) werden vollautomatisch ausgeblendet, anstatt `0` anzuzeigen. Dynamische Warnfarben (Orange/Rot) weisen zudem auf kritische Batterie-SoCs nahe der Reserve hin.
 *   **Performance:** Das Dashboard nutzt minifiziertes JavaScript (`solar.min.js`) und asynchrones Skript-Laden (`defer`). Dies eliminiert "Render-Blocking" und sorgt für unmittelbaren Seitenaufbau, auch im Mobilfunknetz.
 *   **Sicherheit (PIN-Schutz):** E3DC-Control zeigt im Heimnetz das Live-Dashboard mit Diagrammen, Prognose und Tagesstatistik einschließlich Archivtagen auch mit gesetzter Web-PIN ohne Anmeldung an. Geräte im Heimnetz sehen dabei dieselben vollständigen Dashboard-Daten wie ohne PIN. Die Ausnahme setzt einen lokalen Namen oder eine private Adresse und einen Absender im Heimnetz voraus. E3DC-Control verlangt für die Kostenhistorie, Konfiguration, Wallbox, Wärmepumpe einschließlich Vorschau, Klima, Matter, Systemmetriken und alle Schaltfunktionen weiterhin die Anmeldung. Außerhalb des Heimnetzes benötigen auch die Dashboard-Daten die Anmeldung. E3DC-Control verlangt auch für einen Proxy oder Tunnel auf demselben Gerät die Anmeldung, wenn dieser die Anlage über `127.0.0.1`/`localhost` anspricht und der Zugriff mit einer solchen Absenderadresse ankommt. Ein Ziel über die Heimnetz-Adresse fällt bei lokalem Namen und Heimnetz-Absender unter die Ausnahme. Für eine Anzeige direkt am Gerät das Dashboard über dessen Heimnetz-Adresse öffnen; über `localhost` verlangt E3DC-Control die Anmeldung.
@@ -57,6 +56,6 @@ Die Datei `mobile.php` dient als zentrale, mobil-optimierte Oberfläche zur Übe
 *   **Prognose-Leistung:** Umrechnung der Prozentwerte aus der Prognose-Datei in reale Watt-Leistung unter Berücksichtigung der Speichergröße und des Zeitintervalls.
 
 ## Navigation
-Die Fußzeile ermöglicht den schnellen Wechsel zwischen:
-*   **Live:** Das Haupt-Dashboard.
-*   **Wallbox / Config / Historie / Archiv:** Spezialansichten für die Steuerung und Analyse.
+Das Menü (Symbol mit den drei Strichen oben) führt zu:
+*   **Live Dashboard:** Das Haupt-Dashboard.
+*   **Wallbox, Wärmepumpe, Verlauf, Langzeit-Statistiken, Konfiguration:** Ansichten für Steuerung und Analyse, je nach Ausstattung der Anlage.

@@ -582,7 +582,7 @@ def show_system_status():
 
     climate_control_srv = check_service_details("e3dc-climate-control")
     if climate_control_enabled or climate_control_srv["status"] != "not_installed":
-        print("\n--- Klimaanlage Regel-Vorbereitung ---")
+        print("\n--- Klimaanlage Status ---")
         if climate_control_srv["status"] == "not_installed":
             print("  Service 'e3dc-climate-control': Nicht installiert")
             print("  Einrichtung über die Installationszentrale.")

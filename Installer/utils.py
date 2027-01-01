@@ -1259,10 +1259,12 @@ def install_system_packages(use_venv=True, first_install=False):
     if ensure_apache_php_module() is not True:
         return False
 
-    from .apache_security import ensure_apache_runtime_path_protection
+    from .apache_security import ensure_apache_runtime_path_protection, ensure_apache_sudo_access
     if not ensure_apache_runtime_path_protection(run_command, reload_apache=False):
         raise RuntimeError("Apache-Schutz für Daten-, Log-, Ramdisk- und Temp-Pfade konnte nicht aktiviert werden")
 
+    for warning in ensure_apache_sudo_access(_MODULE_INSTALL_ROOT):
+        print(f"  [!] {warning}")
     apache_restart = run_command("sudo systemctl restart apache2")
     if not apache_restart.get("success"):
         raise RuntimeError(

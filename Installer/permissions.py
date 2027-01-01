@@ -1922,6 +1922,7 @@ WEB_PROGRAM_FALLBACK_FILES = (
     "config_editor.php",
     "cost_accounting.php",
     "cost_accounting_cli.php",
+    "climate_switch.php",
     "cost_history.js",
     "cost_history_view.php",
     "daily_stats_cli.php",
@@ -2051,6 +2052,7 @@ FILE_DEFINITIONS = [
     {"path": "/var/www/html/doku_suche.json", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     {"path": "/var/www/html/install_center.php", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     {"path": "/var/www/html/install_wizard.php", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
+    {"path": "/var/www/html/climate_switch.php", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     {"path": "/var/www/html/klima.php", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     {"path": "/var/www/html/manual_bat_cmd.php", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     {"path": "/var/www/html/module_install_jobs.php", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
@@ -2104,6 +2106,11 @@ FILE_DEFINITIONS = [
     # Schneeschalter: pv_snow_switches.json schreibt die Oberfläche, pv_snow_switch_end.json der Prognosedienst.
     {"path": "/var/www/html/data/pv_snow_switches.json", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     {"path": "/var/www/html/data/pv_snow_switch_end.json", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
+    # Klimasteuerung: climate_choice.json schreibt die Oberfläche, climate_state.json der Klimadienst.
+    {"path": "/var/www/html/data/climate_choice.json", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
+    {"path": "/var/www/html/data/climate_state.json", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
+    # Eigene Gerätekennung des Sendewegs, nur für den Dienstnutzer.
+    {"path": "/var/www/html/data/climate_device.json", "mode": "600", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     {"path": "/var/www/html/data/e3dc_stats.db", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     {"path": "/var/www/html/data/battery_vitals_history.json", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     {"path": "/var/www/html/data/battery_vitals_trigger_state.json", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
@@ -2146,6 +2153,7 @@ FILE_DEFINITIONS = [
     {"path": f"{INSTALLER_DIR}/notification_manager.py", "mode": "755", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": True},
     # Matter Dateien
     {"path": f"{INSTALLER_DIR}/matter/matter_bridge.js", "mode": "644", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
+    {"path": f"{INSTALLER_DIR}/matter/matter_signals.js", "mode": "644", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     {"path": f"{INSTALLER_DIR}/matter/commissioning_credentials.js", "mode": "644", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     {"path": f"{INSTALLER_DIR}/matter/package.json", "mode": "644", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     {"path": f"{INSTALLER_DIR}/matter/package-lock.json", "mode": "644", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
@@ -2181,8 +2189,6 @@ FILE_DEFINITIONS = [
     {"path": "/var/www/html/ramdisk/speicherkern_schatten_aggregate.json", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
     # native_schedule_aborted.flag: PHP ('Plan loeschen') schreibt, wallbox_manager.py liest
     {"path": "/var/www/html/ramdisk/native_schedule_aborted.flag", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
-    # value_filter.json: get_live_json.php schreibt (PHP/www-data), solar.js liest -> gruppenschreibbar
-    {"path": "/var/www/html/ramdisk/value_filter.json", "mode": "664", "owner": INSTALL_USER, "group": "www-data", "optional": True, "executable": False},
 ]
 
 for _relative_product_path in LIVE_INSTALL_CENTER_PRODUCT_CLOSURE:
@@ -4627,6 +4633,7 @@ def check_services():
 
     # HA Mode aus V4 JSON ermitteln
     ha_mode = "off"
+    v4_data = {}
     try:
         v4_path = "/var/www/html/data/e3dc_v4.json"
         if os.path.lexists(v4_path):
@@ -4754,6 +4761,17 @@ def check_services():
                 issues[srv] = {"active": True, "enabled": is_enabled, "ha_slave_violation": True, "standby_mode": ha_mode.upper()}
             else:
                 print(f"{GREEN}[OK]{RESET} {srv}: korrekt gestoppt ({ha_mode.upper()}-Modus)")
+            continue
+
+        # Dieselbe Regel wie beim Update: Ein in der Konfiguration ausgeschalteter Dienst bleibt gestoppt.
+        # Er würde sich nach dem Start selbst beenden und die Prüfung je nach Zeitpunkt scheitern lassen.
+        if (
+            v4_data
+            and not is_active
+            and srv not in ("mosquitto", "e3dc-ha", "e3dc-shadow-sync")
+            and not preinstalled_optional_service_expected(srv, v4_data)
+        ):
+            print(f"{GREEN}[OK]{RESET} {srv}: in der Konfiguration ausgeschaltet, bleibt gestoppt")
             continue
 
         if is_active and is_enabled:

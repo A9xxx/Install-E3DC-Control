@@ -239,7 +239,8 @@ function wallboxRenderSimpleCoreControl($wbId, $config) {
     <span class="badge bg-warning-subtle text-warning border border-warning-subtle rounded-pill mb-2 <?= $paused ? '' : 'd-none' ?>" data-wallbox-pause-badge data-wb-id="<?= (int)$wbId ?>">Manuell pausiert</span>
     <div data-wallbox-phase-mapping="<?= (int)$wbId ?>" class="small text-warning text-wrap" role="status" hidden></div>
     <div data-wallbox-core-status="<?= (int)$wbId ?>" class="small text-body bg-body-tertiary border rounded p-2 my-2" role="status" hidden>
-        <span data-wallbox-core-sentence></span> <small data-wallbox-core-state class="badge bg-body-secondary text-body"></small>
+        <span data-wallbox-core-sentence class="fw-bold"></span>
+        <div data-wallbox-core-hint class="text-body-secondary"></div>
     </div>
     <div data-wallbox-emergency-notice class="small text-body bg-body-tertiary border rounded p-2 my-2" <?= $emergency ? '' : 'hidden' ?>><?= htmlspecialchars(e3dcWallboxEmergencyHint(), ENT_QUOTES, 'UTF-8') ?></div>
     <?php
@@ -481,6 +482,8 @@ function canonicalWallboxVehicleSelection($value, $savedCars) {
             return (string)$car['id'];
         }
     }
+    // Die feste Kennung einer Box ist kein Fahrzeug und wird nie zur Zuordnung.
+    if (strpos($value, 'openwb_observed_') === 0) return '__none';
     return $value;
 }
 
@@ -2659,7 +2662,7 @@ $wb_type_labels = [
     'openwb' => 'openWB',
     'openwb_pro' => 'openWB Pro (connect.php)',
     'goe' => 'go-e',
-    'e3dc' => 'E3DC Easy/Legacy',
+    'e3dc' => 'E3DC (älterer Eintrag)',
     'e3dc_easy' => 'E3DC Easy/Legacy',
     'e3dc_easy_connect' => 'E3DC Easy Connect',
     'e3dc_efy' => 'E3DC Wallbox efy',
@@ -3871,6 +3874,8 @@ if ($hasWb2) {
         // fester Startuhrzeit; der Planer ignoriert den Schalter sonst.
         $repeat = (($wallboxConfig["wb{$wb}_plan_repeat"] ?? '0') === '1')
             && !$fromIsNow && !$noTimeLimit && !$smartActive && $hoursRaw > 0 && $hoursRaw < 99;
+        // Wie im Planer: 00:00 bis 23:59 gilt ohne tägliche Wiederholung als „Kein Zeitfenster“.
+        $noTimeLimit = $noTimeLimit || (!$repeat && !$fromIsNow && $fromLabel === '00:00' && $toLabel === '23:59');
         $windowLabel = $noTimeLimit
             ? '24h / günstigste Slots'
             : $fromLabel . ' - ' . $toLabel . ' Uhr' . ($repeat ? ' · täglich' : '');
@@ -3887,7 +3892,7 @@ if ($hasWb2) {
         '3'  => ['label' => 'Grundladung stabil', 'help' => 'Hält eine ruhige Mindestladung gegen Takten. Gestoppt wird erst, wenn wbminSoC bzw. das Speicherziel sonst nicht erreichbar bleibt.'],
         '4'  => ['label' => 'PV + Akku bis Untergrenze', 'help' => 'Das Auto darf PV und Hausakku bis zur Hausakku-Reserve nutzen. Bis zu dieser Untergrenze lädt das Auto normal. Netz bleibt aus; wenn die Wallbox mehr Leistung will, stützt der Akku nur Hausverbrauch und Wärmepumpe.'],
         '5'  => ['label' => 'Sofort bis Preislimit', 'help' => 'Startet bei ausreichender Leistung mit PV und Hausakku bis zur Hausakku-Reserve. Das Preislimit gilt für spontanen Netzstrom. Geplante Ladefenster haben eine eigene Netzfreigabe. Mit der neuen Speicherregelung (experimentell) lädt die Wallbox außerhalb des Netzfensters beim Hausakku wie PV-Kurve ruhig: Sonne und Wolkenkontingent, kein Start aus dem Akku.'],
-        '12' => ['label' => 'Akku bis Abfahrt', 'help' => 'Startet im Freigabefenster bis zur Abfahrtszeit mit PV und Hausakku. Netzladen bleibt gesperrt; gestoppt wird bei Abfahrt, vollem Fahrzeug oder wbminSoC.'],
+        '12' => ['label' => 'Akku bis Abfahrt', 'help' => 'Startet im Freigabefenster bis zur Abfahrtszeit mit PV und Hausakku. Netzladen bleibt gesperrt (Ausnahme: eigens eingeschalteter Negativpreis-Boost für die Wallbox), ein Netz-Ladeplan entfällt; gestoppt wird bei Abfahrt und bei vollem Fahrzeug. An der Untergrenze (wbminSoC) lädt das Auto nur mit genug PV weiter.'],
     ];
     $wb1ModeOptions = $wbModeOptionsBase;
     $wb2ModeOptions = $wbModeOptionsBase;
@@ -6111,6 +6116,28 @@ function initSimpleWallboxTargetControls() {
         updateStatus(form);
     }
 
+    // Die Autoauswahl speichert sofort, über denselben Weg wie die Auswahl der erweiterten Ansicht.
+    function saveSimpleVehicle(select) {
+        const form = select.closest('.wallbox-simple-card');
+        const wb = form?.querySelector('[name="simple_wb_id"]')?.value;
+        const advanced = document.querySelector(`.car-selector[data-wb="${wb}"]`);
+        if (!form || !advanced) return Promise.resolve();
+        const option = select.options[select.selectedIndex];
+        if (option && ![...advanced.options].some(opt => opt.value === select.value)) {
+            // Das Auto der anderen Wallbox fehlt in der erweiterten Auswahl; hier darf es herüberwechseln.
+            advanced.appendChild(option.cloneNode(true));
+        }
+        advanced.value = select.value;
+        setModeState(form, 'Speichert...', 'warning');
+        return assignSelectedVehicle(advanced)
+            .then(() => setModeState(form, 'Fahrzeug gespeichert', 'success'))
+            .catch(err => {
+                setModeState(form, 'Speichern fehlgeschlagen', 'danger');
+                const badge = form.querySelector('[data-simple-mode-state]');
+                if (badge) badge.title = String((err && (err.userMessage || err.message)) || '');
+            });
+    }
+
     forms.forEach(form => {
         rememberSimpleMode(form);
         form.querySelectorAll('[name="simple_target_unit"]').forEach(radio => {
@@ -6134,7 +6161,10 @@ function initSimpleWallboxTargetControls() {
             });
         });
         form.querySelectorAll('[data-simple-car-selector]').forEach(select => {
-            select.addEventListener('change', () => applySimpleVehicle(select));
+            select.addEventListener('change', () => {
+                applySimpleVehicle(select);
+                saveSimpleVehicle(select);
+            });
             applySimpleVehicle(select);
         });
         normalizeSimpleChoice(form);
@@ -6520,6 +6550,8 @@ function liveAssignedCarId(data, wbIdx) {
 function normalizedVehicleDropdownOption(raw) {
     if (!raw || !raw.id) return null;
     const id = String(raw.id);
+    // Die feste Kennung einer Box ist kein wählbares Fahrzeug.
+    if (id.startsWith('openwb_observed_')) return null;
     const name = String(raw.name || raw.label || raw.cloud_vehicle_name || id).trim();
     return {
         id,
@@ -6710,27 +6742,29 @@ function saveVehicleAssignment(wbIdx = null, options = {}) {
 }
 
 // Ereignisbehandlung für gegenseitigen Ausschluss, automatisches Ausfüllen und Speichern
+function assignSelectedVehicle(sel) {
+    sel.dataset.userSelectedAt = String(Date.now());
+    const wbIdx = sel.dataset.wb;
+    const otherWbIdx = wbIdx == 1 ? 2 : 1;
+    const otherSel = document.querySelector(`.car-selector[data-wb="${otherWbIdx}"]`);
+
+    if (otherSel && otherSel.value === sel.value && sel.value !== 'none' && sel.value !== '__none') {
+        otherSel.value = '';
+        otherSel.value = '__none';
+        otherSel.dataset.userSelectedAt = String(Date.now());
+        updateCarSelectors();
+        saveVehicleAssignment(otherWbIdx, {silent: true}).catch(() => {});
+    }
+
+    // Auto-Fill für gespeicherte Vorlagen und Fahrzeuge mit Profilwerten
+    if (sel.value && sel.value !== '__none') {
+        applyVehicleProfileToInputs(wbIdx, sel.value, sel.options[sel.selectedIndex]);
+    }
+    return saveVehicleAssignment(wbIdx);
+}
+
 document.querySelectorAll('.car-selector').forEach(sel => {
-    sel.addEventListener('change', function() {
-        this.dataset.userSelectedAt = String(Date.now());
-        const wbIdx = this.dataset.wb;
-        const otherWbIdx = wbIdx == 1 ? 2 : 1;
-        const otherSel = document.querySelector(`.car-selector[data-wb="${otherWbIdx}"]`);
-
-        if (otherSel && otherSel.value === this.value && this.value !== 'none' && this.value !== '__none') {
-            otherSel.value = '';
-            otherSel.value = '__none';
-            updateCarSelectors();
-            saveVehicleAssignment(otherWbIdx, {silent: true}).catch(() => {});
-        }
-
-        // Auto-Fill für gespeicherte Vorlagen und Fahrzeuge mit Profilwerten
-        if (this.value && this.value !== '__none') {
-            const selectedOpt = this.options[this.selectedIndex];
-            applyVehicleProfileToInputs(wbIdx, this.value, selectedOpt);
-        }
-        saveVehicleAssignment(wbIdx).catch(() => {});
-    });
+    sel.addEventListener('change', () => assignSelectedVehicle(sel).catch(() => {}));
 });
 
 document.querySelectorAll('#vehicleAssignmentForm input[name^="wb1_"], #vehicleAssignmentForm input[name^="wb2_"]').forEach(el => {

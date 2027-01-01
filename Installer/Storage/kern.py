@@ -1422,10 +1422,11 @@ def schritt(eingang: Eingang, vorzustand: Zustand) -> Ergebnis:
             Anteil(max(0.0, pv - haus_recht - native_fest), True, "PV_HALTEZONE"))
     elif pv_gehalten:
         # Ladeanspruch, Grund und Hausbasis bleiben bis zum nächsten Optimierungstakt.
-        # Nur der abgelaufene Messbeleg kann keine alte Leistungsgutschrift tragen.
+        # Nur der abgelaufene Messbeleg kann keine alte Leistungsgutschrift tragen. Fehlte die Messung im Takt selbst,
+        # gibt es nichts zu halten: Das Budget gilt wieder, sobald sie da ist.
         box_unbekannt = any(v.leistung.zahl(e.jetzt_s, 0, LEISTUNG_MAX_W) is None
                             for v in boxen)
-        if not pv_anteil.gueltig or box_unbekannt:
+        if not pv_anteil.gueltig or box_unbekannt or not o.budget.pv_w.gueltig:
             pv_gehalten = False
         else:
             pv_anteil = o.budget.pv_w

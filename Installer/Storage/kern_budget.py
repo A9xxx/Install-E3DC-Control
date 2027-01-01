@@ -303,6 +303,10 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
         contract["command_level_w"] = befehle
         contract["command_allocations"].update(befehle)
     commands = cp.validate_consumer_command_allocations(contract)
+    # Anteile aus Sonne und Akku gehören zur Rechnung, aus der der Befehl stammt: Trägt der Rahmen die Mindestleistung
+    # nicht, bleibt der Befehl bei der Buchung nach der Messung.
+    quelle = contract if wb_rahmen["allocations"]["wallbox"] < contract["allocations"]["wallbox"] else wb_rahmen
+    wallbox_quellen = (quelle.get("source_allocations") or {}).get("wallbox")
     if heizstab is not None and heizstab.get("vorab") is not True:
         ist = hauslast["heater"] + laufend["heater"]
         sonne = rest + ist if gueltig and _endlich(rest) else None
@@ -326,7 +330,7 @@ def zuteilen(budget, *, order=None, now_s=0.0, previous_contract=None,
     # ihn wieder ab (phasenfreigaben), damit der freie Rest die Bedeutung des alten Reglers behält.
     return dict(contract=contract, accounting=accounting, commands=commands,
         valid=accounting["valid"] and commands["valid"],
-        wallbox_quellen=(wb_rahmen.get("source_allocations") or {}).get("wallbox"),
+        wallbox_quellen=wallbox_quellen,
         heizstab_weicht_wp="heater" in weicht["heatpump"],
         hauslast_w={name: hauslast[name] if zuschlag else 0 for name in cp.CONSUMERS})
 

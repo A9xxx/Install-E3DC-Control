@@ -16,6 +16,23 @@ export E3DC_INSTALL_PATH="/absoluter/pfad/zur/installation"
 test -f "$E3DC_INSTALL_PATH/e3dc-setup"
 ```
 
+## Rückfall von 5.6.8a auf 5.6.8
+
+**Docker:** Auf dem Host in `.env` `E3DC_IMAGE_TAG=v5.6.8` setzen und `sudo
+docker compose up -d` ausführen; die vorhandenen Daten-Volumes bleiben erhalten.
+
+**Bare Metal:** Der Rückweg ist das beim Update angelegte verifizierte Backup
+(siehe „Betriebsdaten wiederherstellen“). Nach dem Update geänderte
+Einstellungen und hinzugekommene Statistik- und Diagnosedaten sind darin nicht
+enthalten und vorher gesondert zu sichern.
+
+**Wallbox:** Unter 5.6.8 lädt das Auto bei ausgeschalteter Speicherregelung
+wieder nicht aus PV-Überschuss. Abhilfe ist, „Speicherregelung aktiv“
+einzuschalten.
+
+**Daten und Dienste:** 5.6.8a ändert keine Datenbankstruktur und führt keine
+neuen Dienste ein.
+
 ## Rückfall von 5.6.8 auf 5.6.7
 
 **Vor dem Rückfall umstellen:** Steht die Klimasteuerung auf „Steuern“, sie im
@@ -938,7 +955,7 @@ oder einen Prozessabbruch außerhalb des erkannten Fehlerpfads.
 
 ## Programmstand zurücksetzen
 
-Der aktuelle Stable-Stand ist `v5.6.8`.
+Der aktuelle Stable-Stand ist `v5.6.8a`.
 
 Beim Rücklauf wird der tatsächliche Dateisystemzustand einer Unit weiterhin
 streng gegen reguläre Unit-Datei, kanonische `/dev/null`-Maske, unerwarteten

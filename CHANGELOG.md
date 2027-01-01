@@ -6,6 +6,18 @@ Dieser Changelog dokumentiert die nutzerrelevante Produktgeschichte aller veröf
 
 Danke an die Community für Rückmeldungen, Praxiserfahrungen und die gemeinsame Weiterentwicklung. Historische Einzelzuordnungen werden in diesem bereinigten Changelog nicht geführt.
 
+## [5.6.8a] – 2027-01-01
+
+Korrekturupdate zu 5.6.8 für Anlagen, bei denen „Speicherregelung aktiv“ ausgeschaltet oder die „Experimentelle Speicherregelung“ eingeschaltet ist. Für alle anderen Anlagen ändert sich nichts.
+
+### Behoben
+
+- Wallbox bei ausgeschalteter Speicherregelung: Das Auto lädt wieder aus PV-Überschuss. Bisher galt das Ladebudget in diesem Fall dauerhaft als ungültig. Eine laufende Ladung endete, eine neue begann nicht, und die Wallbox-Anzeige meldete „Angehalten: Messwerte fehlen“, obwohl alle Messwerte vorlagen. Seit 5.5.6 endete die Ladung in diesem Fall nach fünf Minuten, seit 5.6.1 nach einer Minute.
+- Wärmepumpe und Heizstab bei ausgeschalteter Speicherregelung: Heizstab, iDM-Wärmepumpen und Wärmepumpen über SG Ready bekommen wieder gemessenen PV-Überschuss zugeteilt. Bisher stand ihnen dafür keine Leistung zur Verfügung. Für Luxtronik-Wärmepumpen gilt das noch nicht. Bei Direktvermarktung darf ein über Shelly geschalteter Zusatzwechselrichter auch bei negativem Preis wieder für hohen Eigenverbrauch einschalten, wenn die Lastfreigabe eingestellt ist.
+- Experimentelle Speicherregelung: Fehlt der Wallbox-Messwert nur kurz, gilt das Ladebudget wieder, sobald die Messung da ist. Bisher blieb es dann bis zu 30 Sekunden ungültig; zwei solche Lücken hintereinander konnten die Ladung mit „Angehalten: Messwerte fehlen“ beenden.
+- Experimentelle Speicherregelung: Reicht die Sonne nicht für die Mindestleistung, zählt ihr Anteil an der Ladung wieder als Sonnen- und nicht als Akkustrom. Die Ladung selbst war davon nicht betroffen.
+- Unverändert gilt: Bei ausgeschalteter Speicherregelung sendet E3DC-Control keine Speicherbefehle. Strom aus dem Akku zählt nicht als PV-Überschuss.
+
 ## [5.6.8] – 2027-01-01
 
 Funktions- und Korrekturupdate zu 5.6.7. Neu ist eine experimentelle Automatik für Toshiba-Klimaanlagen, ab Werk aus. Die Matter-Anbindung meldet fünf Kontaktsensoren statt drei Steckdosen, und unter Ubuntu 26.04 funktionieren Update und Dienststeuerung über die Weboberfläche. Ein laufender Verdichter behält auch bei niedrigem Akkustand seine Mindestlaufzeit.

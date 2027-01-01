@@ -1,3 +1,40 @@
+# E3DC-Control v5.6.8a
+
+E3DC-Control 5.6.8a ist ein Korrekturupdate zu 5.6.8. Es behebt, dass Wallboxen nicht aus PV-Überschuss luden, wenn „Speicherregelung aktiv“ ausgeschaltet ist. Außerdem hält bei der experimentellen Speicherregelung eine kurze Messlücke die Ladung nicht mehr unnötig lange auf. Für alle anderen Anlagen ändert sich nichts.
+
+## Vor dem Update und geändertes Verhalten
+
+- **Während des Updates kein Fahrzeug anstecken.** Solange die Dienste neu starten, regelt E3DC-Control keine Wallbox.
+- **Nur bei ausgeschalteter Speicherregelung:** Ein angestecktes Auto kann nach dem Update bei genug PV-Überschuss von selbst zu laden beginnen. Auch ein Heizstab, eine iDM-Wärmepumpe oder eine Wärmepumpe über SG Ready kann wieder mit PV-Überschuss laufen, wenn das eingerichtet ist.
+
+## Korrekturen
+
+- **Wallbox:** Bei ausgeschalteter Speicherregelung galt das Ladebudget dauerhaft als ungültig. Eine laufende Ladung endete nach einer Minute, eine neue begann nicht, und die Anzeige meldete „Angehalten: Messwerte fehlen“. Jetzt lädt das Auto wieder nach gemessenem PV-Überschuss.
+- **Wärmepumpe und Heizstab:** Auch Heizstab, iDM-Wärmepumpen und Wärmepumpen über SG Ready bekommen bei ausgeschalteter Speicherregelung wieder PV-Überschuss zugeteilt. Für Luxtronik-Wärmepumpen gilt das noch nicht.
+- **Experimentelle Speicherregelung:** Fehlt der Wallbox-Messwert nur kurz, gilt das Ladebudget wieder, sobald die Messung da ist. Bisher blieb es bis zu 30 Sekunden ungültig; zwei solche Lücken hintereinander konnten die Ladung beenden.
+
+## Bekannte Grenzen
+
+- **Luxtronik-Wärmepumpe bei ausgeschalteter Speicherregelung:** Sie wird weiterhin nicht aus PV-Überschuss angehoben. Die normale Heizung läuft davon unabhängig.
+- **Wallbox mit automatischer Phasenumschaltung (zum Beispiel openWB Pro) bei ausgeschalteter Speicherregelung:** Reicht die Sonne bei dreiphasiger Ladung nur noch für eine Phase, schaltet die Box nicht um, sondern stoppt, und die Ladung kann danach stehen bleiben. Abhilfe: „Speicherregelung aktiv“ einschalten.
+- **Experimentelle Speicherregelung mit „Hausreserve (%)“ 0:** Wallbox, Wärmepumpe und Heizstab bekommen keinen Strom aus dem Akku, auch wenn er voll ist. Abhilfe: einen Wert über 0 eintragen.
+- **Experimentelle Speicherregelung mit Vorentladen:** Starten die Dienste neu, während der Speicher vorentladen wird und das Auto lädt, kann die Ladung einmal für etwa 30 Sekunden auf 6 A sinken.
+- Bei ausgeschalteter Speicherregelung entscheidet der E3DC selbst über den Akku. Solange er die Sonne vollständig in den Akku lädt, bleibt kein PV-Überschuss für das Auto übrig, und die Ladung beginnt erst danach.
+- Bei ausgeschalteter Speicherregelung stützt der Akku das Laden nicht auf Anforderung von E3DC-Control. Sinkt der PV-Überschuss, kann der E3DC trotzdem aus dem Akku nachliefern, bis die Wallbox nach ihrer Wartezeit stoppt.
+- Die in den Release Notes zu 5.6.8 genannten Grenzen gelten weiter.
+
+## Updatehinweise
+
+- **Bare Metal:** Über „System Update“ aktualisieren und anschließend die Seite neu laden.
+- **Docker:** Den bestehenden Updateweg verwenden. Einen festen Versionsstand bei Veröffentlichung bewusst auf 5.6.8a ändern; eine reine Image-Aktualisierung ohne Neuerstellen des Containers aktiviert die neue Version nicht.
+- **Von älteren Versionen:** Die Updatehinweise der übersprungenen Versionen gelten weiter.
+
+## Rückfall
+
+Auf Bare Metal das beim Update angelegte verifizierte Backup verwenden. Bei Docker den bestehenden Updateweg mit der vorherigen Version 5.6.8 nutzen und den Container neu erstellen.
+
+---
+
 # E3DC-Control v5.6.8
 
 E3DC-Control 5.6.8 ist ein Funktions- und Korrekturupdate zu 5.6.7. Schwerpunkte sind eine experimentelle Automatik für Toshiba-Klimaanlagen, neue Matter-Signale, Ubuntu 26.04 und das Zusammenspiel von Auto, Wärmepumpe und Heizstab.

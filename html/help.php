@@ -125,7 +125,7 @@ $paths = getInstallPaths();
     <div class="container">
         <div class="d-flex justify-content-between align-items-center mb-4">
             <a href="index.php" class="nav-link-back"><i class="fas fa-arrow-left me-2"></i>Dashboard</a>
-            <span class="badge bg-success text-light">v5.6.8 Stable</span>
+            <span class="badge bg-success text-light">v5.6.8a Stable</span>
         </div>
         <h1 class="display-4 fw-bold">Hilfe & Support</h1>
         <p class="lead opacity-75">Häufige Fragen und Lösungen rund um E3DC-Control.</p>
@@ -145,7 +145,7 @@ $paths = getInstallPaths();
         <div class="col-12 faq-item" data-tags="docker image stable rollback update">
             <div class="card bg-card border-0 shadow-sm"><div class="card-body">
                 <h5 class="card-title"><span class="tag">Docker</span> Wie prüfe ich Image und Update?</h5>
-                <p>Die mitgelieferte Compose-Datei verwendet standardmäßig <code>image: "ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}"</code>. Ohne Pin folgt sie dem Stable-Tag <code>latest</code>. Ein fester Tag bleibt bei <code>pull</code> absichtlich fest; für einen bewussten Pin wird zum Beispiel <code>E3DC_IMAGE_TAG=v5.6.8</code> in <code>.env</code> gesetzt.</p>
+                <p>Die mitgelieferte Compose-Datei verwendet standardmäßig <code>image: "ghcr.io/a9xxx/install-e3dc-control:${E3DC_IMAGE_TAG:-latest}"</code>. Ohne Pin folgt sie dem Stable-Tag <code>latest</code>. Ein fester Tag bleibt bei <code>pull</code> absichtlich fest; für einen bewussten Pin wird zum Beispiel <code>E3DC_IMAGE_TAG=v5.6.8a</code> in <code>.env</code> gesetzt.</p>
                 <p><strong>Update-Knopf und Auto-Update:</strong> Der Container tauscht sein Image nicht selbst. Läuft das Compose-Profil <code>auto-update</code> (Watchtower-Fork <code>ghcr.io/nicholas-fedor/watchtower</code>), gibt der Knopf <strong>System Update</strong> Watchtower über dessen lokale HTTP-API das Signal: Watchtower lädt das Image, erstellt den Container neu, und die Oberfläche lädt nach dem Start neu. Mit <strong>Auto-Update</strong> im Config-Editor passiert dasselbe täglich zur eingestellten Uhrzeit; Watchtower selbst pollt nicht. Gibt es kein neues Image, passiert nichts.</p>
                 <p>Einmalige Freischaltung auf dem Docker-Host im Compose-Ordner (Token für beide Dienste in <code>.env</code>, Container mit Token neu erstellen, Watchtower starten):</p>
                 <pre>cd "${E3DC_DOCKER_PATH:-$HOME/e3dc-docker}"
@@ -320,6 +320,16 @@ sudo docker compose logs --tail=80 e3dc-control</pre>
         Ohne getrennte Nachricht unter <code>in/heatpump/electric_w</code> bleiben elektrische Einzelleistung und COP unbekannt.
         Ein getrenntes frisches <code>electric_w</code> ermöglicht den COP bei ebenfalls frischer Heizleistung.
         <?= e3dcDocLink('Smart_Home_Mqtt_Websockets.md', 'MQTT-Topics und Einheiten') ?></div>
+        <h4 class="mb-4 text-accent">Stable 5.6.8a: Laden bei ausgeschalteter Speicherregelung</h4>
+        <div class="col-12 faq-item" data-tags="5.6.8a stable wallbox laden speicherregelung aus ausgeschaltet angehalten messwerte fehlen pv-überschuss budget wärmepumpe heizstab">
+            <div class="card bg-card border-0 shadow-sm"><div class="card-body">
+                <h5 class="card-title">Was bringt Stable-Release 5.6.8a?</h5>
+                <p><strong>Wallbox:</strong> Ist „Speicherregelung aktiv“ ausgeschaltet, lädt das Auto wieder aus PV-Überschuss. Bisher endete die Ladung in diesem Fall nach einer Minute mit „Angehalten: Messwerte fehlen“.</p>
+                <p><strong>Wärmepumpe und Heizstab:</strong> Auch Heizstab, iDM-Wärmepumpen und Wärmepumpen über SG Ready bekommen bei ausgeschalteter Speicherregelung wieder PV-Überschuss zugeteilt, Luxtronik-Wärmepumpen noch nicht.</p>
+                <p><strong>Experimentelle Speicherregelung:</strong> Fehlt der Wallbox-Messwert nur kurz, lädt das Auto ohne unnötige Wartezeit weiter.</p>
+                <p><strong>Update:</strong> Wie gewohnt über <strong>System Update</strong> beziehungsweise das Docker-Update; während des Updates kein Fahrzeug anstecken.</p>
+            </div></div>
+        </div>
         <h4 class="mb-4 text-accent">Stable 5.6.8: Klimasteuerung, Matter-Signale, Ubuntu 26.04 und Wärmepumpe</h4>
         <div class="col-12 faq-item" data-tags="5.6.8 stable klima klimaanlage klimasteuerung toshiba cloud heizen kühlen automatik matter sensor signal steckdose überschuss ubuntu 26.04 apache sudo wärmepumpe mindestlaufzeit boost openwb ladestand 0 % aufwecken uhrzeit warmwasser zirkulation ovum shelly heizstab reihenfolge neue speicherregelung">
             <div class="card bg-card border-0 shadow-sm"><div class="card-body">

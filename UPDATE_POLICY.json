@@ -1,9 +1,9 @@
 {
-  "version": "5.6.8",
+  "version": "5.6.8a",
   "min_version": "4.0.0",
-  "stable_release": "v5.6.8",
+  "stable_release": "v5.6.8a",
   "release_date": "2027-01-01",
-  "description": "v5.6.8 - Klimasteuerung für Toshiba (experimentell, ab Werk aus), Matter-Signale statt Steckdosen, Weboberfläche unter Ubuntu 26.04, Mindestlaufzeit der Wärmepumpe auch bei niedrigem Akkustand, Verbraucherreihenfolge im laufenden Betrieb in der neuen Speicherregelung (experimentell)",
+  "description": "v5.6.8a - Bei ausgeschalteter Speicherregelung laden Wallboxen wieder aus PV-Überschuss; auch Heizstab, iDM- und SG-Ready-Wärmepumpen bekommen ihn wieder zugeteilt; kurze Messlücken halten die Ladung bei der experimentellen Speicherregelung nicht mehr unnötig lange auf",
   "update_strategy": "backup_replace_restart_v1",
   "installer_requires": "python3",
   "sanitized_republication": false,

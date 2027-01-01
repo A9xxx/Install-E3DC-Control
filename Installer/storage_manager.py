@@ -26405,7 +26405,7 @@ def storage_observation_payload(
     valid = bool(
         source_valid
         and all(_live_numeric_present(live, key) for key in (
-            "PV_Power", "Grid_Power", "Bat_Power", "Home_Power",
+            "PV_Power", "Grid_Power", "Battery_Power", "Home_Power",
         ))
         and _live_numeric_present(live, "_ts")
         and 0 < safe_float(live.get("_ts"), 0)
@@ -26414,7 +26414,7 @@ def storage_observation_payload(
     )
     pv_w = max(0, safe_int(live.get("PV_Power"), 0))
     grid_w = safe_int(live.get("Grid_Power"), 0)
-    bat_w = safe_int(live.get("Bat_Power"), 0)
+    bat_w = safe_int(live.get("Battery_Power"), 0)
     fresh_intent = bool(wb_intent) and ((_input_age_s := runtime_input_age_s(safe_float(wb_intent.get("ts"), 0), now_s)) is not None and _input_age_s <= 60)
     mode = normalize_wb_mode(wb_intent.get("wb_mode_active", cfg.get("wb1_mode", 0)))
     wb = build_wallbox_budget_context(
@@ -26465,7 +26465,7 @@ def storage_observation_payload(
         "manager_title": "Speicher-Regelung", "state_label": "Speicherregelung aus",
         "control_owner": "observation", "control_owner_label": "Nur Beobachtung",
         "soc": live.get("SOC"), "pv_w": live.get("PV_Power"),
-        "grid_w": live.get("Grid_Power"), "bat_w": live.get("Bat_Power"),
+        "grid_w": live.get("Grid_Power"), "bat_w": live.get("Battery_Power"),
         "home_w": live.get("Home_Power"), "wallbox_w": wb.live_with_wallbox.get("Wallbox_Power"),
         "wallbox_power_source": wb.wallbox_power_source,
         "pv_power_valid": snapshot.pv_valid, "home_power_valid": snapshot.home_valid,

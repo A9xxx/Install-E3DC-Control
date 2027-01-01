@@ -5,12 +5,20 @@ Updates werden ausschließlich über den Installer ausgeführt. Ein manuelles
 Nutzerinstallation ist für den regulären Ziel-Updater weder Voraussetzung noch
 Updateautorität.
 
-Der aktuelle Stable-Stand ist `v5.6.8`. Das Dashboard startet ausschließlich
+Der aktuelle Stable-Stand ist `v5.6.8a`. Das Dashboard startet ausschließlich
 den root-eigenen Systemjob ohne freie Argumente. Die einzige Ausnahme ist
 die tokengebundene Driftfreigabe. Dieser installiert den neuesten
 veröffentlichten Stable-Stand oder repariert dieselbe Version. Der
 Stable-Versionscheck ist nur eine Anzeige und keine Startfreigabe. Freie Pfade,
 Release-Tags, Neuinstallationen und Rückfälle bleiben im Web gesperrt.
+
+5.6.8a ist ein Korrekturupdate zu 5.6.8 (Laden aus PV-Überschuss bei
+ausgeschalteter Speicherregelung, kurze Messlücken bei der experimentellen
+Speicherregelung). Bestehende Installationen aktualisieren wie gewohnt über
+**System Update** bzw. das [Docker-Update](#docker-update). Während des Updates
+kein Fahrzeug anstecken. Ein fester Docker-Pin wird bewusst auf
+`E3DC_IMAGE_TAG=v5.6.8a` geändert. Einzelheiten stehen in den
+[Release Notes](../RELEASE_NOTES.md).
 
 5.6.8 ist ein Funktions- und Korrekturupdate zu 5.6.7 (Klimasteuerung für
 Toshiba, Matter-Signale, Ubuntu 26.04, Wärmepumpe, neue Speicherregelung).
